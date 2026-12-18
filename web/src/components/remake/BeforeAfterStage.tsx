@@ -1,3 +1,5 @@
+import { playback } from '../../tracking/creation';
+import { trackUiClick } from '../../tracking/tracert';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import AlertTriangle from 'open-design-ui/icons/alert-line';
 import ChevronLeft from 'open-design-ui/icons/arrow-left-s-line';
@@ -327,6 +329,11 @@ export function BeforeAfterStage({
   const duration = transport.duration > 0 ? transport.duration : shot.durationSec;
   const soundRemakeLabel = session.mode === 'rewrite_story' ? s.soundDub : s.soundRemake;
   const renderJobActive = jobActive && job?.kind === 'render_full';
+  const filmFields = (output_kind: 'full' | 'comparison') => ({ output_kind, format: 'mp4', work_id: session.projectId });
+  const openFilm = (kind: 'full' | 'comparison', url: string | undefined | null) => {
+    trackUiClick('remake', 'download_film', { ...filmFields(kind), option_value: kind });
+    window.open(url ?? undefined, '_blank');
+  };
   const finalUrl = finalTab === 'new' ? session.finalVideoUrl : session.compareVideoUrl;
   const finalSrc = withMediaKey(finalUrl, revision);
 
@@ -625,7 +632,7 @@ export function BeforeAfterStage({
             {finalSrc ? (
               <div className="rmk-canvas-body">
                 <div className="rmk-frame rmk-frame-contain" style={ratioStyle(ratio)}>
-                  <video key={finalSrc} src={finalSrc} controls playsInline preload="metadata" />
+                  <video {...playback(filmFields(finalTab === 'new' ? 'full' : 'comparison'))} key={finalSrc} src={finalSrc} controls playsInline preload="metadata" />
                 </div>
               </div>
             ) : (
@@ -670,7 +677,7 @@ export function BeforeAfterStage({
                   variant="secondary"
                   size="md"
                   icon={<Download size={13} aria-hidden="true" />}
-                  onClick={() => window.open(withMediaKey(session.finalVideoUrl, revision), '_blank')}
+                  onClick={() => openFilm('full', withMediaKey(session.finalVideoUrl, revision))}
                   data-testid="remake-download-new"
                 >
                   {s.downloadNew}
@@ -682,7 +689,7 @@ export function BeforeAfterStage({
                   variant="secondary"
                   size="md"
                   icon={<Download size={13} aria-hidden="true" />}
-                  onClick={() => window.open(withMediaKey(session.compareVideoUrl, revision), '_blank')}
+                  onClick={() => openFilm('comparison', withMediaKey(session.compareVideoUrl, revision))}
                   data-testid="remake-download-compare"
                 >
                   {s.downloadCompare}

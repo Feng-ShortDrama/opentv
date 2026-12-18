@@ -39,7 +39,7 @@ export function ProjectDownload({ projectId, projectLabel, disabled, exportOptio
     try {
       const { downloadUrl, filename } = await api.exportProject(projectId, undefined, options, j => setJobId(j.id));
       setMissing(null);
-      downloadExport(downloadUrl, filename);
+      downloadExport(downloadUrl, filename, { work: projectId, format: 'zip' });
     } catch (error) {
       if (error instanceof JobCancelledError || (error instanceof Error && error.name === 'AbortError')) return;
       if (error instanceof ApiError && error.status === 409) {

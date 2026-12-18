@@ -1,3 +1,4 @@
+import { playback, productionAnalytics } from '../../tracking/creation';
 import { pendingProductionNodes } from './pending-production';
 import { trackUiClick } from '../../tracking/tracert';
 import { currentActionId, withAction } from '../../tracking/control';
@@ -425,6 +426,7 @@ export function AdaptProductionStage({
   }, [prepNodes, shotCards, editorNode, direct]);
 
   const finalVideoUrl = nodePrimaryAssetUrl(workflow.projectId, editorNode);
+  const analytics = productionAnalytics(analysisId, workflow, editorNode, stats.editorDone);
   const canStitchOnly = stats.vidDone > 0 && !stats.editorDone && !busy;
   const film = stats.editorDone ? currentObservation(editorNode?.data, editorNode?.data.adaptFilmReview) : undefined;
   const revision = !pendingRevision?.filmAssetId || pendingRevision.filmAssetId === film?.assetId
@@ -436,11 +438,11 @@ export function AdaptProductionStage({
   const runBatch = async (mode: 'preview' | 'full' | 'retry', nodeIds: string[], actionId = currentActionId()) => {
     if (nodeIds.length === 0) {
       setStageError(null);
-      return;
+      return analytics.block(mode, 'no_pending', actionId);
     }
     if (nodeIds.some(id => nodeMap.get(id)?.type === 'video')) {
-      if (autoRisk) return setStageError(t.editedPortraitAuto);
-      if (activeModelDenied) return setStageError('当前工作区套餐不含此视频模型。请先在「模型与声音设置」更换模型后继续，已完成的素材会保留。');
+      if (autoRisk) { analytics.block(mode, 'portrait_policy', actionId); return setStageError(t.editedPortraitAuto); }
+      if (activeModelDenied) { analytics.block(mode, 'tier_limit_exceeded', actionId); return setStageError('当前工作区套餐不含此视频模型。请先在「模型与声音设置」更换模型后继续，已完成的素材会保留。'); }
     }
     setStageError(null);
     setRunningMode(mode);
@@ -452,13 +454,13 @@ export function AdaptProductionStage({
       if (mountedRef.current && res.canvas) setCanvas(res.canvas);
       await refreshCanvas();
     } catch (err) {
+      if (err instanceof ProductionAccountError) analytics.block(mode, 'account_check', actionId);
+      else analytics.issue(mode, err, actionId);
       const state = await refreshCanvas();
       const stillRunning = Boolean(
         state?.hasActiveJob || state?.canvas.nodes.some((n) => n.data.status === 'running'),
       );
-      if (mountedRef.current && !stillRunning) {
-        setStageError(submissionError(err));
-      }
+      if (mountedRef.current && !stillRunning) setStageError(submissionError(err));
     } finally {
       if (mountedRef.current) {
         setRunningMode('idle');
@@ -493,13 +495,13 @@ export function AdaptProductionStage({
 
   const handleRunFull = async () => {
     const actionId = currentActionId();
-    trackUiClick('remake', 'start_job', { option_value: 'full', work_id: workflow.projectId });
-    if (busy) return;
+    trackUiClick('remake', 'start_job', { option_value: 'full', ...analytics.fields });
+    if (busy) return analytics.block('full', 'busy', actionId);
     const state = await refreshCanvas();
-    if (state?.hasActiveJob || state?.canvas.nodes.some((n) => n.data.status === 'running')) return;
+    if (state?.hasActiveJob || state?.canvas.nodes.some((n) => n.data.status === 'running')) return analytics.block('full', 'busy', actionId);
     const latest = state?.canvas ?? canvas;
-    if (!latest) return;
-    if (blockedShot) return showBlockedShot();
+    if (!latest) return analytics.block('full', 'canvas_unavailable', actionId);
+    if (blockedShot) { analytics.block('full', 'shot_review', actionId); return showBlockedShot(); }
     const ids = collectPendingNodeIds();
     if (ids.length === 0 && editorNode) {
       await handleStitchOnly(actionId);
@@ -510,23 +512,23 @@ export function AdaptProductionStage({
 
   const handleRunPreview = async () => {
     const actionId = currentActionId();
-    trackUiClick('remake', 'start_job', { option_value: 'preview', work_id: workflow.projectId });
-    if (busy) return;
+    trackUiClick('remake', 'start_job', { option_value: 'preview', ...analytics.fields });
+    if (busy) return analytics.block('preview', 'busy', actionId);
     const state = await refreshCanvas();
-    if (state?.hasActiveJob || state?.canvas.nodes.some((n) => n.data.status === 'running')) return;
-    if (blockedShot && blockedShot.num <= 2) return showBlockedShot();
+    if (state?.hasActiveJob || state?.canvas.nodes.some((n) => n.data.status === 'running')) return analytics.block('preview', 'busy', actionId);
+    if (blockedShot && blockedShot.num <= 2) { analytics.block('preview', 'shot_review', actionId); return showBlockedShot(); }
     const ids = collectPendingNodeIds(Math.min(2, shotCards.length));
-    if (ids.length === 0) return;
+    if (ids.length === 0) return analytics.block('preview', 'no_pending', actionId);
     await runBatch('preview', ids, actionId);
   };
 
   const handleRetryAllFailed = async () => {
     const actionId = currentActionId();
-    trackUiClick('remake', 'start_job', { option_value: 'retry_all', work_id: workflow.projectId });
-    if (busy) return;
-    if (blockedShot) return showBlockedShot();
+    trackUiClick('remake', 'start_job', { option_value: 'retry_all', ...analytics.fields });
+    if (busy) return analytics.block('retry', 'busy', actionId);
+    if (blockedShot) { analytics.block('retry', 'shot_review', actionId); return showBlockedShot(); }
     const failedIds = stats.failedNodes.map((n) => n.id);
-    if (failedIds.length === 0) return;
+    if (failedIds.length === 0) return analytics.block('retry', 'no_pending', actionId);
     await runBatch('retry', failedIds, actionId);
   };
 
@@ -542,9 +544,9 @@ export function AdaptProductionStage({
       if (mountedRef.current && res.canvas) setCanvas(res.canvas);
       else await refreshCanvas();
     } catch (err) {
-      if (mountedRef.current) {
-        setStageError(submissionError(err));
-      }
+      if (err instanceof ProductionAccountError) analytics.block('stitch', 'account_check', actionId);
+      else analytics.issue('stitch', err, actionId);
+      if (mountedRef.current) setStageError(submissionError(err));
     } finally {
       if (mountedRef.current) setRunningMode('idle');
     }
@@ -554,7 +556,7 @@ export function AdaptProductionStage({
     nodeId: string, overrides?: Record<string, unknown>, verified?: { scope: string; revision: string }, confirmedVideoOrderId?: string,
   ) => {
     const actionId = currentActionId();
-    if (autoRisk && nodeMap.get(nodeId)?.type === 'video' && !overrides?.model) return setStageError(t.editedPortraitAuto);
+    if (autoRisk && nodeMap.get(nodeId)?.type === 'video' && !overrides?.model) { analytics.block('run_node', 'portrait_policy', actionId); return setStageError(t.editedPortraitAuto); }
     setStageError(null);
     setBusyNodeId(nodeId);
     try {
@@ -591,9 +593,9 @@ export function AdaptProductionStage({
       if (mountedRef.current && res.canvas) setCanvas(res.canvas);
       else await refreshCanvas();
     } catch (err) {
-      if (mountedRef.current) {
-        setStageError(submissionError(err));
-      }
+      if (err instanceof ProductionAccountError) analytics.block('run_node', 'account_check', actionId);
+      else analytics.issue('run_node', err, actionId);
+      if (mountedRef.current) setStageError(submissionError(err));
       await refreshCanvas();
     } finally {
       if (mountedRef.current) setBusyNodeId(null);
@@ -612,7 +614,7 @@ export function AdaptProductionStage({
   };
 
   const chooseFrame = (number: number, choice: FrameChoice, correction?: string) => {
-    trackUiClick('remake', 'review_frame', { option_value: choice, work_id: workflow.projectId });
+    trackUiClick('remake', 'review_frame', { option_value: choice, shot_no: number, ...analytics.fields });
     if (!canvas || cancelling) return;
     if (!busy) return runFrame(number, choice, canvas, correction);
     const scope = displayedAccount?.accountScope;
@@ -656,7 +658,7 @@ export function AdaptProductionStage({
   }, [nextFrame, isGenerating, cancelling, savingSettings, workflow.projectId, workflow.canvasId]);
 
   const handleCancelActive = async () => {
-    trackUiClick('remake', 'cancel_job', { work_id: workflow.projectId });
+    trackUiClick('remake', 'cancel_job', { ...analytics.fields });
     setFrameQueue([]);
     if (!isGenerating) return;
     setCancelling(true);
@@ -849,7 +851,7 @@ export function AdaptProductionStage({
                     size="lg"
                     icon={<Film size={13} aria-hidden="true" />}
                     onClick={() => {
-                      trackUiClick('remake', 'start_job', { option_value: 'stitch', work_id: workflow.projectId });
+                      trackUiClick('remake', 'start_job', { option_value: 'stitch', ...analytics.fields });
                       void handleStitchOnly();
                     }}
                   >
@@ -997,7 +999,7 @@ export function AdaptProductionStage({
 
       {finalVideoUrl && (
         <section className="adp-block">
-          <video ref={player} className="adp-prod-final-video" src={finalVideoUrl} controls playsInline />
+          <video {...playback(analytics.film)} ref={player} className="adp-prod-final-video" src={finalVideoUrl} controls playsInline />
           <div className="adp-prod-final-bar">
             <div className="adp-prod-final-text">
               <span className="adp-prod-final-title">《{workflow.adaptedTitle}》{stats.editorDone ? '完整成片已就绪' : editorNode?.data.stale ? '上次合成' : '合成预览'}</span>
@@ -1010,7 +1012,7 @@ export function AdaptProductionStage({
                 去画布精修 / 续拍第 2 集
               </Button>
               <a
-                className="adp-download-link"
+                className="adp-download-link" onClick={analytics.download}
                 href={finalVideoUrl}
                 download={`${workflow.adaptedTitle || 'adapted-short-drama'}.mp4`}
               >
@@ -1145,7 +1147,7 @@ export function AdaptProductionStage({
               >
                 <div className="adp-prod-shot-media">
                   {vidUrl ? (
-                    <InlineVideo src={vidUrl} label="播放" muted loop />
+                    <InlineVideo {...playback({ ...analytics.result(vidNode), output_kind: 'shot' })} src={vidUrl} label="播放" muted loop />
                   ) : imgUrl ? (
                     <MediaThumbnail src={imgUrl} alt={shot.title} />
                   ) : (
@@ -1262,7 +1264,7 @@ export function AdaptProductionStage({
                       <Button type="button" variant="secondary" size="sm"
                         disabled={busy || revision?.generating} icon={<Wand2 size={12} aria-hidden="true" />}
                         onClick={() => {
-                          trackUiClick('remake', 'revise_shot', { work_id: workflow.projectId });
+                          trackUiClick('remake', 'revise_shot', { ...analytics.result(vidNode) });
                           setRevision({ number: num, note: '' });
                         }}>导演调整这一镜</Button>
                     )}
@@ -1313,7 +1315,7 @@ export function AdaptProductionStage({
                           icon={<RefreshCw size={12} aria-hidden="true" />}
                           disabled={busy}
                           onClick={() => {
-                            trackUiClick('remake', 'start_job', { option_value: 'retry_shot', work_id: workflow.projectId });
+                            trackUiClick('remake', 'start_job', { option_value: 'retry_shot', ...analytics.result(errNode) });
                             if (imgNode && errNode.id === imgNode.id) {
                               const ids = [
                                 imgNode.id,
@@ -1345,37 +1347,35 @@ export function AdaptProductionStage({
                       </>
                     ) : vidNode && (imgUrl || direct) ? (
                       <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
+                        type="button" variant="ghost" size="sm"
                         icon={<VideoGenerate size={13} aria-hidden="true" />}
                         disabled={busy}
-                        onClick={() =>
+                        onClick={() => {
+                          trackUiClick('remake', 'start_job', { ...analytics.result(vidNode), option_value: vidUrl ? 'regenerate_shot' : 'generate_shot' });
                           void handleRunSingleNode(
                             vidNode.id,
                             activeVideoModel && activeVideoModel !== vidNode.data.model
                               ? { model: activeVideoModel }
                               : undefined,
-                          )
-                        }
+                          );
+                        }}
                       >
                         {vidUrl ? '重拍视频' : '单拍这一镜'}
                       </Button>
                     ) : imgNode ? (
                       <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
+                        type="button" variant="ghost" size="sm"
                         icon={<ImageGenerate size={13} aria-hidden="true" />}
                         disabled={busy}
-                        onClick={() =>
+                        onClick={() => {
+                          trackUiClick('remake', 'start_job', { ...analytics.result(imgNode), option_value: imgUrl ? 'regenerate_shot' : 'generate_shot' });
                           void handleRunSingleNode(
                             imgNode.id,
                             activeImageModel && activeImageModel !== imgNode.data.model
                               ? { model: activeImageModel }
                               : undefined,
-                          )
-                        }
+                          );
+                        }}
                       >
                         先画这一镜首帧
                       </Button>

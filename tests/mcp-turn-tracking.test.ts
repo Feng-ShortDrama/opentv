@@ -104,12 +104,14 @@ it('attributes MCP clients per handshake and links only trusted Studio turns and
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   });
   const init = async (name: string) => (await rpc('initialize', { clientInfo: { name } })).headers.get('mcp-session-id')!;
+  const cli = await init('opentv-cli');
   const cursor = await init('Cursor');
   const other = await init('PRIVATE_CLIENT');
   const privateId = 'C:/PRIVATE_CLIENT/项目 folder';
   for (const session of [cursor, other, undefined]) {
     await rpc('tools/call', { name: 'opentv_open_project', arguments: { projectId: privateId, chatId: 'FORGED' } }, session);
   }
+  await rpc('tools/call', { name: 'opentv_list_jobs', arguments: {} }, cli);
   const deps = createDefaultMcpDeps({ projectsRoot, configPath, tracker: handle.tracker, transport: 'stdio' });
   const scopes = ['opentv_adapt_analyze', 'opentv_adapt_draft_script'].map(name => instrumentTool(deps, name).trackingContext!);
   await Promise.all(scopes.map((ctx, i) => withRemakeRequest(handle.tracker, ctx, async () => {
@@ -141,6 +143,10 @@ it('attributes MCP clients per handshake and links only trusted Studio turns and
   });
   await handle.tracker.flush();
   const calls = collector.events.filter(e => e.event === 'tool_call_finished').map(e => e.properties!);
+  const [command] = calls.splice(3, 1);
+  assert.partialDeepStrictEqual(command, {
+    client_app: 'opentv-cli', caller: 'cli', surface: 'cli', transport: 'http', tool_purpose: 'status_read',
+  });
   assert.deepEqual(calls.map(c => c.client_app), ['cursor', 'other', 'none', 'codex', 'none']);
   for (const call of calls.slice(0, 3)) {
     assert.equal(call.work_id, toTrackingWorkId(privateId));

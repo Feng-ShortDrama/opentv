@@ -298,6 +298,7 @@ export const UI_CLICK_REGISTRY = {
     review_frame: { tier: 'core', navTarget: 'none' },
     create_session: { tier: 'core', navTarget: 'none' },
     generate_cast: { tier: 'core', navTarget: 'none' },
+    download_film: { tier: 'core', navTarget: 'none' },
     start_job: { tier: 'core', navTarget: 'none' },
     analyze_reference: { tier: 'core', navTarget: 'none' },
     draft_script: { tier: 'core', navTarget: 'none' },
@@ -384,6 +385,7 @@ export const UI_CLICK_REGISTRY = {
     dismiss: { tier: 'core', navTarget: 'none' },
   },
   export_modal: {
+    download_asset: { tier: 'core', navTarget: 'none' },
     start_stitch: { tier: 'core', navTarget: 'none' },
     download_bundle: { tier: 'core', navTarget: 'none' },
     export_first_upgrade: { tier: 'core', navTarget: 'external' },

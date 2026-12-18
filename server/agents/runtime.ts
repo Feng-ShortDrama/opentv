@@ -2844,7 +2844,7 @@ ${choiceHint}
             ...(audioTracks ? { audioTracks } : {}),
             outputPath,
           });
-          finishExport?.({ outcome: 'success', clipCount: clips.length, hasSubtitles: false });
+          finishExport?.({ outcome: 'success', delivery: 'file_written', clipCount: clips.length, hasSubtitles: false });
         } catch (error) {
           const aborted = Boolean(this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal.aborted);
           finishExport?.({ outcome: aborted ? 'cancelled' : 'failure', clipCount: clips.length, hasSubtitles: false, error });
@@ -3301,7 +3301,7 @@ ${choiceHint}
             durationSec: stitched.durationSec,
             source: 'generated',
           });
-          finishExport?.({ outcome: 'success', clipCount: resolvedClips.length, hasSubtitles: false });
+          finishExport?.({ outcome: 'success', delivery: 'asset_saved', artifactId: saved.id, clipCount: resolvedClips.length, hasSubtitles: false });
         } catch (error) {
           const aborted = Boolean(this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal.aborted);
           finishExport?.({ outcome: aborted ? 'cancelled' : 'failure', clipCount: resolvedClips.length, hasSubtitles: false, error });

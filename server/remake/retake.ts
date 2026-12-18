@@ -1,3 +1,4 @@
+import { nodeContext } from '../workflows/product-tracking.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -25,6 +26,7 @@ interface RetakeOptions {
   asRef: (asset: AssetItem) => AssetRef;
   bill: (cost: number) => Promise<void>;
   tracker?: OpenTvTracker;
+  onAccepted?: (nodeId: string, generationId: string) => void;
   tracking?: { caller?: TrackingCaller; ctx?: RequestTrackingContext; chatId?: string; turnId?: string };
 }
 
@@ -109,7 +111,7 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
       nodeType: 'video',
       caller: opts.tracking?.caller ?? 'ui',
       runScope: 'workflow',
-      ctx: opts.tracking?.ctx,
+      ctx: nodeContext(opts.tracking?.ctx, project, canvas.id, video),
     });
     const clip = clips[shotNumber - 1];
     let result, candidate, probe;
@@ -149,7 +151,7 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
         Math.abs(probe.durationSec - clip.durationSec) > 0.25) return keep('kept');
     report('正在审片，核对补拍前后衔接…');
     const finishExport = opts.tracker?.startExport({
-      workId: project.id, exportKind: 'video_stitch', caller: opts.tracking?.caller, ctx: opts.tracking?.ctx,
+      workId: project.id, exportKind: 'video_stitch', caller: opts.tracking?.caller, ctx: nodeContext(opts.tracking?.ctx, project, canvas.id, video),
     });
     const hasSubtitles = editor.data.burnSubtitles !== false;
     let stitched;
@@ -162,7 +164,7 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
           ? buildSrtFromShots(clips.map(c => sequence.entries.get(c.nodeId)!.shot), clips.map(c => c.durationSec))
           : undefined,
       });
-      finishExport?.({ outcome: 'success', clipCount: clips.length, hasSubtitles });
+      finishExport?.({ outcome: 'success', delivery: 'candidate', clipCount: clips.length, hasSubtitles });
     } catch (error) {
       finishExport?.({ outcome: signal.aborted ? 'cancelled' : 'failure', clipCount: clips.length, hasSubtitles, error });
       throw error;
@@ -188,6 +190,7 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
     newVideo.data.adaptContinuity = ending;
     appendTake(newEditor, final, '', 0);
     newEditor.data.adaptFilmReview = { ...checked, assetId: final.id, retake: { shotNumber, outcome: 'accepted' } };
+    opts.onAccepted?.(video.id, trace.generationId);
     return nodes;
   } catch {
     signal.throwIfAborted();

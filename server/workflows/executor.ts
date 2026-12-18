@@ -1,3 +1,4 @@
+import { withNodePreflight, nodeContext, recordFilm, recordSelection } from './product-tracking.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
 import type { NodeModelBindingInput, NodeModelBindingResult } from '../providers/store.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
@@ -2150,7 +2151,8 @@ export class WorkflowExecutor {
     const trace = new GenerationTrace(this.tracker);
     const run = () => trace.run(() => this.executeNode(trace, projectId, canvasId, nodeId, options, workflowRevision));
     if (workflowRevision) return run();
-    return this.providers.withWorkflowAccount?.(run) ?? run();
+    return withNodePreflight(this.tracker, trace, projectId, canvasId, nodeId, options.tracking,
+      () => this.providers.withWorkflowAccount?.(run) ?? run());
   }
 
   private async executeNode(
@@ -2240,7 +2242,8 @@ export class WorkflowExecutor {
     const startGeneration = () => trace.start({
       workId: project.id, nodeType: effectiveNode.type,
       chatId: options.tracking?.chatId, turnId: options.tracking?.turnId,
-      caller: options.tracking?.caller, runScope: options.tracking?.runScope, ctx: options.tracking?.ctx,
+      caller: options.tracking?.caller, runScope: options.tracking?.runScope,
+      ctx: nodeContext(options.tracking?.ctx, project, canvas.id, targetNode),
     });
     const emitGenerationFinished = (input: Parameters<GenerationTrace['finish']>[0]) => {
       if (!this.tracker) return;
@@ -3165,9 +3168,7 @@ export class WorkflowExecutor {
           controller.signal.throwIfAborted();
         }
         const registered = await this.store.registerExistingAsset(
-          project.id,
-          relativePath,
-          {
+          project.id, relativePath, {
             kind: 'video',
             category: 'final',
             role: 'final',
@@ -3342,19 +3343,15 @@ export class WorkflowExecutor {
 
       const finalNode = canvas.nodes.find((n) => n.id === nodeId)!;
       const finalProviderId = usedProviderId ?? finalNode.data.providerId;
-      const finalOutcome =
-        job.status === 'cancelled'
-          ? 'cancelled'
-          : job.status === 'error'
-            ? 'failure'
-            : 'success';
+      const finalOutcome = job.status === 'cancelled' ? 'cancelled' : job.status === 'error' ? 'failure' : 'success';
       emitGenerationFinished({
-        model: usedModel ?? finalNode.data.model,
+        artifactId: finalNode.data.outputAssets?.[0]?.id, model: usedModel ?? finalNode.data.model,
         modelProvider: finalProviderId,
         estimatedCostUsd: finalNode.data.lastCostUsd ?? job.totalCostUsd,
         outcome: finalOutcome,
         ...(finalOutcome !== 'success' && job.error ? { error: job.error } : {}),
       });
+      if (finalOutcome === 'success' && nodeId === 'adapt-editor') recordFilm(this.tracker, options.tracking, project, canvas, upstream);
       videos?.set(nodeId, { count: (previous?.count ?? 0) + 1, fingerprint: fingerprint(finalNode), job });
       return { node: finalNode, canvas, job };
     } catch (error) {
@@ -3443,7 +3440,7 @@ export class WorkflowExecutor {
     takeIndex: number,
     expectedRevision?: string,
     selectionSeq?: number,
-    canAccessProject?: ProjectAccess,
+    canAccessProject?: ProjectAccess, trackingCtx?: RequestTrackingContext,
   ): Promise<{ node: CanvasNode; canvas: CanvasDocument; ignored?: boolean }> {
     const canvas = await this.store.getCanvas(projectId, canvasId);
     const seqKey = this.nodeExecutionKey(projectId, canvas.id, nodeId);
@@ -3548,6 +3545,7 @@ export class WorkflowExecutor {
     );
     const nextCanvas = stalePropagated.canvas;
     const nextNode = nextCanvas.nodes.find((n) => n.id === nodeId) ?? updatedNode;
+    recordSelection(this.tracker, trackingCtx, projectId, canvas, nextNode);
     emitEvent({
       type: 'node:updated',
       projectId,
@@ -4554,7 +4552,9 @@ export class WorkflowExecutor {
           await revision.check(() => this.store.getCanvas(project.id, initialCanvas.id));
           signal.throwIfAborted();
         };
+        let accepted: { nodeId: string; generationId: string } | undefined;
         const nodes = await repairOnce({
+          onAccepted: (nodeId, generationId) => { accepted = { nodeId, generationId }; },
           project, canvas: finalCanvas, store: this.store, providers: this.providers,
           // Checking a paid order cannot authorize an automatic paid retake.
           selected: new Set([...(targetIds ?? known)].filter(id => !recoveredVideos.has(id))),
@@ -4579,17 +4579,13 @@ export class WorkflowExecutor {
                 return { patch: { nodes }, meta: undefined };
               }, { expectedRevision }));
             this.recordCanvasTransition(
-              project.id,
-              initialCanvas.id,
-              beforeRev,
-              saved.canvas.revision,
-              'graph_mutation',
-              nodes.map((n) => n.id),
-              jobId,
+              project.id, initialCanvas.id, beforeRev, saved.canvas.revision,
+              'graph_mutation', nodes.map((n) => n.id), jobId,
             );
             return saved;
           });
           finalCanvas = result.canvas;
+          if (accepted) recordFilm(this.tracker, options.tracking, project, finalCanvas, accepted);
           emitEvent({ type: 'canvas:updated', projectId: project.id, canvasId: finalCanvas.id, payload: { canvas: finalCanvas } });
         }
       }

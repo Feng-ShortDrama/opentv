@@ -84,7 +84,7 @@ import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from '../provider
 import { runLocalH3Doctor } from '../providers/local-video.ts';
 import { createWorkflowProviderAdapter, getProviderService, ProviderService } from '../providers/store.ts';
 import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
-import { mcpClientApp, instrumentTool, reportSkillRead } from './tool-tracking.ts';
+import { toolCaller, mcpClientApp, instrumentTool, reportSkillRead } from './tool-tracking.ts';
 export { mcpClientApp };
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
@@ -215,7 +215,8 @@ export function createDefaultMcpDeps(options: {
   templatesPath?: string;
   skillStore?: SkillStore;
   tracker?: OpenTvTracker;
-  transport?: 'http' | 'stdio';
+  transport?: McpDeps['transport'];
+  clientApp?: 'opentv-cli';
 } = {}): McpDeps {
   const projectStore = new ProjectStore(options.projectsRoot);
   const providers = options.configPath
@@ -230,14 +231,11 @@ export function createDefaultMcpDeps(options: {
   const templateStore = new TemplateStore(options.templatesPath);
   const skillStore = options.skillStore ?? getSkillStore();
   return {
-    projectStore,
-    providers,
-    executor,
-    templateStore,
-    skillStore,
+    projectStore, providers, executor, templateStore, skillStore,
     state: {},
     ...(options.tracker ? { tracker: options.tracker } : {}),
     ...(options.transport ? { transport: options.transport } : {}),
+    ...(options.clientApp === 'opentv-cli' ? { clientApp: 'opentv-cli', trackingContext: { surface: 'cli' as const } } : {}),
     ...(options.transport === 'stdio' ? { trackingContext: { surface: 'external_mcp' } } : {}),
   };
 }
@@ -1009,7 +1007,7 @@ export async function importProjectAssetAndAttach(
 async function buildTrackedScultaAsset(deps: McpDeps, projectId: string, options: BuildScultaOptions) {
   const trace = new GenerationTrace(deps.tracker, {
     workId: projectId, nodeType: 'stage3d', chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
-    caller: deps.turn ? 'agent' : 'external_mcp', runScope: 'single_node', ctx: deps.trackingContext,
+    caller: toolCaller(deps), runScope: 'single_node', ctx: deps.trackingContext,
   });
   const model = { model: 'sculta-3d', modelProvider: 'sculta', estimatedCostUsd: 0 };
   try {
@@ -1199,7 +1197,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         source: args.rootDir ? 'link_folder' : 'blank',
         kind: result.project.kind,
         aspectRatio: result.project.aspectRatio,
-        caller: deps.turn ? 'agent' : 'external_mcp',
+        caller: toolCaller(deps),
         ctx: deps.trackingContext,
       });
       const studioUrl = await buildStudioPreviewUrl(deps, {
@@ -1258,13 +1256,13 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const canAccessProject = projectAccessFor(deps, String(args.projectId));
       const project = await deps.projectStore.getProject(String(args.projectId));
       const finishExport = deps.tracker?.startExport({
-        workId: project.id, exportKind: 'project_zip', caller: deps.turn ? 'agent' : 'external_mcp', ctx: deps.trackingContext,
+        workId: project.id, exportKind: 'project_zip', caller: toolCaller(deps), ctx: deps.trackingContext,
       });
       try {
         const { buffer, filename } = await exportProjectZip(deps.projectStore, project.id, {}, canAccessProject);
         if (deps.projectScope) {
           const relativePath = await deps.projectScope.writeArchive(filename, buffer);
-          finishExport?.({ outcome: 'success' });
+          finishExport?.({ outcome: 'success', delivery: 'file_written' });
           return { projectId: project.id, filename: path.basename(relativePath), relativePath, sizeBytes: buffer.length };
         }
         const targetPath = args.outputPath
@@ -1272,7 +1270,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           : path.join(project.rootDir, filename);
         await mkdir(path.dirname(targetPath), { recursive: true });
         await writeFile(targetPath, buffer);
-        finishExport?.({ outcome: 'success' });
+        finishExport?.({ outcome: 'success', delivery: 'file_written' });
         return {
           projectId: project.id,
           filename,
@@ -2216,7 +2214,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           signal: deps.signal,
           tracking: {
             ctx: deps.trackingContext,
-            caller: deps.turn ? 'agent' : 'external_mcp',
+            caller: toolCaller(deps),
             chatId: deps.turn?.chatId,
             turnId: deps.turn?.turnId,
             runScope: 'single_node',
@@ -2272,7 +2270,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           signal: deps.signal,
           tracking: {
             ctx: deps.trackingContext,
-            caller: deps.turn ? 'agent' : 'external_mcp',
+            caller: toolCaller(deps),
             chatId: deps.turn?.chatId,
             turnId: deps.turn?.turnId,
           },
@@ -2784,7 +2782,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       await mkdir(path.dirname(outputPath), { recursive: true });
 
       const finishExport = deps.tracker?.startExport({
-        workId: project.id, exportKind: 'video_stitch', caller: deps.turn ? 'agent' : 'external_mcp', ctx: deps.trackingContext,
+        workId: project.id, exportKind: 'video_stitch', caller: toolCaller(deps), ctx: deps.trackingContext,
       });
       const hasSubtitles = Boolean(args.subtitlesSrt || args.subtitles?.length);
       let stitchResult;
@@ -2825,7 +2823,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           payload: { asset },
         });
 
-        finishExport?.({ outcome: 'success', clipCount: resolvedClips.length, hasSubtitles });
+        finishExport?.({ outcome: 'success', delivery: 'asset_saved', artifactId: asset.id, clipCount: resolvedClips.length, hasSubtitles });
 
         return {
           asset,
@@ -2960,7 +2958,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         templateId: res.template.id,
         isOfficialTemplate: res.template.source !== 'custom',
         aspectRatio: res.project.aspectRatio,
-        caller: deps.turn ? 'agent' : 'external_mcp',
+        caller: toolCaller(deps),
         ctx: deps.trackingContext,
       });
       return res;
@@ -3112,7 +3110,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const trace = new GenerationTrace(deps.tracker, {
         workId: projectId,
         nodeType: 'stage3d', chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
-        caller: deps.turn ? 'agent' : 'external_mcp',
+        caller: toolCaller(deps),
         runScope: 'single_node',
         ctx: deps.trackingContext,
       });

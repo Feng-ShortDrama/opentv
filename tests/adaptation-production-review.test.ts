@@ -1,3 +1,5 @@
+import { startMockCollector } from './helpers/tracking-collector.ts';
+import { artifactKey, creationKeys } from '../shared/creation-tracking.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -120,7 +122,7 @@ async function fixture(opts: {
     assert.equal(result.job.status, 'completed', result.job.message);
     return result.canvas;
   };
-  return { run, calls, videos, reviews, graph, resolve: (file: string) => store.resolveAssetAbsolutePath(project.id, file) };
+  return { executor, project, run, calls, videos, reviews, graph, resolve: (file: string) => store.resolveAssetAbsolutePath(project.id, file) };
 }
 
 test('same-camera text takes use the prior observed ending and localize review issues against actual clip durations', media, async () => {
@@ -241,4 +243,50 @@ test('an empty retake candidate keeps the charged cost and reports failure', med
   assert.equal(videos.length, 3);
   assert.equal(videos[2].arguments[1]?.estimated_cost_usd, 0.15);
   assert.equal(videos[2].arguments[1]?.outcome, 'failure');
+});
+
+test('only committed full renders count, with the actual adopted clips and persisted take changes', media, async t => {
+  const collector = await startMockCollector();
+  const tracker = new OpenTvTracker({
+    configFilePath: path.join(dir, 'test.json'), spmA: 99, endpoint: collector.url, environment: 'test', forceAllowInTests: true,
+  });
+  t.after(async () => { await tracker.shutdown(); await collector.close(); });
+  for (const mode of ['partial', 'kept', 'accepted'] as const) {
+    const f = await fixture(mode === 'partial' ? { partial: true, tracker } : { retake: mode, tracker });
+    const canvas = await f.run([...ids, editorId]);
+    const data = (id: string) => canvas.nodes.find(n => n.id === id)!.data;
+    const work = f.project.id;
+    const key = (id: string) => artifactKey(work, data(id).outputAssets![0].id);
+    if (mode === 'accepted') {
+      const select = (seq: number, index: number) => f.executor.selectNodeTake(work, canvas.id, ids[1], index, undefined, seq);
+      await select(2, 0);
+      assert.ok((await select(1, 1)).ignored);
+    }
+    await tracker.flush();
+    const rows = (name: string) => collector.events.filter(e => e.event === name).map(e => e.properties!);
+    const films = rows('film_ready');
+    assert.equal(films.length, mode === 'partial' ? 0 : mode === 'accepted' ? 2 : 1, mode);
+    const used = rows('artifact_used');
+    assert.equal(used.length, 2 * films.length);
+    if (films.length) {
+      assert.partialDeepStrictEqual(films.at(-1), {
+        ...creationKeys('source', 'test'), shot_count: 2, artifact_id: key(editorId), auto_retake: mode === 'accepted',
+      });
+      assert.deepEqual(used.filter(e => e.film_id === key(editorId)).map(e => e.artifact_id), ids.map(key));
+      const shot = rows('generation_finished').find(e => e.shot_no === 1 && e.node_type === 'video');
+      assert.equal(shot?.artifact_id, key(ids[0]));
+      assert.equal(shot?.node_key, used[0].node_key);
+      assert.equal(rows('export_finished')[0]?.delivery, 'candidate');
+    }
+    if (mode === 'accepted') {
+      const regenerated = rows('generation_finished').filter(e => e.shot_no === 2 && e.node_type === 'video').at(-1);
+      assert.equal(regenerated?.intent, 'regenerate');
+      assert.ok(used.at(-1)?.generation_id);
+      assert.equal(used.at(-1)?.generation_id, regenerated?.generation_id);
+      assert.equal(rows('result_selected').length, 1);
+      assert.equal(rows('result_selected')[0].previous_artifact_id, key(ids[1]));
+      assert.equal(rows('result_selected')[0].artifact_id, used[1].artifact_id);
+    }
+    collector.reset();
+  }
 });

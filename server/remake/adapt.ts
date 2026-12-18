@@ -1,4 +1,4 @@
-import { trackRemakeText } from './text-tracking.ts';
+import { trackRemakeText, trackAdaptStep, createdWorkContext } from './text-tracking.ts';
 import { extractJsonObject } from './adapt-text.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -674,6 +674,10 @@ export class AdaptService {
   }
 
   async duplicateRun(analysisId: string, runId: string): Promise<AdaptDraft> {
+    return trackAdaptStep('duplicate', { analysisId, runId }, () => this.performDuplicateRun(analysisId, runId));
+  }
+
+  private async performDuplicateRun(analysisId: string, runId: string): Promise<AdaptDraft> {
     const analysis = await this.getAnalysis(analysisId);
     const draft = await optionalJson<AdaptDraft>(path.join(this.runDir(analysis.id, runId), 'draft.json'));
     if (!draft) throw new RemakeError(404, 'NOT_FOUND', 'Adaptation run not found.');
@@ -733,6 +737,11 @@ export class AdaptService {
   }
 
   async analyzeReference(input: AnalyzeReferenceInput): Promise<{ analysis: AdaptAnalysis; reused: boolean }> {
+    const analysisId = 'adapt-' + randomUUID();
+    return trackAdaptStep('analyze', { analysisId }, () => this.performAnalyzeReference(input, analysisId));
+  }
+
+  private async performAnalyzeReference(input: AnalyzeReferenceInput, analysisId: string): Promise<{ analysis: AdaptAnalysis; reused: boolean }> {
     const { videoFile, videoUrl, startSec, endSec } = input;
     if (!videoFile && input.fileHash) throw new RemakeError(400, 'INVALID_INPUT', 'Missing video upload.');
     if (videoFile) checkSize(videoFile.buffer.length);
@@ -747,7 +756,6 @@ export class AdaptService {
     }
     await mkdir(this.adaptRoot, { recursive: true });
     const dir = await mkdtemp(path.join(this.adaptRoot, '.analyzing-'));
-    const analysisId = `adapt-${randomUUID()}`;
     const scratch = path.join(dir, 'video');
     try {
       let downloaded: string | undefined;
@@ -1012,6 +1020,10 @@ export class AdaptService {
   }
 
   async draftScript(input: DraftAdaptScriptInput): Promise<AdaptDraft> {
+    return trackAdaptStep('draft', input, () => this.performDraftScript(input));
+  }
+
+  private async performDraftScript(input: DraftAdaptScriptInput): Promise<AdaptDraft> {
     const analysis = await this.getAnalysis(input.analysisId);
     const useCustomOnly = Boolean(input.useCustomOnly);
     const chosenSuggestion = useCustomOnly
@@ -1298,6 +1310,13 @@ export class AdaptService {
     input: BuildAdaptWorkflowInput,
     tracking?: { caller?: TrackingCaller; ctx?: RequestTrackingContext },
   ): Promise<AdaptWorkflowResult> {
+    return trackAdaptStep('build', { analysisId: input.analysisId, runId: input.runId ?? input.draft?.runId }, () => this.performBuildWorkflow(input, tracking));
+  }
+
+  private async performBuildWorkflow(
+    input: BuildAdaptWorkflowInput,
+    tracking?: { caller?: TrackingCaller; ctx?: RequestTrackingContext },
+  ): Promise<AdaptWorkflowResult> {
     const analysis = await this.getAnalysis(input.analysisId);
     const requested = input.runId ?? input.draft?.runId;
     const generated = !requested && !input.draft ? await this.draftScript(input) : undefined;
@@ -1395,20 +1414,10 @@ export class AdaptService {
       adaptationMeta: { sourceAnalysisId: analysis.id, runId, sourceTitle: analysis.sourceTitle },
       name: adaptedTitle,
       description: logline,
-      kind: projectKind,
-      aspectRatio,
+      kind: projectKind, aspectRatio,
       tags: ['adaptation', '爆款改编', draft.genreTag || chosenSuggestion?.genreTag || '短剧改编'],
       initialCanvasName: '改编工作流画布',
     });
-    this.tracker?.trackWorkCreated({
-      workId: project.id,
-      source: 'adapt',
-      kind: project.kind,
-      aspectRatio: project.aspectRatio,
-      caller: tracking?.caller ?? 'ui',
-      ctx: tracking?.ctx,
-    });
-
     const nodes: CanvasNode[] = [];
     const edges: CanvasEdge[] = [];
     const link = (source: string, target: string, label?: string) => {
@@ -1620,9 +1629,7 @@ export class AdaptService {
         type: 'video',
         position: { x: 1290, y },
         data: {
-          label: `${sTag} 视频 · ${shot.title}`,
-          nodeType: 'video',
-          status: 'idle',
+          label: `${sTag} 视频 · ${shot.title}`, nodeType: 'video', status: 'idle',
           model: videoModel,
           aspectRatio,
           durationSec: shot.durationSec,
@@ -1635,8 +1642,7 @@ export class AdaptService {
 
     nodes.splice(1, 0, {
       id: scriptNodeId,
-      type: 'script',
-      position: { x: 60, y: 420 },
+      type: 'script', position: { x: 60, y: 420 },
       data: {
         label: `改编分镜剧本（${shots.length} 镜）`,
         nodeType: 'script',
@@ -1653,8 +1659,7 @@ export class AdaptService {
 
     nodes.push({
       id: editorNodeId,
-      type: 'editor',
-      position: { x: 1720, y: Math.max(120, Math.floor((shots.length * 340) / 2) - 120) },
+      type: 'editor', position: { x: 1720, y: Math.max(120, Math.floor((shots.length * 340) / 2) - 120) },
       data: {
         label: `改编成片 · ${adaptedTitle}`,
         nodeType: 'editor',
@@ -1695,14 +1700,7 @@ export class AdaptService {
       storyboardPath: `/projects/${encodeURIComponent(project.id)}/storyboard/${encodeURIComponent(canvas.id)}`,
       adaptedTitle,
       logline,
-      modelUsed,
-      nodeCount: nodes.length,
-      edgeCount: edges.length,
-      lockedCastCount,
-      characters,
-      scenes,
-      shots,
-      agentBrief,
+      modelUsed, nodeCount: nodes.length, edgeCount: edges.length, lockedCastCount, characters, scenes, shots, agentBrief,
     };
     // Keep only project-relative cast assets. Temp media URLs, library ids and signed source links are not portable.
     const cast = characters.map(({ photoUrl, libraryItemId, ...character }) => ({
@@ -1729,12 +1727,14 @@ export class AdaptService {
       throw error;
     }
     emitEvent({
-      type: 'canvas:updated',
-      projectId: project.id,
-      canvasId: canvas.id,
+      type: 'canvas:updated', projectId: project.id, canvasId: canvas.id,
       payload: { canvas: updatedCanvas },
     });
 
+    this.tracker?.trackWorkCreated({
+      workId: project.id, source: 'adapt', kind: project.kind, aspectRatio: project.aspectRatio,
+      caller: tracking?.caller ?? 'ui', ctx: createdWorkContext(analysis.id, runId, tracking?.ctx),
+    });
     return workflowResult;
   }
 }

@@ -69,7 +69,7 @@ export function useInlineVideo(src: string, reviewing = false) {
   return { videoRef, mounted, ensurePlayer, togglePlay };
 }
 
-interface Props {
+interface Props extends Pick<React.VideoHTMLAttributes<HTMLVideoElement>, 'onPlaying' | 'onEnded' | 'onEmptied'> {
   src: string;
   label: string;
   className?: string;
@@ -77,10 +77,10 @@ interface Props {
   loop?: boolean;
 }
 
-export function InlineVideo({ src, label, className, muted, loop }: Props) {
+export function InlineVideo({ src, label, className, muted, loop, ...playback }: Props) {
   const { videoRef, mounted, togglePlay } = useInlineVideo(src);
   if (mounted) return (
-    <video ref={videoRef} src={src} className={className} controls playsInline muted={muted} loop={loop} />
+    <video {...playback} ref={videoRef} src={src} className={className} controls playsInline muted={muted} loop={loop} />
   );
   return (
     <>

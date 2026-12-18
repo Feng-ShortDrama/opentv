@@ -5,7 +5,7 @@ import type { OpenTvTracker } from './tracking.ts';
 import type { GenerationFinished } from './tracking-inputs.ts';
 
 type Start = Pick<GenerationFinished, 'workId' | 'chatId' | 'turnId' | 'nodeType' | 'caller' | 'runScope' | 'ctx'>;
-type Result = Pick<GenerationFinished, 'model' | 'modelProvider' | 'attemptNo' | 'estimatedCostUsd' | 'outcome' | 'error'>;
+type Result = Pick<GenerationFinished, 'artifactId' | 'model' | 'modelProvider' | 'attemptNo' | 'estimatedCostUsd' | 'outcome' | 'error'>;
 type Stage = 'prepare' | 'queue' | 'submit' | 'generate' | 'save';
 
 // Scope provider observations to one attempt, including concurrent workflow siblings.
@@ -41,6 +41,7 @@ export class GenerationTrace {
     return active.run(this, callback);
   }
 
+  get generationId() { return this.id; }
   get started() { return this.input !== undefined; }
 
   start(input: Start) {

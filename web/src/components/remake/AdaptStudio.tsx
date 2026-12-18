@@ -1,3 +1,5 @@
+import { creationKeys } from '@shared/creation-tracking';
+import { blocked, submissionIssue } from '../../tracking/creation';
 import { currentActionId, withAction } from '../../tracking/control';
 import {
   useEffect,
@@ -66,7 +68,7 @@ import { RecentProjectTrack } from '../home/RecentProjects';
 import { FeaturedTemplateCard } from '../home/FeaturedTemplateCard';
 import { ComposerAttachmentTray } from '../common/ComposerAttachmentTray';
 import { useExampleReplacement } from '../common/useExampleReplacement';
-import { trackUiClick } from '../../tracking/tracert';
+import { createTrackingEntryId, trackUiClick } from '../../tracking/tracert';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { AdaptProductionStage } from './AdaptProductionStage';
 import { portraitError, runPortraitQueue } from './cast-portraits';
@@ -1271,7 +1273,9 @@ export function AdaptStudio() {
     sourceTab === 'story' ? storyLength >= min && storyLength <= max :
     sourceTab === 'upload' ? Boolean(videoFile) : Boolean(selectedSampleId)
   );
+  const submission = useRef<string | undefined>(undefined);
   const editSource = (change: Partial<typeof sourceDraft>) => {
+    submission.current = undefined;
     draftStore.setState(change);
     setAnalyzeError(null);
   };
@@ -1283,6 +1287,8 @@ export function AdaptStudio() {
   };
   const handleAnalyze = async ({ force = false }: { force?: boolean } = {}) => {
     if (!canAnalyze) return;
+    const actionId = currentActionId();
+    const submission_id = submission.current ??= createTrackingEntryId();
     setAnalyzing(true);
     setAnalyzeError(null);
     setLiveAction(true);
@@ -1291,7 +1297,7 @@ export function AdaptStudio() {
     setDraftError(null);
     setBuildError(null);
     try {
-      trackUiClick('remake', 'analyze_reference', { option_value: sourceTab });
+      trackUiClick('remake', 'analyze_reference', { option_value: sourceTab, submission_id });
       let result: { analysis: AdaptAnalysis; reused: boolean };
       if (sourceTab === 'link') {
         if (!link) return;
@@ -1300,10 +1306,7 @@ export function AdaptStudio() {
       } else if (sourceTab === 'story') {
         setAnalyzeStatus(t.readingStory);
         result = await remakeApi.analyzeReference({
-          storyText: storyText.trim(),
-          title: storyTitle.trim() || undefined,
-          aspectRatio,
-          force,
+          storyText: storyText.trim(), title: storyTitle.trim() || undefined, aspectRatio, force,
         });
       } else if (sourceTab === 'upload' && videoFile) {
         setAnalyzeStatus(t.readingVideo);
@@ -1314,6 +1317,7 @@ export function AdaptStudio() {
       } else {
         return;
       }
+      submission.current = undefined;
       const res = result.analysis;
       if (result.reused) {
         pushToast(t.reusedToast, 'info');
@@ -1340,6 +1344,7 @@ export function AdaptStudio() {
         pushToast(formatCopy(t.success, { people: res.characters.length, ideas: res.suggestions.length }), 'success');
       }
     } catch (err) {
+      submissionIssue('analyze', err, { submission_id }, actionId);
       setAnalyzeError(remakeErrorMessage(err, t.failed));
     } finally {
       setAnalyzing(false);
@@ -1373,7 +1378,9 @@ export function AdaptStudio() {
 
   const handleDraftScript = async () => {
     if (!analysis || drafting || !scriptVideo) return;
+    const actionId = currentActionId();
     if (useCustomOnly && !customDirection.trim()) {
+      blocked('draft', 'validation', creationKeys(analysis.id), actionId);
       setDraftError('你选择了「自己写改编方向」，请先写下你的改编故事或题材方向。');
       return;
     }
@@ -1381,9 +1388,8 @@ export function AdaptStudio() {
     setDraftError(null);
     setBuildError(null);
     try {
-      trackUiClick('remake', 'draft_script', { aspect_ratio: aspectRatio });
+      trackUiClick('remake', 'draft_script', { ...creationKeys(analysis.id), aspect_ratio: aspectRatio });
       // Every script is a new adaptation, so the one open now is saved first and left as it is.
-      const actionId = currentActionId();
       await flushPendingSave();
       const result = await withAction(actionId, () => remakeApi.draftAdaptScript({
         analysisId: analysis.id,
@@ -1412,6 +1418,7 @@ export function AdaptStudio() {
         'success',
       );
     } catch (err) {
+      submissionIssue('draft', err, creationKeys(analysis.id), actionId);
       setDraftError(remakeErrorMessage(err, '生成改编剧本草案失败，请重试。'));
     } finally {
       setDrafting(false);
@@ -1577,7 +1584,8 @@ export function AdaptStudio() {
   };
   const handleBuildWorkflow = async () => {
     if (!analysis || !draft || building) return;
-    trackUiClick('remake', 'build_workflow', {
+    const actionId = currentActionId();
+    trackUiClick('remake', 'build_workflow', { ...creationKeys(analysis.id, draft.runId),
       aspect_ratio: draft.aspectRatio,
       shot_count: draft.shots.length,
     });
@@ -1585,22 +1593,13 @@ export function AdaptStudio() {
     setBuildError(null);
     try {
       const result = await remakeApi.buildAdaptWorkflow({
-        analysisId: analysis.id,
-        runId: draft.runId,
-        suggestionId: draft.suggestionId,
-        customDirection: customDirection.trim() || undefined,
-        targetStyle: draft.visualStyle,
-        shotCount: draft.shots.length,
-        aspectRatio: draft.aspectRatio,
-        directVideo: production.directVideo,
-        autoFilmReview: Boolean(production.autoFilmReview),
-        autoRetake: Boolean(production.autoFilmReview && production.autoRetake),
-        audioSyncMode: production.audioSyncMode,
-        burnSubtitles: production.burnSubtitles,
-        imageModel: production.imageModel || undefined,
-        audioModel: production.audioModel || undefined,
-        videoModel: production.videoModel || undefined,
-        videoModelMode: production.videoModelMode,
+        analysisId: analysis.id, runId: draft.runId,
+        suggestionId: draft.suggestionId, customDirection: customDirection.trim() || undefined,
+        targetStyle: draft.visualStyle, shotCount: draft.shots.length, aspectRatio: draft.aspectRatio, directVideo: production.directVideo,
+        autoFilmReview: Boolean(production.autoFilmReview), autoRetake: Boolean(production.autoFilmReview && production.autoRetake),
+        audioSyncMode: production.audioSyncMode, burnSubtitles: production.burnSubtitles,
+        imageModel: production.imageModel || undefined, audioModel: production.audioModel || undefined,
+        videoModel: production.videoModel || undefined, videoModelMode: production.videoModelMode,
         draft,
       });
       setWorkflow(result);
@@ -1613,6 +1612,7 @@ export function AdaptStudio() {
         'success',
       );
     } catch (err) {
+      submissionIssue('build', err, creationKeys(analysis.id, draft.runId), actionId);
       setBuildError(remakeErrorMessage(err, '生成改编工作流失败，请重试。', { PORTRAIT_INPUT_REVIEW: t.editedPortraitAuto }));
     } finally {
       setBuilding(false);

@@ -3029,10 +3029,7 @@ exec sleep 30`);
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            jsonrpc: '2.0',
-            id,
-            method: 'tools/call',
-            params: { name, arguments: args },
+            jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args },
           }),
         });
         assert.equal(res.status, 200);
@@ -3055,6 +3052,9 @@ exec sleep 30`);
       const mcpGen = collector.events.find((e) => e.event === 'generation_finished' && e.properties?.caller === 'external_mcp');
       const mcpExport = collector.events.find((e) => e.event === 'export_finished' && e.properties?.caller === 'external_mcp');
       assertMcpFacts(collector.events, mcpWork, mcpGen, mcpExport, project.id, mcpProjectId);
+      assert.equal(mcpExport?.properties?.delivery, 'file_written');
+      assert.ok(mcpGen?.properties?.node_key);
+      assert.ok(!collector.events.some(e => e.event === 'film_ready'));
 
       // 6. Agent turn feedback emits feedback_submitted with action rate -> update and strips private note text
       collector.reset();

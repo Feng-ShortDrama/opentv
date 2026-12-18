@@ -1,3 +1,4 @@
+import { toolCaller } from './tool-tracking.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -200,7 +201,7 @@ export function createAdaptMcpTools(helpers: CreateAdaptMcpToolsDeps): McpToolDe
           ...(typeof args.burnSubtitles === 'boolean' ? { burnSubtitles: args.burnSubtitles } : {}),
           ...(args.aspectRatio ? { aspectRatio: args.aspectRatio as '9:16' | '16:9' | '1:1' } : {}),
         }, {
-          caller: deps.turn ? 'agent' : 'external_mcp',
+          caller: toolCaller(deps),
           ctx: deps.trackingContext,
         });
         if (deps.state) {

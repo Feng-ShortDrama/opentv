@@ -46,6 +46,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | Electron 主进程（原生更新、会话健康与性能） | `desktop` | 本机统一设备 ID（OS 机器 ID 单向哈希，回退 `installation_id`） | 进程会话 UUID | 无 | 现有 `OpenTvTracker` 内存队列，退出和安装报错时限时排空 |
 | Node 服务端 API | `web` / `desktop`（读取 `X-OpenTV-Surface`） / `server` | 优先复用请求头 `X-Tracert-Anonymous-Id`（本地客户端自动附带统一设备 ID）；缺省回退本机统一设备 ID（OS 机器 ID 单向哈希，回退 `installation_id`） | 优先复用请求头 `X-Tracert-Session-Id`；缺省回退进程会话 UUID | 同步读取 `getCachedAccountUserId()` | 内存队列；`server.close()` 优雅 `shutdown(3000)` 排空 |
 | Studio 内置 / 托管 Agent | 继承发起轮次的 `web` / `desktop` | 继承提交轮次时内存缓存的 `trackingContext`（不落盘、不进 SSE） | 同上 | 同上 | 内存队列；`POST /mcp?turn=...` 通过 `TurnGuard.trackingContext` 复用 |
+| OpenTV CLI | `cli` | 复用本机设备身份或 HTTP 请求上下文 | 进程或服务会话 | 同上 | 本地进程关闭前排空队列 |
 | 外部 HTTP / Stdio MCP | `external_mcp` | HTTP 优先读请求头，否则回退本机统一设备 ID；Stdio 用本机统一设备 ID | HTTP 优先读请求头，否则进程会话 UUID | 同上 | 内存队列；退出时 `shutdown(3000)` 排空，零 `stdout` 输出 |
 
 - **本机统一设备 ID（OS 机器 ID 单向哈希）**：实现见 [`server/machine-id.ts`](../server/machine-id.ts)。仅在遥测激活且允许采集、且请求未携带 `DNT`/`Sec-GPC`/`X-OpenTV-DNT` 时惰性读取系统级机器标识（macOS `IOPlatformUUID` / Windows `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid` / Linux `/etc/machine-id` 等候选路径），在本地使用固定应用域盐做单向 `HMAC-SHA256` 并格式化为确定性 RFC-4122 UUID（**绝不上报、不落盘、不下发原始硬件/系统 ID**）。该哈希用于统一本机 `identity.anonymous_id` / `identity.device_id`，同时各配置目录/渠道的 `tracking-identity.json` 仍保留各自独立的 `installation_id` 供桌面 `context.custom.install_id` 关联而不跨渠道混用。仅独立本地直连回环请求（`localStudio` 且无 `X-Forwarded-For`/`X-Forwarded-Host`/`Forwarded` 反向代理头）通过 HTML 注入与 `GET /api/tracking/config` 只读下发 `deviceId`，使同一物理机上切换任意浏览器、无痕窗口、本地端口、重装或多目录配置都收敛为同一设备；远端/托管部署（`canAccessProject`、配置 `OPENTV_PUBLIC_ORIGIN` 或经反向代理）绝不下发服务端 `deviceId`。系统标识不可读取或为全零/`uninitialized` 等占位值时自动跳过并回退至 `tracking-identity.json` 持久化的随机 `installation_id`；关闭遥测、开启 DNT 或处于静默模式时完全不探测系统 ID，在设置页由关转开时前端会强制刷新 `/api/tracking/config` 补齐 `deviceId` 与 `installUtm`。
@@ -117,6 +118,11 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `desktop_update_install_finished` | 业务事实 | Electron 主进程 | 安装报错或下次启动确认目标版本 | [更新流程](../desktop/src/updates.ts)、[更新埋点](../desktop/src/updateTracking.ts) | 已确认的安装结果 |
 | `account_sign_in_result` | 业务事实 | Node 服务端 | `POST /api/account/login` 或 MCP `opentv_account_login` 启动的 OpenDesign (`vela`) 登录到达终态 | [`server/index.ts`](../server/index.ts)、[`server/mcp/account.ts`](../server/mcp/account.ts) | 账号登录转化率、各触点 `hook_id` 归因与失败分布 |
 | `work_created` | 业务事实 | Node 服务端 / MCP | 项目创建（空白 / 首页 Prompt / 模板 / 目录关联 / ZIP 导入）成功，含 UI 与外部 MCP | [`server/index.ts`](../server/index.ts)、[`server/mcp/tools.ts`](../server/mcp/tools.ts) | 发起创作数、入口来源分布、模板复用率 |
+| `creation_step_started` / `creation_step_finished` | 业务事实 | API / MCP | 改编步骤开始、结束 | [改编](../server/remake/text-tracking.ts) | 分析、剧本与建项 |
+| `creation_blocked` / `submission_issue` | 诊断 | UI / Node，后者仅 UI | 前置阻断、客户端提交异常 | [界面](../web/src/tracking/creation.ts) | 定位未提交及异常 |
+| `result_selected` | 业务事实 | Node | 选择版本生效 | [画布](../server/workflows/product-tracking.ts) | 主动替换 |
+| `film_ready` / `artifact_used` | 业务事实 | Node | 保存完整成片、关联采用素材 | [合片](../server/workflows/product-tracking.ts) | 成片及采用率 |
+| `artifact_played` / `download_requested` | 业务事实 | UI | 播放开始、程序触发下载 | [播放](../web/src/tracking/creation.ts)、[下载](../web/src/components/common/ExportJobActions.tsx) | 使用与下载意图 |
 | `generation_started` | 业务事实 | Node 服务端 / MCP | 节点进入执行、Sculta 构建/渲染或 Remake/Retake 开始生成 | [生成埋点](../server/generation-tracking.ts) | 生成尝试和转化分母 |
 | `generation_finished` | 业务事实 | Node 服务端 / MCP | 任意画布节点执行到达终态（统一收口在 `WorkflowExecutor.runNode`，覆盖单节点、整图批量子节点、Agent 与 MCP，零双计） | [`server/workflows/executor.ts`](../server/workflows/executor.ts) | 节点生成成功率、模型/渠道分布、重试率与成本 |
 | `workflow_run_finished` | 业务事实 | Node 服务端 / MCP | 画布工作流批量执行到达终态（统一收口在 `WorkflowExecutor.runWorkflow`，含节点完成/失败/取消明细计数） | [`server/workflows/executor.ts`](../server/workflows/executor.ts) | 端到端批量出片成功率、中断率与耗时 |
@@ -152,7 +158,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `product` | `string` | 固定 `'opentv'`（用于数仓与其他 OpenDesign 产品隔离） | `properties.product` / `context.runtime` |
 | `build_channel` | `string` | `source` 源码或未打包开发进程，`stable` 正式更新渠道桌面包，`candidate` 测试渠道或关闭更新的桌面包。按构建配置判定，浏览器沿用服务端来源，外部 MCP 运行打包版时沿用包渠道 | `properties.build_channel` |
 | `is_packaged` | `boolean` | `stable` 和 `candidate` 为 true，`source` 为 false。统计正式包登录时筛选 `build_channel=stable` 且 `context.environment=prod`。旧服务端缺少构建信息时浏览器省略两项，不按源码统计 | `properties.is_packaged` |
-| `surface` | `string` | `'web' \| 'desktop' \| 'external_mcp' \| 'server'` | `properties.surface` / `context.runtime` |
+| `surface` | `string` | `'web' \| 'desktop' \| 'cli' \| 'external_mcp' \| 'server'` | `properties.surface` / `context.runtime` |
 | `install_id` | `string` | 桌面安装 UUID，复用 `tracking-identity.json` 的 `installation_id`，普通网页不提供 | `context.custom.install_id` |
 | `tracert_session_id` | `string` | 桌面渲染端与主进程共用进程会话 UUID。普通网页和由请求头关联的桌面 API 事件取 SDK 会话（仅复制合法 UUID）。请求缺少合法会话头时省略此字段，`identity.session_id` 仍保留原有回退规则 | `context.custom.tracert_session_id` |
 | `platform` / `arch` | `string` | Node、HTTP / Stdio MCP 和桌面主进程的运行平台与架构，取 Node 的 `process.platform` 和 `process.arch`。桌面补报上次会话时沿用当时的架构 | `context.custom` 和 `properties` 同名字段，另写 `context.device.os` |
@@ -169,7 +175,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `locale` | `string` | `'zh-CN' \| 'en-US' \| 'ja-JP' \| 'ko-KR'`（含首次自动浏览。Lens 的 browser scope 合并到事件属性，Tracert v1 无旧文档所列的 `context.browser.locale`。体检读取 `properties_json` 的 `$.locale`，空字符串或 null 都算缺失） | `properties.locale` / `context.page.locale` |
 | `environment` | `string` | `'prod' \| 'test'` | `context.environment` |
 | `app_version` | `string` | 来自 `OPENTV_APP_VERSION` 或 `package.json`（上限 128 字符） | `context.app_version` |
-| `sdk.name` | `string` | `'tracert-browser'` / `'tracert-node'` / `'tracert-mcp-stdio'` | `context.sdk.name` |
+| `sdk.name` | `string` | `'tracert-browser'` / `'tracert-node'` / `'tracert-mcp-stdio'` / `'tracert-cli'` | `context.sdk.name` |
 
 ### 4.2 `element_viewed` 曝光点位清单（编译态注册表 `UI_VIEW_REGISTRY`）
 
@@ -297,7 +303,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
   - 首页提交（含配置供应商后继续）可附带经 UUID 校验的 `draft_id`，不写入项目文件。
   - `work_id`: 匿名化项目 ID（必填）
   - `source`: `'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip' | 'remake' | 'adapt'`（必填；含项目模板、画布模板 `/canvases/from-template`、翻拍 Remake 与短剧改编 Adapt）
-  - `caller`: `'ui' | 'agent' | 'external_mcp'`（必填）
+  - `caller`: `'ui' | 'agent' | 'cli' | 'external_mcp'`（必填）
   - `project_kind`: `string`（可选）；`template_id`: `string`（可选，官方原值 / 自建 `'custom'`）；`aspect_ratio`: `string`（可选）
 - **生成和导出**。授权范围内，`generation_started` 和 `export_started` 取消按分钟抽样。用 `generation_id`、`export_id` 分别关联各自的开始和首个终态。按版本分组，旧版本的开始仍可能被抽样。崩溃、断网、拒绝统计等会导致缺失。短剧改编文本模型尝试使用 `node_type=remake_text`，失败后切换模型单独计次。
 - **`generation_started` / `generation_finished`**（`WorkflowExecutor.runNode`、Sculta 3D 构建/渲染及 Remake/Retake）
@@ -311,16 +317,16 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
   - `billing_route` 取 `platform | local | byok | unknown`。优先采用实际解析的供应商和模型，自定义 ID 的本地视频供应商按类型归入 `local`。画布本地编码 Agent 按 `local` 计费，保留明确的零费用，模型与供应商统一记 `local-agent`，不上传 Agent 名称。直接提取上一段尾帧时取 `local`，不沿用未调用的云供应商。缺失的 `model` / `model_provider` 取 `unknown`，对应 `model_unknown_reason` / `model_provider_unknown_reason` 取 `no_model_required | not_reported | failure | cancelled`，模型过滤另有 `redacted`。
   - `estimated_cost_usd` 有有效估值时为数字，免费或明确零费用保留 0。批量执行优先累计已结算金额（精确到小数点后六位），仅未报告金额的批次使用估值。Remake 同一关键帧多轮换角累计各轮费用，校验或保存失败仍保留已知费用。平台图片或音频生成成功且有结果链接时，在下载前保留可用估价，实际结算金额优先。视频成功回执的估价按批次去重，翻拍和补拍下载失败时也保留。未定价或未取得费用时取字符串 `unknown`，附 `estimated_cost_usd_unknown_reason=not_priced | failure | cancelled`。聚合费用使用 `TRY_CAST` 并单列未知占比，不用零补缺。
   - `attempt_no`: `number`（该节点第几次生成尝试，从 1 递增，便于区分首次生成与失败/不满意重试）
-  - `caller`: `'ui' | 'agent' | 'external_mcp'`（必填）
+  - `caller`: `'ui' | 'agent' | 'cli' | 'external_mcp'`（必填）
   - `run_scope`: `'single_node' | 'workflow'`（必填，与 `caller` 正交，彻底补齐整图批量执行中子节点生成数据）
   - `duration_ms`: 整数毫秒；`estimated_cost_usd`: 最多 6 位小数；`outcome`: `'success' | 'failure' | 'cancelled'`；`error_category`: 仅非 `success` 时上报
 - **`workflow_run_finished`**（`WorkflowExecutor.runWorkflow` 唯一发射点）
-  - `work_id`: 项目 ID；`chat_id` / `turn_id`: 仅 Agent 触发时附带；`caller`: `'ui' | 'agent' | 'external_mcp'`
+  - `work_id`: 项目 ID；`chat_id` / `turn_id`: 仅 Agent 触发时附带；`caller`: `'ui' | 'agent' | 'cli' | 'external_mcp'`
   - `total_nodes` / `executed_nodes` / `succeeded_nodes` / `failed_nodes` / `cancelled_nodes`: 节点计数明细
   - `duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure' | 'cancelled'`；`error_category`: 仅非 `success` 时上报
 - **`export_started` / `export_finished`**
   - `export_id` 为每次执行独立生成的 UUID，用于关联同一导出的开始与结束。排队未执行不计。仅终态包含耗时、结果、片段、字幕和错误字段。
-  - `work_id`: 项目 ID；`export_kind`: `'video_stitch' | 'project_zip'`；`format`: `'mp4' | 'zip'`；`caller`: `'ui' | 'agent' | 'external_mcp'`
+  - `work_id`: 项目 ID；`export_kind`: `'video_stitch' | 'project_zip'`；`format`: `'mp4' | 'zip'`；`caller`: `'ui' | 'agent' | 'cli' | 'external_mcp'`
   - 覆盖完整 `POST .../stitch`（含 pre-stitch 校验失败）、`POST .../export`、Remake 成片拼接与自动补拍重拼，以及 MCP 导出/合成。
   - `duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure' | 'cancelled'`；`clip_count` / `has_subtitles`（仅 `video_stitch`）；`error_category`: 仅非 `success` 时上报
 - **`turn_finished`**
@@ -340,11 +346,30 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
   - `work_id` / `chat_id` / `turn_id`: 关联键
 - **`tool_call_finished`**
   - `work_id` 优先取绑定项目，其次取工具参数或创建结果，按项目规则匿名化。仅默认使用当前项目的 3D 工具继承会话选择。`chat_id` 和 `turn_id` 只读 Studio TurnGuard。无对应上下文时三者各自取 `none`，不参与关联。
-  - `client_app` 取 HTTP 会话或 stdio 连接初始化的 `clientInfo.name`。仅允许 `claude-code | claude-desktop | claude | codex | cursor | opencode | antigravity | workbuddy | windsurf | vscode | trae | kiro | dsh | hermes`，含 `codex-mcp-client`、`claude-ai`、`Visual Studio Code` 别名。未知名称记 `other`，缺省记 `none`。无效工具名记 `unknown`。
+  - `client_app` 取 HTTP 会话或 stdio 连接初始化的 `clientInfo.name`。仅允许 `claude-code | claude-desktop | claude | codex | cursor | opencode | antigravity | workbuddy | windsurf | vscode | trae | kiro | dsh | hermes | opentv-cli`，含 `codex-mcp-client`、`claude-ai`、`Visual Studio Code` 别名。未知名称记 `other`，缺省记 `none`。无效工具名记 `unknown`。
   - `tool_name` 使用注册的 MCP 或内置工具名，未知工具记 `unknown`。`transport` 取 `http`、`stdio`、`in_process`。`duration_ms` 为整数毫秒，`outcome` 为 `success` 或 `failure`，仅失败时有错误分类。
   - 外部调用按 `caller=external_mcp` 筛选。Studio 托管 CLI 也可用 HTTP，按 `caller=agent` 区分。进程内 Pi 和内置工具记录 `in_process`、`opentv-native`。客户端名称来自握手，不能据此确定机器部署方式。
   - `tool_call_id` 对应一次调用，关联工具触发的生成、导出等记录。一个操作可有多个调用，一次调用也可产生多个生成任务。按各自 ID 去重，避免连接明细后重复累计。轮次汇总 `turn_finished` 不能与调用次数相加。
   - `mounted_skill_ids` 表示随内部轮次挂载的技能，`skill_resource_read.skill_id` 表示通过 MCP 读到的资源。自定义技能统一记 `custom`。两者均不证明模型遵循了指令，外部应用自己读本地文件不可见。
+
+#### 创作漏斗与成片口径
+
+**入口和去重。** 按 `caller` 区分界面、内置或受托 Agent、OpenTV 命令行和外部 MCP。用 `surface` 看 Web、桌面等运行界面，用 `build_channel` 划分源码和打包运行。仅凭握手或浏览器访问无法证明部署位置。OpenTV CLI 本地运行使用 `in_process`，连 Studio 使用 `http`。握手名称仅供归因，不能用于鉴权。工具调用按 `tool_call_id` 去重。`tool_purpose` 为 `status_read`、`run`、`adapt`、`create_project`、`export` 或 `other`。进度查询和读取工具结果归入 `status_read`。统计生成用户应从成功的媒体生成结果出发，排除纯查询、文本分析和编辑器拼接。
+
+**分析到建项。** 在改编页用 `submission_id` 合并未编辑输入时的分析重试，开始新输入、成功返回或重新挂载页面会重置。每次提交的 `action_id` 连接点击和请求。服务层每次尝试用独立 `step_id` 配对 `creation_step_started` 和 `creation_step_finished`，阶段为 `analyze`、`draft`、`duplicate` 或 `build`。自动建项可能包含独立的起草步骤。结束有 `outcome` 和 `duration_ms`。
+
+- 分析开始前分配 `creation_id`，复用已有分析时结束事件同时给出最初尝试的 `submitted_creation_id` 和实际复用的 `creation_id`。同一分析可产生多部作品。按分析统计素材来源，按 `script_id` 分析剧本版本，按 `work_id` 统计工程。复制及另存给出 `source_script_id`。同一版本的正文编辑不新增剧本版本。
+- 分析、剧本、节点和素材键通过 [共享函数](../shared/creation-tracking.ts) 从分域标识生成。跨设备分析需明确账号口径，设备内以 `anonymous_id` 和对应键联合分组。不得按相似名称、相近时间或相同工程号跨设备推断同一个人。
+- 成功持久化改编工程后才报 `work_created`。开始批量任务时 `remake.start_job` 的 `option_value` 区分 `preview`、`full`、`retry_all`、`stitch` 等意图。点击并不保证已受理。
+
+**生成与采用。** 画布生成在 `generation_started` 和 `generation_finished` 上共享 `generation_id`、`node_key` 和适用的改编键、镜号 `shot_no`。按请求时节点状态推断 `intent=initial|retry|regenerate`。成功时关联主输出 `artifact_id`，原主输出为 `previous_artifact_id`。无文件的文本任务、未保存的候选等可能缺少素材键。切换版本仅在已保存且主素材确实变更时计 `result_selected`，过期请求和重复选择不计。自动采用与用户主动选择分开分析。
+
+**成片和交付。** 在标准改编工程中，仅当合成结果已保存、有效、覆盖剧本全部镜头与对应配音，才记录 `film_ready`。通过 `artifact_used.film_id = film_ready.artifact_id` 关联该版本实际采用的镜头和配音。自动补拍通过复审并保存后计新版本，替换素材还会带补拍的 `generation_id`。旧版复刻流程只在整片任务保存成功后记 `film_ready`，其播放与下载按项目关联。任意剪辑导出或 ZIP 不推断为完整成片。
+
+- 同设备同工程首个有效 `film_ready` 计一次首次成片，按素材键去重统计成片版本。只看短窗口时应写明“窗口内首次观测”。下载和播放不能增加成片数。
+- 改编页 `artifact_played` 在实际进入 playing 时发送，缓冲或暂停恢复不重计，播放结束或更换资源后可再次计入。`element_clicked` 中 `remake.download_film` 区分 `output_kind=full|preview|stale`，复刻对比视频用 `comparison`。镜头播放用 `shot`。下载类型反映当时界面状态。严格的成片转化需核对同作品同版本的 `film_ready`。
+- `export_modal.download_asset` 是普通 MP4 下载点击。程序调用导出下载助手后单记 `download_requested`，区分 `asset` 和 `project_zip`。两者都不证明浏览器已写入文件。`export_finished.delivery` 仅成功时可有值，`archive_prepared` 表示 ZIP 已打包，`asset_saved` 表示工程素材已保存，`candidate` 表示临时候选，`file_written` 表示服务所在文件系统写入成功。该字段无法证明用户已打开文件。
+- `creation_blocked` 记录执行前阻断和明确的确认取消。执行阶段的异常使用对应终态的 `error_category` 和 `disposition=blocked|failed|cancelled`。客户端收到的请求异常单记 `submission_issue`，可能对应相同操作的服务端终态，按操作关联后分析。缺少下一步只表示观察期内未看到，不据此断言用户主动放弃或扣费情况。
 
 #### Agent 与 MCP 连接结果
 

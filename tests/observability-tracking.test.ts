@@ -1,3 +1,8 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { artifactKey, creationKeys } from '../shared/creation-tracking.ts';
+import { toTrackingWorkId } from '../shared/tracking-config.ts';
 import assert from 'node:assert/strict';
 import { createServer as httpServer } from 'node:http';
 import { once } from 'node:events';
@@ -105,7 +110,20 @@ test('Web reports only bounded error categories and honors the diagnostics prefe
     await waitForCondition(() => clicks().length > 0, 12000);
     assert.equal(clicks().length, 1);
     assert.equal(clicks()[0].properties?.element, 'analyze_reference');
-    if (enabled) await waitForCondition(() => errors().length >= 3, 12000);
+    const issue = () => collector.events.find(e => e.event === 'submission_issue' && e.properties?.action_id === id);
+    await waitForCondition(() => Boolean(issue()), 12000);
+    assert.ok(issue()?.properties?.submission_id);
+    assert.equal(issue()?.properties?.submission_id, clicks()[0].properties?.submission_id);
+    if (enabled) {
+      await waitForCondition(() => errors().length >= 3, 12000);
+      const retry = page.waitForResponse(r => r.url() === endpoint);
+      await page.locator('[data-testid="adapt-analyze-btn"]:enabled').click();
+      const next = (await retry).request().headers()['x-opentv-action-id'];
+      assert.ok(next && next !== id);
+      const second = () => collector.events.find(e => e.event === 'submission_issue' && e.properties?.action_id === next);
+      await waitForCondition(() => Boolean(second()), 12000);
+      assert.equal(second()?.properties?.submission_id, issue()?.properties?.submission_id);
+    }
   }
   await page.close();
   assert.deepEqual(errors().map(e => e.properties?.error_category).sort(), ['http_5xx', 'resource', 'runtime']);
@@ -128,6 +146,7 @@ test('adaptation preview and full generation preserve distinct click IDs across 
     id: 'adapt-shot-' + index + '-vid', type: 'video', data: { label: 'Clip', status: 'idle', outputAssets: [] },
   }));
   const canvas = { id: 'story', revision: 'v1', nodes, edges: [] };
+  let submissions = 0;
   const base = url + '/api/projects/fixture/canvases/story';
   await page.setRequestInterception(true);
   page.on('request', req => {
@@ -138,6 +157,7 @@ test('adaptation preview and full generation preserve distinct click IDs across 
       workflow: { projectId: 'fixture', canvasId: 'story', runId: 'r1', characters: [], scenes: [], shots, aspectRatio: '9:16' },
       activeRunId: 'r1', runs: [],
     });
+    if (req.url() === base + '/run') submissions++;
     if (req.url() === base || req.url() === base + '/run') return reply({ canvas });
     if (req.method() === 'POST' && req.url() !== collector.url) return req.abort();
     return new URL(req.url()).hostname === '127.0.0.1' ? req.continue() : req.abort();
@@ -160,4 +180,91 @@ test('adaptation preview and full generation preserve distinct click IDs across 
     assert.partialDeepStrictEqual(clicks()[0].properties, { area: 'remake', element: 'start_job', option_value: mode });
   }
   assert.equal(ids.size, 2);
+  // Simulate a job started in another window after this page has rendered.
+  nodes[0].data.status = 'running';
+  await page.locator('[data-testid="adapt-run-full-btn"]').click();
+  const blocked = () => collector.events.filter(e => e.event === 'creation_blocked');
+  await waitForCondition(() => blocked().length > 0, 12000);
+  assert.equal(submissions, 2);
+  assert.equal(blocked().length, 1);
+  assert.partialDeepStrictEqual(blocked()[0].properties, { stage: 'full', error_category: 'busy', disposition: 'blocked' });
+  const action = blocked()[0].properties?.action_id;
+  assert.ok(action && !ids.has(action));
+  assert.equal(collector.events.filter(e => e.event === 'element_clicked' && e.properties?.action_id === action).length, 1);
+});
+
+test('real playback and download intent keep preview, stale and full versions separate', async t => {
+  const executablePath = resolveChromeBinary();
+  if (!executablePath) return t.skip('Requires Chrome');
+  const { url, collector } = await studio(t);
+  const browser = await launchBrowser(t, { executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  const shots = [1, 2, 3].map(index => ({ index, title: 'Shot', characterIds: [], dialogue: '', durationSec: 5 }));
+  const nodes = shots.map(({ index }) => ({
+    id: 'adapt-shot-' + index + '-vid', type: 'video', data: { label: 'Clip', status: 'idle', outputAssets: [] },
+  }));
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg) return t.skip('Requires FFmpeg');
+  const { stdout: video } = await promisify(execFile)(ffmpeg, [
+    '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=blue:s=96x64:d=3', '-c:v', 'libx264',
+    '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1',
+  ], { encoding: 'buffer' });
+  let kind = 'preview';
+  const asset = { id: 'clip', relativePath: 'fixture.mp4', kind: 'video' };
+  const canvas = () => ({ id: 'story', revision: 'v1', edges: [], nodes: [
+    ...nodes.map((n, i) => i === 2 && kind === 'preview' ? n :
+      { ...n, data: { label: 'Clip', status: 'completed', outputAssets: [asset] } }),
+    { id: 'adapt-editor', type: 'editor', data: {
+      label: 'Film', status: 'completed', stale: kind === 'stale', outputAssets: [{ ...asset, id: 'result-' + kind }],
+    } },
+  ] });
+  const base = url + '/api/projects/fixture/canvases/story';
+  await page.setRequestInterception(true);
+  page.on('request', req => {
+    if (req.resourceType() === 'media') return req.respond({ status: 200, contentType: 'video/mp4', body: video });
+    const reply = (data: unknown) => req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
+    if (req.url().startsWith(url + '/api/remake/adapt/session-test')) return reply({
+      analysis: { id: 'session-test', sourceKind: 'story', sourceTitle: 'Test', aspectRatio: '9:16',
+        characters: [], relationships: [], beats: [], suggestions: [], viralFormula: {} },
+      workflow: { projectId: 'fixture', canvasId: 'story', runId: 'r1', characters: [], scenes: [], shots, aspectRatio: '9:16' },
+      activeRunId: 'r1', runs: [],
+    });
+    if (req.url() === base || req.url() === base + '/run') return reply({ canvas: canvas() });
+    if (req.method() === 'POST' && req.url() !== collector.url) return req.abort();
+    return new URL(req.url()).hostname === '127.0.0.1' ? req.continue() : req.abort();
+  });
+
+  for (const version of ['preview', 'stale', 'full']) {
+    kind = version;
+    const before = collector.events.length;
+    await page.goto(url + '/remake?lang=zh&session=session-test&run=r1');
+    const selector = '.adp-download-link';
+    await page.waitForSelector(selector);
+    const label = await page.$eval(selector, el => el.textContent);
+    assert.ok(label?.includes(kind === 'full' ? '完整' : '预览'));
+    await page.$eval(selector, el => el.addEventListener('click', e => e.preventDefault()));
+    await page.$eval('video.adp-prod-final-video', async el => {
+      const player = el as HTMLVideoElement;
+      player.muted = true;
+      await player.play();
+      player.pause();
+      await player.play();
+    });
+    await page.click(selector);
+    const events = (name: string) => collector.events.slice(before).filter(e => e.event === name);
+    await waitForCondition(() => events('element_clicked').length > 0 && events('artifact_played').length > 0, 15000);
+    const expected = {
+      work_id: toTrackingWorkId('fixture'), ...creationKeys('session-test', 'r1'),
+      output_kind: kind, format: 'mp4', artifact_id: artifactKey('fixture', 'result-' + kind),
+    };
+    assert.equal(events('artifact_played').length, 1);
+    assert.partialDeepStrictEqual(events('artifact_played')[0].properties, expected);
+    assert.equal(events('element_clicked').length, 1);
+    assert.partialDeepStrictEqual(events('element_clicked')[0].properties, {
+      ...expected, area: 'remake', element: 'download_film', option_value: kind,
+    });
+    assert.equal(events('film_ready').length, 0);
+  }
+  assert.doesNotMatch(JSON.stringify(collector.events), /fixture.mp4|session-test|result-preview/);
 });

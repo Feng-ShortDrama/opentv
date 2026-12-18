@@ -1,3 +1,4 @@
+import { artifactKey } from '../../shared/creation-tracking.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
 import { trackRemakeText } from './text-tracking.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -79,6 +80,7 @@ type Shot = RemakeShotState & { previewAudioDirty?: boolean };
 // Persist only project-relative media references. Expand at the HTTP boundary.
 type RecordV2 = RemakeSession & { schemaVersion: 2; width: number; height: number; originalAudio: string | null };
 interface Run {
+  finalAssetId?: string;
   record: RecordV2;
   job: RemakeJob;
   abort: AbortController;
@@ -1159,6 +1161,10 @@ export class RemakeService {
       job.activeShotIndices = [];
       try {
         await this.save(r, true);
+        if (job.status === 'completed' && run.finalAssetId) this.tracker?.capture('film_ready', {
+          work_id: r.projectId, source: 'remake', caller: 'ui', format: 'mp4',
+          shot_count: r.shots.length, artifact_id: artifactKey(r.projectId, run.finalAssetId),
+        }, run.trackingCtx);
       } catch {
         job.status = 'error';
         job.error = 'Could not save the project canvas. Retry after checking the project.';
@@ -1242,11 +1248,8 @@ export class RemakeService {
     const kind = phase === 'keyframes' ? 'image' : phase === 'tts' ? 'audio' : 'video';
     const requestedModel = r[`${kind}Model`];
     const trace = new GenerationTrace(this.tracker, {
-      workId: r.projectId,
-      nodeType: kind,
-      caller: 'ui',
-      runScope: 'workflow',
-      ctx: trackingCtx,
+      workId: r.projectId, nodeType: kind, caller: 'ui', runScope: 'workflow',
+      ctx: { ...trackingCtx, journey: { shot_no: shot.index + 1 } },
     });
     let estimatedCostUsd: number | undefined;
     let result: MediaGenerationResult | undefined;
@@ -1287,16 +1290,14 @@ export class RemakeService {
       }
       estimatedCostUsd ??= result.estimatedCostUsd;
       trace.move('save');
-      await this.saveGenerated(r, shot, kind, result);
+      const artifactId = await this.saveGenerated(r, shot, kind, result);
       trace.finish({
-        model: result.modelId || requestedModel, modelProvider: result.providerId,
-        estimatedCostUsd, outcome: 'success',
-      });
+        artifactId, model: result.modelId || requestedModel, modelProvider: result.providerId,
+        estimatedCostUsd, outcome: 'success' });
     } catch (error) {
       trace.finish({
         model: result?.modelId || requestedModel, modelProvider: result?.providerId,
-        estimatedCostUsd, outcome: signal.aborted ? 'cancelled' : 'failure', error,
-      });
+        estimatedCostUsd, outcome: signal.aborted ? 'cancelled' : 'failure', error });
       throw error;
     }
   }
@@ -1311,9 +1312,8 @@ export class RemakeService {
       (/jpe?g/.test(mime) ? '.jpg' : /webp/.test(mime) ? '.webp' : '.png') :
       (/wav/.test(mime) ? '.wav' : /mp4|m4a/.test(mime) ? '.m4a' : /ogg/.test(mime) ? '.ogg' : '.mp3');
     const model = result.modelId || r[`${kind}Model`];
-    await temporary(async dir => {
-      const filename = `remake-${kind}-${shot.index + 1}${ext}`;
-      const file = path.join(dir, filename);
+    return temporary(async dir => {
+      const filename = `remake-${kind}-${shot.index + 1}${ext}`, file = path.join(dir, filename);
       await writeFile(file, output.buffer);
       await probeRemakeInput(file, kind);
       let normalized: string | undefined;
@@ -1326,7 +1326,7 @@ export class RemakeService {
           output: normalized,
         });
       }
-      await this.serial('assets-' + r.projectId, async () => {
+      return this.serial('assets-' + r.projectId, async () => {
         const opts = {
           filename, kind, model, source: 'generated', canvasId: r.canvasId,
           role: kind === 'image' ? 'first_frame' : kind === 'audio' ? 'voiceover' : 'clip',
@@ -1345,6 +1345,7 @@ export class RemakeService {
           shot.videoModelUsed = model;
           r.usage.totalVideoSec += duration(shot, r.videoModel);
         }
+        return asset.id;
       });
     });
   }
@@ -1381,8 +1382,7 @@ export class RemakeService {
             speech: needsSpeech(r, s) ? await resolve(s.ttsAudioUrl!) : null };
         }));
         const output = path.join(dir, 'final.mp4');
-        await stitchRemakeClips({
-          clips, output, width: r.width + r.width % 2, height: r.height + r.height % 2,
+        await stitchRemakeClips({ clips, output, width: r.width + r.width % 2, height: r.height + r.height % 2,
           originalAudio: r.mode === 'swap_actor' && r.originalAudio ? await resolve(r.originalAudio) : null,
         });
         await this.checkpoint(run);
@@ -1394,18 +1394,18 @@ export class RemakeService {
           height: Math.min(r.height, r.aspectRatio === '16:9' ? 720 : 960), useCloneAudio: true,
         });
         await this.checkpoint(run);
-        const save = async (file: string) => (await this.store.importAssetFile(r.projectId, file, {
-          filename: path.basename(file), category: 'final', role: 'final', kind: 'video', source: 'generated',
-          durationSec: r.durationSec, canvasId: r.canvasId,
-        })).relativePath;
+        const save = (file: string) => this.store.importAssetFile(r.projectId, file, {
+          filename: path.basename(file), category: 'final', role: 'final', kind: 'video',
+          source: 'generated', durationSec: r.durationSec, canvasId: r.canvasId,
+        });
         const final = await save(output);
-        const comparison = await save(compare);
-        r.finalVideoUrl = final;
-        r.compareVideoUrl = comparison;
+        r.compareVideoUrl = (await save(compare)).relativePath;
+        r.finalVideoUrl = final.relativePath;
+        run.finalAssetId = final.id;
         r.usage.reusedOriginalShots = r.shots.filter(s => s.keepOriginal).length;
         job.completedUnits++;
       });
-      finishExport?.({ outcome: 'success', clipCount: r.shots.length, hasSubtitles: false });
+      finishExport?.({ outcome: 'success', delivery: 'asset_saved', artifactId: run.finalAssetId, clipCount: r.shots.length, hasSubtitles: false });
     } catch (error) {
       finishExport?.({ outcome: abort.signal.aborted ? 'cancelled' : 'failure', clipCount: r.shots.length, hasSubtitles: false, error });
       throw error;

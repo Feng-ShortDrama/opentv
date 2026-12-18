@@ -790,7 +790,7 @@ export async function createServer(
       if (error instanceof ArchiveTooLarge) return c.json({ error: error.message }, 413);
       return c.json({ error: 'Failed to receive ZIP file' }, 400);
     }
-    const ctx = extractRequestTrackingContext(c.req.raw);
+    const ctx = extractRequestTrackingContext(c.req.raw, c.req.header('X-OpenTV-Surface') === 'cli' ? 'cli' : 'web');
     return jobs.run(c, { kind: 'import', message: '正在导入项目包', dispose: upload.dispose }, async ({ progress, signal }) => {
       const result = await store.withProjectCreation(() => importProjectZip(store, upload.file, {
         name: upload.name, signal,
@@ -810,8 +810,7 @@ export async function createServer(
         source: 'import_zip',
         kind: result.project.kind,
         aspectRatio: result.project.aspectRatio,
-        caller: 'ui',
-        ctx,
+        caller: ctx.surface === 'cli' ? 'cli' : 'ui', ctx,
       });
       let blockedNodes: ImportedBlockedNode[] | undefined;
       try {
@@ -1001,7 +1000,7 @@ export async function createServer(
             },
           });
         }
-        finishExport({ outcome: 'success' });
+        finishExport({ outcome: 'success', delivery: 'archive_prepared' });
         return result;
       } catch (error) {
         finishExport({ outcome: signal.aborted ? 'cancelled' : 'failure', error });
@@ -1669,8 +1668,7 @@ export async function createServer(
       nodeId,
       index,
       expectedRevision,
-      selectionSeq,
-      id => canReadProject(c, id),
+      selectionSeq, id => canReadProject(c, id), extractRequestTrackingContext(c.req.raw),
     );
     return c.json(result);
   });
@@ -2233,7 +2231,7 @@ export async function createServer(
       }
 
       stitchTracked = true;
-      finishExport({ outcome: 'success', clipCount: absClips.length, hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length) });
+      finishExport({ outcome: 'success', delivery: 'asset_saved', artifactId: asset.id, clipCount: absClips.length, hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length) });
 
       return { job: completedJob, asset, canvas, downloadName: body.downloadName };
       } catch (error) {

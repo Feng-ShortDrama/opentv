@@ -1,5 +1,6 @@
 import type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
 export type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
+import { artifactKey, failureFields, toolPurpose } from '../shared/creation-tracking.ts';
 import type { TurnFinished, ToolCallFinished, GenerationFinished, ExportFinished, WorkCreated, WorkflowRunFinished } from './tracking-inputs.ts';
 import { preferenceVersion, readTelemetryPreferenceFileSync } from './tracking-preference.ts';
 import { telemetryConsent } from '../shared/telemetry-consent.ts';
@@ -588,6 +589,7 @@ export class OpenTvTrackingClient {
         ...utmProps,
         ...(ctx?.actionId ? { action_id: ctx.actionId } : {}),
         ...(ctx?.mountedSkillIds?.length ? { mounted_skill_ids: ctx.mountedSkillIds } : {}),
+        ...ctx?.journey, ...properties,
         ...(ctx?.tool ? {
           tool_call_id: ctx.tool.id,
           tool_name: ctx.tool.name,
@@ -595,7 +597,6 @@ export class OpenTvTrackingClient {
           client_app: ctx.tool.app,
           caller: ctx.tool.caller,
         } : {}),
-        ...properties,
         build_channel: this.buildChannel,
         is_packaged: this.buildChannel !== 'source',
       });
@@ -745,6 +746,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
       'generation_finished',
       {
         generation_id: input.generationId,
+        artifact_id: input.outcome === 'success' ? artifactKey(input.workId, input.artifactId) : undefined,
         task_id: input.taskId ?? input.generationId,
         task_id_source: input.taskId ? 'platform' : 'local',
         http_status: input.httpStatus,
@@ -770,9 +772,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
           ? { estimated_cost_usd: Number(input.estimatedCostUsd.toFixed(6)) }
           : { estimated_cost_usd: 'unknown', estimated_cost_usd_unknown_reason: input.outcome === 'success' ? 'not_priced' : input.outcome }),
         outcome: input.outcome,
-        ...(input.outcome !== 'success' && input.error !== undefined
-          ? { error_category: classifyTrackingError(input.error) }
-          : {}),
+        ...(input.outcome === 'success' ? {} : failureFields(input.outcome === 'cancelled' ? 'cancelled' : input.error)),
       },
       input.ctx,
     );
@@ -802,9 +802,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
           : {}),
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         outcome: input.outcome,
-        ...(input.outcome !== 'success' && input.error !== undefined
-          ? { error_category: classifyTrackingError(input.error) }
-          : {}),
+        ...(input.outcome === 'success' ? {} : failureFields(input.outcome === 'cancelled' ? 'cancelled' : input.error)),
       },
       input.ctx,
     );
@@ -821,7 +819,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
       caller: input.caller ?? 'ui',
     }, input.ctx);
     let finished = false;
-    return (result: Pick<ExportFinished, 'outcome' | 'error' | 'clipCount' | 'hasSubtitles'>) => {
+    return (result: Pick<ExportFinished, 'outcome' | 'error' | 'clipCount' | 'hasSubtitles' | 'delivery' | 'artifactId'>) => {
       if (finished) return;
       finished = true;
       this.trackExportFinished({ ...input, ...result, durationMs: Date.now() - started }, exportId);
@@ -836,15 +834,15 @@ export class OpenTvTracker extends OpenTvTrackingClient {
         export_id: exportId,
         ...(workId ? { work_id: workId } : {}),
         export_kind: input.exportKind,
+        delivery: input.outcome === 'success' ? input.delivery : undefined,
+        artifact_id: input.outcome === 'success' ? artifactKey(input.workId, input.artifactId) : undefined,
         format: input.format ?? (input.exportKind === 'video_stitch' ? 'mp4' : 'zip'),
         caller: input.caller ?? 'ui',
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         outcome: input.outcome,
         ...(input.clipCount !== undefined ? { clip_count: input.clipCount } : {}),
         ...(input.hasSubtitles !== undefined ? { has_subtitles: input.hasSubtitles } : {}),
-        ...(input.outcome !== 'success' && input.error !== undefined
-          ? { error_category: classifyTrackingError(input.error) }
-          : {}),
+        ...(input.outcome === 'success' ? {} : failureFields(input.outcome === 'cancelled' ? 'cancelled' : input.error)),
       },
       input.ctx,
     );
@@ -880,9 +878,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
         ...(input.hadApprovalCard !== undefined ? { had_approval_card: input.hadApprovalCard } : {}),
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         outcome: input.outcome,
-        ...(input.outcome !== 'success' && input.error !== undefined
-          ? { error_category: classifyTrackingError(input.error) }
-          : {}),
+        ...(input.outcome === 'success' ? {} : failureFields(input.outcome === 'cancelled' ? 'cancelled' : input.error)),
       },
       input.ctx,
     );
@@ -925,7 +921,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
     this.capture(
       'tool_call_finished',
       {
-        tool_name: input.toolName,
+        tool_name: input.toolName, tool_purpose: toolPurpose(input.toolName),
         client_app: input.clientApp ?? 'none',
         work_id: toTrackingWorkId(input.workId) ?? 'none',
         chat_id: input.chatId ?? 'none',
@@ -933,9 +929,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
         transport: input.transport,
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         outcome: input.outcome,
-        ...(input.outcome !== 'success' && input.error !== undefined
-          ? { error_category: classifyTrackingError(input.error) }
-          : {}),
+        ...(input.outcome === 'success' ? {} : failureFields(input.error)),
       },
       {
         ...input.ctx,

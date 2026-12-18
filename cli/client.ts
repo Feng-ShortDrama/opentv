@@ -112,14 +112,14 @@ export class CliClient {
       configFilePath: configPath,
       configDir: path.dirname(configPath),
       env: this.options.env,
-      sdkName: 'tracert-mcp-stdio',
+      sdkName: 'tracert-cli',
       getUserId: getCachedAccountUserId,
     });
     this.localDeps = createDefaultMcpDeps({
       projectsRoot: this.options.projectsRoot,
       configPath: this.options.configPath,
       tracker: this.tracker,
-      transport: 'stdio',
+      transport: 'in_process', clientApp: 'opentv-cli',
     });
     return this.localDeps;
   }
@@ -357,7 +357,7 @@ export class CliClient {
       if (name) query.set('name', name);
       const res = await this.request(`${this.origin}/api/projects/import?${query.toString()}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/zip' },
+        headers: { 'Content-Type': 'application/zip', 'X-OpenTV-Surface': 'cli' },
         body: new Uint8Array(bytes),
       });
       const payload = (await res.json().catch(() => ({}))) as {
@@ -377,7 +377,12 @@ export class CliClient {
     }
 
     const deps = this.getLocalDeps();
-    return await importProjectZip(deps.projectStore, bytes, { name });
+    const result = await importProjectZip(deps.projectStore, bytes, { name });
+    deps.tracker?.trackWorkCreated({
+      workId: result.project.id, source: 'import_zip', caller: 'cli', ctx: deps.trackingContext,
+      kind: result.project.kind, aspectRatio: result.project.aspectRatio,
+    });
+    return result;
   }
 
   async resolveProjectRootDir(projectId: string): Promise<string | undefined> {

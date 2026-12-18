@@ -20,13 +20,19 @@ export interface SaveInstallationAttributionOptions {
 
 export interface RequestTrackingContext {
   readonly actionId?: string;
+  readonly journey?: {
+    creation_id?: string; script_id?: string; step_id?: string;
+    stage?: 'analyze' | 'draft' | 'duplicate' | 'build';
+    node_key?: string; shot_no?: number; previous_artifact_id?: string;
+    intent?: 'initial' | 'regenerate' | 'retry';
+  };
   readonly mountedSkillIds?: readonly string[];
   readonly tool?: {
     readonly id: string;
     readonly name: string;
     readonly app: string;
     readonly transport: ToolCallFinished['transport'];
-    readonly caller: 'agent' | 'external_mcp';
+    readonly caller: 'agent' | 'cli' | 'external_mcp';
   };
   readonly fromRequest?: boolean;
   readonly sessionArch?: string;
@@ -104,6 +110,7 @@ export interface ToolCallFinished {
 }
 
 export interface GenerationFinished {
+  artifactId?: string;
   generationId: string;
   taskId?: string;
   httpStatus: number;
@@ -128,6 +135,8 @@ export interface GenerationFinished {
 }
 
 export interface ExportFinished {
+  artifactId?: string;
+  delivery?: 'file_written' | 'asset_saved' | 'candidate' | 'archive_prepared';
   workId?: string;
   exportKind: 'video_stitch' | 'project_zip';
   format?: 'mp4' | 'zip';

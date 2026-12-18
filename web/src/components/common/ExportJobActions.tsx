@@ -1,3 +1,5 @@
+import { trackEvent } from '../../tracking/tracert';
+import { artifactKey } from '@shared/creation-tracking';
 import { useRef, useState } from 'react';
 import { Button } from 'open-design-ui/button';
 import type { AssetItem, ProjectExportOptions, WorkflowJob } from '@shared/types';
@@ -18,7 +20,8 @@ export function exportStage(job: WorkflowJob | undefined, copy: TranslationDict[
   return copy.preparing;
 }
 
-export function downloadExport(url: string, filename: string) {
+export function downloadExport(url: string, filename: string,
+  target: { work: string; asset: string; format: 'mp4' } | { work: string; format: 'zip' }) {
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
@@ -26,6 +29,10 @@ export function downloadExport(url: string, filename: string) {
   document.body.appendChild(link);
   link.click();
   link.remove();
+  trackEvent('download_requested', {
+    work_id: target.work, format: target.format, output_kind: target.format === 'zip' ? 'project_zip' : 'asset',
+    artifact_id: target.format === 'mp4' ? artifactKey(target.work, target.asset) : undefined,
+  });
 }
 
 export function ExportCancel({ job }: { job?: WorkflowJob }) {
@@ -60,7 +67,7 @@ export function ExportJobActions({ job }: { job: WorkflowJob }) {
         if (!result || (retry && !result.exportOptions)) throw new Error(copy.unavailable);
         const file = retry ? await api.exportProject(job.projectId, undefined, result.exportOptions) : result;
         if (!file.downloadUrl || !file.filename) throw new Error(copy.unavailable);
-        downloadExport(file.downloadUrl, file.filename);
+        downloadExport(file.downloadUrl, file.filename, { work: job.projectId, format: 'zip' });
       } else {
         const { result } = await api.exportJobResult<VideoResult>(job);
         if (!result || (retry && !result.exportOptions)) throw new Error(copy.unavailable);
@@ -68,7 +75,8 @@ export function ExportJobActions({ job }: { job: WorkflowJob }) {
         const video = retry ? await api.stitchCanvas(job.projectId, job.canvasId, options) : result;
         if (!video.asset) throw new Error(copy.unavailable);
         if (!retry || options?.downloadName || !job.nodeId) {
-          downloadExport(api.getAssetFileUrl(job.projectId, video.asset), options?.downloadName || result.downloadName || video.asset.name);
+          downloadExport(api.getAssetFileUrl(job.projectId, video.asset), options?.downloadName || result.downloadName || video.asset.name,
+            { work: job.projectId, asset: video.asset.id, format: 'mp4' });
         }
       }
     } catch (err) {

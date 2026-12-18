@@ -1,3 +1,4 @@
+import { blocked } from '../tracking/creation';
 import { findDownstreamNodeIds, getDirectorBranches, getStaleNodeIds } from '@shared/canvas-graph';
 import { getTranslations } from '../i18n';
 import type { StoreApi } from 'zustand';
@@ -127,6 +128,7 @@ export async function runNode(
     });
   };
   if (needsProviderSetupForNode(requestedNode, accountStatus, providers, bootstrapped, models)) {
+    blocked('run_node', 'provider_setup', { work_id: activeProjectId }, actionId);
     promptForProvider(currentCanvas?.revision);
     return;
   }
@@ -182,7 +184,7 @@ export async function runNode(
     ? await reviewBeforeRun(
         { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
         expectedVideoSpecs, currentCanvas, { nodeIds: [nodeId] }, revision) : undefined;
-  if (needsReview && !confirmation) return;
+  if (needsReview && !confirmation) return blocked('run_node', 'cancelled', { work_id: activeProjectId }, actionId);
   const confirmations: [RunConfirmation?, string?] = confirmation ? [confirmation] : [];
   if (supersede) {
     // Ask only once the new request passed every check. The order may settle meanwhile.
@@ -399,6 +401,7 @@ export async function runWorkflow(
   let providerName: string | undefined;
   if (needsProviderSetupForWorkflow(activeNodes, nodeIds, accountStatus, providers, bootstrapped, models,
     node => { providerName = setupProvider(node, providers); })) {
+    blocked('workflow', 'provider_setup', { work_id: activeProjectId }, actionId);
     promptForProvider(canvas?.revision, false, providerName);
     return;
   }
@@ -427,7 +430,7 @@ export async function runWorkflow(
     ? await reviewBeforeRun(
         { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
         expectedVideoSpecs, canvas, scope, revision) : undefined;
-  if (needsReview && !confirmation) return;
+  if (needsReview && !confirmation) return blocked('workflow', 'cancelled', { work_id: activeProjectId }, actionId);
   const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
   const targetKey = canvasKey(activeProjectId, activeCanvasId);
   const clearedErrorSnapshots = new Map<

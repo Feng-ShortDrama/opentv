@@ -41,7 +41,7 @@ export async function accountResult(deps: McpDeps, login: boolean) {
           requireAuthUrl: true,
           onFinish: record => tracker?.trackAccountSignInFinished({
             ...record,
-            ctx: { ...trackingContext, surface: 'external_mcp' },
+            ctx: { ...trackingContext, surface: trackingContext?.surface ?? 'external_mcp' },
           }),
         })
       : providers.getAccountStatus(true),

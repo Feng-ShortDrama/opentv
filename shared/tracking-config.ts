@@ -74,7 +74,7 @@ export const OPENTV_TRACKING_PAGES = [
 export type OpenTvTrackingPage = (typeof OPENTV_TRACKING_PAGES)[number];
 
 export type TrackingBillingRoute = 'platform' | 'local' | 'byok';
-export type TrackingCaller = 'ui' | 'agent' | 'external_mcp';
+export type TrackingCaller = 'ui' | 'agent' | 'cli' | 'external_mcp';
 export type TrackingRunScope = 'single_node' | 'workflow';
 
 export const OPENTV_FEEDBACK_REASONS = [
@@ -172,7 +172,7 @@ export interface BuiltOutboundLink {
 
 export type TracertEnvironment = 'prod' | 'test';
 export type TrackingLockReason = 'environment' | 'unconfigured' | 'dev_mode' | null;
-export type TrackingSurface = 'web' | 'desktop' | 'external_mcp' | 'server';
+export type TrackingSurface = 'web' | 'desktop' | 'cli' | 'external_mcp' | 'server';
 
 export interface BrowserTracertConfig {
   readonly buildChannel?: 'source' | 'stable' | 'candidate';
