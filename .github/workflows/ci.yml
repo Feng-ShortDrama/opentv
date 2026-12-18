@@ -311,6 +311,10 @@ jobs:
         if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_guidance == 'true' || needs.scope.outputs.run_release == 'true' || needs.scope.outputs.run_supply_chain == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
         run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
 
+      - name: Check cloud migration sequence uniqueness
+        if: needs.scope.outputs.run_core == 'true'
+        run: node --experimental-strip-types --test tests/cloud-migrations.test.ts
+
       - name: Harness unavailable
         if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome != 'success' }}
         run: |
