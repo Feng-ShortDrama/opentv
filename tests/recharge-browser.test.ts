@@ -487,11 +487,14 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
   const { url } = await handle.listen(0, '127.0.0.1');
   const browser = await fixture.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
 
-  // 1. Native desktop mode: signed-out click stashes $40 -> login finishes -> auto-resumes direct Stripe checkout.
+  // 1. Native desktop mode: signed-out click stashes $40 -> login finishes -> waits for pricing CMS -> auto-resumes with CMS bonus.
   const desktopPage = await browser.newPage();
   desktopPage.setDefaultTimeout(8000);
   await desktopPage.setRequestInterception(true);
   let desktopSignedIn = false;
+  let desktopCmsResolved = false;
+  const releaseDesktopCms = Promise.withResolvers<void>();
+  t.after(() => releaseDesktopCms.resolve());
   const desktopRecharges: Array<Record<string, unknown>> = [];
   desktopPage.on('request', req => {
     const target = new URL(req.url());
@@ -499,7 +502,15 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
     if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
     if (target.pathname === '/api/pricing/go') return void respond([]);
     if (target.pathname === '/api/models') return void respond({ models: [] });
-    if (target.pathname === '/api/pricing/config') return void respond(buildFallbackPricingConfig('off', 'en'));
+    if (target.pathname === '/api/pricing/config') {
+      void releaseDesktopCms.promise.then(() => {
+        desktopCmsResolved = true;
+        return respond({ ...buildFallbackPricingConfig('off', 'en'), firstTopUpBonusPercent: 60 });
+      }).catch(() => {
+        // fail-open: ignore intercepted request cleanup if the test exits early.
+      });
+      return;
+    }
     if (target.pathname === '/api/account/status') {
       return void respond({
         account: desktopSignedIn
@@ -539,10 +550,15 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
   await desktopPage.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
   await desktopPage.waitForSelector('.tv-packs article:nth-child(2) .tv-pay:not(:disabled)');
   await desktopPage.click('.tv-packs article:nth-child(2) .tv-pay');
+  await desktopPage.waitForSelector('.tv-wallet strong');
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(desktopCmsResolved, false);
+  assert.equal(desktopRecharges.length, 0);
+  releaseDesktopCms.resolve();
   await desktopPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_resumed_native');
   assert.equal(desktopRecharges.length, 1);
   assert.equal(desktopRecharges[0].amountUsd, 40);
-  assert.equal(desktopRecharges[0].expectedBonusCents, 2000);
+  assert.equal(desktopRecharges[0].expectedBonusCents, 2400);
 
   // 2. Pure web mode: signed-out custom $75 click -> login finishes -> shows one-click resume banner -> click opens Stripe;
   //    also verify console checkoutMode renders "Open top-up window" and opens AMR intent.
@@ -635,15 +651,17 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
   await webPage.click('.tv-packs .tv-pay');
   await webPage.waitForFunction(() => document.documentElement.dataset.popup === 'https://open-design.ai/cloud/login?intentId=console-fallback-id');
 
-  // 3. Direct checkout return polling: expired stops without toast; 60s cap with awaiting_payment shows delayed-credit toast.
+  // 3. Direct checkout return polling: expired stops on 1st poll; awaiting_payment stops silently at 60s cap (no toast);
+  //    paid+pending or status 503 error shows delayed-credit info toast at 60s cap.
   const pollPage = await browser.newPage();
   pollPage.setDefaultTimeout(8000);
   await pollPage.setRequestInterception(true);
-  let pollPaymentStatus: 'awaiting_payment' | 'expired' = 'expired';
+  let pollPaymentStatus: 'awaiting_payment' | 'expired' | 'paid' | 'error_503' = 'expired';
   let statusPollCount = 0;
   pollPage.on('request', req => {
     const target = new URL(req.url());
-    const respond = (data: unknown) => req.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+    const respond = (data: unknown, status = 200) =>
+      req.respond({ status, contentType: 'application/json', body: JSON.stringify(data) });
     if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
     if (target.pathname === '/api/pricing/go') return void respond([]);
     if (target.pathname === '/api/models') return void respond({ models: [] });
@@ -663,6 +681,9 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
     }
     if (target.pathname === '/api/billing/recharge/11111111-2222-4333-8444-555555555577' && req.method() === 'GET') {
       statusPollCount += 1;
+      if (pollPaymentStatus === 'error_503') {
+        return void respond({ error: 'wallet_unavailable' }, 503);
+      }
       return void respond({
         operationId: '11111111-2222-4333-8444-555555555577',
         paymentStatus: pollPaymentStatus,
@@ -710,8 +731,21 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
   assert.equal(statusPollCount, 1);
   assert.equal(await pollPage.$('.otv-toast'), null);
 
-  // Unconfirmed awaiting_payment order polls through the 5/15/30/60s checkpoints and shows delayed-credit toast.
+  // Unpaid awaiting_payment order (user closed Stripe without paying) completes 5 checks and ends silently with NO toast.
   pollPaymentStatus = 'awaiting_payment';
+  statusPollCount = 0;
+  await pollPage.evaluate(() => { delete document.documentElement.dataset.opened; });
+  await pollPage.click('.tv-packs .tv-pay');
+  await pollPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_poll_test');
+  await webPage.bringToFront();
+  await pollPage.bringToFront();
+  await pollPage.waitForFunction(() => true);
+  await new Promise(resolve => setTimeout(resolve, 220));
+  assert.equal(statusPollCount, 5); // immediate on focus + 5s + 15s + 30s + 60s
+  assert.equal(await pollPage.$('.otv-toast'), null);
+
+  // Paid-but-pending order completes 5 checks and shows delayed-credit info toast at 60s cap.
+  pollPaymentStatus = 'paid';
   statusPollCount = 0;
   await pollPage.evaluate(() => { delete document.documentElement.dataset.opened; });
   await pollPage.click('.tv-packs .tv-pay');
@@ -720,7 +754,22 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
   await pollPage.bringToFront();
   await pollPage.waitForFunction(() =>
     /Payment is being confirmed/.test(document.querySelector('.otv-toast[data-variant="info"]')?.textContent ?? ''));
-  assert.equal(statusPollCount, 5); // immediate on focus + 5s + 15s + 30s + 60s
+  assert.equal(statusPollCount, 5);
+
+  // Uncertain status (503 poll errors) also shows delayed-credit info toast at 60s cap.
+  await pollPage.evaluate(() => {
+    document.querySelector<HTMLButtonElement>('.otv-toast button')?.click();
+    delete document.documentElement.dataset.opened;
+  });
+  pollPaymentStatus = 'error_503';
+  statusPollCount = 0;
+  await pollPage.click('.tv-packs .tv-pay');
+  await pollPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_poll_test');
+  await webPage.bringToFront();
+  await pollPage.bringToFront();
+  await pollPage.waitForFunction(() =>
+    /Payment is being confirmed/.test(document.querySelector('.otv-toast[data-variant="info"]')?.textContent ?? ''));
+  assert.equal(statusPollCount, 5);
 });
 
 test('Pricing preserves idempotency across failed amount switches, clears cancelled async login stashes, and recovers from order_conflict / 502', async t => {
@@ -1049,4 +1098,252 @@ test('Pricing distinguishes 409 account_changed from workspace_changed and avoid
   await page.waitForSelector('.tv-warning');
   assert.match(await page.$eval('.tv-warning', el => el.textContent ?? ''), /account changed/i);
   assert.doesNotMatch(await page.$eval('.tv-warning', el => el.textContent ?? ''), /workspace changed/i);
+});
+
+test('Pricing applies 409 offer_changed actualBonusCents while still eligible and clears pending desktop resume on leaving /pricing', async t => {
+  const executablePath = resolveChrome();
+  const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
+  if (!executablePath || !existsSync(path.join(webDistDir, 'index.html'))) {
+    return t.skip('Requires Chrome and npm run build');
+  }
+  resetPricingCmsCache();
+  const home = await mkdtemp(path.join(os.tmpdir(), 'tv-pricing-offer-leave-'));
+  const fixture = manageOpenDesignFixture(t, home);
+  fixture.setEnvironment({
+    HOME: home, USERPROFILE: home, AMR_HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home,
+    PATH: '/usr/bin:/bin', OPENTV_VELA_BIN: path.join(home, 'no-vela'), OPENTV_TELEMETRY: '0',
+    OPENTV_PRISM_ENV: 'off',
+  });
+  const handle = await createServer({
+    port: 0, host: '127.0.0.1', projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'tv.json'),
+    templatesPath: path.join(home, 'templates.json'), webDistDir, enableWatcher: false, writeRuntimeState: false,
+  });
+  fixture.trackStudio(handle);
+  const { url } = await handle.listen(0, '127.0.0.1');
+  const browser = await fixture.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+
+  // 1. Blocking 2: still first-topup eligible, backend bonus dropped 50% -> 25% ($10 -> $5).
+  //    First click sends expectedBonusCents=1000 -> 409 offer_changed actualBonusCents=500 ->
+  //    UI refreshes pricing config & updates $20 card bonus to +$5 -> second click sends 500 -> 200 OK.
+  const offerPage = await browser.newPage();
+  offerPage.setDefaultTimeout(8000);
+  await offerPage.setRequestInterception(true);
+  const configRefreshQueries: string[] = [];
+  const rechargePosts: Array<Record<string, unknown>> = [];
+  offerPage.on('request', req => {
+    const target = new URL(req.url());
+    const respond = (data: unknown, status = 200) =>
+      req.respond({ status, contentType: 'application/json', body: JSON.stringify(data) });
+    if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+    if (target.pathname === '/api/pricing/go') return void respond([]);
+    if (target.pathname === '/api/models') return void respond({ models: [] });
+    if (target.pathname === '/api/pricing/config') {
+      configRefreshQueries.push(target.search);
+      // Even if Prism still lags at 50%, actualBonusCents=500 breaks the 409 loop on retry.
+      return void respond({ ...buildFallbackPricingConfig('off', 'en'), firstTopUpBonusPercent: 50 });
+    }
+    if (target.pathname === '/api/account/status') {
+      return void respond({ account: { signedIn: true, workspaceId: 'A', accountScope: 'scope-offer' } });
+    }
+    if (target.pathname === '/api/billing/balance') {
+      return void respond({
+        workspaceId: 'A', workspaceName: 'Studio A', balanceCents: 0, canRecharge: true,
+        firstTopUp: true, firstRechargeMaxUsd: 3000,
+      });
+    }
+    if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+      const body = JSON.parse(req.postData()!) as Record<string, unknown>;
+      rechargePosts.push(body);
+      if (body.expectedBonusCents !== 500) {
+        return void respond({ error: 'offer_changed', actualBonusCents: 500 }, 409);
+      }
+      return void respond({
+        mode: 'direct',
+        operationId: '11111111-2222-4333-8444-555555555588',
+        checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_offer_retry_ok',
+      });
+    }
+    void req.continue();
+  });
+  await offerPage.evaluateOnNewDocument(() => {
+    Object.assign(window, { __OPENTV_DESKTOP__: {
+      platform: 'darwin',
+      openExternal: async (link: string) => {
+        document.documentElement.dataset.opened = link;
+        return { ok: true };
+      },
+    } });
+  });
+  await offerPage.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+  await offerPage.waitForSelector('.tv-packs article:first-child .tv-pay:not(:disabled)');
+  assert.match(await offerPage.$eval('.tv-packs article:first-child .tv-bonus', el => el.textContent ?? ''), /\+\$10 /);
+
+  await offerPage.click('.tv-packs article:first-child .tv-pay');
+  await offerPage.waitForSelector('.tv-packs article:first-child .tv-checkout-error');
+  await offerPage.waitForFunction(() =>
+    (document.querySelector('.tv-packs article:first-child .tv-bonus')?.textContent ?? '').includes('+$5 '));
+  assert.ok(configRefreshQueries.some(q => q.includes('refresh=true')));
+  assert.equal(rechargePosts.length, 1);
+  assert.equal(rechargePosts[0].expectedBonusCents, 1000);
+
+  await offerPage.click('.tv-packs article:first-child .tv-pay');
+  await offerPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_offer_retry_ok');
+  assert.equal(rechargePosts.length, 2);
+  assert.equal(rechargePosts[1].expectedBonusCents, 500);
+
+  // 2. Should fix 5: leaving /pricing clears stashed desktop pendingRecharge so returning after login never auto-opens Stripe.
+  const leavePage = await browser.newPage();
+  leavePage.setDefaultTimeout(8000);
+  await leavePage.setRequestInterception(true);
+  let leaveState: 'signed_out' | 'pending' | 'signed_in' = 'signed_out';
+  let unexpectedRecharges = 0;
+  leavePage.on('request', req => {
+    const target = new URL(req.url());
+    const respond = (data: unknown) => req.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+    if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+    if (target.pathname === '/api/pricing/go') return void respond([]);
+    if (target.pathname === '/api/models') return void respond({ models: [] });
+    if (target.pathname === '/api/pricing/config') return void respond(buildFallbackPricingConfig('off', 'en'));
+    if (target.pathname === '/api/account/status') {
+      if (leaveState === 'signed_in') {
+        return void respond({ account: { signedIn: true, workspaceId: 'A', accountScope: 'scope-leave' } });
+      }
+      if (leaveState === 'pending') {
+        return void respond({ account: { signedIn: false, connectorInstalled: true, loginPending: true, loginId: 'login-leave' } });
+      }
+      return void respond({ account: { signedIn: false, connectorInstalled: true } });
+    }
+    if (target.pathname === '/api/account/login') {
+      leaveState = 'pending';
+      return void respond({ account: { signedIn: false, connectorInstalled: true, loginPending: true, loginId: 'login-leave' } });
+    }
+    if (target.pathname === '/api/billing/balance') {
+      return void respond({ workspaceId: 'A', workspaceName: 'Studio A', balanceCents: 0, canRecharge: true });
+    }
+    if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+      unexpectedRecharges += 1;
+      return void respond({
+        mode: 'direct',
+        operationId: '11111111-2222-4333-8444-555555555589',
+        checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_should_not_open',
+      });
+    }
+    void req.continue();
+  });
+  await leavePage.evaluateOnNewDocument(() => {
+    Object.assign(window, { __OPENTV_DESKTOP__: {
+      platform: 'darwin',
+      openExternal: async (link: string) => {
+        document.documentElement.dataset.opened = link;
+        return { ok: true };
+      },
+    } });
+  });
+  await leavePage.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+  await leavePage.waitForSelector('.tv-packs article:nth-child(2) .tv-pay:not(:disabled)');
+  await leavePage.click('.tv-packs article:nth-child(2) .tv-pay');
+  await leavePage.waitForSelector('[data-testid="login-notice"][data-state="pending"]');
+  // Leave /pricing to /home -> unmount clears pendingRecharge.
+  await leavePage.click('[data-testid="nav-home"]');
+  await leavePage.waitForSelector('[data-testid="nav-home"][aria-current="page"]');
+  // Login finishes while elsewhere, then user navigates back to /pricing.
+  leaveState = 'signed_in';
+  await offerPage.bringToFront();
+  await leavePage.bringToFront();
+  await leavePage.click('[data-testid="nav-pricing"]');
+  await leavePage.waitForSelector('.tv-wallet strong');
+  await leavePage.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(unexpectedRecharges, 0);
+  assert.equal(await leavePage.evaluate(() => document.documentElement.dataset.opened), undefined);
+
+  // 3. QA Bug #1: crediting API wallet ($0 -> $60) also refreshes sidebar Cloud Balance ($0.6978 -> $60.6978).
+  const syncPage = await browser.newPage();
+  syncPage.setDefaultTimeout(8000);
+  await syncPage.setRequestInterception(true);
+  let syncedApiCents = 0;
+  let syncedCloudUsd = 0.6978;
+  let syncedPaid = false;
+  let manualReconcilePending = false;
+  let accountRefreshCalls = 0;
+  syncPage.on('request', req => {
+    const target = new URL(req.url());
+    const respond = (data: unknown) => req.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+    if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+    if (target.pathname === '/api/pricing/go') return void respond([]);
+    if (target.pathname === '/api/models') return void respond({ models: [] });
+    if (target.pathname === '/api/pricing/config') return void respond(buildFallbackPricingConfig('off', 'en'));
+    if (target.pathname === '/api/account/status') {
+      if (target.searchParams.get('refresh') === 'true') accountRefreshCalls += 1;
+      return void respond({
+        account: {
+          signedIn: true,
+          workspaceId: 'A',
+          accountScope: 'scope-sync',
+          plan: 'go',
+          billing: { balanceUsd: syncedCloudUsd, planTier: 'go', totalAvailableCreditsUsd: syncedCloudUsd },
+        },
+      });
+    }
+    if (target.pathname === '/api/billing/balance') {
+      // Simulate server-side reconcilePendingRecharge crediting balance during /api/billing/balance.
+      if (manualReconcilePending) {
+        manualReconcilePending = false;
+        syncedApiCents = 10000;
+        syncedCloudUsd = 100.6978;
+      }
+      return void respond({ workspaceId: 'A', workspaceName: 'Studio A', balanceCents: syncedApiCents, canRecharge: true });
+    }
+    if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+      return void respond({
+        mode: 'direct',
+        operationId: '11111111-2222-4333-8444-555555555591',
+        checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_sync_balance',
+      });
+    }
+    if (target.pathname === '/api/billing/recharge/11111111-2222-4333-8444-555555555591' && req.method() === 'GET') {
+      return void respond({
+        operationId: '11111111-2222-4333-8444-555555555591',
+        paymentStatus: syncedPaid ? 'paid' : 'awaiting_payment',
+        entitlementStatus: syncedPaid ? 'applied' : 'pending',
+      });
+    }
+    void req.continue();
+  });
+  await syncPage.evaluateOnNewDocument(() => {
+    Object.assign(window, { __OPENTV_DESKTOP__: {
+      platform: 'darwin',
+      openExternal: async (link: string) => {
+        document.documentElement.dataset.opened = link;
+        return { ok: true };
+      },
+    } });
+  });
+  await syncPage.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+  await syncPage.waitForSelector('.tv-wallet strong');
+  await syncPage.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+  const sidebarUsage = '[data-testid="sidebar-user-btn"] [data-testid="account-usage"]';
+  await syncPage.waitForFunction(sel => document.querySelector(sel)?.textContent === 'Cloud Balance $0.6978', {}, sidebarUsage);
+  assert.equal(await syncPage.$eval('.tv-wallet strong', el => el.textContent), 'API Wallet · $0.00');
+
+  await syncPage.click('.tv-packs article:nth-child(2) .tv-pay');
+  await syncPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_sync_balance');
+  syncedApiCents = 6000;
+  syncedCloudUsd = 60.6978;
+  syncedPaid = true;
+  await leavePage.bringToFront();
+  await syncPage.bringToFront();
+  await syncPage.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent === 'API Wallet · $60.00');
+  await syncPage.waitForFunction(sel => document.querySelector(sel)?.textContent === 'Cloud Balance $60.6978', {}, sidebarUsage);
+  await syncPage.click('[data-testid="sidebar-user-btn"]');
+  await syncPage.waitForFunction(() =>
+    document.querySelector('[data-testid="account-cloud-balance"]')?.textContent === '$60.6978' &&
+    document.querySelector('[data-testid="account-api-balance"]')?.textContent === '$60.00');
+  assert.ok(accountRefreshCalls >= 1);
+
+  // Manual Refresh must reconcile /api/billing/balance before syncing sidebar Cloud Balance (no leading-edge throttle drop).
+  manualReconcilePending = true;
+  await syncPage.click('.tv-wallet button');
+  await syncPage.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent === 'API Wallet · $100.00');
+  await syncPage.waitForFunction(sel => document.querySelector(sel)?.textContent === 'Cloud Balance $100.6978', {}, sidebarUsage);
 });

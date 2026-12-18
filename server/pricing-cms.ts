@@ -2,6 +2,7 @@ import { pricingClient } from './pricing-client.ts';
 import {
   buildFallbackPricingConfig,
   desktopPricingResourceSchema,
+  parseSharedPricingCheckoutMode,
   parseSharedPricingRepeatTiers,
   PRISM_SHARED_PRICING_RESOURCE_ID,
   resolvePricingPrismEnv,
@@ -31,6 +32,7 @@ export interface GetOpenTvPricingConfigOptions {
   onFailure?: (error: unknown) => void;
   locale?: string;
   environment?: PricingPrismEnv;
+  forceRefresh?: boolean;
   sharedPricingResourceId?: string;
   desktopPricingResourceId?: string;
   modelsResourceId?: string;
@@ -66,11 +68,12 @@ export async function getOpenTvPricingConfig(
 
   const cacheKey = `${environment}:${prismLocale}:${sharedPricingResourceId}:${desktopPricingResourceId}:${modelsResourceId ?? ''}`;
   const cached = configCaches.get(cacheKey);
-  if (cached && cached.expires > Date.now()) {
+  if (!options?.forceRefresh && cached && cached.expires > Date.now()) {
     return cached.config;
   }
 
-  const inflight = pendingConfigs.get(cacheKey);
+  const inflightKey = options?.forceRefresh ? `${cacheKey}:refresh` : cacheKey;
+  const inflight = pendingConfigs.get(inflightKey);
   if (inflight) return inflight;
 
   const client = pricingClient(environment);
@@ -111,6 +114,10 @@ export async function getOpenTvPricingConfig(
       anyPrismHit = true;
       config.meta.sharedPricingVersion = sharedResult.meta.version;
       config.meta.sharedPricingSchemaVersion = sharedResult.meta.schemaVersion;
+      const sharedCheckoutMode = parseSharedPricingCheckoutMode(sharedResult.data);
+      if (sharedCheckoutMode) {
+        config.checkoutMode = sharedCheckoutMode;
+      }
       const repeatTiers = parseSharedPricingRepeatTiers(sharedResult.data);
       if (repeatTiers?.length) {
         config.repeatTiers = repeatTiers;
@@ -151,9 +158,9 @@ export async function getOpenTvPricingConfig(
     configCaches.set(cacheKey, { config: fallback, expires: Date.now() + CONFIG_ERROR_BACKOFF_MS });
     return fallback;
   })().finally(() => {
-    pendingConfigs.delete(cacheKey);
+    pendingConfigs.delete(inflightKey);
   });
 
-  pendingConfigs.set(cacheKey, promise);
+  pendingConfigs.set(inflightKey, promise);
   return promise;
 }

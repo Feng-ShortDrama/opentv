@@ -3,16 +3,17 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { isTrustedStripeCheckoutUrl } from '../shared/link-billing.ts';
 import { DEFAULT_MIN_CUSTOM_USD, type PricingCheckoutMode } from '../shared/prism-pricing.ts';
-import { getOpenTvPricingConfig } from './pricing-cms.ts';
+import { getOpenTvPricingConfig, resetPricingCmsCache } from './pricing-cms.ts';
 import { createPendingRechargeStore } from './pending-recharge-store.ts';
 import { getRechargeCredentials, resolveAmrProfile, fetchOpenDesignJson } from './providers/opendesign.ts';
 import { readRechargeWallet } from './recharge-wallet.ts';
+import { httpOrigin, mediaType } from './request-guard.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const STRICT_HTTP_ORIGIN_RE = /^https?:\/\/[^\s,/@?#\\]+$/i;
 const DIRECT_RECHARGE_TIMEOUT_MS = 15_000;
 const STATUS_POLL_TIMEOUT_MS = 8_000;
 const RECONCILE_TIMEOUT_MS = 5_000;
+const RECONCILE_THROTTLE_MS = 30_000;
 
 const selection = z.object({
   workspaceId: z.string().min(1),
@@ -36,11 +37,12 @@ const rechargeStatusOperation = z.object({
   entitlementStatus: z.string().min(1).nullable().optional(),
 });
 
-type AccountReader = () => Promise<{
+type AccountReader = (refresh?: boolean) => Promise<{
   signedIn: boolean;
   accountScope?: string;
   workspaceId?: string;
   workspaceConfirmationRequired?: boolean;
+  userId?: string;
 }>;
 
 type CredentialsReader = (expectedScope: string) => Promise<{
@@ -53,6 +55,7 @@ type CheckoutModeReader = (locale?: string) => Promise<PricingCheckoutMode>;
 
 export interface RechargeRoutesOptions {
   pendingStorePath?: string;
+  reconcileThrottleMs?: number;
 }
 
 function rechargeHttpError(status: number, code: string, message: string) {
@@ -72,6 +75,7 @@ function mapCheckoutLocale(locale?: string): string | undefined {
   if (normalized === 'zh-tw' || normalized === 'zh-hk' || normalized === 'zh-hant') return 'zh-TW';
   if (normalized === 'en' || normalized.startsWith('en-')) return 'en-US';
   if (normalized === 'ja' || normalized.startsWith('ja-')) return 'ja';
+  if (normalized === 'ko' || normalized.startsWith('ko-')) return 'ko';
   return undefined;
 }
 
@@ -87,26 +91,21 @@ function readNonNegativeIntField(payload: unknown, key: string): number | undefi
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-function expectedUserHeaders(userId?: string): Record<string, string> | undefined {
+function requireExpectedUserHeaders(userId?: string): Record<string, string> {
   const trimmed = userId?.trim();
-  return trimmed ? { 'X-Expected-App-User-Id': trimmed } : undefined;
+  if (!trimmed) {
+    throw rechargeHttpError(401, 'wallet_unavailable', 'Authenticated user identity required');
+  }
+  return { 'X-Expected-App-User-Id': trimmed };
 }
 
 function hasTrustedOrigin(originHeader: string, requestHostHeader: string | undefined, requestUrl: string): boolean {
-  const trimmed = originHeader.trim();
-  if (!STRICT_HTTP_ORIGIN_RE.test(trimmed)) return false;
-  const parsedOrigin = URL.parse(trimmed);
-  if (!parsedOrigin || parsedOrigin.pathname !== '/' || parsedOrigin.search || parsedOrigin.hash ||
-      parsedOrigin.username || parsedOrigin.password) {
-    return false;
-  }
+  const parsedOrigin = httpOrigin(originHeader.trim());
   const parsedRequest = URL.parse(requestUrl);
-  if (!parsedRequest || parsedOrigin.protocol !== parsedRequest.protocol) return false;
+  if (!parsedOrigin || !parsedRequest) return false;
   const rawHost = requestHostHeader?.trim() || parsedRequest.host;
   if (!rawHost) return false;
-  const normalizedHost = URL.parse(`${parsedOrigin.protocol}//${rawHost}`)?.host;
-  if (!normalizedHost) return false;
-  return parsedOrigin.host.toLowerCase() === normalizedHost.toLowerCase();
+  return parsedOrigin === httpOrigin(`${parsedRequest.protocol}//${rawHost}`);
 }
 
 export function rechargeRoutes(
@@ -117,6 +116,41 @@ export function rechargeRoutes(
 ) {
   const routes = new Hono();
   const pendingStore = options?.pendingStorePath ? createPendingRechargeStore(options.pendingStorePath) : null;
+  const reconcileThrottleMs = options?.reconcileThrottleMs ?? RECONCILE_THROTTLE_MS;
+  const recentChecks = new Map<string, number>();
+  const recentClientOps = new Map<string, string>();
+
+  const checkKey = (workspaceId: string, operationId: string) => `${workspaceId}:${operationId.toLowerCase()}`;
+  function markRecentlyChecked(workspaceId: string, operationId: string) {
+    const now = Date.now();
+    if (recentChecks.size >= 64) {
+      for (const [key, timestamp] of recentChecks) {
+        if (now - timestamp >= reconcileThrottleMs) recentChecks.delete(key);
+      }
+      if (recentChecks.size >= 64) {
+        const oldestKey = recentChecks.keys().next().value;
+        if (oldestKey) recentChecks.delete(oldestKey);
+      }
+    }
+    recentChecks.set(checkKey(workspaceId, operationId), now);
+  }
+  function wasRecentlyChecked(workspaceId: string, operationId: string): boolean {
+    const last = recentChecks.get(checkKey(workspaceId, operationId));
+    return last !== undefined && Date.now() - last < reconcileThrottleMs;
+  }
+  function clearRecentlyChecked(workspaceId: string, operationId: string) {
+    const key = checkKey(workspaceId, operationId);
+    recentChecks.delete(key);
+    recentClientOps.delete(key);
+  }
+  function rememberClientOp(workspaceId: string, operationId: string, clientOperationId: string) {
+    if (recentClientOps.size >= 64) {
+      const oldestKey = recentClientOps.keys().next().value;
+      if (oldestKey) recentClientOps.delete(oldestKey);
+    }
+    recentClientOps.set(checkKey(workspaceId, operationId), clientOperationId.toLowerCase());
+  }
+
   routes.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
     if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.req.method !== 'OPTIONS') {
@@ -128,8 +162,7 @@ export function rechargeRoutes(
       if (origin !== undefined && !hasTrustedOrigin(origin, c.req.header('Host'), c.req.url)) {
         return c.json({ error: 'cross_origin_forbidden' }, 403);
       }
-      const mediaType = c.req.header('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
-      if (mediaType !== 'application/json') {
+      if (mediaType(c.req.raw) !== 'application/json') {
         return c.json({ error: 'unsupported_media_type' }, 415);
       }
     }
@@ -168,32 +201,48 @@ export function rechargeRoutes(
   }
 
   async function resolveSession(scope: string) {
+    const validateAccount = (current: Awaited<ReturnType<AccountReader>>) => {
+      if (!current.signedIn || !scope) throw rechargeHttpError(401, 'wallet_unavailable', 'Sign in required');
+      if (current.workspaceConfirmationRequired || !current.workspaceId) {
+        throw rechargeHttpError(409, 'workspace_changed', 'Workspace changed');
+      }
+      if (current.accountScope !== scope) {
+        throw rechargeHttpError(409, 'account_changed', 'Account changed');
+      }
+      return current.workspaceId;
+    };
     const current = await account();
-    if (!current.signedIn || !scope) throw rechargeHttpError(401, 'wallet_unavailable', 'Sign in required');
-    if (current.workspaceConfirmationRequired || !current.workspaceId) {
-      throw rechargeHttpError(409, 'workspace_changed', 'Workspace changed');
+    let workspaceId = validateAccount(current);
+    let creds = await readCredentials(scope);
+    let userId = creds.userId?.trim() || current.userId?.trim() || undefined;
+    if (!userId) {
+      const refreshed = await account(true);
+      workspaceId = validateAccount(refreshed);
+      creds = await readCredentials(scope);
+      userId = creds.userId?.trim() || refreshed.userId?.trim() || undefined;
     }
-    if (current.accountScope !== scope) {
-      throw rechargeHttpError(409, 'account_changed', 'Account changed');
-    }
-    const { apiUrl, token, userId } = await readCredentials(scope);
-    return { workspaceId: current.workspaceId, apiUrl, token, userId };
+    return { workspaceId, apiUrl: creds.apiUrl, token: creds.token, userId };
   }
 
   async function reconcilePendingRecharge(session: { workspaceId: string; apiUrl: string; token: string; userId?: string }) {
     if (!pendingStore) return;
+    const trimmedUserId = session.userId?.trim();
+    if (!trimmedUserId) return;
     const pending = await pendingStore.read(session.workspaceId);
     if (!pending) return;
+    if (wasRecentlyChecked(session.workspaceId, pending.operationId)) return;
     if (session.apiUrl !== resolveAmrProfile().apiUrl) return;
+    markRecentlyChecked(session.workspaceId, pending.operationId);
     try {
       const signal = AbortSignal.timeout(RECONCILE_TIMEOUT_MS);
       const response = await fetchOpenDesignJson(
         `${session.apiUrl}/api/v1/workspaces/${encodeURIComponent(session.workspaceId)}/billing/desktop-recharges/${encodeURIComponent(pending.operationId)}`,
         session.token,
-        { method: 'GET', headers: expectedUserHeaders(session.userId), signal },
+        { method: 'GET', headers: { 'X-Expected-App-User-Id': trimmedUserId }, signal },
       );
       if (response.status === 404) {
         await pendingStore.clearIfMatches(session.workspaceId, pending.operationId);
+        clearRecentlyChecked(session.workspaceId, pending.operationId);
         return;
       }
       if (!response.ok) return;
@@ -207,6 +256,7 @@ export function rechargeRoutes(
         isTerminalRechargeStatus(parsedOp.data.paymentStatus, parsedOp.data.entitlementStatus ?? 'pending')
       ) {
         await pendingStore.clearIfMatches(session.workspaceId, pending.operationId);
+        clearRecentlyChecked(session.workspaceId, pending.operationId);
       }
     } catch {
       // fail-open: startup pending-recharge reconciliation must never block balance reads.
@@ -238,15 +288,18 @@ export function rechargeRoutes(
     const { workspaceId, apiUrl, token, userId } = await resolveSession(scope);
     const activeProfile = resolveAmrProfile();
     if (apiUrl !== activeProfile.apiUrl) return c.json({ error: 'unknown_cloud_origin' }, 503);
+    const cloudHeaders = requireExpectedUserHeaders(userId);
+    markRecentlyChecked(workspaceId, operationId);
     const signal = AbortSignal.timeout(STATUS_POLL_TIMEOUT_MS);
     const response = await fetchOpenDesignJson(
       `${apiUrl}/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/desktop-recharges/${encodeURIComponent(operationId)}`,
       token,
-      { method: 'GET', headers: expectedUserHeaders(userId), signal },
+      { method: 'GET', headers: cloudHeaders, signal },
     );
     if (!response.ok) {
       if (response.status === 404) {
         await pendingStore?.clearIfMatches(workspaceId, operationId);
+        clearRecentlyChecked(workspaceId, operationId);
         return c.json({ error: 'not_found' }, 404);
       }
       if (response.status === 409) {
@@ -271,6 +324,7 @@ export function rechargeRoutes(
     const entitlementStatus = parsedOp.data.entitlementStatus ?? 'pending';
     if (isTerminalRechargeStatus(parsedOp.data.paymentStatus, entitlementStatus)) {
       await pendingStore?.clearIfMatches(workspaceId, parsedOp.data.operationId);
+      clearRecentlyChecked(workspaceId, parsedOp.data.operationId);
     }
     return c.json({
       operationId: parsedOp.data.operationId,
@@ -296,11 +350,7 @@ export function rechargeRoutes(
     const activeProfile = resolveAmrProfile();
     if (apiUrl !== activeProfile.apiUrl) return c.json({ error: 'unknown_cloud_origin' }, 503);
 
-    const checkoutMode = await readCheckoutMode(parsed.data.locale).catch(() => {
-      // fail-open: fall back to direct checkout when Pricing CMS config is unavailable.
-      return 'direct' as const;
-    });
-    if (checkoutMode === 'console') {
+    const createConsoleIntent = async () => {
       const query = new URLSearchParams({
         workspaceId: wallet.workspaceId, billing: 'recharge', rechargeAmount: String(parsed.data.amountUsd),
       });
@@ -316,13 +366,34 @@ export function rechargeRoutes(
         intentId: intent.data.intentId,
         ...(activeProfile.profileName !== 'prod' ? { loginBaseUrl: activeProfile.loginUrl } : {}),
       });
+    };
+
+    const checkoutMode = await readCheckoutMode(parsed.data.locale).catch(() => {
+      // fail-open: fall back to direct checkout when Pricing CMS config is unavailable.
+      return 'direct' as const;
+    });
+    if (checkoutMode === 'console') {
+      return createConsoleIntent();
     }
 
-    const cloudHeaders = expectedUserHeaders(userId);
+    const cloudHeaders = requireExpectedUserHeaders(userId);
     const wsSegment = encodeURIComponent(wallet.workspaceId);
 
-    if (parsed.data.previousOperationId) {
-      const prevOpId = parsed.data.previousOperationId;
+    const persistedPending = !parsed.data.previousOperationId
+      ? await pendingStore?.read(wallet.workspaceId)
+      : null;
+    const isSameClientOpReplay = Boolean(
+      persistedPending &&
+      parsed.data.clientOperationId &&
+      (persistedPending.operationId.toLowerCase() === parsed.data.clientOperationId.toLowerCase() ||
+        recentClientOps.get(checkKey(wallet.workspaceId, persistedPending.operationId)) ===
+          parsed.data.clientOperationId.toLowerCase()),
+    );
+    const prevOpId = parsed.data.previousOperationId ?? (
+      persistedPending && !isSameClientOpReplay ? persistedPending.operationId : undefined
+    );
+
+    if (prevOpId) {
       const cancelSignal = AbortSignal.timeout(DIRECT_RECHARGE_TIMEOUT_MS);
       const cancelRes = await fetchOpenDesignJson(
         `${apiUrl}/api/v1/workspaces/${wsSegment}/billing/desktop-recharges/${encodeURIComponent(prevOpId)}/cancel`,
@@ -339,8 +410,10 @@ export function rechargeRoutes(
           await verifyCredentials(scope, userId);
           if (entitlementStatus === 'applied') {
             await pendingStore?.clearIfMatches(wallet.workspaceId, prevOpId);
+            clearRecentlyChecked(wallet.workspaceId, prevOpId);
           } else {
             await pendingStore?.save({ workspaceId: wallet.workspaceId, operationId: prevOpId, updatedAt: Date.now() });
+            markRecentlyChecked(wallet.workspaceId, prevOpId);
           }
           return c.json({ mode: 'already_paid', operationId: prevOpId, entitlementStatus });
         }
@@ -348,8 +421,10 @@ export function rechargeRoutes(
           return c.json({ error: 'wallet_unavailable' }, 502);
         }
         await pendingStore?.clearIfMatches(wallet.workspaceId, prevOpId);
+        clearRecentlyChecked(wallet.workspaceId, prevOpId);
       } else if (cancelRes.status === 404) {
         await pendingStore?.clearIfMatches(wallet.workspaceId, prevOpId);
+        clearRecentlyChecked(wallet.workspaceId, prevOpId);
       } else {
         if (cancelRes.status === 409) {
           if (readStringField(cancelRes.errorData, 'error') === 'account_changed') {
@@ -399,6 +474,10 @@ export function rechargeRoutes(
         }
         return c.json({ error: 'order_conflict' }, 409);
       }
+      if (createRes.status === 503 && readStringField(createRes.errorData, 'error') === 'desktop_recharge_disabled') {
+        resetPricingCmsCache();
+        return createConsoleIntent();
+      }
       if (createRes.status === 400) return c.json({ error: 'invalid_selection' }, 400);
       if (createRes.networkError) {
         throw Object.assign(new Error('Direct recharge unavailable'), { status: createSignal.aborted ? 504 : 502 });
@@ -410,16 +489,19 @@ export function rechargeRoutes(
     if (!direct.success || !isTrustedStripeCheckoutUrl(direct.data.checkoutUrl)) {
       return c.json({ error: 'invalid_checkout_url' }, 502);
     }
+    const normalizedCheckoutUrl = new URL(direct.data.checkoutUrl).href;
     await verifyCredentials(scope, userId);
     await pendingStore?.save({
       workspaceId: wallet.workspaceId,
       operationId: direct.data.operation.operationId,
       updatedAt: Date.now(),
     });
+    rememberClientOp(wallet.workspaceId, direct.data.operation.operationId, clientOperationId);
+    markRecentlyChecked(wallet.workspaceId, direct.data.operation.operationId);
     return c.json({
       mode: 'direct',
       operationId: direct.data.operation.operationId,
-      checkoutUrl: direct.data.checkoutUrl,
+      checkoutUrl: normalizedCheckoutUrl,
     });
   });
   return routes;

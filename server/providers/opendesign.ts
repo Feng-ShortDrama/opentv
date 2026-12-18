@@ -7,7 +7,7 @@ import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginError, type AuthStage
 import { loginFields, type PendingLoginState, type Reauthorization, reauthSatisfied, verifyKeptRuntime, VelaLoginProgress } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
-import { readVelaProfile, type VelaProfile } from './vela-profile.ts';
+import { readVelaProfile, resolveLegacyVelaIdentity, type VelaProfile } from './vela-profile.ts';
 import { writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
@@ -637,9 +637,7 @@ function requestOpenDesign(input: { kind: 'catalog' } | ({ kind: 'account'; url:
     method: account?.method ?? (payload !== undefined ? 'POST' : 'GET'),
     body: payload !== undefined ? JSON.stringify(payload) : undefined,
     headers: account ? {
-      ...account.headers,
-      Authorization: `Bearer ${account.token}`,
-      Accept: 'application/json',
+      ...account.headers, Authorization: `Bearer ${account.token}`, Accept: 'application/json',
       ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
     } : undefined,
     signal: account?.signal ?? AbortSignal.timeout(account ? ACCOUNT_REMOTE_TIMEOUT_MS : 6000),
@@ -1189,6 +1187,8 @@ export async function getAccountStatus(
     token = signedIn ? controlKey : undefined;
     runtimeHash = hashToken(nonEmptyString(profile?.runtimeKey));
     apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
+    ({ email, userId, identityVerified, identityFailed } = await resolveLegacyVelaIdentity(
+      { signedIn, token, apiUrl, endpoints: resolveAmrProfile(), email, userId, fetchMe: fetchOpenDesignJson }));
   } else {
     connectorInstalled = true;
     const [{ amrHome, profile }, version] = await Promise.all([
@@ -1284,16 +1284,16 @@ export async function getAccountStatus(
     if (catalogRejected) rejection.confirmed = true;
     else if (identityVerified || (!sameCredentials && !pendingLogin)) rejectedCatalog = undefined;
   }
-  const identityOrScopeChanged =
-    Boolean(prevStatus) &&
-    (prevStatus?.status.userId !== status.userId ||
-      prevStatus?.status.email !== status.email ||
-      prevStatus?.status.signedIn !== status.signedIn ||
-      prevStatus?.tokenHash !== nextTokenHash ||
-      prevStatus?.status.billingWorkspaceUnresolved !== status.billingWorkspaceUnresolved ||
-      prevStatus?.status.personalWithoutWorkspace !== status.personalWithoutWorkspace ||
-      prevStatus?.status.workspaceConfirmationRequired !== status.workspaceConfirmationRequired ||
-      prevStatus?.status.workspaceId !== status.workspaceId);
+  const sameHydratedUser = Boolean(prevStatus && !prevStatus.status.userId && status.userId &&
+    (!prevStatus.status.email || !status.email || prevStatus.status.email.toLowerCase() === status.email.toLowerCase()));
+  const identityOrScopeChanged = Boolean(prevStatus) && (
+    (prevStatus?.status.userId !== status.userId && !sameHydratedUser) ||
+    (prevStatus?.status.email !== status.email && !(sameHydratedUser && !prevStatus?.status.email)) ||
+    prevStatus?.status.signedIn !== status.signedIn || prevStatus?.tokenHash !== nextTokenHash ||
+    prevStatus?.status.billingWorkspaceUnresolved !== status.billingWorkspaceUnresolved ||
+    prevStatus?.status.personalWithoutWorkspace !== status.personalWithoutWorkspace ||
+    prevStatus?.status.workspaceConfirmationRequired !== status.workspaceConfirmationRequired ||
+    prevStatus?.status.workspaceId !== status.workspaceId);
   if (signedIn) {
     status.accountScope = identityOrScopeChanged ? randomUUID() : prevStatus?.status.accountScope ?? randomUUID();
   }

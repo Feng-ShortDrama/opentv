@@ -14,7 +14,7 @@ import { external, getHost } from '../../host';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { createBalancePolling } from './balancePolling';
 import { pricingText } from '../../i18n/pricing';
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { createTrackingEntryId, trackEvent, trackUiClick } from '../../tracking/tracert';
 import { pricingAmount, pricingContext } from '../../tracking/pricing';
@@ -74,11 +74,18 @@ export function useOffers(wallet?: Wallet, options?: OfferOptions) {
   return { repeat, bonusFor };
 }
 
-export function usePricingCms(locale: string): OpenTvPricingCmsConfig {
+export function usePricingCms(locale: string, refreshToken = 0): { config: OpenTvPricingCmsConfig; ready: boolean } {
   const [loaded, setLoaded] = useState<{ locale: string; config: OpenTvPricingCmsConfig }>();
+  const [settledLocale, setSettledLocale] = useState<string>();
+  const lastRefreshRef = useRef(refreshToken);
   useEffect(() => {
     const controller = new AbortController();
-    apiFetch(`/pricing/config?locale=${encodeURIComponent(locale)}`, { signal: controller.signal })
+    const forceRefresh = refreshToken > lastRefreshRef.current;
+    lastRefreshRef.current = refreshToken;
+    const query = forceRefresh
+      ? `/pricing/config?locale=${encodeURIComponent(locale)}&refresh=true`
+      : `/pricing/config?locale=${encodeURIComponent(locale)}`;
+    apiFetch(query, { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: OpenTvPricingCmsConfig | null) => {
         if (!controller.signal.aborted && data && Array.isArray(data.presetsUsd) && data.presetsUsd.length > 0) {
@@ -87,10 +94,16 @@ export function usePricingCms(locale: string): OpenTvPricingCmsConfig {
       })
       .catch(() => {
         // fail-open: keep bundled fallback defaults when local server or Prism CMS is offline.
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setSettledLocale(locale);
       });
     return () => controller.abort();
-  }, [locale]);
-  return loaded?.locale === locale ? loaded.config : buildFallbackPricingConfig('prod', locale);
+  }, [locale, refreshToken]);
+  return {
+    config: loaded?.locale === locale ? loaded.config : buildFallbackPricingConfig('prod', locale),
+    ready: preview || settledLocale === locale,
+  };
 }
 
 type AccountIssue = 'expired' | 'forbidden' | 'workspaceChanged' | 'accountChanged';
@@ -102,14 +115,17 @@ function accountIssue(status: number, errorCode?: string): AccountIssue | undefi
   }
 }
 
-async function readErrorCode(res: Response): Promise<string | undefined> {
+async function readErrorPayload(res: Response): Promise<Record<string, unknown> | null> {
   const payload: unknown = await res.json().catch(() => {
     // fail-open: non-JSON error bodies fall back to status-based classification.
     return null;
   });
-  return payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
-    ? payload.error
-    : undefined;
+  return payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+}
+
+async function readErrorCode(res: Response): Promise<string | undefined> {
+  const payload = await readErrorPayload(res);
+  return typeof payload?.error === 'string' ? payload.error : undefined;
 }
 
 type WalletIssue = AccountIssue | 'stale' | 'rateLimited' | 'network';
@@ -140,6 +156,8 @@ interface ActiveDirectOrder {
   operationId?: string;
   pendingCancelOperationId?: string;
   baselineBalanceCents: number;
+  paidObserved?: boolean;
+  statusUncertain?: boolean;
 }
 
 function createClientOperationId(): string {
@@ -167,12 +185,24 @@ function useWallet() {
   const scope = signedIn ? account?.accountScope : undefined;
   const workspaceId = account?.workspaceId;
   const [result, setResult] = useState<{ scope: string; wallet?: Wallet; issue?: WalletIssue }>();
+  const [bonusOverrides, setBonusOverrides] = useState<{ scope: string; workspaceId: string; byAmount: Record<number, number> }>();
+  const [pricingConfigVersion, setPricingConfigVersion] = useState(0);
   const [pending, setPending] = useState<number | 'custom' | 'login'>();
   const [pendingRecharge, setPendingRecharge] = useState<PendingRecharge>();
   const [refreshing, setRefreshing] = useState(false);
   const lock = useRef(false);
   const polling = useRef<ReturnType<typeof createBalancePolling> | null>(null);
   const activeOrderRef = useRef<ActiveDirectOrder | null>(null);
+  const lastKnownBalanceRef = useRef<{ scope: string; workspaceId: string; balanceCents: number; promoKey: string } | null>(null);
+  const lastAccountSyncAtRef = useRef(0);
+  const syncAccountBalance = (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastAccountSyncAtRef.current < 500) return;
+    lastAccountSyncAtRef.current = now;
+    void useAppStore.getState().refreshAccount(true, { skipModels: true });
+  };
+  const syncAccountBalanceRef = useRef(syncAccountBalance);
+  syncAccountBalanceRef.current = syncAccountBalance;
   const tRef = useRef(t);
   tRef.current = t;
   const wasSignedIn = useRef(signedIn);
@@ -180,7 +210,16 @@ function useWallet() {
   const cached = !workspaceConfirmationRequired && scope && result?.scope === scope && result.wallet?.workspaceId === workspaceId
     ? result.wallet
     : undefined;
-  const wallet = preview ? (guestPreview ? undefined : sample) : cached;
+  const activeOverrides = scope && workspaceId && bonusOverrides?.scope === scope && bonusOverrides.workspaceId === workspaceId
+    ? bonusOverrides.byAmount
+    : undefined;
+  const wallet = useMemo(() => (
+    preview
+      ? (guestPreview ? undefined : sample)
+      : cached && activeOverrides
+        ? { ...cached, bonusCents: { ...cached.bonusCents, ...activeOverrides } }
+        : cached
+  ), [cached, activeOverrides]);
   const issue = preview || !signedIn ? undefined
     : workspaceConfirmationRequired || !scope || !workspaceId ? 'workspaceChanged'
     : result?.scope === scope ? result.issue : undefined;
@@ -219,16 +258,22 @@ function useWallet() {
 
   useEffect(() => {
     setResult(undefined);
+    setBonusOverrides(undefined);
     setRefreshing(false);
     activeOrderRef.current = null;
+    lastKnownBalanceRef.current = null;
     if (!enabled || preview || !scope || !workspaceId || workspaceConfirmationRequired) return;
     const controller = createBalancePolling({
       window,
       document,
       hasPendingOrder: () => Boolean(activeOrderRef.current?.operationId),
       onCheckoutTimeout() {
-        if (!activeOrderRef.current?.operationId) return;
-        toast(tRef.current.rechargeDelayed, 'info');
+        const tracked = activeOrderRef.current;
+        if (!tracked?.operationId) return;
+        // Only show delayed-credit notice when payment was actually observed or status checks failed.
+        if (tracked.paidObserved || tracked.statusUncertain) {
+          toast(tRef.current.rechargeDelayed, 'info');
+        }
       },
       async refresh(signal) {
         setRefreshing(true);
@@ -258,12 +303,32 @@ function useWallet() {
             return 'issue';
           }
           setResult({ scope, wallet: data });
+          const promoKey = `${Boolean(data.firstTopUp)}:${data.firstRechargeMaxUsd ?? ''}:${data.repeatCampaign?.startsAt ?? ''}:${data.repeatCampaign?.endsBefore ?? ''}`;
+          const prevKnown = lastKnownBalanceRef.current;
+          const sameKnown = Boolean(prevKnown && prevKnown.scope === scope && prevKnown.workspaceId === workspaceId);
+          const balanceChanged = Boolean(sameKnown && prevKnown!.balanceCents !== data.balanceCents);
+          const promoChanged = Boolean(sameKnown && prevKnown!.promoKey !== promoKey);
+          const storedCloudUsd = useAppStore.getState().accountStatus?.billing?.balanceUsd;
+          const cloudLagsBehindApiWallet =
+            !prevKnown && typeof storedCloudUsd === 'number' && data.balanceCents / 100 > storedCloudUsd + 0.0001;
+          lastKnownBalanceRef.current = { scope, workspaceId, balanceCents: data.balanceCents, promoKey };
+          if (balanceChanged || promoChanged) {
+            setBonusOverrides(undefined);
+          }
+          if (balanceChanged || cloudLagsBehindApiWallet) {
+            syncAccountBalanceRef.current(balanceChanged);
+          }
           return data;
         };
 
         try {
           const walletData = await readBalanceJson();
-          if (typeof walletData !== 'object') return;
+          if (typeof walletData !== 'object') {
+            if (walletData === 'error' && !signal.aborted && activeOrderRef.current?.operationId) {
+              activeOrderRef.current.statusUncertain = true;
+            }
+            return;
+          }
           const tracked = activeOrderRef.current;
           if (tracked?.operationId && tracked.scope === scope && tracked.workspaceId === workspaceId) {
             const opId = tracked.operationId;
@@ -303,6 +368,7 @@ function useWallet() {
                   const balanceIncreased = walletData.balanceCents > tracked.baselineBalanceCents;
                   if (paid && (applied || balanceIncreased)) {
                     activeOrderRef.current = null;
+                    setBonusOverrides(undefined);
                     controller.clearCheckout();
                     let finalBalance = walletData.balanceCents;
                     if (!balanceIncreased) {
@@ -310,6 +376,7 @@ function useWallet() {
                       if (typeof refreshed === 'object') finalBalance = refreshed.balanceCents;
                     }
                     if (!signal.aborted) {
+                      syncAccountBalanceRef.current(true);
                       toast(tRef.current.rechargeCredited, 'success');
                     }
                     return finalBalance;
@@ -317,17 +384,32 @@ function useWallet() {
                   if (statusData.paymentStatus === 'expired' || statusData.paymentStatus === 'failed') {
                     activeOrderRef.current = null;
                     controller.clearCheckout();
+                  } else if (paid) {
+                    tracked.paidObserved = true;
+                    tracked.statusUncertain = false;
+                  } else {
+                    tracked.statusUncertain = false;
                   }
+                } else {
+                  tracked.statusUncertain = true;
                 }
               }
             } catch {
               // fail-open: keep polling on transient status check errors.
+              if (!signal.aborted && activeOrderRef.current?.operationId === opId) {
+                tracked.statusUncertain = true;
+              }
             }
           }
           return walletData.balanceCents;
         } catch (error) {
-          if (!signal.aborted) setResult(prev => ({ scope, wallet: prev?.scope === scope ? prev.wallet : undefined,
-            issue: error instanceof TypeError ? 'network' : 'stale' }));
+          if (!signal.aborted) {
+            if (activeOrderRef.current?.operationId) {
+              activeOrderRef.current.statusUncertain = true;
+            }
+            setResult(prev => ({ scope, wallet: prev?.scope === scope ? prev.wallet : undefined,
+              issue: error instanceof TypeError ? 'network' : 'stale' }));
+          }
         } finally {
           if (!signal.aborted) setRefreshing(false);
         }
@@ -448,7 +530,8 @@ function useWallet() {
       }
       if (!res.ok) {
         if (res.status === 409) {
-          const conflictCode = await readErrorCode(res);
+          const payload = await readErrorPayload(res);
+          const conflictCode = typeof payload?.error === 'string' ? payload.error : undefined;
           if (controller !== polling.current) {
             stage = 'scope_changed';
             return;
@@ -460,6 +543,24 @@ function useWallet() {
             controller?.clearCheckout();
             tab?.close();
             tab = null;
+            const rawActual = payload?.actualBonusCents;
+            if (typeof rawActual === 'number' && Number.isSafeInteger(rawActual) && rawActual >= 0) {
+              setBonusOverrides(prev => ({
+                scope,
+                workspaceId: wallet.workspaceId,
+                byAmount: {
+                  ...(prev?.scope === scope && prev.workspaceId === wallet.workspaceId ? prev.byAmount : {}),
+                  [amount]: rawActual,
+                },
+              }));
+            } else {
+              setBonusOverrides(prev => {
+                if (!prev || prev.scope !== scope || prev.workspaceId !== wallet.workspaceId || !(amount in prev.byAmount)) return prev;
+                const { [amount]: _removed, ...rest } = prev.byAmount;
+                return Object.keys(rest).length > 0 ? { ...prev, byAmount: rest } : undefined;
+              });
+            }
+            setPricingConfigVersion(v => v + 1);
             await controller?.refresh({ force: true });
             if (controller === polling.current) return 'offerChanged';
             return;
@@ -545,7 +646,9 @@ function useWallet() {
         if (controller !== polling.current || activeOrderRef.current !== attemptOrder) return;
         if (entitlementStatus === 'applied' || (typeof nextBalance === 'number' && nextBalance > baseline)) {
           activeOrderRef.current = null;
+          setBonusOverrides(undefined);
           controller.clearCheckout();
+          syncAccountBalanceRef.current(true);
           toast(tRef.current.rechargeCredited, 'success');
         } else {
           if (paidOpId) {
@@ -556,6 +659,8 @@ function useWallet() {
               operationId: paidOpId,
               pendingCancelOperationId: undefined,
               baselineBalanceCents: baseline,
+              paidObserved: true,
+              statusUncertain: false,
             };
             controller.startCheckoutPolling();
           } else {
@@ -573,7 +678,13 @@ function useWallet() {
           activeOrderRef.current = null;
           throw new Error('Invalid checkout URL');
         }
-        activeOrderRef.current = { ...attemptOrder, operationId, pendingCancelOperationId: undefined };
+        activeOrderRef.current = {
+          ...attemptOrder,
+          operationId,
+          pendingCancelOperationId: undefined,
+          paidObserved: false,
+          statusUncertain: false,
+        };
         url = data.checkoutUrl;
       } else {
         const intentId = typeof data.intentId === 'string' ? data.intentId.trim() : '';
@@ -615,8 +726,16 @@ function useWallet() {
   }
   return {
     wallet, workspaceId, busy: pending !== undefined || !enabled || loggingIn, pending, checkout, signIn, locale, t, signedIn, stale, issue,
-    pendingRecharge, clearPendingRecharge: () => setPendingRecharge(undefined),
-    refreshing, refresh: () => polling.current?.refresh(),
+    pendingRecharge, clearPendingRecharge: () => setPendingRecharge(undefined), pricingConfigVersion,
+    refreshing, refresh: () => {
+      setBonusOverrides(undefined);
+      const pendingRefresh = polling.current?.refresh();
+      if (!pendingRefresh) {
+        syncAccountBalanceRef.current();
+        return undefined;
+      }
+      return pendingRefresh.finally(() => syncAccountBalanceRef.current());
+    },
   };
 }
 

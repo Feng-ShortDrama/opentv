@@ -48,9 +48,9 @@ function ModelInfo({ slug, name, hint, preset }: {
 export default function PricingPage() {
   const {
     t: baseCopy, locale, busy, pending, checkout, signIn, wallet, workspaceId, signedIn,
-    pendingRecharge, clearPendingRecharge, refresh, refreshing, stale, issue,
+    pendingRecharge, clearPendingRecharge, pricingConfigVersion, refresh, refreshing, stale, issue,
   } = useBilling();
-  const cmsConfig = usePricingCms(locale);
+  const { config: cmsConfig, ready: cmsReady } = usePricingCms(locale, pricingConfigVersion);
   const t = cmsConfig.copyOverrides ? { ...baseCopy, ...cmsConfig.copyOverrides } : baseCopy;
   const consoleMode = !preview && cmsConfig.checkoutMode === 'console';
   const presetAmounts = cmsConfig.presetsUsd.length > 0 ? cmsConfig.presetsUsd : defaultAmounts;
@@ -130,8 +130,12 @@ export default function PricingPage() {
   );
   const resumeHandlersRef = useRef({ bonusFor, startCheckout, clearPendingRecharge });
   resumeHandlersRef.current = { bonusFor, startCheckout, clearPendingRecharge };
+  useEffect(() => () => {
+    // Clear stashed signed-out recharge intent when leaving /pricing so returning minutes later never auto-opens Stripe.
+    resumeHandlersRef.current.clearPendingRecharge();
+  }, []);
   useEffect(() => {
-    if (!pendingRecharge || !signedIn || !wallet?.canRecharge || stale || warning || busy) return;
+    if (!cmsReady || !pendingRecharge || !signedIn || !wallet?.canRecharge || stale || warning || busy) return;
     const { bonusFor: readBonus, startCheckout: launchCheckout, clearPendingRecharge: clearPending } = resumeHandlersRef.current;
     if (Date.now() >= pendingRecharge.expiresAt) {
       clearPending();
@@ -156,7 +160,7 @@ export default function PricingPage() {
       prefilledRef.current = pendingRecharge;
       setCustom(String(pendingRecharge.amount));
     }
-  }, [pendingRecharge, signedIn, wallet, stale, warning, busy, max, minCustomUsd, nativeExternal]);
+  }, [cmsReady, pendingRecharge, signedIn, wallet, stale, warning, busy, max, minCustomUsd, nativeExternal]);
   const aboveLimit = max != null && amount > max;
   const valid = /^\d+$/.test(custom) && amount >= minCustomUsd && Number.isSafeInteger(amount * 100) && !aboveLimit;
   const topUpLabel = (value: number) => consoleMode ? t.openRecharge : t.topUpAmount.replace('{amount}', usd(value));

@@ -254,18 +254,44 @@ const sharedPricingTopupTierSchema = z.object({
   bonusPercent: z.number().positive().max(200),
 });
 
+const pricingCheckoutModeSchema = z.enum(['direct', 'console']);
+
 const sharedPricingContentSchema = z.object({
+  checkoutMode: z.unknown().optional(),
+  desktopCheckoutMode: z.unknown().optional(),
   campaign: z
     .object({
       enabled: z.boolean().optional(),
       topup: z
         .object({
+          checkoutMode: z.unknown().optional(),
           tiers: z.array(sharedPricingTopupTierSchema).min(1).optional(),
         })
         .optional(),
     })
     .optional(),
 });
+
+/**
+ * Tolerant parser for the remote checkout mode fallback switch on the shared Pricing
+ * resource (`campaign.topup.checkoutMode`, top-level `desktopCheckoutMode`, or `checkoutMode`).
+ * Returns null if absent or unrecognized so v5/v6 payloads remain fully compatible.
+ */
+export function parseSharedPricingCheckoutMode(content: unknown): PricingCheckoutMode | null {
+  if (!content || typeof content !== 'object') return null;
+  const record = content as Record<string, unknown>;
+  const campaign = record.campaign && typeof record.campaign === 'object'
+    ? (record.campaign as Record<string, unknown>)
+    : undefined;
+  const topup = campaign?.topup && typeof campaign.topup === 'object'
+    ? (campaign.topup as Record<string, unknown>)
+    : undefined;
+  for (const candidate of [topup?.checkoutMode, record.desktopCheckoutMode, record.checkoutMode]) {
+    const parsed = pricingCheckoutModeSchema.safeParse(candidate);
+    if (parsed.success) return parsed.data;
+  }
+  return null;
+}
 
 /**
  * Dual-compatible v5/v6 parser for the shared Pricing resource (read-only).

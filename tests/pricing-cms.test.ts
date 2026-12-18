@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
+import { createServer } from '../server/index.ts';
 import { getOpenTvPricingConfig, resetPricingCmsCache } from '../server/pricing-cms.ts';
 import { resetGoPricingCache } from '../server/go-pricing.ts';
 import {
   DEFAULT_REPEAT_TIERS,
   desktopPricingResourceSchema,
+  parseSharedPricingCheckoutMode,
   PRISM_COROUTER_MODELS_RESOURCE_ID,
   PRISM_SHARED_PRICING_RESOURCE_ID,
 } from '../shared/prism-pricing.ts';
+import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
 test('Prism cannot lower the AMR checkout minimum or discard valid custom limits', () => {
   assert.equal(desktopPricingResourceSchema.parse({ minCustomUsd: 5 }).minCustomUsd, 10);
@@ -138,7 +144,7 @@ test('supports v5 shared pricing payloads cleanly and never falls back from prod
 
   const requestedOrigins: string[] = [];
 
-  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+  const v5Mock = t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
     requestedOrigins.push(url.origin);
     if (url.pathname.includes(PRISM_SHARED_PRICING_RESOURCE_ID) && url.pathname.endsWith('/en.json')) {
@@ -159,13 +165,14 @@ test('supports v5 shared pricing payloads cleanly and never falls back from prod
   assert.equal(v5Config.meta.sharedPricingSchemaVersion, 5);
   assert.deepEqual(v5Config.repeatTiers, DEFAULT_REPEAT_TIERS);
   assert.ok(requestedOrigins.every((origin) => origin === 'https://r.open-design.ai'));
+  v5Mock.mock.restore();
 
   // When Prism is completely unreachable in prod, fail closed to bundled fallback without touching dev.
   resetPricingCmsCache();
   resetGoPricingCache();
   const offlineOrigins: string[] = [];
 
-  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+  const offlineMock = t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
     offlineOrigins.push(url.origin);
     return new Response(null, { status: 503 });
@@ -176,10 +183,11 @@ test('supports v5 shared pricing payloads cleanly and never falls back from prod
   assert.equal(offlineConfig.locale, 'ja');
   assert.deepEqual(offlineConfig.repeatTiers, DEFAULT_REPEAT_TIERS);
   assert.ok(offlineOrigins.every((origin) => origin === 'https://r.open-design.ai'));
+  offlineMock.mock.restore();
 
   // `off` mode makes zero network requests.
   const offOrigins: string[] = [];
-  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+  const offMock = t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
     offOrigins.push(url.origin);
     return new Response(null, { status: 503 });
@@ -189,4 +197,129 @@ test('supports v5 shared pricing payloads cleanly and never falls back from prod
   assert.equal(offConfig.checkoutMode, 'direct');
   assert.equal(offConfig.environment, 'off');
   assert.equal(offOrigins.length, 0);
+  offMock.mock.restore();
+});
+
+test('parses remote checkoutMode from shared pricing resource, honors forceRefresh, and falls back to console via default createServer', async (t) => {
+  // 1. Unit checks for parseSharedPricingCheckoutMode priority and v5/invalid tolerance.
+  assert.equal(parseSharedPricingCheckoutMode({ campaign: { topup: { checkoutMode: 'console' } } }), 'console');
+  assert.equal(parseSharedPricingCheckoutMode({ desktopCheckoutMode: 'console' }), 'console');
+  assert.equal(parseSharedPricingCheckoutMode({ checkoutMode: 'console' }), 'console');
+  assert.equal(parseSharedPricingCheckoutMode({ campaign: { topup: { checkoutMode: 'direct' } }, checkoutMode: 'console' }), 'direct');
+  assert.equal(parseSharedPricingCheckoutMode({ campaign: { topup: { checkoutMode: 'bogus' } }, plans: [] }), null);
+  assert.equal(parseSharedPricingCheckoutMode({ plans: [{ id: 'go' }] }), null);
+
+  // 2. Default createServer path (no OPENTV_PRISM_PRICING_RESOURCE_ID) reads console switch from
+  //    PRISM_SHARED_PRICING_RESOURCE_ID and routes POST /api/billing/recharge to /api/v1/auth/intents.
+  resetPricingCmsCache();
+  resetGoPricingCache();
+  const home = await mkdtemp(path.join(os.tmpdir(), 'tv-pricing-console-'));
+  const fixture = manageOpenDesignFixture(t, home);
+  fixture.setEnvironment({
+    HOME: home,
+    USERPROFILE: home,
+    AMR_HOME: home,
+    LOCALAPPDATA: home,
+    XDG_DATA_HOME: home,
+    PATH: '/usr/bin:/bin',
+    OPENTV_VELA_BIN: path.join(home, 'no-vela'),
+    OPENTV_TELEMETRY: '0',
+    OPENTV_PRISM_ENV: 'prod',
+    OPENTV_PRISM_PRICING_RESOURCE_ID: '',
+  });
+  await writeFile(
+    path.join(home, 'config.json'),
+    JSON.stringify({ profiles: { prod: { controlKey: 'mock-key', user: { id: 'owner-1', name: 'Owner' } } } }),
+  );
+  const workspace = {
+    workspaceId: 'ws-1',
+    activeWorkspaceId: 'ws-1',
+    workspaceName: 'Studio',
+    lifecycleState: 'active',
+    permissions: { canManageBilling: true },
+    workspaceMemberId: 'member-1',
+    role: 'owner',
+    workspaceType: 'personal',
+    isDefault: true,
+  };
+  let remoteCheckoutMode: 'console' | 'direct' = 'console';
+  const upstreamPaths: string[] = [];
+  const nativeFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    if (url.hostname === '127.0.0.1') return nativeFetch(req);
+    if (url.pathname.includes(PRISM_SHARED_PRICING_RESOURCE_ID)) {
+      return Response.json(
+        envelope(PRISM_SHARED_PRICING_RESOURCE_ID, 'prod', 'en', 7, '2.0.1', {
+          plans: [],
+          campaign: {
+            enabled: true,
+            topup: { checkoutMode: remoteCheckoutMode },
+          },
+        }),
+      );
+    }
+    if (url.hostname === 'amr-api.open-design.ai') {
+      upstreamPaths.push(`${req.method} ${url.pathname}`);
+      if (url.pathname === '/api/v1/workspaces') return Response.json({ items: [workspace] });
+      if (url.pathname.endsWith('/current')) return Response.json(workspace);
+      if (url.pathname.endsWith('/billing/snapshot')) {
+        return Response.json({
+          ...workspace,
+          wallet: { balanceUsd: '10' },
+          apiWallet: { enabled: true, balanceUsd: '10' },
+          plan: { tier: 'free' },
+          permissions: { canRecharge: true },
+        });
+      }
+      if (url.pathname === '/api/v1/auth/intents' && req.method === 'POST') {
+        return Response.json({ intentId: 'fallback-intent-99' });
+      }
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  const handle = await createServer({
+    port: 0,
+    host: '127.0.0.1',
+    projectsDir: path.join(home, 'projects'),
+    configPath: path.join(home, 'tv.json'),
+    templatesPath: path.join(home, 'templates.json'),
+    enableWatcher: false,
+    writeRuntimeState: false,
+  });
+  fixture.trackStudio(handle);
+  const { url } = await handle.listen(0, '127.0.0.1');
+
+  const cfgRes = await nativeFetch(`${url}/api/pricing/config?locale=en-US`);
+  assert.equal(cfgRes.status, 200);
+  const cfg = (await cfgRes.json()) as { source: string; checkoutMode: string };
+  assert.equal(cfg.source, 'prism');
+  assert.equal(cfg.checkoutMode, 'console');
+
+  const statusRes = await nativeFetch(`${url}/api/account/status?refresh=true`);
+  const { account } = (await statusRes.json()) as { account: { accountScope: string } };
+  assert.ok(account.accountScope);
+
+  const rechargeRes = await nativeFetch(`${url}/api/billing/recharge`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-OpenTV-Account-Scope': account.accountScope,
+      Origin: url,
+    },
+    body: JSON.stringify({ workspaceId: 'ws-1', amountUsd: 20, locale: 'en-US' }),
+  });
+  assert.equal(rechargeRes.status, 200);
+  assert.deepEqual(await rechargeRes.json(), { mode: 'intent', intentId: 'fallback-intent-99' });
+  assert.ok(upstreamPaths.includes('POST /api/v1/auth/intents'));
+  assert.ok(upstreamPaths.every(p => !p.includes('/desktop-recharges')));
+
+  // 3. `?refresh=true` bypasses the 5-minute Prism cache and observes updated checkoutMode immediately.
+  remoteCheckoutMode = 'direct';
+  const cachedRes = await nativeFetch(`${url}/api/pricing/config?locale=en-US`);
+  assert.equal(((await cachedRes.json()) as { checkoutMode: string }).checkoutMode, 'console');
+  const refreshedRes = await nativeFetch(`${url}/api/pricing/config?locale=en-US&refresh=true`);
+  assert.equal(((await refreshedRes.json()) as { checkoutMode: string }).checkoutMode, 'direct');
 });

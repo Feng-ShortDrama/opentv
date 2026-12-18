@@ -56,8 +56,18 @@ export function safeRechargeUrl(value: unknown, fallback = endpoints.go + '/'): 
   return fallback;
 }
 
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
 export function isTrustedStripeCheckoutUrl(value: unknown): value is string {
-  if (typeof value !== 'string' || !value || value.length > 4096 || value !== value.trim()) return false;
+  if (
+    typeof value !== 'string' ||
+    !value ||
+    value.length > 4096 ||
+    value !== value.trim() ||
+    CONTROL_CHAR_RE.test(value)
+  ) {
+    return false;
+  }
   try {
     const url = new URL(value);
     return url.protocol === 'https:' && url.hostname === 'checkout.stripe.com' && !url.port && !url.username && !url.password;

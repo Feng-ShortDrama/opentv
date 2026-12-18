@@ -1,7 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import path from 'node:path';
+import { unlink } from 'node:fs/promises';
 import { z } from 'zod';
+import { managedConfigPath, readConfigBytes, writePrivateConfig } from './providers/private-config.ts';
 
 export const PENDING_RECHARGE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -23,11 +22,12 @@ export interface PendingRechargeStore {
 
 async function readRawRecord(filePath: string): Promise<PendingRechargeRecord | null> {
   try {
-    const raw = await readFile(filePath, 'utf8');
-    const parsed = pendingRechargeRecordSchema.safeParse(JSON.parse(raw));
+    const bytes = await readConfigBytes(filePath);
+    if (!bytes) return null;
+    const parsed = pendingRechargeRecordSchema.safeParse(JSON.parse(bytes.toString('utf8')));
     return parsed.success ? parsed.data : null;
   } catch {
-    // fail-open: missing or corrupted pending-recharge state must never block billing requests.
+    // fail-open: missing, symlinked, or corrupted pending-recharge state must never block billing requests.
     return null;
   }
 }
@@ -72,14 +72,12 @@ export function createPendingRechargeStore(filePath: string): PendingRechargeSto
       return serialize(async () => {
         const parsed = pendingRechargeRecordSchema.safeParse(record);
         if (!parsed.success) return;
-        const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
         try {
-          await mkdir(path.dirname(filePath), { recursive: true });
-          await writeFile(tmpPath, JSON.stringify(parsed.data), { encoding: 'utf8', mode: 0o600 });
-          await rename(tmpPath, filePath);
+          // Uses private-config helpers: symlink-safe parent & file checks, private directory ACLs,
+          // 0o600 temp file with Windows ACL, fsync, and renameWithRetry for Windows Defender lock safety.
+          await writePrivateConfig(filePath, JSON.stringify(parsed.data), managedConfigPath(filePath));
         } catch {
           // fail-open: local pending-recharge persistence is best-effort and must not fail checkout.
-          await safeUnlink(tmpPath);
         }
       });
     },

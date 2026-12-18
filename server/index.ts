@@ -3579,11 +3579,11 @@ export async function createServer(
     // Hono has finalized the downstream response. Replace it to withhold an in-flight intent.
     if (!config().featureFlags.pricingPageEnabled) c.res = unavailable();
   });
-  app.route(standaloneApiPrefix + '/billing', rechargeRoutes(() => providers.getAccountStatus(), undefined, locale => getOpenTvPricingConfig({ locale, onFailure: failure('pricing_sync') }).then(cfg => cfg.checkoutMode), { pendingStorePath: path.join(path.dirname(providers.configPath), 'pending-recharge.json') }));
+  app.route(standaloneApiPrefix + '/billing', rechargeRoutes(refresh => providers.getAccountStatus(refresh), undefined, locale => getOpenTvPricingConfig({ locale, onFailure: failure('pricing_sync') }).then(cfg => cfg.checkoutMode), { pendingStorePath: path.join(path.dirname(providers.configPath), 'pending-recharge.json') }));
   api.get('/pricing/go', async c => c.json(await goPricing()));
   api.get('/pricing/config', async c => {
     c.header('Cache-Control', 'no-store');
-    return c.json(await getOpenTvPricingConfig({ locale: c.req.query('locale'), onFailure: failure('pricing_sync') }));
+    return c.json(await getOpenTvPricingConfig({ locale: c.req.query('locale'), forceRefresh: c.req.query('refresh') === 'true' || c.req.query('refresh') === '1', onFailure: failure('pricing_sync') }));
   });
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);

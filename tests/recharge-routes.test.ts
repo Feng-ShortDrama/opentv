@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { createPendingRechargeStore } from '../server/pending-recharge-store.ts';
 import { rechargeRoutes } from '../server/recharge.ts';
 import { authorizationUrl, OPENDESIGN_API_URL } from '../server/providers/opendesign.ts';
 import { AMR_PROFILE_ENDPOINTS, isTrustedStripeCheckoutUrl, rechargeIntentUrl } from '../shared/link-billing.ts';
@@ -142,12 +143,12 @@ test('direct checkout calls Cloud desktop-recharges with expected user header, s
     entry: 'desktop_pricing',
   });
 
-  // Locale mapping: ja-JP -> ja, en-US -> en-US, zh-TW -> zh-TW, unsupported ko-KR omitted.
+  // Locale mapping: ja-JP -> ja, en-US -> en-US, zh-TW -> zh-TW, ko-KR -> ko.
   for (const [inputLocale, expectedLocale] of [
     ['ja-JP', 'ja'],
     ['en-US', 'en-US'],
     ['zh-TW', 'zh-TW'],
-    ['ko-KR', undefined],
+    ['ko-KR', 'ko'],
   ] as const) {
     const r = await f.open(40, 'A', { clientOperationId: CLIENT_OP_2, locale: inputLocale });
     assert.equal(r.status, 200);
@@ -234,6 +235,9 @@ test('rejects untrusted or malformed Stripe checkout URLs with 502 invalid_check
     'https://checkout.stripe.com.evil.example/c/pay/cs_test',
     'https://user:pass@checkout.stripe.com/c/pay/cs_test',
     'https://checkout.stripe.com:8443/c/pay/cs_test',
+    'https://checkout.stripe.com/c/pay/cs_test\r\nfoo',
+    'https://checkout.stripe.com/c/pay/cs_\u0000test',
+    'https://checkout.stripe.com/c/pay/cs_\ttest',
     'javascript:alert(1)',
     '',
   ]) {
@@ -659,4 +663,234 @@ test('persists pending direct recharge across restart and reconciles on /balance
   assert.equal(credited.status, 200);
   assert.deepEqual(await credited.json(), { mode: 'already_paid', operationId: OP_ID_1, entitlementStatus: 'applied' });
   await assert.rejects(() => readFile(pendingStorePath, 'utf8'));
+});
+
+test('enforces non-empty X-Expected-App-User-Id on all Cloud desktop-recharges calls with refresh fallback and fail-closed guard', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-userid-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pendingStorePath = path.join(dir, 'pending-recharge.json');
+
+  const current = {
+    workspaceId: 'A', activeWorkspaceId: 'A', workspaceMemberId: 'member', workspaceName: 'Team',
+    role: 'owner', lifecycleState: 'active', permissions: { canManageBilling: true },
+  };
+  const snapshot = { ...current, plan: { tier: 'free' }, permissions: { canRecharge: true }, apiWallet: { enabled: true, balanceUsd: '0.0000' } };
+  const upstreamRecharges: Array<{ url: string; expectedUser: string | null }> = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    const req = new Request(url, init);
+    if (url.endsWith('/current')) return Response.json(current);
+    if (url.endsWith('/billing/snapshot')) return Response.json(snapshot);
+    if (url.includes('/billing/desktop-recharges')) {
+      upstreamRecharges.push({ url, expectedUser: req.headers.get('x-expected-app-user-id') });
+      if (url.endsWith('/billing/desktop-recharges')) {
+        return Response.json({ operation: { operationId: OP_ID_1 }, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_uid_1' });
+      }
+      return Response.json({ operation: { operationId: OP_ID_1, paymentStatus: 'awaiting_payment', entitlementStatus: 'pending' } });
+    }
+    throw new Error('Unexpected fetch: ' + url);
+  });
+
+  // 1. When credentials(scope) lacks userId, falls back to account(true) refresh userId.
+  let refreshCalls = 0;
+  const appWithRefresh = rechargeRoutes(
+    async (refresh) => {
+      if (refresh) {
+        refreshCalls += 1;
+        return { signedIn: true, accountScope: 'scope', workspaceId: 'A', userId: 'refreshed-uid-42' };
+      }
+      return { signedIn: true, accountScope: 'scope', workspaceId: 'A' };
+    },
+    async () => ({ apiUrl: OPENDESIGN_API_URL, token: 'mock-control' }),
+    async () => 'direct',
+    { pendingStorePath },
+  );
+  const res1 = await appWithRefresh.request('/recharge', {
+    method: 'POST',
+    headers: { 'X-OpenTV-Account-Scope': 'scope', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(res1.status, 200);
+  assert.equal(refreshCalls, 1);
+  assert.equal(upstreamRecharges.length, 1);
+  assert.equal(upstreamRecharges[0].expectedUser, 'refreshed-uid-42');
+
+  // 2. When userId is still empty after refresh, fail-closed with 401 on direct create/poll and skip reconcile on /balance.
+  upstreamRecharges.length = 0;
+  await writeFile(pendingStorePath, JSON.stringify({ workspaceId: 'A', operationId: OP_ID_1, updatedAt: Date.now() }));
+  const appMissingUid = rechargeRoutes(
+    async () => ({ signedIn: true, accountScope: 'scope', workspaceId: 'A' }),
+    async () => ({ apiUrl: OPENDESIGN_API_URL, token: 'mock-control' }),
+    async () => 'direct',
+    { pendingStorePath },
+  );
+  const balRes = await appMissingUid.request('/balance', { headers: { 'X-OpenTV-Account-Scope': 'scope' } });
+  assert.equal(balRes.status, 200);
+  assert.equal(upstreamRecharges.length, 0);
+
+  const pollRes = await appMissingUid.request(`/recharge/${OP_ID_1}`, { headers: { 'X-OpenTV-Account-Scope': 'scope' } });
+  assert.equal(pollRes.status, 401);
+  const createRes = await appMissingUid.request('/recharge', {
+    method: 'POST',
+    headers: { 'X-OpenTV-Account-Scope': 'scope', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_2 }),
+  });
+  assert.equal(createRes.status, 401);
+  assert.equal(upstreamRecharges.length, 0);
+});
+
+test('throttles /balance pending-recharge reconciliation and rejects symlink targets in pending store', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-pending-throttle-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pendingStorePath = path.join(dir, 'pending-recharge.json');
+
+  // 1. Symlink refusal: createPendingRechargeStore must never overwrite or read through a symlink.
+  const targetFile = path.join(dir, 'outside.txt');
+  const symlinkPath = path.join(dir, 'pending-link.json');
+  await writeFile(targetFile, 'untouched-secret');
+  await symlink(targetFile, symlinkPath);
+  const symlinkStore = createPendingRechargeStore(symlinkPath);
+  await symlinkStore.save({ workspaceId: 'A', operationId: OP_ID_1, updatedAt: Date.now() });
+  assert.equal(await symlinkStore.read('A'), null);
+  assert.equal(await readFile(targetFile, 'utf8'), 'untouched-secret');
+
+  // 2. Throttle window: repeated /balance calls or /balance after /recharge/:opId skip duplicate status queries.
+  const current = {
+    workspaceId: 'A', activeWorkspaceId: 'A', workspaceMemberId: 'member', workspaceName: 'Team',
+    role: 'owner', lifecycleState: 'active', permissions: { canManageBilling: true },
+  };
+  const snapshot = { ...current, plan: { tier: 'free' }, permissions: { canRecharge: true }, apiWallet: { enabled: true, balanceUsd: '0.0000' } };
+  let statusQueries = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/current')) return Response.json(current);
+    if (url.endsWith('/billing/snapshot')) return Response.json(snapshot);
+    if (url.endsWith(`/billing/desktop-recharges/${OP_ID_1}`)) {
+      statusQueries += 1;
+      return Response.json({
+        operation: { operationId: OP_ID_1, paymentStatus: 'awaiting_payment', entitlementStatus: 'pending' },
+      });
+    }
+    throw new Error('Unexpected fetch: ' + url);
+  });
+
+  await writeFile(pendingStorePath, JSON.stringify({ workspaceId: 'A', operationId: OP_ID_1, updatedAt: Date.now() }));
+  const app = rechargeRoutes(
+    async () => ({ signedIn: true, accountScope: 'scope', workspaceId: 'A', userId: 'user-owner-1' }),
+    async () => ({ apiUrl: OPENDESIGN_API_URL, token: 'mock-control', userId: 'user-owner-1' }),
+    async () => 'direct',
+    { pendingStorePath, reconcileThrottleMs: 40 },
+  );
+  const headers = { 'X-OpenTV-Account-Scope': 'scope' };
+  assert.equal((await app.request('/balance', { headers })).status, 200);
+  assert.equal(statusQueries, 1);
+  // Second /balance inside throttle window skips reconcile.
+  assert.equal((await app.request('/balance', { headers })).status, 200);
+  assert.equal(statusQueries, 1);
+  // After throttle expires, explicit poll resets the window so the next /balance skips reconcile too.
+  await new Promise(resolve => setTimeout(resolve, 55));
+  assert.equal((await app.request(`/recharge/${OP_ID_1}`, { headers })).status, 200);
+  assert.equal(statusQueries, 2);
+  assert.equal((await app.request('/balance', { headers })).status, 200);
+  assert.equal(statusQueries, 2);
+});
+
+test('auto-falls back to console intent on 503 desktop_recharge_disabled and cancels persisted pending order across restart', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-r03-r05-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pendingStorePath = path.join(dir, 'pending-recharge.json');
+
+  const current = {
+    workspaceId: 'A', activeWorkspaceId: 'A', workspaceMemberId: 'member', workspaceName: 'Team',
+    role: 'owner', lifecycleState: 'active', permissions: { canManageBilling: true },
+  };
+  const snapshot = { ...current, plan: { tier: 'free' }, permissions: { canRecharge: true }, apiWallet: { enabled: true, balanceUsd: '0.0000' } };
+  let createStatus = 503;
+  let createBody: Record<string, unknown> = { error: 'desktop_recharge_disabled' };
+  let cancelStatus = 200;
+  let cancelBody: Record<string, unknown> = { status: 'cancelled' };
+  const calls: string[] = [];
+
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    const req = new Request(url, init);
+    calls.push(`${req.method} ${new URL(url).pathname}`);
+    if (url.endsWith('/current')) return Response.json(current);
+    if (url.endsWith('/billing/snapshot')) return Response.json(snapshot);
+    if (url.endsWith('/auth/intents')) return Response.json({ intentId: 'emergency-console-intent' });
+    if (url.endsWith('/cancel')) return Response.json(cancelBody, { status: cancelStatus });
+    if (url.endsWith('/billing/desktop-recharges')) return Response.json(createBody, { status: createStatus });
+    throw new Error('Unexpected fetch: ' + url);
+  });
+
+  const makeApp = () => rechargeRoutes(
+    async () => ({ signedIn: true, accountScope: 'scope', workspaceId: 'A', userId: 'user-owner-1' }),
+    async () => ({ apiUrl: OPENDESIGN_API_URL, token: 'mock-control', userId: 'user-owner-1' }),
+    async () => 'direct',
+    { pendingStorePath },
+  );
+  const headers = { 'X-OpenTV-Account-Scope': 'scope', 'Content-Type': 'application/json' };
+
+  // R-03a: 503 desktop_recharge_disabled with no pending order auto-falls back to console mode=intent.
+  const app1 = makeApp();
+  const fallbackRes = await app1.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(fallbackRes.status, 200);
+  assert.deepEqual(await fallbackRes.json(), { mode: 'intent', intentId: 'emergency-console-intent' });
+  assert.ok(calls.includes('POST /api/v1/auth/intents'));
+
+  // R-03b: Ordinary 503 billing_unavailable does NOT fall back to console intent.
+  calls.length = 0;
+  createBody = { error: 'billing_unavailable' };
+  const ordinary503 = await app1.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(ordinary503.status, 503);
+  assert.equal(calls.includes('POST /api/v1/auth/intents'), false);
+
+  // R-03c: Unresolved previousOperationId whose /cancel fails with 503 does NOT fall back to console intent.
+  calls.length = 0;
+  cancelStatus = 503;
+  cancelBody = { error: 'desktop_recharge_disabled' };
+  const unresolvedCancel = await app1.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 40, previousOperationId: OP_ID_1, clientOperationId: CLIENT_OP_2 }),
+  });
+  assert.equal(unresolvedCancel.status, 503);
+  assert.equal(calls.includes('POST /api/v1/auth/intents'), false);
+
+  // R-05: After restart, POST /recharge without explicit previousOperationId cancels persisted OP_ID_1 first.
+  await writeFile(pendingStorePath, JSON.stringify({ workspaceId: 'A', operationId: OP_ID_1, updatedAt: Date.now() }));
+  const appAfterRestart = makeApp();
+  calls.length = 0;
+  cancelStatus = 200;
+  cancelBody = { status: 'cancelled' };
+  createStatus = 200;
+  createBody = { operation: { operationId: OP_ID_2 }, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_after_restart' };
+  const afterRestartRes = await appAfterRestart.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 40, clientOperationId: CLIENT_OP_2 }),
+  });
+  assert.equal(afterRestartRes.status, 200);
+  assert.deepEqual(await afterRestartRes.json(), {
+    mode: 'direct',
+    operationId: OP_ID_2,
+    checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_after_restart',
+  });
+  assert.ok(calls.includes(`POST /api/v1/workspaces/A/billing/desktop-recharges/${OP_ID_1}/cancel`));
+  assert.ok(calls.includes('POST /api/v1/workspaces/A/billing/desktop-recharges'));
+
+  // Same-session idempotency replay with the same clientOperationId does NOT cancel OP_ID_2.
+  calls.length = 0;
+  const sameOpReplay = await appAfterRestart.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 40, clientOperationId: CLIENT_OP_2 }),
+  });
+  assert.equal(sameOpReplay.status, 200);
+  assert.equal(calls.some(c => c.endsWith('/cancel')), false);
 });
