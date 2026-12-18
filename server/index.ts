@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { BRAND } from '../shared/brand.ts';
 import { withTraceSampling } from './providers/amr-request.ts';
 import { prepareDesktopEnvironment } from './desktop-tools.ts';
@@ -677,6 +678,11 @@ export async function createServer(
 
   // ==================== PROJECTS ====================
 
+  // A locked keychain must not hold up the canvas. Let any migration finish in the background.
+  const startupDraftScope = (c: Context) => !options.canAccessProject && c.req.header('X-OpenTV-Draft-Scope') === '1'
+    ? Promise.race([providers.getCanvasDraftScope(), delay(400, undefined, { ref: false })]).catch(() => undefined)
+    : undefined;
+
   api.get('/projects', async (c) => {
     const warnings = new Set<string>();
     const projects = await store.listProjects((message) => warnings.add(message));
@@ -703,12 +709,8 @@ export async function createServer(
           aspectRatio: body.aspectRatio,
         })
       : await store.createProject({
-          id: body.id,
-          name: body.name || '未命名创作项目',
-          kind: body.kind,
-          aspectRatio: body.aspectRatio,
-          description: body.description,
-          tags: body.tags,
+          id: body.id, name: body.name || '未命名创作项目', kind: body.kind,
+          aspectRatio: body.aspectRatio, description: body.description, tags: body.tags,
         });
 
     if (body.initialPrompt?.trim() && result.canvas.nodes.length === 0) {
@@ -744,7 +746,7 @@ export async function createServer(
       ctx: extractRequestTrackingContext(c.req.raw),
     });
 
-    return c.json({ ...result, project: clientProject(result.project) }, 201);
+    return c.json({ ...result, project: clientProject(result.project), draftScope: await startupDraftScope(c) }, 201);
   }));
 
   api.post('/projects/link', async (c) => {
@@ -832,9 +834,7 @@ export async function createServer(
     await store.readAssetIndex(project.rootDir);
     const canvases = await store.readCanvases(project, c.req.query('includeAllCanvases') === '1');
     const activeCanvas = canvases.find(cv => cv.id === project.activeCanvasId) ?? canvases[0];
-    const startup = c.req.header('X-OpenTV-Draft-Scope') === '1';
-    const draftScope = startup ? await providers.getCanvasDraftScope().catch(() => undefined) : undefined;
-    return c.json({ project: clientProject(project), canvases, activeCanvas, draftScope }, 200, { 'Cache-Control': 'no-store' });
+    return c.json({ project: clientProject(project), canvases, activeCanvas, draftScope: await startupDraftScope(c) }, 200, { 'Cache-Control': 'no-store' });
   });
 
   const handleProjectUpdate = async (c: { req: { param: (k: string) => string; json: () => Promise<unknown> }; json: (d: unknown) => Response }) => {

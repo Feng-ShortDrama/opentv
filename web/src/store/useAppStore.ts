@@ -548,6 +548,10 @@ function applyThemeToDom(theme: ThemeMode, root?: HTMLElement) {
   }
 }
 
+export function isCanvasDraftChecking(s: AppState) {
+  return s.standalone && !s.bootstrapped && !s.accountStatus && !s.startupDraftScope;
+}
+
 export function canvasKey(projectId: string, canvasId: string): string {
   return `${projectId}:${canvasId}`;
 }
@@ -1413,6 +1417,7 @@ function createAppStore(
 
   let bootstrapPromise: Promise<void> | null = null;
   let localBootstrap: Promise<void>;
+  const needsDraftScope = (s: AppState) => !mountedBuild && !host && !s.accountStatus && !s.bootstrapped;
   let workspaceNavSeq = 0;
   let templatesRequest = 0;
   const takeSelectionSeqByNode = new Map<string, number>();
@@ -1995,8 +2000,7 @@ function createAppStore(
     const navSeq = ++workspaceNavSeq;
     set({ syncState: 'syncing' });
     try {
-      const { project, canvases, activeCanvas, draftScope } = await api.getProject(projectId,
-        !mountedBuild && !host && !get().accountStatus && !get().bootstrapped);
+      const { project, canvases, activeCanvas, draftScope } = await api.getProject(projectId, needsDraftScope(get()));
       if (navSeq !== workspaceNavSeq) {
         return { ok: false, stale: true };
       }
@@ -2117,21 +2121,20 @@ function createAppStore(
   createProject: async (input) => {
     const lifetime = accountLifetime;
     workspaceNavSeq += 1;
-    const { project, canvas } = await api.createProject({
+    const { project, canvas, draftScope } = await api.createProject({
       name: input.name,
       kind: input.kind ?? 'short-drama',
       aspectRatio: input.aspectRatio ?? get().defaultAspectRatio,
       description: input.description,
       initialPrompt: input.initialPrompt, draftId: input.draftId,
-    });
+    }, needsDraftScope(get()));
 
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
 
     set((state) => ({
+      startupDraftScope: draftScope,
       projects: [project, ...state.projects.filter((p) => p.id !== project.id)],
-      openProjectIds: state.openProjectIds.includes(project.id)
-        ? state.openProjectIds
-        : [...state.openProjectIds, project.id],
+      openProjectIds: state.openProjectIds.includes(project.id) ? state.openProjectIds : [...state.openProjectIds, project.id],
       activeProjectId: project.id,
       activeCanvasId: targetCanvasId,
       viewMode: 'canvas',

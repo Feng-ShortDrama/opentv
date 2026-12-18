@@ -129,7 +129,7 @@ export function canvasPersistence({
         try {
           if (scope && root && doc.projectId === activeProjectId && doc.id === activeCanvasId) {
             retireDraft = persist(doc, [scope, root, activeProjectId, activeCanvasId, draftWriter()]);
-          } else if (get().bootstrapped) warnDraft();
+          } else warnDraft();
         } catch {
           // Insecure contexts may lack crypto.randomUUID. The ordinary save
           // and leave guard must work independently of local backup support.

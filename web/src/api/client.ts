@@ -342,6 +342,8 @@ async function readAccount(data: unknown, recheck = true): Promise<AccountStatus
   return { ...account, billing: { balanceUsd: balance.availableUsd, source: 'profile' } };
 }
 
+const draftScopeHeaders = { 'X-OpenTV-Draft-Scope': '1' };
+
 export const api = {
   async getHealth(): Promise<HealthResponse> {
     return request<HealthResponse>('/health');
@@ -360,13 +362,13 @@ export const api = {
     description?: string;
     rootDir?: string;
     initialPrompt?: string; draftId?: string;
-  }): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
+  }, includeDraftScope = false): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument; draftScope?: string }> {
     const { draftId, ...projectInput } = input;
-    const data = await request<Record<string, unknown>>('/projects', {
-      method: 'POST',
+    const data = await request<{ project?: ProjectMetadata; canvas?: CanvasDocument; draftScope?: string }>('/projects', {
+      method: 'POST', headers: includeDraftScope ? draftScopeHeaders : undefined,
       body: JSON.stringify({ ...projectInput, draftId: draftId && shouldCollectNow() ? draftId : undefined }),
     });
-    return { project: unwrap<ProjectMetadata>(data, 'project'), canvas: data.canvas as CanvasDocument | undefined };
+    return { project: unwrap<ProjectMetadata>(data, 'project'), canvas: data.canvas, draftScope: data.draftScope };
   },
 
   async getProject(projectId: string, includeDraftScope = false) {
@@ -376,7 +378,7 @@ export const api = {
       activeCanvas?: CanvasDocument;
       draftScope?: string;
     } | ProjectMetadata>(`/projects/${encodeURIComponent(projectId)}`,
-      includeDraftScope ? { headers: { 'X-OpenTV-Draft-Scope': '1' }, cache: 'no-store' } : undefined);
+      includeDraftScope ? { headers: draftScopeHeaders, cache: 'no-store' } : undefined);
     return 'project' in data ? data : { project: data };
   },
 

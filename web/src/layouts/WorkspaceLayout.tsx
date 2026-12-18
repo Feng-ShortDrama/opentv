@@ -22,8 +22,7 @@ import workspacePanelsCss from '../components/canvas/workspace-panels.css?inline
 import { LeftToolRail } from '../components/drawers/LeftToolRail';
 import { buildWorkspacePath, parseWorkspacePath } from '../router/paths';
 import { trackUiClick } from '../tracking/tracert';
-import { useI18n } from '../store/useI18n';
-import { useAppStore } from '../store/useAppStore';
+import { isCanvasDraftChecking, useAppStore } from '../store/useAppStore';
 import { formatUserError } from '../utils/errorDisplay';
 import { PortalContainer } from '../productRoot';
 import { isHostChromeMode } from '../utils/hostChrome';
@@ -91,8 +90,7 @@ export function WorkspaceLayout() {
   const navigate = useNavigate();
 
   const locale = useAppStore((s) => s.locale);
-  const t = useI18n();
-  const checkingDraft = useAppStore(s => s.standalone && !s.bootstrapped && !s.accountStatus && !s.startupDraftScope);
+  const checkingDraft = useAppStore(isCanvasDraftChecking);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const activeDrawer = useAppStore((s) => s.activeDrawer);
@@ -508,11 +506,7 @@ export function WorkspaceLayout() {
   return (
     <>
       <LazyStyle id="workspace-panels" css={workspacePanelsCss} />
-      {checkingDraft ? (
-        <div role="status" data-testid="canvas-draft-checking" style={{ padding: 'var(--od-space-12)', textAlign: 'center' }}>
-          {t.canvasDraft.checking}
-        </div>
-      ) : viewMode !== 'interactive' && <CanvasSubBar hostChrome={hostChrome} />}
+      {viewMode !== 'interactive' && <CanvasSubBar hostChrome={hostChrome} inert={checkingDraft} />}
       <div
         ref={workspaceRef}
         inert={checkingDraft}

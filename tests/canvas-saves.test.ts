@@ -564,24 +564,26 @@ test('extended offline editing cannot evict the lost ACK for an undone deletion'
   assert.deepEqual(disk!.nodes.map(node => node.id), ['restored', 'edit-7']);
 });
 
-test('a failed account bootstrap warns once without blocking a standalone save', async t => {
-  const { useAppStore, api } = await loadCanvasStore(t);
-  const doc = { projectId: 'p', id: 'a', name: 'Scene', revision: 'one', nodes: [], edges: [] };
-  const warnings: string[] = [];
-  useAppStore.setState({
-    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': doc },
-    bootstrapped: true, accountStatus: null, projects: [{ id: 'p', rootDir: '/films' }],
-    locale: 'en-US', pushToast: (message: string) => warnings.push(message),
+for (const bootstrapped of [false, true]) {
+  test(`a ${bootstrapped ? 'failed' : 'pending'} account bootstrap warns once without blocking a standalone save`, async t => {
+    const { useAppStore, api } = await loadCanvasStore(t);
+    const doc = { projectId: 'p', id: 'a', name: 'Scene', revision: 'one', nodes: [], edges: [] };
+    const warnings: string[] = [];
+    useAppStore.setState({
+      activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': doc },
+      bootstrapped, accountStatus: null, projects: [{ id: 'p', rootDir: '/films' }],
+      locale: 'en-US', pushToast: (message: string) => warnings.push(message),
+    });
+    let saves = 0;
+    api.saveCanvas = async (_: string, canvas: CanvasDocument) => { saves++; return canvas; };
+    await useAppStore.getState().saveActiveCanvas(true);
+    await useAppStore.getState().saveActiveCanvas(true);
+    for (let i = 0; i < 100 && !warnings.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(saves, 2);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /Local recovery is unavailable/);
   });
-  let saves = 0;
-  api.saveCanvas = async (_: string, canvas: CanvasDocument) => { saves++; return canvas; };
-  await useAppStore.getState().saveActiveCanvas(true);
-  await useAppStore.getState().saveActiveCanvas(true);
-  for (let i = 0; i < 100 && !warnings.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.equal(saves, 2);
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /Local recovery is unavailable/);
-});
+}
 
 test('ambiguous Undo asks before overwriting a deletion by another writer', async t => {
   const { useAppStore, api, canvasSaves, ApiError } = await loadCanvasStore(t);

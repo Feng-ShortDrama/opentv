@@ -112,7 +112,7 @@ async function editableProject(t: TestContext, signedIn = false) {
     assert.equal(accounts(), 0);
     return page;
   }
-  return { ...fixture, open, endpoint, selector, deleteOffline };
+  return { ...fixture, url, open, endpoint, selector, deleteOffline };
 }
 
 test('a failed edit survives renderer loss before PAC and account startup finish', async t => {
@@ -144,12 +144,21 @@ test('an implicit workspace keeps the canvas visible but read-only until account
   const page = await open(false);
   const notice = '[data-testid="canvas-draft-checking"]';
   await page.waitForSelector(notice);
+  const bar = await page.$('[data-testid="canvas-sub-bar"]');
+  assert.ok(bar);
+  assert.ok(await bar.evaluate(el => el.hasAttribute('inert')));
+  const top = await page.$eval('.otv-workspace', el => el.getBoundingClientRect().top);
+  const shortcuts = await page.evaluate(() => ['z', 'y', '0', '1'].map(key =>
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true }))));
+  assert.deepEqual(shortcuts, [true, true, true, true]);
   assert.ok(await page.$eval(selector, el => Boolean(el.closest('[inert]'))));
   await page.click(selector + ' .otv-node-eyebrow-title');
   await page.keyboard.press('Delete');
   assert.ok(await page.$(selector));
   gate.resolve();
   await page.waitForSelector(notice, { hidden: true });
+  assert.ok(await bar.evaluate(el => el.isConnected && !el.hasAttribute('inert')));
+  assert.equal(await page.$eval('.otv-workspace', el => el.getBoundingClientRect().top), top);
   const saved = page.waitForResponse(r => r.url() === endpoint && r.request().method() === 'PUT' && r.ok());
   await page.locator(selector + ' .otv-node-eyebrow-title').click();
   await page.keyboard.press('Delete');
@@ -215,4 +224,107 @@ test('an unreadable local account cannot give its draft to a signed-out user', a
   await page.waitForSelector('[data-testid="canvas-draft-checking"]');
   assert.ok(await page.$eval(selector, el => Boolean(el.closest('[inert]'))));
   gate.resolve();
+});
+
+test('a home project created during account startup can edit and back up immediately', async t => {
+  const fixture = await localStartup(t);
+  if (!fixture) return;
+  const { server, browser, gate } = fixture;
+  const account = Promise.withResolvers<void>();
+  t.after(() => account.resolve());
+  const status = server.providers.getAccountStatus;
+  server.providers.getAccountStatus = async () => { await account.promise; return status(); };
+  gate.resolve();
+  const { url } = await server.listen(0, '127.0.0.1');
+  const page = await browser.newPage();
+  await page.setRequestInterception(true);
+  page.on('request', req => new URL(req.url()).origin !== url || req.method() === 'PUT' ? req.abort() : req.continue());
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-testid="new-canvas-card"]').click();
+  await page.waitForSelector('.react-flow');
+  assert.equal(await page.$('.otv-workspace[inert]'), null);
+  const save = page.waitForRequest(req => req.method() === 'PUT' && req.url().includes('/canvases/'));
+  await page.locator('.otv-rail-sep + .otv-rail-btn').click();
+  await page.locator('.otv-menu-node-item').click();
+  await save;
+  assert.deepEqual((await page.evaluate(draftKeys)).map(key => key[0]), ['local']);
+  account.resolve();
+});
+
+test('quick account resolution never flashes a read-only message for an implicit workspace', async t => {
+  const fixture = await editableProject(t, true);
+  if (!fixture) return;
+  const { server, project, canvas, browser, gate, url } = fixture;
+  server.providers.getAccountStatus = async () => ({
+    signedIn: true, mode: 'opendesign', userId: 'author', workspaceId: 'team',
+    connectorInstalled: false, checkedAt: new Date().toISOString(),
+  });
+  const page = await browser.newPage();
+  await page.setRequestInterception(true);
+  page.on('request', req => new URL(req.url()).origin === url ? req.continue() : req.abort());
+  await page.exposeFunction('releaseProxy', () => gate.resolve());
+  await page.evaluateOnNewDocument(() => {
+    let released = false;
+    new MutationObserver(() => {
+      if (document.querySelector('[data-testid="canvas-draft-checking"]')) document.body.dataset.flashed = 'yes';
+      if (!released && document.querySelector('.otv-workspace[inert]')) {
+        released = true;
+        void Reflect.get(window, 'releaseProxy')();
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+  await page.goto(url + '/?projectId=' + project.id + '&canvasId=' + canvas.id, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.otv-workspace:not([inert]) .react-flow');
+  assert.equal(await page.evaluate(() => document.body.dataset.flashed), undefined);
+});
+
+test('voice actions cannot select or change canvas nodes while draft ownership is pending', async t => {
+  const fixture = await editableProject(t, true);
+  if (!fixture) return;
+  const { gate, open, selector, endpoint } = fixture;
+  const page = await open(false);
+  await page.waitForSelector('[data-testid="canvas-draft-checking"]');
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = (input, init) => String(input).endsWith('/voice-companion/turn')
+      ? Promise.resolve(Response.json({
+        turnComplete: true, reply: 'Test plan', actions: [
+          { type: 'canvas.focusNode', nodeIndex: 0 },
+          { type: 'canvas.updateNodePrompt', prompt: 'Test edit' },
+          { type: 'canvas.addNode', nodeType: 'text' },
+        ],
+      }))
+      : original(input, init);
+  });
+  await page.waitForSelector('.otv-sk-mini-orb');
+  await page.$eval('.otv-sk-mini-orb', el => (el as HTMLElement).click());
+  await page.waitForSelector('.otv-sk-pill-main');
+  await page.$eval('.otv-sk-pill-main', el => (el as HTMLElement).click());
+  const command = async () => {
+    await page.locator('.otv-vc-input-row input').fill('Test command');
+    await page.locator('.otv-vc-input-row button').click();
+  };
+  await command();
+  await page.waitForSelector('.otv-vc-log .otv-vc-action-tag');
+  assert.equal(await page.$(selector + '.selected'), null);
+  assert.equal((await page.$$('.react-flow__node')).length, 1);
+  gate.resolve();
+  await page.waitForSelector('.otv-workspace:not([inert])');
+  const saved = page.waitForRequest(r => r.method() === 'PUT' && r.url() === endpoint && JSON.parse(r.postData()!).nodes.length === 2);
+  await command();
+  await saved;
+});
+
+test('a stalled local identity read leaves the canvas visible and protected', async t => {
+  const fixture = await editableProject(t);
+  if (!fixture) return;
+  const { server, open, selector, gate } = fixture;
+  const pending = Promise.withResolvers<string>();
+  t.after(() => pending.resolve('local'));
+  server.providers.getCanvasDraftScope = () => pending.promise;
+  const page = await open(false);
+  assert.ok(await page.$eval(selector, el => Boolean(el.closest('[inert]'))));
+  pending.resolve('local');
+  gate.resolve();
+  await page.waitForSelector('.otv-workspace:not([inert])');
 });
