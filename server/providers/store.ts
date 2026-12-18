@@ -1,3 +1,4 @@
+import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import type { CatalogQuery } from './catalog-query.ts';
 import { telemetryConsent } from '../../shared/telemetry-consent.ts';
@@ -146,6 +147,7 @@ export interface OpenTvConfigFile {
   providers?: ProviderConfig[];
   customAgents?: CustomAgentConfig[];
   settings?: UserSettingsConfig;
+  explicitModelDefaults?: UserSettingsConfig['defaultModels'];
   uiPreferenceSources?: UiPreferenceSources;
   openDesignWorkspaceByUser?: Record<string, string>;
   [key: string]: unknown;
@@ -941,12 +943,7 @@ export class ProviderService {
     const uiPrefs = unreadable ? {} : extractConfigUiPreferences(cfg);
     return {
       defaultAgent: normalizeDefaultAgent(s.defaultAgent),
-      defaultModels: {
-        text: s.defaultModels?.text ?? DEFAULT_MODEL_BY_MODALITY.text,
-        image: s.defaultModels?.image ?? DEFAULT_MODEL_BY_MODALITY.image,
-        video: s.defaultModels?.video ?? DEFAULT_MODEL_BY_MODALITY.video,
-        audio: s.defaultModels?.audio ?? DEFAULT_MODEL_BY_MODALITY.audio,
-      },
+      defaultModels: effectiveModelDefaults(s.defaultModels),
       permissionMode: validPermissionMode(s.permissionMode) ?? 'auto',
       followUpBehavior: s.followUpBehavior ?? 'steer',
       autoGenerateMultimodal: s.autoGenerateMultimodal ?? true,
@@ -957,6 +954,11 @@ export class ProviderService {
       ...uiPrefs,
       ...openSkydivePositionSetting(unreadable ? undefined : s.openSkydivePosition),
     };
+  }
+
+  async getConfiguredModelDefaults() {
+    const { config } = await this.readConfigFileState();
+    return configuredModelDefaults(config.settings?.defaultModels, config.explicitModelDefaults);
   }
 
   async getUserSettings(): Promise<UserSettingsConfig> {
@@ -1037,12 +1039,7 @@ export class ProviderService {
       const prior = telemetryConsent(cfg.settings, unreadable);
       const merged: UserSettingsConfig = {
         defaultAgent: normalizeDefaultAgent(patch.defaultAgent ?? prev.defaultAgent),
-        defaultModels: {
-          text: patch.defaultModels?.text ?? prev.defaultModels?.text ?? DEFAULT_MODEL_BY_MODALITY.text,
-          image: patch.defaultModels?.image ?? prev.defaultModels?.image ?? DEFAULT_MODEL_BY_MODALITY.image,
-          video: patch.defaultModels?.video ?? prev.defaultModels?.video ?? DEFAULT_MODEL_BY_MODALITY.video,
-          audio: patch.defaultModels?.audio ?? prev.defaultModels?.audio ?? DEFAULT_MODEL_BY_MODALITY.audio,
-        },
+        defaultModels: effectiveModelDefaults(prev.defaultModels, patch.defaultModels),
         permissionMode: validPermissionMode(patch.permissionMode) ?? validPermissionMode(prev.permissionMode) ?? 'auto',
         followUpBehavior: patch.followUpBehavior ?? prev.followUpBehavior ?? 'steer',
         autoGenerateMultimodal:
@@ -1069,6 +1066,7 @@ export class ProviderService {
       nextSettings = merged;
       const cleanedSources = sanitizeUiPreferenceSources(nextSources, nextUiPrefs);
       const nextConfig: OpenTvConfigFile = { ...cfg, settings: merged };
+      if (patch.defaultModels) nextConfig.explicitModelDefaults = recordModelChoices(prev.defaultModels, cfg.explicitModelDefaults, patch.defaultModels);
       // Let idle CLI/MCP processes detect an intervening opt-out even after a new grant.
       if (prior.telemetryEnabled && !merged.telemetryEnabled) {
         nextConfig.telemetryRevocation = (Number.isSafeInteger(cfg.telemetryRevocation) ? Number(cfg.telemetryRevocation) : 0) + 1;
