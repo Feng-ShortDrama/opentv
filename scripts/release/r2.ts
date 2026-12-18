@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { channelObjects, compareVersions, compatPayloadPairs, partial, setFloor, type Rollout } from './channel.ts';
 import { artifactPrefixes, sha256, sums, type Manifest } from './manifest.ts';
+import { installerOnlyRelease } from './published-assets.ts';
 import { retryPublic } from './verify-public.ts';
 
 const testInstallScriptPath = fileURLToPath(new URL('./install-test-mac.sh', import.meta.url));
@@ -87,6 +88,11 @@ export async function publish(manifest: Manifest, dir: string, store: Store, lat
   // Check the pin before writing even the first versioned object.
   const installer = latestRelease && manifest.channel === 'test' ? renderTestInstaller(process.env.APPLE_TEAM_ID) : undefined;
   const previous = join(dir, 'previous');
+  async function verifyUpload(key: string, digest: string) {
+    if (installerOnlyRelease(manifest) && (!store.get(key, previous) || await sha256(previous) !== digest)) {
+      throw new Error('R2 readback checksum mismatch: ' + key);
+    }
+  }
   const key = latestKey(manifest);
   const etag = latestRelease ? store.get(key, previous) : undefined;
   let currentVersion: string | undefined;
@@ -126,6 +132,7 @@ export async function publish(manifest: Manifest, dir: string, store: Store, lat
         checkBackfill = false;
       }
       store.put(fileKey, join(dir, 'files', file.name), fileEtag);
+      await verifyUpload(fileKey, file.sha256);
     }
     await store.check(file.url, file.size);
   }
@@ -136,6 +143,7 @@ export async function publish(manifest: Manifest, dir: string, store: Store, lat
       if (await sha256(previous) !== digest) throw new Error(`Refusing to overwrite ${compatKey}`);
     } else {
       store.copy(sourceKey, compatKey, { contentType: 'application/octet-stream', contentDisposition: 'attachment' });
+      await verifyUpload(compatKey, digest);
     }
     await store.check(compatUrl, size);
   }

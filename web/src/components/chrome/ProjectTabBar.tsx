@@ -1,3 +1,4 @@
+import { useViewingMembership } from '../../store/useViewingMembership';
 import { BRAND } from '@shared/brand';
 import { visibleInterval } from '@/utils/visibleInterval';
 import { API_ENV } from '@shared/api-environment';
@@ -103,8 +104,9 @@ export function ProjectTabBar() {
   const navigate = useNavigate();
 
   const notices = useAppStore(s => s.runtimeConfig.notices);
+  const viewingMembership = useViewingMembership();
   const showAnnouncement = useAppStore(s =>
-    !s.announcementDismissed && s.runtimeConfig.featureFlags.pricingPageEnabled && !notices.length);
+    !viewingMembership && !s.announcementDismissed && s.runtimeConfig.featureFlags.pricingPageEnabled && !notices.length);
   const hasBanner = showAnnouncement || notices.length > 0;
   const dismissAnnouncement = useAppStore((s) => s.dismissAnnouncement);
   const homeTab = pathToHomeTab(location.pathname);

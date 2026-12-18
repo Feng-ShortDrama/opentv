@@ -288,10 +288,14 @@ esac
   verify({ TAG_REF: verifiedTag, GITHUB_RUN_ID: '999', GITHUB_OUTPUT: join(dir, 'output') }, true);
   const body = readFileSync(join(dir, 'notes.md'), 'utf8');
   assert.match(body, /<!-- opentv-upgrade candidate=123 attempt=1 baseline=456 /);
-  const manifest = {
-    tag: 'v0.1.4', channel: 'stable', version: '0.1.4',
-    files: [{ name: sums, sha256: await sha256(join(dir, 'assets', sums)) }],
-  };
+  const assetsDir = join(dir, 'assets');
+  const names = [sums, ...readdirSync(assetsDir).filter(name => name !== sums)];
+  const manifest = plan({
+    tag_name: 'v0.1.4', draft: false, prerelease: false, published_at: date,
+    assets: await Promise.all(names.map(async name => ({
+      name, size: readFileSync(join(assetsDir, name)).length, digest: 'sha256:' + await sha256(join(assetsDir, name)),
+    }))),
+  });
   const { checkPromotion, pendingPromotion } = await import('../scripts/release/prepare-draft.ts');
   assert.match(body, /Reviewed release notes[\s\S]*v0\.1\.3\.\.v0\.1\.4[\s\S]*A tagged change \(#42\)/);
   const evidence = createHash('sha256').update(body.slice(body.indexOf('<!-- opentv-upgrade')).trim()).digest('hex');
@@ -302,7 +306,7 @@ esac
   let jobs = [windows, apple];
   const release = {
     id: 777, tag_name: manifest.tag, draft: false, prerelease: false, body,
-    assets: manifest.files.map(file => ({ name: file.name, digest: 'sha256:' + file.sha256 })),
+    assets: manifest.files.map(file => ({ name: file.name, size: file.size, digest: 'sha256:' + file.sha256 })),
   };
   const api = (path: string) => {
     if (path === 'actions/runs/123') return JSON.stringify(candidate);
@@ -319,17 +323,27 @@ esac
   promote();
   // A staged release can be edited on GitHub before full promotion.
   const [asset] = release.assets;
-  release.assets = [{ ...asset, digest: 'sha256:' + 'd'.repeat(64) }];
-  assert.throws(() => promote(), /assets/);
-  release.assets = [];
-  assert.throws(() => promote(), /assets/);
-  release.assets = [asset];
+  const retained = release.assets.filter(a => /\.(dmg|exe)$/.test(a.name));
+  assert.equal(retained.length, 3);
+  release.assets = retained;
+  promote();
+  release.assets = [...retained, asset];
+  promote();
+  for (const invalid of [
+    [], ...retained.map(a => retained.filter(other => other !== a)),
+    [...retained, { ...asset, digest: 'sha256:' + 'd'.repeat(64) }],
+    [...retained, { ...asset, name: 'new.yml' }], [...retained, retained[0]],
+    [{ ...retained[0], digest: 'sha256:' + 'd'.repeat(64) }, ...retained.slice(1)],
+  ]) {
+    release.assets = invalid;
+    assert.throws(() => promote(), /assets/);
+  }
   // Editing both the release assets and the hidden comment cannot change the Actions record.
   const original = manifest.files[0].sha256;
   manifest.files[0].sha256 = 'c'.repeat(64);
-  release.assets = [{ ...asset, digest: 'sha256:' + manifest.files[0].sha256 }];
+  release.assets = [...retained, { ...asset, digest: 'sha256:' + manifest.files[0].sha256 }];
   assert.throws(() => promote(body.replace(original, manifest.files[0].sha256)), /evidence/);
-  release.assets = [asset];
+  release.assets = retained;
   manifest.files[0].sha256 = original;
   proof.expired = true;
   assert.throws(() => promote(), /evidence/);

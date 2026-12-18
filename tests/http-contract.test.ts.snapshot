@@ -48,6 +48,7 @@ exports[`local HTTP methods and paths 1`] = `
     "GET /api/analytics/usage",
     "GET /api/assets",
     "GET /api/billing/balance",
+    "GET /api/billing/membership",
     "GET /api/billing/recharge/:operationId",
     "GET /api/covers/ab-compare.jpg",
     "GET /api/covers/cyber-changan.jpg",

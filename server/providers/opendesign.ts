@@ -1,3 +1,4 @@
+import { confirmedWaiver } from '../../shared/tv-membership.ts';
 import { draftScope } from '../../shared/canvas-drafts.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import type { OpenDesignVideoOptions } from './opendesign-video-options.ts';
@@ -531,10 +532,8 @@ export function parseOpenDesignBillingSnapshot(payload: unknown): OpenDesignBill
     typeof plan?.interval === 'string' && plan.interval.trim() ? plan.interval.trim() : undefined;
   const billingMode =
     typeof obj.billingMode === 'string' && obj.billingMode.trim() ? obj.billingMode.trim() : undefined;
-  const expiresAt =
-    (typeof wallet?.expiresAt === 'string' && wallet.expiresAt.trim()) ||
-    (typeof plan?.currentPeriodEnd === 'string' && plan.currentPeriodEnd.trim()) ||
-    undefined;
+  const planPeriodEnd = typeof plan?.currentPeriodEnd === 'string' && plan.currentPeriodEnd.trim();
+  const expiresAt = (typeof wallet?.expiresAt === 'string' && wallet.expiresAt.trim()) || planPeriodEnd || undefined;
   const updatedAt =
     (typeof wallet?.updatedAt === 'string' && wallet.updatedAt.trim()) ||
     (typeof obj.updatedAt === 'string' && obj.updatedAt.trim()) ||
@@ -546,6 +545,7 @@ export function parseOpenDesignBillingSnapshot(payload: unknown): OpenDesignBill
     ...(rechargeCreditsUsd !== undefined ? { rechargeCreditsUsd } : {}),
     ...(planTier ? { planTier } : {}),
     ...(planStatus ? { planStatus } : {}),
+    ...(planPeriodEnd && Number.isFinite(Date.parse(planPeriodEnd)) ? { planPeriodEnd } : {}),
     ...(billingInterval ? { billingInterval } : {}),
     ...(billingMode ? { billingMode } : {}),
     ...(expiresAt ? { expiresAt } : {}),
@@ -631,7 +631,7 @@ function buildSelectionKey(options?: GetAccountStatusOptions): string {
   ]);
 }
 
-type AccountRequestOptions = { signal?: AbortSignal; method?: 'GET' | 'POST'; body?: unknown; headers?: Record<string, string>; intent?: { target: string } };
+type AccountRequestOptions = { workspaceId?: string; signal?: AbortSignal; method?: 'GET' | 'POST'; body?: unknown; headers?: Record<string, string>; intent?: { target: string } };
 
 function requestOpenDesign(input: { kind: 'catalog' } | ({ kind: 'account'; url: string; token: string } & AccountRequestOptions)) {
   const account = input.kind === 'account' ? input : undefined;
@@ -640,7 +640,9 @@ function requestOpenDesign(input: { kind: 'catalog' } | ({ kind: 'account'; url:
     method: account?.method ?? (payload !== undefined ? 'POST' : 'GET'),
     body: payload !== undefined ? JSON.stringify(payload) : undefined,
     headers: account ? {
-      ...account.headers, Authorization: `Bearer ${account.token}`, Accept: 'application/json',
+      ...account.headers,
+      ...(account.token ? { Authorization: `Bearer ${account.token}` } : {}),
+      Accept: 'application/json', ...buildOpenDesignWorkspaceHeaders(account.workspaceId),
       ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
     } : undefined,
     signal: account?.signal ?? AbortSignal.timeout(account ? ACCOUNT_REMOTE_TIMEOUT_MS : 6000),
@@ -654,11 +656,9 @@ export async function fetchPublicGoCatalog() {
   return response.text();
 }
 
-export async function fetchOpenDesignJson(
-  url: string,
-  token: string,
-  options: AccountRequestOptions = {},
-): Promise<{ ok: boolean; status: number; data?: unknown; errorData?: unknown; networkError?: boolean }> {
+export async function fetchOpenDesignJson(url: string, token: string, options: AccountRequestOptions = {}): Promise<{
+  ok: boolean; status: number; data?: unknown; errorData?: unknown; networkError?: boolean;
+}> {
   try {
     const res = await requestOpenDesign({ kind: 'account', url, token, ...options });
     const parsed = await res.json().catch(() => undefined);
@@ -2265,7 +2265,7 @@ async function fillFixedLitePrice(model: ModelDescriptor, auth: { apiUrl: string
   const cost = await fetchExactMediaUsd(auth, {
     model: stripProviderPrefix(model.id), resolution, ...(video ? { duration } : { size: resolution }),
   });
-  if (!cost) return;
+  if (!cost || typeof cost !== 'number') return;
   model.priceUsd = cost / duration;
   model.priceUnit = video ? 'second' : 'image';
   model.priceUsdByResolution = { [resolution.toLowerCase()]: model.priceUsd };
@@ -2281,18 +2281,16 @@ export async function fetchExactMediaUsd(
   try {
     const response = await amrFetch(`${auth.apiUrl}/api/v1/media/pricing/estimate`, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${auth.token}`,
-        'Content-Type': 'application/json',
-        ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
-      },
+      headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json',
+        ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
       body: JSON.stringify({ ...spec, mode: 'exact' }),
       redirect: 'error', signal: AbortSignal.timeout(3_000),
     });
     if (response.status !== 200) return;
-    const { exact, credits, range } = await response.json();
-    if (exact !== true || range || !Number.isSafeInteger(credits) || credits <= 0) return;
-    if (!expectedScope || cachedStatus?.status.accountScope === expectedScope) return credits / CREDITS_PER_USD;
+    const raw = await response.json();
+    if (expectedScope && cachedStatus?.status.accountScope !== expectedScope) return;
+    if (raw.credits === 0) return confirmedWaiver(raw, auth.workspaceId, spec.model, Date.now());
+    if (raw.exact === true && !raw.range && Number.isSafeInteger(raw.credits) && raw.credits > 0) return raw.credits / CREDITS_PER_USD;
   } catch {
     return;
   }

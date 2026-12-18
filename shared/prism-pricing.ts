@@ -1,4 +1,5 @@
 import { API_ENV, desktopEnvironment } from './api-environment.ts';
+import type { PlanPerks } from './tv-membership.ts';
 import { z } from 'zod';
 
 /**
@@ -52,6 +53,8 @@ export interface OpenTvPricingCmsConfig {
   environment: PricingPrismEnv;
   locale: string;
   checkoutMode: PricingCheckoutMode;
+  membershipResourceId?: string;
+  planPerks?: PlanPerks;
   presetsUsd: number[];
   minCustomUsd: number;
   largeAmountThresholdUsd: number;
@@ -334,6 +337,7 @@ const desktopModelRateSchema = z.object({
  */
 export const desktopPricingResourceSchema = z.object({
   checkoutMode: z.enum(['direct', 'console']).optional(),
+  membershipResourceId: z.uuid().optional().catch(undefined),
   presetsUsd: z.array(z.number().int().min(DEFAULT_MIN_CUSTOM_USD)).min(1).max(10).optional(),
   minCustomUsd: z.number().int().min(1).max(10_000).transform(value => Math.max(DEFAULT_MIN_CUSTOM_USD, value)).optional(),
   largeAmountThresholdUsd: z.number().int().min(100).optional(),

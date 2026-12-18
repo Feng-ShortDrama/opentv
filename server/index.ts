@@ -16,6 +16,7 @@ import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/s
 import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
 import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket } from './request-guard.ts';
 import { monitorDesktopStalls, monitorHeap, watchDesktopParent } from './desktop-watchdog.ts';
+import { membershipRoutes } from './tv-membership.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { desktopPolicy, desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
 import { mountLazyVoice } from './lazy-voice.ts';
@@ -147,11 +148,7 @@ import { cancelLocalH3, getLocalH3LaunchStatus, setLocalH3InstallPolicy, startLo
 import { connectLocalH3Provider, type ConnectLocalH3Input } from './providers/h3-connect.ts';
 import { runLocalH3Doctor } from './providers/local-video.ts';
 import {
-  createWorkflowProviderAdapter,
-  getProviderService,
-  loadLocalEnvOnce,
-  MissingProviderCredentialsError,
-  ProviderService,
+  createWorkflowProviderAdapter, getProviderService, loadLocalEnvOnce, MissingProviderCredentialsError, ProviderService,
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
 import { currentTextTarget } from './agents/text-target.ts';
@@ -220,6 +217,7 @@ export interface ServerOptions {
   host?: string;
   projectsDir?: string;
   templatesPath?: string;
+  membershipConfig?: Parameters<typeof membershipRoutes>[2];
   prismCatalog?: PrismTemplateCatalog | PrismTemplateCatalogOptions;
   configPath?: string;
   webDistDir?: string;
@@ -2478,7 +2476,7 @@ export async function createServer(
   api.post('/models/estimate', async (c) => {
     try {
       const costUsd = await providers.estimateMediaCostUsd(await c.req.json(), c.req.header('X-OpenTV-Account-Scope'));
-      return c.json({ costUsd: costUsd ?? null });
+      return c.json(costUsd && typeof costUsd === 'object' ? costUsd : { costUsd: costUsd ?? null });
     } catch {
       return c.json({ costUsd: null, error: 'estimate_unavailable' });
     }
@@ -3563,6 +3561,7 @@ export async function createServer(
     // Hono has finalized the downstream response. Replace it to withhold an in-flight intent.
     if (!config().featureFlags.pricingPageEnabled) c.res = unavailable();
   });
+  app.route(standaloneApiPrefix + '/billing', membershipRoutes(providers, failure('pricing_sync'), options.membershipConfig));
   app.route(standaloneApiPrefix + '/billing', rechargeRoutes(refresh => providers.getAccountStatus(refresh), undefined, locale => getOpenTvPricingConfig({ locale, maxAgeMs: 2_000, onFailure: failure('pricing_sync') }).then(cfg => cfg.checkoutMode), { pendingStorePath: path.join(path.dirname(providers.configPath), 'pending-recharge.json') }));
   api.get('/pricing/go', async c => c.json(await goPricing()));
   api.get('/pricing/config', async c => {

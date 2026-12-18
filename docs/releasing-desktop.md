@@ -16,7 +16,7 @@
 | 测试包 | 仓库 Secret `OPENTV_TEST_ENDPOINTS` | 仅用于测试环境包，地址会打入包内，不能含凭据 |
 | 候选缓存 | `CLOUDFLARE_R2_CI_CACHE_` 前缀的 Secrets 包括 `BUCKET`、`URL`、`READ_AK`、`READ_SK`、可选 `PUBLIC_ORIGIN`。写缓存使用 `WRITE_AK`、`WRITE_SK` 和受保护的 `ci-cache-write` 环境 | 核对媒体缓存命中或本机构建工具可用。不要把缓存凭据与发布桶凭据混用 |
 | 发布桶 | 仓库 Secrets `CLOUDFLARE_R2_RELEASES_AK`、`CLOUDFLARE_R2_RELEASES_SK` 需有目标对象读写权限。仓库变量 `CLOUDFLARE_R2_RELEASES_BUCKET`、`CLOUDFLARE_R2_RELEASES_URL`（S3 端点），可选 `CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN`（默认 `https://releases.open-design.ai`） | 确认公网域名、桶和渠道对应。托管 runner 只需访问公网，镜像由内网机器单独核对 |
-| 附件与通知 | GitHub 保留全部发布附件。飞书需要变量 `FEISHU_DESKTOP_NOTIFY_ENABLED=true` 和 Secret `FEISHU_DESKTOP_NOTIFY_WEBHOOK`，启用签名时另需 `FEISHU_DESKTOP_NOTIFY_SECRET`，镜像链接可选配 `OPENTV_MIRROR_URL` | 确认此前有无发送成功。正式版首发（默认 10%）自动发卡，之后的扩量和全量同步需选通知，回滚自动通知 |
+| 附件与通知 | 正式版同步并回读成功后，GitHub 保留两个 DMG 和 Windows 安装包，R2 保存全套文件。飞书需要变量 `FEISHU_DESKTOP_NOTIFY_ENABLED=true` 和 Secret `FEISHU_DESKTOP_NOTIFY_WEBHOOK`，启用签名时另需 `FEISHU_DESKTOP_NOTIFY_SECRET`，镜像链接可选配 `OPENTV_MIRROR_URL` | 确认此前有无发送成功。正式版首发（默认 10%）自动发卡，之后的扩量和全量同步需选通知，回滚自动通知 |
 
 ### 审批环境
 
@@ -200,7 +200,7 @@ gh workflow run desktop-release.yml --ref "$tag" -f tag="$tag" -f candidate_run_
 gh workflow run desktop-release.yml --ref "$tag" -f tag="$tag" -f dry_run=false
 ```
 
-在 [Releases](https://github.com/nexu-io/opentv/releases) 核对以下 14 个资产，示例使用历史版本号。
+发布时先将全套文件上传到 [Releases](https://github.com/nexu-io/opentv/releases)。在同步作业的摘要里核对文件清单。以 0.1.4 的 14 个文件为例。
 
 ```text
 OpenTV-0.1.4-mac-arm64.cdx.json
@@ -219,7 +219,7 @@ latest.yml
 SHA256SUMS.txt
 ```
 
-GitHub Release 持续保留全套文件，供同步工作流下载和校验。**已安装原版 0.1.0 的用户仍从 GitHub 检查更新。0.1.1 发布时曾清理更新文件，原版 0.1.0 无法自动升级到该版本，请从 [Releases](https://github.com/nexu-io/opentv/releases/latest) 手动下载安装新版。** 从 0.1.1 起，客户端只从 R2 检查更新。
+**原版 0.1.0 客户端从 GitHub 检查更新，无法自动升级到只保留安装包的版本。请从 [Releases](https://github.com/nexu-io/opentv/releases/latest) 手动下载安装新版。** 从 0.1.1 起，客户端只从 R2 检查更新。
 
 ## 4. 确认发布和 R2 同步
 
@@ -229,11 +229,13 @@ GitHub Release 持续保留全套文件，供同步工作流下载和校验。**
 
 确认对应 tag 的运行成功，并在摘要中核对 R2 已更新。正式版文件位于 `stable/0.1.4/`。全量同步还会更新 `stable/latest.json`、两个更新源 `stable/latest-mac.yml` 和 `stable/latest.yml`，以及 `stable/latest/` 下三个平台各自的新旧下载地址。
 
-正式版和测试版分别在 R2 的 `opentv/desktop/stable/<版本号>/` 和 `opentv/desktop/test/<版本号>/` 保留全套文件，包括更新清单、Mac ZIP、所有 blockmap 和 `SHA256SUMS.txt`。工作流逐个核对版本文件的公网响应和大小，完成本次 R2 写入并通过第 5 节的回读门禁后，将安装包的 SHA-256 写入 GitHub Release 正文末尾（已有校验段落会更新）。核对 GitHub 上的安装包、更新清单、ZIP、blockmap、校验清单和各平台的 `.cdx.json` 都在。
+正式版和测试版分别在 R2 的 `opentv/desktop/stable/<版本号>/` 和 `opentv/desktop/test/<版本号>/` 保留全套文件，包括更新清单、Mac ZIP、所有 blockmap 和 `SHA256SUMS.txt`。工作流逐个核对版本文件的公网响应和大小，完成本次 R2 写入并通过第 5 节的回读门禁后，将安装包的 SHA-256 写入 GitHub Release 正文末尾（已有校验段落会更新）。从 0.1.4 起，正式版在灰度、全量或补同步时会从 R2 回读版本文件并逐个核对 SHA-256。公网检查和正文更新都成功后，工作流按已核验的附件 ID 清理 GitHub，仅保留 Apple 芯片 DMG、Intel DMG 和 Windows 安装包。测试版、0.1.3 及更早版本和回滚不清理附件。
+
+从 0.1.4 起，正式版扩量、全量和回滚都要求三个安装包齐全，GitHub 上每个附件的名称、大小和摘要必须匹配清单。工作流从 R2 版本目录取回 `SHA256SUMS.txt`，按正文标记的 `sums=` 核对清单摘要。`feeds_only` 也会下载整个版本和兼容副本，核对内容后才切换指针。回滚按目标版本的校验清单重建发布清单，无需重新上传 GitHub 附件或演练降级。
 
 ### 验证安装包来源和 SBOM
 
-从 0.1.4 起，所有正式版证明都由 GitHub 托管运行器签发。以下命令同时限定签发工作流、来源标签并拒绝自建运行器签发的证明。0.1.3 及之前的 Apple 芯片包证明可能来自 Blacksmith，验证历史版本时改用 `--source-ref refs/heads/main` 并去掉 `--deny-self-hosted-runners`。下载对应平台的安装包和 `.cdx.json`，在下载目录执行以下命令。将示例文件名换成实际版本，核对输出中的提交 SHA 与候选一致。Mac 更新 ZIP 也可按相同方法验证。仓库改名前签发的证明（0.1.3 之前的版本）记录的是旧名 `nexu-io/opendesign-tv`，验证这些版本时把 `repo` 换成旧名。
+从 0.1.4 起，所有正式版证明都由 GitHub 托管运行器签发。以下命令同时限定签发工作流、来源标签并拒绝自建运行器签发的证明。0.1.3 及之前的 Apple 芯片包证明可能来自 Blacksmith，验证历史版本时改用 `--source-ref refs/heads/main` 并去掉 `--deny-self-hosted-runners`。从 GitHub 下载安装包，从 R2 对应版本目录下载同平台的 `.cdx.json`，在下载目录执行以下命令。将示例文件名换成实际版本，核对输出中的提交 SHA 与候选一致。Mac 更新 ZIP 也可按相同方法验证。仓库改名前签发的证明（0.1.3 之前的版本）记录的是旧名 `nexu-io/opendesign-tv`，验证这些版本时把 `repo` 换成旧名。
 
 ```sh
 repo=nexu-io/opentv
@@ -258,11 +260,11 @@ gh workflow run release-sync.yml -R github.com/nexu-io/opentv --ref main \
   -f tag=v0.1.4 -f dry_run=true -f notify=false
 ```
 
-历史版本曾清理附件，仍可重跑。工作流从 GitHub 读取仍在的附件，从 R2 对应版本目录补取缺少的校验清单和更新文件，并按 `SHA256SUMS.txt` 校验全套文件。若版本目录缺少所需文件或校验失败，先查明原因并从原候选构建恢复缺失文件。补写历史版本不会把较新的渠道指针退回。
+清理后仍可重跑。工作流从 GitHub 读取仍在的附件，从 R2 对应版本目录补取缺少的校验清单和更新文件，并按 `SHA256SUMS.txt` 校验全套文件。若版本目录缺少所需文件或校验失败，先查明原因并从原候选构建恢复缺失文件。补写历史版本不会把较新的渠道指针退回。
 
 ## 5. 从公网验证更新源和下载地址
 
-完整同步写入 R2 后，`Verify public feeds, downloads and ZIP ranges` 自动执行以下检查。每次请求限时 15 秒，只对失败的地址按 5、15、45、90、150 秒退避重试。清单还要与本次写入的文件逐字节一致，固定地址的大小必须与发布清单一致。失败会阻断 GitHub Release 正文校验值更新和实际发卡，仍可查看未签名预览。此时已发布的 Release 和已写入的 R2 文件仍然存在。
+完整同步写入 R2 后，`Verify public feeds, downloads and ZIP ranges` 自动执行以下检查。每次请求限时 15 秒，只对失败的地址按 5、15、45、90、150 秒退避重试。清单还要与本次写入的文件逐字节一致，固定地址的大小必须与发布清单一致。失败会阻断 GitHub Release 正文校验值更新、附件清理和实际发卡，仍可查看未签名预览。此时已发布的 Release 和已写入的 R2 文件仍然存在。
 
 补写历史版本且未移动渠道指针时，不检查渠道入口，仍验证该版本的 ZIP 分块响应。早期只有安装包的测试版无需清单和 ZIP，例如 `0.1.0-test.2` 固定地址应返回清单中的原始文件名 `OpenTV-0.1.0-mac-arm64.dmg` 和对应大小。预演不运行此门禁。灰度首发和调整比例期间只回读两份更新清单和对应的 ZIP，固定地址仍指向上一全量版。全量放开和回滚时均核验清单、ZIP 和固定地址。
 
@@ -425,9 +427,9 @@ xcrun notarytool log "$SUBMISSION_ID" --keychain-profile "$PROFILE" |
 - 公网回读失败时用第 5 节排查 CDN 旧缓存、错误的响应头和 Range 失效。若仅内网检查告警，由维护人核实内网 DNS、镜像来源和同步记录，必要时按镜像服务流程补同步。仅镜像异常时跳过下面的发布重试。
 - 普通发布用第 4 节的原 tag 和相同分批比例预演，确认后单独重跑同步，先保持 `notify=false`。调整比例、全量放开或回滚中断时按第 8 节核对指针并重试原操作。已有相同文件会复用，缺失文件按对象补写。核对门禁及 GitHub 附件，确认未发卡且需要通知时再显式启用通知。
 
-### GitHub 正文更新或历史版本清理中断
+### GitHub 正文更新或附件清理中断
 
-当前流程保留全部附件。若历史版本曾清理中断，先查 Release 正文的安装包 SHA-256 和剩余附件。按第 4 节预演，确认历史缺件均可从 R2 取回且校验通过。若 Release 已变更、不可修改或缺件校验失败，先核对原候选产物和权限。修复后以同一 tag 和原分批比例重跑同步，保持 `notify=false`，检查正文没有重复校验段落，勿手动删除附件。
+若 GitHub 锁定了附件或无法确认是否允许删除，工作流会告警并保留附件，正文列出实际保留的所有安装包的 SHA-256。若删除中断，先查 Release 正文的安装包 SHA-256 和剩余附件。按第 4 节预演，确认历史缺件均可从 R2 取回且校验通过。若 Release 已变更、不可修改或缺件校验失败，先核对原候选产物和权限。修复后以同一 tag 和原分批比例重跑同步，保持 `notify=false`，检查正文没有重复校验段落，勿手动删除附件。
 
 若已影响用户，暂停推广，按第 8 节预演并申请批准。对外说明受影响版本、平台、已核实的症状、可用的安装途径和下一次状态更新时间。已升级用户需等待更高版本修复，避免承诺自动降级。
 
