@@ -5,8 +5,21 @@
   Prerequisite PRs (already open, CI green & Looper-approved):
     - core/amr#2222: OPENTV_PILOT_SERVICE_TOKEN / x-opentv-pilot-service-token / otv_ issuer + Lite model audit
     - infra/apps#2015: Fixed Test dual-image Helm chart, Karpenter opentv NodePool, GitOps, ALB, amr-pilot allowlist
-  Note on table count: Migrations 0001–0007 enumerate 17 tables in total (3+4+2+1+3+2+2); treat PR-0's merged
-  server/db/migrations/0001–0007 and shared/cloud-contracts.ts as the authoritative schema contract.
+  Note on table count & PR-0.5 alignment (0008_foundation_alignment.sql):
+    - Migrations 0001–0008 enumerate 17 public business tables; treat server/db/migrations/0001–0008 and
+      shared/cloud-contracts.ts as the authoritative schema contract.
+    - Canonical canvas payload column is `tv_canvases.graph` (plus `node_positions` JSONB for drag coordinates);
+      do NOT query a non-existent `nodes` column.
+    - `tv_video_orders` enforces node+input active dedup via `tv_active_node_order(workspace_id, project_id,
+      canvas_id, node_id, request_body_sha256)` (exception: `retry_reason = 'user_confirmed_regenerate'`).
+    - `tv_quote_confirmations` carries `batch_id`, `input_fingerprint`, `execution_id`, `auth_user_id`, `revoked_at`;
+      Worker verifies quote + live AMR membership before paid dispatch.
+    - `tv_mcp_requests` scopes `tv_mcp_receipt` by `(workspace_id, project_id, COALESCE(canvas_id, ''), receipt_revision)`
+      for `operation_kind = 'canvas_write'`.
+    - `tv_adapt_sources.blob_sha256` and `tv_adapt_runs.project_id` are nullable (supporting text-story sources & zero-project runs).
+    - `tv_auth_sessions.workspace_id` is nullable for first-login / no-default-workspace; OIDC supports HS256 & asymmetric JWS.
+    - Shared cloud routes mounted under `/api/opentv/*`: `/projects`, `/assets`, `/generation`, `/materials`,
+      `/adapt`, `/remake` (alias), `/3d/sculta`, `/pilot`, `/quotes`, `/interactive`, `/mcp`.
 -->
 
 # OpenDesign TV（nexu-io/opentv）上云一期详细实现设计

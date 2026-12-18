@@ -86,13 +86,13 @@ test(
     assert.match(version, /^PostgreSQL 16\./);
     await db.query('CREATE SCHEMA ' + schema);
     const migrations = new URL('../server/db/migrations/', import.meta.url);
-    const files = orderedMigrations(await readdir(migrations)).slice(0, 7);
+    const files = orderedMigrations(await readdir(migrations));
     assert.deepEqual(
-      files.map((file) => file.slice(0, 4)),
-      ['0001', '0002', '0003', '0004', '0005', '0006', '0007'],
+      files.slice(0, 8).map((file) => file.slice(0, 4)),
+      ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008'],
     );
     for (const file of files) await db.query(await readFile(new URL(file, migrations), 'utf8'));
-    t.diagnostic(version + ', 0001–0007');
+    t.diagnostic(version + ', 0001–0008');
     const cookie = secret();
     await db.query(`INSERT INTO tv_auth_sessions VALUES ($1,'auth','user','team',now()+interval '1 hour')`, [
       digest(cookie),
@@ -264,8 +264,9 @@ test(
         await call(write.token, 'tv_add_node', { ...args, canvasId: 'second', requestId: 'second' }),
       );
       assert.equal(JSON.parse(next.result.content[0].text).revision, receipt.revision);
-      const { rows } = await db.query('SELECT receipt_revision FROM tv_mcp_requests');
-      assert.equal(new Set(rows.map((r) => r.receipt_revision)).size, 2);
+      const { rows } = await db.query('SELECT canvas_id, receipt_revision FROM tv_mcp_requests');
+      assert.equal(rows.length, 2);
+      assert.equal(new Set(rows.map((r) => `${r.canvas_id}:${r.receipt_revision}`)).size, 2);
     });
 
     await t.test('Pilot service key, per-turn grant, revoke on success and failure, session termination', async () => {

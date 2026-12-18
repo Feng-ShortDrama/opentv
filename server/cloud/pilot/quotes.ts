@@ -133,7 +133,7 @@ export function quotes(db: Pool, amr: Amr, media: Media, secret: string) {
             const reserved = await client.query(
               `UPDATE tv_quote_confirmations SET reserved_cost=reserved_cost+$5
               WHERE workspace_id=$1 AND quote_id=$2 AND project_id=$3 AND member_id=$4
-                AND expires_at>clock_timestamp() AND $5::bigint>0 AND $5<=baseline_cost/5-reserved_cost`,
+                AND revoked_at IS NULL AND expires_at>clock_timestamp() AND $5::bigint>0 AND $5<=baseline_cost/5-reserved_cost`,
               [...scope, cost],
             );
             if (!reserved.rowCount) throw new Denied(409, 'RETAKE_BUDGET_EXCEEDED');
@@ -148,13 +148,13 @@ export function quotes(db: Pool, amr: Amr, media: Media, secret: string) {
         }
         const inserted = await client.query(
           `INSERT INTO tv_quote_confirmations
-          (workspace_id,quote_id,project_id,member_id,baseline_cost,expires_at)
-          VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '1 hour') ON CONFLICT DO NOTHING`,
-          [...scope, card.baselineCost],
+          (workspace_id,quote_id,project_id,member_id,baseline_cost,expires_at,batch_id,input_fingerprint,execution_id,auth_user_id)
+          VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '1 hour',$6,$7,$8,$9) ON CONFLICT DO NOTHING`,
+          [...scope, card.baselineCost, input.batchId, card.inputFingerprint, card.inputFingerprint, session.rows[0].auth_user_id],
         );
         const confirmed = await client.query(
           `SELECT 1 FROM tv_quote_confirmations WHERE workspace_id=$1
-          AND quote_id=$2 AND project_id=$3 AND member_id=$4 AND expires_at>clock_timestamp() FOR SHARE`,
+          AND quote_id=$2 AND project_id=$3 AND member_id=$4 AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR SHARE`,
           scope,
         );
         if (!confirmed.rowCount) throw new Denied(409, 'QUOTE_EXPIRED');

@@ -44,13 +44,13 @@ export async function fenced(
   return transaction(db, async (client) => {
     await projectLock(client, workspaceId, projectId);
     const claim = await client.query(
-      `INSERT INTO tv_mcp_requests (workspace_id,project_id,request_key,request_id,
+      `INSERT INTO tv_mcp_requests (workspace_id,project_id,canvas_id,operation_kind,request_key,request_id,
       credential_id,credential_revision,auth_user_id,app_user_id,workspace_member_id,expected_revision,
       payload_sha256,state,expires_at)
-      SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce(max(receipt_revision),0),$10,'acquired',now()+interval '1 minute'
-      FROM tv_mcp_requests WHERE workspace_id=$1 AND project_id=$2 AND state='completed'
+      SELECT $1,$2,$11,'canvas_write',$3,$4,$5,$6,$7,$8,$9,coalesce(max(receipt_revision),0),$10,'acquired',now()+interval '1 minute'
+      FROM tv_mcp_requests WHERE workspace_id=$1 AND project_id=$2 AND coalesce(canvas_id,'')=$11 AND state='completed' AND operation_kind='canvas_write'
       ON CONFLICT DO NOTHING`,
-      [...scope, key, requestId, credentialId, credentialRevision, authUserId, appUserId, memberId, payload],
+      [...scope, key, requestId, credentialId, credentialRevision, authUserId, appUserId, memberId, payload, canvasId],
     );
     if (!claim.rowCount) {
       const {

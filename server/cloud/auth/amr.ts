@@ -27,26 +27,50 @@ export function amr(env: NodeJS.ProcessEnv, request = fetch) {
     });
   }
 
+  function parseWorkspace(data: any, expectedWorkspaceId?: string): WorkspaceActor | null {
+    const ws = data?.workspace;
+    if (!ws || typeof ws.workspaceId !== 'string' || !ws.workspaceId.trim()) return null;
+    if (expectedWorkspaceId && ws.workspaceId !== expectedWorkspaceId) return null;
+    if (![data.appUserId, ws.workspaceMemberId, ws.role].every(v => typeof v === 'string' && v.trim()) ||
+        !['active', 'billing_past_due', 'locked'].includes(ws.lifecycleState)) return null;
+    return {
+      workspaceId: ws.workspaceId,
+      appUserId: data.appUserId,
+      memberId: ws.workspaceMemberId,
+      role: ws.role,
+      writable: ws.lifecycleState !== 'locked' && ws.effectiveWriteAccess === 'writable',
+    };
+  }
+
+  async function fetchIdentity(authUserId: string, workspaceId?: string) {
+    if (!/^[\w-]+$/.test(authUserId)) return null;
+    if (workspaceId !== undefined && !/^[\w-]+$/.test(workspaceId)) return null;
+    const url = new URL(standaloneApiPrefix + '/internal/identity/' + authUserId, base);
+    if (workspaceId) url.searchParams.set('workspaceId', workspaceId);
+    const response = await request(url, {
+      headers: { 'x-internal-token': token! }, redirect: 'error', signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return null;
+    }
+    const data = await response.json();
+    if (data?.active !== true || data.status !== 'active' || data.accessRevokedAt != null ||
+        data.authUserId !== authUserId || typeof data.appUserId !== 'string' || !data.appUserId.trim()) {
+      return null;
+    }
+    return data;
+  }
+
   return {
+    async identity(authUserId: string, workspaceId?: string): Promise<{ appUserId: string; actor: WorkspaceActor | null } | null> {
+      const data = await fetchIdentity(authUserId, workspaceId);
+      if (!data) return null;
+      return { appUserId: data.appUserId, actor: parseWorkspace(data, workspaceId) };
+    },
     async membership(authUserId: string, workspaceId: string): Promise<WorkspaceActor | null> {
-      if (!/^[\w-]+$/.test(authUserId) || !/^[\w-]+$/.test(workspaceId)) return null;
-      const url = new URL(standaloneApiPrefix + '/internal/identity/' + authUserId, base);
-      url.searchParams.set('workspaceId', workspaceId);
-      const response = await request(url, {
-        headers: { 'x-internal-token': token }, redirect: 'error', signal: AbortSignal.timeout(5000),
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        return null;
-      }
-      const data = await response.json();
-      const ws = data?.workspace;
-      if (data?.active !== true || data.status !== 'active' || data.accessRevokedAt != null ||
-          data.authUserId !== authUserId || ws?.workspaceId !== workspaceId ||
-          ![data.appUserId, ws.workspaceMemberId, ws.role].every(v => typeof v === 'string' && v.trim()) ||
-          !['active', 'billing_past_due', 'locked'].includes(ws.lifecycleState)) return null;
-      return { workspaceId, appUserId: data.appUserId, memberId: ws.workspaceMemberId, role: ws.role,
-        writable: ws.lifecycleState !== 'locked' && ws.effectiveWriteAccess === 'writable' };
+      const data = await fetchIdentity(authUserId, workspaceId);
+      return data ? parseWorkspace(data, workspaceId) : null;
     },
     submit(actor: Attribution, key: string, body: string) {
       return video(actor, videoPath, key, body);
