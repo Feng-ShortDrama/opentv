@@ -310,6 +310,7 @@ export const UI_CLICK_REGISTRY = {
     canvas_sync: { tier: 'core', navTarget: 'canvas' },
     run_simulation: { tier: 'core', navTarget: 'none' },
     export_story: { tier: 'core', navTarget: 'none' },
+    share_story: { tier: 'core', navTarget: 'none' },
   },
   workspace_chrome: {
     switch_view_mode: { tier: 'navigation' },

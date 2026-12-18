@@ -538,3 +538,52 @@ test('Mac lifecycle installs use unique directories in the disposable user Appli
   assert.ok(first.startsWith(join(home, 'Applications', 'otv-')));
   assert.ok(second.startsWith(join(home, 'Applications', 'otv-')));
 });
+
+test('native upgrade handoff requires persisted opt-out, including legacy single-switch profiles', async () => {
+  const { verifyConsent } = await import('../scripts/smoke-telemetry.mjs');
+  verifyConsent({ telemetryEnabled: false });
+  for (const settings of [{}, { telemetryEnabled: true }, { telemetryEnabled: false, diagnosticsEnabled: true }]) {
+    assert.throws(() => verifyConsent(settings));
+  }
+});
+
+test('desktop smoke launches suppress both reporters across subprocess and native restarts', async t => {
+  const { telemetryEnv, telemetryOff } = await import('../scripts/smoke-telemetry.mjs');
+  const { buildExternalAgentEnv } = await import('../../server/agents/environment.ts');
+  const { OpenTvTrackingClient } = await import('../../server/tracking.ts');
+  const { createReporter } = await import('../src/sentry.ts');
+  const { startMockCollector } = await import('../../tests/helpers/tracking-collector.ts');
+  const collector = await startMockCollector();
+  t.after(() => collector.close());
+  for (const [label, env, settings, expected] of [
+    ['positive control', {}, {}, 1],
+    ['direct launch', telemetryEnv, {}, 0],
+    ['filtered MCP environment', buildExternalAgentEnv(telemetryEnv), {}, 0],
+    ['native restart', {}, telemetryOff, 0],
+    ['legacy profile', {}, { telemetryEnabled: false }, 0],
+  ]) {
+    const dir = await workspace(t);
+    const configFilePath = join(dir, 'config.json');
+    await writeFile(configFilePath, JSON.stringify({ settings }));
+    const tracker = new OpenTvTrackingClient({
+      env, configFilePath, endpoint: collector.url, environment: 'test', forceAllowInTests: true,
+      readMachineId: () => null,
+    });
+    const sessions = [];
+    const reporter = createReporter({
+      dir, ids: {}, version: '0.1.3', channel: 'stable', dsn: 'https://test@localhost/1',
+      allowed: () => tracker.isDiagnosticsActive(), hasDump: () => false,
+      transport: async (_, init) => {
+        sessions.push(JSON.parse(init.body.split('\n')[1]).type);
+        return new Response('ok');
+      },
+    });
+    reporter.sync();
+    tracker.capture('desktop_launch_finished', { surface: 'desktop' });
+    await reporter.flush();
+    await tracker.shutdown();
+    assert.equal(collector.events.length, expected, label);
+    assert.deepEqual(sessions, expected ? ['session'] : [], label);
+    collector.reset();
+  }
+});

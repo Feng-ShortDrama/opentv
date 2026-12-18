@@ -159,6 +159,7 @@ test('Windows toast registration and NSIS use the same channel-specific Start Me
     await builder.validateConfig();
     const win = new WinPackager(builder);
     assert.equal(win.appInfo.productName, name);
+    assert.equal(win.appInfo.description, name, 'NSIS APP_DESCRIPTION follows the channel');
     assert.equal(builder.config.nsis.shortcutName, name);
     assert.equal(win.appInfo.productFilename, BRAND.internal.winExecutableName);
   }
@@ -548,6 +549,16 @@ test('external source maps and deterministic Debug IDs stay separate from instal
   }
 });
 
+test('NSIS refreshes only retained shortcuts owned by this installation', async () => {
+  const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  const install = hook.split('!macro customInstall')[1].split('!macroend')[0];
+  assert.match(install, /\$\{If\} \$keepShortcuts == "true"\s+!insertmacro refreshShortcut "\$newStartMenuLink"\s+!insertmacro refreshShortcut "\$newDesktopLink"/);
+  const refresh = hook.split('!macro refreshShortcut link')[1].split('!macroend')[0];
+  assert.match(refresh, /IShellLink::GetPath[\s\S]*== "\$appExe"[\s\S]*IShellLink::GetDescription/);
+  assert.match(refresh, /IShellLink::SetDescription.*\$\{APP_DESCRIPTION\}[\s\S]*IPersistFile::Save/);
+  assert.doesNotMatch(refresh, /CreateShortCut|Delete |SetPath|SetArguments/);
+});
+
 test('NSIS preflights the selected directory and silent upgrades before the old uninstaller runs', async () => {
   const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
   const page = hook.split('Function preserveInstallLocation')[1].split('FunctionEnd')[0];
@@ -642,6 +653,8 @@ test('NSIS compiles the x64 space check for paths with spaces and a separate sta
     input: `
       Unicode true
       OutFile "${dir}/space-probe.exe"
+      !define APP_DESCRIPTION "${BRAND.displayName}"
+      Var appExe
       !define APP_ID io.opentv.desktop
       !define APP_FILENAME OpenTV
       !define INSTALL_REGISTRY_KEY "Software\\Test"
@@ -671,6 +684,8 @@ test('NSIS compiles the x64 space check for paths with spaces and a separate sta
         !insertmacro customInit
       FunctionEnd
       Section
+        StrCpy $appExe "$INSTDIR\\OpenTV.exe"
+        !insertmacro refreshShortcut "$DESKTOP\\OpenTV.lnk"
         Call preserveInstallLocation
         Call checkInstallSpace
         DetailPrint "$previousUserInstall"
@@ -711,6 +726,7 @@ test('NSIS expands matching install and uninstall commands for each channel', t 
       cwd: path.join(import.meta.dirname, '../build'), encoding: 'utf8',
       input: `
         !define APP_ID "${id}"
+        !define APP_DESCRIPTION "${suffix ? BRAND.candidateDisplayName : BRAND.displayName}"
         !define APP_FILENAME OpenTV
         !define APP_EXECUTABLE_FILENAME OpenTV.exe
         !define isUpdated '\${Silent}'
