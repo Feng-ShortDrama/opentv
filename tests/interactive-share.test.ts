@@ -668,10 +668,14 @@ test('share bundle plays cleanly in Chrome under AMR sandbox CSP with octet-stre
       project.id, 'secret-canvas-id', 'SECRET_STYLE_RECIPE', 'secret-video-model-v9',
       'SECRET_CAST_PROMPT_RECIPE', 'secret-ref.png', '/api/projects/', 'SECRET_VARIABLE_NOTE',
       'SECRET_SHOT_VISUAL_PROMPT', 'secret-canvas-node-1', 'secret-shot-1',
-      'opendesign:secret-model-id', 'opendesign-account', 'visualPrompt', '4321', '8765',
+      'opendesign:secret-model-id', 'opendesign-account', 'visualPrompt',
     ]) {
       assert.equal(html.includes(forbidden), false, `published HTML must not leak "${forbidden}"`);
     }
+    const embeddedMatch = html.match(/<script type="application\/json" id="story">([\s\S]*?)<\/script>/);
+    assert.ok(embeddedMatch, 'share HTML must embed the sanitized story payload');
+    const embeddedStory = JSON.parse(embeddedMatch[1]);
+    assert.deepEqual(embeddedStory.nodes[0].position, { x: 0, y: 0 }, 'editor coordinates must be zeroed');
     assert.ok(html.includes("connect-src 'self'"), 'share HTML CSP must permit same-origin asset fetch');
     assert.ok(html.includes('og:site_name" content="OpenDesign TV"'));
     assert.ok(html.includes('SHARE_MIMES'), 'share HTML must include Blob MIME media loader');
