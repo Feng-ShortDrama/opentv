@@ -1,3 +1,4 @@
+import { telemetryEnv, telemetryOff, verifyConsent, verifyTelemetry } from '../scripts/smoke-telemetry.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -35,7 +36,7 @@ const runtime = join(state, 'runtime.json');
 const projects = join(homedir(), 'OpenTVProjects');
 for (const path of [state, projects]) assert.ok(!existsSync(path), 'Restore the clean OS user snapshot first');
 const feed = await serveUpdate(candidateDir, previous, { oldDirectory: dirname(baseline), work, packaged: true, stableOnly: true });
-const env = { ...process.env, OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off', OPENTV_SKILLS_SOURCE: 'repository' };
+const env = { ...process.env, ...telemetryEnv, OPENTV_PRISM_ENV: 'off', OPENTV_SKILLS_SOURCE: 'repository' };
 for (const key of ['OPENTV_HOME', 'OPENTV_CONFIG_PATH', 'OPENTV_RUNTIME_PATH', 'OPENTV_PROJECTS_DIR']) delete env[key];
 const options = {
   env, timeout: 60_000,
@@ -66,11 +67,11 @@ try {
     console.warn(warning);
     if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, warning + '\n');
   }
+  await mkdir(state, { recursive: true });
+  await writeFile(config, JSON.stringify({ settings: { ...telemetryOff, locale: 'en-US' } }), { flag: 'wx' });
   await target.install();
   options.executablePath = target.executable;
   assert.equal(installedVersion(), previous);
-  await mkdir(state, { recursive: true });
-  await writeFile(config, JSON.stringify({ settings: { telemetryEnabled: false, locale: 'en-US' } }), { flag: 'wx' });
   async function launchBaseline(updateSplash = false) {
     app = await launchPackaged({ ...options, args: [
       // Enable Chromium's SPKI exception. Electron still uses the OS profile checked above.
@@ -80,6 +81,7 @@ try {
     const { page } = app;
     await page.getByTestId('home-view').waitFor();
     const current = await readRuntime(runtime, new URL(page.url()).origin);
+    await verifyTelemetry(current, config);
     assert.equal(current.projectsDir, projects);
     assert.equal(await page.evaluate(async () => (await window.__OPENTV_DESKTOP__.getAppInfo()).appVersion), previous);
     return current;
@@ -108,6 +110,8 @@ try {
   assert.equal(installedVersion(), previous);
   await verifyProject(seed, config, before.origin, before.apiToken);
   const staged = win && mode !== 'restart' ? await stagedInstaller(target.root, env.LOCALAPPDATA, feed) : undefined;
+  // The updater may launch the candidate without any of the driver's environment.
+  verifyConsent((await json(config)).settings);
   let unexpectedWindow = false;
   if (mode === 'startup') {
     // Terminate the whole tree without before-quit or NSIS's quit hook.
@@ -156,6 +160,7 @@ try {
     await windowAction('Window', current.pid);
     return current;
   });
+  await verifyTelemetry(updated, config, { nativeRestart: mode !== 'quit' });
   await verifyProject(seed, config, updated.origin, updated.apiToken);
   if (win) windows('Verify');
   const summary = {

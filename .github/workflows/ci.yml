@@ -436,6 +436,8 @@ jobs:
         timeout-minutes: 8
         working-directory: desktop
         env:
+          OPENTV_TELEMETRY: '0'
+          DO_NOT_TRACK: '1'
           OPENTV_E2E_REPORTS: ${{ runner.temp }}/test-results/desktop
           OPENTV_E2E_NO_SANDBOX: '1'
         run: |

@@ -162,9 +162,10 @@ test('each platform injects the tag into eleven manifests before building and re
     assert.equal(job.needs, 'validate');
     assert.match(job.environment, /windows-signing/);
     assert.match(job.environment, /macos-signing/);
-    const inject = job.steps.findIndex((s: Step) => s.run?.includes('sync-versions.ts "$GITHUB_REF_NAME"'));
+    const inject = job.steps.findIndex((s: Step) => s.run?.includes('sync-versions.ts "$RELEASE_TAG"'));
     assert.ok(inject >= 0 && inject < job.steps.findIndex((s: { name: string }) => s.name === 'Build application'));
-    assert.equal(job.steps[inject].if, "github.ref_type == 'tag'");
+    assert.equal(job.steps[inject].if, "github.ref_type == 'tag' || inputs.rehearsal_sha != ''");
+    assert.equal(job.steps[inject].env.RELEASE_TAG, '${{ inputs.rehearsal_tag || github.ref_name }}');
     const restore = job.steps.findIndex((s: Step) => s.id === 'electron_r2');
     assert.ok(restore >= 0 && restore < inject);
     assert.ok(job.steps[restore].env.ELECTRON_KEY.includes("hashFiles('desktop/package-lock.json')"));

@@ -975,7 +975,7 @@ export class ProviderService {
     return { values, sources };
   }
 
-  private async getOpenDesignScopeOptions(): Promise<GetAccountStatusOptions> {
+  async getOpenDesignScopeOptions(): Promise<GetAccountStatusOptions> {
     const cfg = await this.readConfigFile();
     const legacyRaw = cfg.settings && typeof cfg.settings === 'object' && !Array.isArray(cfg.settings)
       ? (cfg.settings as Record<string, unknown>).openDesignWorkspaceByUser
@@ -2972,7 +2972,7 @@ export class ProviderService {
         model: model.id,
         prompt: req.prompt,
         aspectRatio: req.aspectRatio,
-        resolution: req.resolution,
+        resolution: req.resolution, referenceImages: req.referenceImages,
         signal: req.signal,
         onProgress: req.onProgress,
       });

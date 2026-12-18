@@ -12,11 +12,7 @@ import { compareVersions } from '../../shared/desktop-version.ts';
 import { installerKey } from './installer-key.ts';
 import type { Release } from './github.ts';
 import { driverError, driverStep, requireUpgradeDriver } from './check-upgrade-driver.ts';
-
-type Run = {
-  id: number; run_attempt?: number; path: string; event: string; status: string; conclusion: string;
-  head_branch?: string; display_title?: string; updated_at?: string; head_sha: string; head_repository: { full_name: string };
-};
+import { checkSignedPackages, requireJobs, requireMainCI, releaseApi, type Api, type Job, type Run } from './evidence.ts';
 
 export function candidateCommit(run: Run, repo: string, id: string) {
   if (String(run.id) !== id || run.head_repository.full_name !== repo ||
@@ -27,24 +23,11 @@ export function candidateCommit(run: Run, repo: string, id: string) {
   return run.head_sha;
 }
 
-type Job = { conclusion: string; steps: { name: string; conclusion: string }[] };
-
 export function checkPublication(run: Run, jobs: Job[], workflowRef: string, dryRun: boolean, prerelease = false) {
   if (!run.head_branch || workflowRef !== 'refs/tags/' + run.head_branch) {
     throw new Error('CI publication requires a candidate from the same tag');
   }
-  // A successful candidate alone can be unsigned or skip notarization.
-  const count = (...names: string[]) => jobs.filter(job => job.conclusion === 'success' &&
-    names.every(name => job.steps.some(step => step.name === name && step.conclusion === 'success'))).length;
-  const mac = 'Sign and notarize macOS app and DMG';
-  const windows = 'Verify NSIS installer and every installed Windows executable and DLL';
-  if (count(mac) !== 2 || count(windows) !== 1) {
-    throw new Error('CI publication requires both notarized Macs and verified Windows signing');
-  }
-  if (!dryRun && (count(mac, 'Smoke test the packaged macOS UI') !== 2 ||
-      count(windows, 'Smoke test the installed Windows UI') !== 1)) {
-    throw new Error('Publication requires successful UI smoke tests on both notarized Macs and signed Windows');
-  }
+  checkSignedPackages(jobs, dryRun);
   if (!prerelease && !dryRun) {
     const packages = jobs.filter(job => job.steps.some(step =>
       step.name === 'Upload candidates and update metadata' && step.conclusion === 'success'));
@@ -56,46 +39,16 @@ export function checkPublication(run: Run, jobs: Job[], workflowRef: string, dry
   }
 }
 
-type Api = (path: string) => string;
-
-function releaseApi(repo: string): Api {
-  return path => execFileSync('gh', ['api', `repos/${repo}/${path}`], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
-}
-
 function checkReleaseEvidence(candidate: Run, stage: 'prerelease' | 'stable' | 'promotion', api: Api) {
   const sha = candidate.head_sha;
-  const requireJobs = (workflow: string, event: 'push' | 'workflow_dispatch', label: string, title?: string) => {
-    // CI is the original main push. Rehearsals run at the exact release tag.
-    const ref = event === 'push' ? 'main' : candidate.head_branch;
-    const query = `event=${event}&head_sha=${sha}&per_page=100` + (event === 'push' ? '&branch=main' : '');
-    let latest: Run | undefined;
-    for (let page = 1; ; page++) {
-      const result: { workflow_runs: Run[]; total_count: number } =
-        JSON.parse(api(`actions/workflows/${workflow}/runs?${query}&page=${page}`));
-      // Select before checking success so an older green run cannot mask a failed rerun.
-      latest = result.workflow_runs.find(run => !title || run.display_title === title);
-      if (latest || result.workflow_runs.length < 100 || page * 100 >= result.total_count) break;
-    }
-    if (latest?.status !== 'completed' || latest.conclusion !== 'success' || latest.head_sha !== sha ||
-        latest.head_branch !== ref || latest.head_repository?.full_name !== candidate.head_repository.full_name ||
-        latest.path !== `.github/workflows/${workflow}` || latest.event !== event) {
-      throw new Error(`${label} must pass on ${ref} for candidate commit ${sha}`);
-    }
-    const jobs: (Job & { name: string; started_at: string })[] =
-      JSON.parse(api(`actions/runs/${latest.id}/jobs?per_page=100`)).jobs;
-    console.log(`Checking ${label} in run ${latest.id} at ${latest.head_sha} for candidate commit ${sha}`);
-    return jobs;
-  };
+  const repo = candidate.head_repository.full_name;
   if (stage !== 'promotion') {
-    const ci = requireJobs('ci.yml', 'push', 'OpenTV checks');
-    if (!ci.some(job => job.name === 'OpenTV checks' && job.conclusion === 'success')) {
-      throw new Error(`OpenTV checks must pass on ${sha}`);
-    }
+    requireMainCI(repo, sha, api);
     if (stage === 'prerelease') return;
     requireUpgradeDriver();
   }
   const label = `Desktop upgrade for candidate ${candidate.id}`;
-  const upgrades = requireJobs('desktop-install-check.yml', 'workflow_dispatch', label,
+  const upgrades = requireJobs(api, repo, sha, candidate.head_branch, 'desktop-install-check.yml', 'workflow_dispatch', label,
     `Desktop install check · ${candidate.id}`);
   const { id: baseline, assets } = JSON.parse(api('releases/latest'));
   if (!Number.isSafeInteger(baseline) || baseline < 1) throw new Error('Invalid latest stable release ID');
