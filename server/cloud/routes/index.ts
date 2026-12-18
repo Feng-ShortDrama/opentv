@@ -15,6 +15,7 @@ import { materials } from './materials/index.ts';
 import { adapt } from './adapt/index.ts';
 import { interactive, preview } from './interactive/index.ts';
 import { mcp } from './mcp/index.ts';
+import { pilot } from '../pilot/index.ts';
 
 // Cookies are scoped to hostnames, independent of the port.
 const hostname = (url: URL) => url.hostname.replace(/\.$/, '');
@@ -56,6 +57,7 @@ export function cloudApp(db: Pool, amr: Amr, storage: Storage, env: NodeJS.Proce
   app.route(cloudPrefix + '/materials', materials(db));
   app.route(cloudPrefix + '/adapt', adapt(db));
   app.route(cloudPrefix + '/interactive', interactive(db, previewUrl.origin));
-  app.route(cloudPrefix + '/mcp', mcp());
+  app.route(cloudPrefix, mcp(db, env));
+  app.route(cloudPrefix, pilot(db, amr, env));
   return app;
 }
