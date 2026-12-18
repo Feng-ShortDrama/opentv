@@ -79,7 +79,10 @@ $label = $property::new($element::NameProperty, $Message)
 $action = [System.Windows.Automation.AndCondition]::new(
   # Windows localizes standard OK (IDOK). Electron supplies the custom labels.
   $(if ($Button -eq 'OK') {
-    $property::new($element::AutomationIdProperty, '1')
+    # Classic dialogs expose IDOK as 1. Electron's TaskDialog uses DirectUI.
+    [System.Windows.Automation.OrCondition]::new(
+      $property::new($element::AutomationIdProperty, '1'),
+      $property::new($element::AutomationIdProperty, 'CommandButton_1'))
   } else {
     $property::new($element::NameProperty, $Button)
   }),

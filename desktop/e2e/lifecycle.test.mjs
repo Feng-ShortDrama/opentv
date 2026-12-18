@@ -378,7 +378,8 @@ test('Windows upgrade preflight rejects the actual roaming OpenTV profile before
 test('Windows standard OK uses the language-independent Win32 IDOK instead of the localized label', async () => {
   const script = await readFile(new URL('./upgrade-dialog.ps1', import.meta.url), 'utf8');
   const action = script.slice(script.indexOf('$action ='), script.indexOf('while ('));
-  assert.match(action, /if \(\$Button -eq 'OK'\) \{\s*\$property::new\(\$element::AutomationIdProperty, '1'\)\s*\} else \{\s*\$property::new\(\$element::NameProperty, \$Button\)/);
+  assert.match(action, /if \(\$Button -eq 'OK'\)[\s\S]*OrCondition[\s\S]*AutomationIdProperty, '1'[\s\S]*AutomationIdProperty, 'CommandButton_1'/);
+  assert.match(action, /else \{\s*\$property::new\(\$element::NameProperty, \$Button\)/);
   assert.match(action, /ControlTypeProperty, .*::Button[\s\S]+IsEnabledProperty, \$true/);
   assert.equal(action.match(/NameProperty/g)?.length, 1);
 });
@@ -402,8 +403,8 @@ test('Mac notice must name the exact target in the title, even if the body menti
   }
 });
 
-for (const [button, caption] of [['Later', 'Later'], ['OK', '确定']]) {
-  test('Windows invokes the owned native dialog button labeled ' + caption, {
+for (const [button, caption] of [['Later', 'Later'], ['OK', '确定'], ['OK', 'TaskDialog']]) {
+  test('Windows invokes the owned native dialog button for ' + caption, {
     skip: process.platform !== 'win32' && 'Win32 dialog required',
   }, async t => {
     const { chooseDialog } = await import('./upgrade-driver.mjs');
