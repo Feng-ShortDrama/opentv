@@ -954,3 +954,216 @@ test('returns 503 wallet_unavailable without console fallback on desktop_recharg
     entitlementStatus: 'not_started',
   });
 });
+
+test('seam closure: handles missing checkoutUrl by paymentStatus, remaps rotated clientOperationId, preserves strict URL validation, and tracks 409 checkout_payment_pending', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-seam-closure-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pendingStorePath = path.join(dir, 'pending-recharge.json');
+
+  const current = {
+    workspaceId: 'A', activeWorkspaceId: 'A', workspaceMemberId: 'member', workspaceName: 'Team A',
+    role: 'owner', lifecycleState: 'active', permissions: { canManageBilling: true },
+  };
+  const snapshot = {
+    ...current,
+    plan: { tier: 'free' },
+    permissions: { canRecharge: true },
+    apiWallet: { enabled: true, balanceUsd: '10.0000' },
+  };
+
+  const OP_NEW_1 = '55555555-6666-4777-8888-999999999991';
+  const OP_NEW_2 = '55555555-6666-4777-8888-999999999992';
+  const createBodies: Array<Record<string, unknown>> = [];
+  const calls: string[] = [];
+  let createQueue: Array<{ status: number; body: Record<string, unknown> }> = [];
+  let cancelResponse: { status: number; body: Record<string, unknown> } = { status: 200, body: { status: 'cancelled' } };
+  let reconcileResponse: { status: number; body: Record<string, unknown> } = {
+    status: 200,
+    body: { operation: { operationId: OP_ID_1, paymentStatus: 'paid', entitlementStatus: 'applied' } },
+  };
+
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    const req = new Request(url, init);
+    const pathname = new URL(url).pathname;
+    calls.push(`${req.method} ${pathname}`);
+    if (pathname.endsWith('/current')) return Response.json(current);
+    if (pathname.endsWith('/billing/snapshot')) return Response.json(snapshot);
+    if (pathname.endsWith('/cancel')) return Response.json(cancelResponse.body, { status: cancelResponse.status });
+    if (pathname.endsWith('/billing/desktop-recharges') && req.method === 'POST') {
+      createBodies.push(await req.json() as Record<string, unknown>);
+      const next = createQueue.shift();
+      assert.ok(next, 'Unexpected POST /desktop-recharges call');
+      return Response.json(next.body, { status: next.status });
+    }
+    if (pathname.includes('/billing/desktop-recharges/') && req.method === 'GET') {
+      return Response.json(reconcileResponse.body, { status: reconcileResponse.status });
+    }
+    throw new Error('Unexpected fetch: ' + url);
+  });
+
+  const app = rechargeRoutes(
+    async () => ({ signedIn: true, accountScope: 'scope', workspaceId: 'A', userId: 'user-owner-1' }),
+    async () => ({ apiUrl: OPENDESIGN_API_URL, token: 'mock-control', userId: 'user-owner-1' }),
+    async () => 'direct',
+    { pendingStorePath },
+  );
+  const headers = { 'X-OpenTV-Account-Scope': 'scope', 'Content-Type': 'application/json' };
+
+  // 1. Same clientOperationId returns 200 failed without checkoutUrl -> auto-cancels OP_ID_1 & creates OP_NEW_1 with fresh clientOperationId.
+  calls.length = 0;
+  createBodies.length = 0;
+  createQueue = [
+    { status: 200, body: { operation: { operationId: OP_ID_1, paymentStatus: 'failed', entitlementStatus: 'not_started' } } },
+    { status: 200, body: { operation: { operationId: OP_NEW_1 }, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_retry_failed' } },
+  ];
+  cancelResponse = { status: 200, body: { status: 'cancelled' } };
+  const afterFailed = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(afterFailed.status, 200);
+  assert.deepEqual(await afterFailed.json(), {
+    mode: 'direct',
+    operationId: OP_NEW_1,
+    checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_retry_failed',
+  });
+  assert.equal(createBodies.length, 2);
+  assert.equal(createBodies[0]?.clientOperationId, CLIENT_OP_1);
+  assert.notEqual(createBodies[1]?.clientOperationId, CLIENT_OP_1);
+  const rotatedClientOp = String(createBodies[1]?.clientOperationId);
+  assert.ok(calls.includes(`POST /api/v1/workspaces/A/billing/desktop-recharges/${OP_ID_1}/cancel`));
+
+  // Subsequent same-amount click with original CLIENT_OP_1 remaps to rotatedClientOp and does NOT cancel OP_NEW_1.
+  calls.length = 0;
+  createBodies.length = 0;
+  createQueue = [
+    { status: 200, body: { operation: { operationId: OP_NEW_1 }, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_retry_failed' } },
+  ];
+  const replayRotated = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(replayRotated.status, 200);
+  assert.equal(createBodies[0]?.clientOperationId, rotatedClientOp);
+  assert.equal(calls.some(c => c.endsWith('/cancel')), false);
+
+  // 2. Same clientOperationId returns 200 expired without checkoutUrl -> auto-cancels & creates OP_NEW_2 with fresh clientOperationId.
+  calls.length = 0;
+  createBodies.length = 0;
+  createQueue = [
+    { status: 200, body: { operation: { operationId: OP_ID_2, paymentStatus: 'expired', entitlementStatus: 'not_started' } } },
+    { status: 200, body: { operation: { operationId: OP_NEW_2 }, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_retry_expired' } },
+  ];
+  cancelResponse = { status: 200, body: { status: 'already_expired' } };
+  const afterExpired = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 40, previousOperationId: OP_NEW_1, clientOperationId: CLIENT_OP_2 }),
+  });
+  assert.equal(afterExpired.status, 200);
+  assert.deepEqual(await afterExpired.json(), {
+    mode: 'direct',
+    operationId: OP_NEW_2,
+    checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_retry_expired',
+  });
+  assert.equal(createBodies.length, 2);
+  assert.notEqual(createBodies[1]?.clientOperationId, CLIENT_OP_2);
+
+  // 3. Same clientOperationId returns 200 paid (pending) without checkoutUrl -> GET reconcile -> returns already_paid applied & clears store.
+  calls.length = 0;
+  createBodies.length = 0;
+  createQueue = [
+    { status: 200, body: { operation: { operationId: OP_ID_1, paymentStatus: 'paid', entitlementStatus: 'pending' } } },
+  ];
+  reconcileResponse = {
+    status: 200,
+    body: { operation: { operationId: OP_ID_1, paymentStatus: 'paid', entitlementStatus: 'applied' } },
+  };
+  const paidWithoutUrl = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, previousOperationId: OP_NEW_2, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(paidWithoutUrl.status, 200);
+  assert.deepEqual(await paidWithoutUrl.json(), {
+    mode: 'already_paid',
+    operationId: OP_ID_1,
+    paymentStatus: 'paid',
+    entitlementStatus: 'applied',
+  });
+  assert.ok(calls.includes(`GET /api/v1/workspaces/A/billing/desktop-recharges/${OP_ID_1}`));
+
+  // 4. Same clientOperationId returns 200 awaiting_payment without checkoutUrl -> returns already_paid awaiting_payment & persists store.
+  calls.length = 0;
+  createQueue = [
+    { status: 200, body: { operation: { operationId: OP_ID_2, paymentStatus: 'awaiting_payment', entitlementStatus: 'not_started' } } },
+  ];
+  const awaitingWithoutUrl = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_2 }),
+  });
+  assert.equal(awaitingWithoutUrl.status, 200);
+  assert.deepEqual(await awaitingWithoutUrl.json(), {
+    mode: 'already_paid',
+    operationId: OP_ID_2,
+    paymentStatus: 'awaiting_payment',
+    entitlementStatus: 'not_started',
+  });
+
+  // 5. Malicious non-Stripe checkoutUrl alongside valid operation MUST still fail closed with 502 invalid_checkout_url.
+  createQueue = [
+    { status: 200, body: { operation: { operationId: OP_ID_1, paymentStatus: 'failed', entitlementStatus: 'not_started' }, checkoutUrl: 'https://evil.example/pay' } },
+  ];
+  const evilUrl = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, previousOperationId: OP_ID_2, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(evilUrl.status, 502);
+  assert.deepEqual(await evilUrl.json(), { error: 'invalid_checkout_url' });
+
+  // 6. Seam Gap 2: cancel returning 409 checkout_payment_pending returns 200 already_paid awaiting_payment without creating a duplicate order.
+  calls.length = 0;
+  createBodies.length = 0;
+  cancelResponse = { status: 409, body: { error: 'checkout_payment_pending', operation: { operationId: OP_ID_2 } } };
+  const pendingCancelRes = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 100, previousOperationId: OP_ID_2, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(pendingCancelRes.status, 200);
+  assert.deepEqual(await pendingCancelRes.json(), {
+    mode: 'already_paid',
+    operationId: OP_ID_2,
+    paymentStatus: 'awaiting_payment',
+    entitlementStatus: 'not_started',
+  });
+  assert.equal(createBodies.length, 0);
+  const stored = JSON.parse(await readFile(pendingStorePath, 'utf8')) as { entries: Array<{ workspaceId: string; operationId: string }> };
+  assert.equal(stored.entries.find(e => e.workspaceId === 'A')?.operationId, OP_ID_2);
+
+  // 7. Seam Gap 1 + 2 combined: failed without checkoutUrl whose auto-cancel returns 409 checkout_payment_pending returns already_paid awaiting_payment.
+  await rm(pendingStorePath, { force: true });
+  calls.length = 0;
+  createBodies.length = 0;
+  createQueue = [
+    { status: 200, body: { operation: { operationId: OP_ID_1, paymentStatus: 'failed', entitlementStatus: 'not_started' } } },
+  ];
+  cancelResponse = { status: 409, body: { error: 'checkout_payment_pending', operation: { operationId: OP_ID_1 } } };
+  const combinedRes = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(combinedRes.status, 200);
+  assert.deepEqual(await combinedRes.json(), {
+    mode: 'already_paid',
+    operationId: OP_ID_1,
+    paymentStatus: 'awaiting_payment',
+    entitlementStatus: 'not_started',
+  });
+  assert.equal(createBodies.length, 1);
+});

@@ -361,4 +361,58 @@ test('OPEND-7747/7763/7764/7765: live mode switch, cross-workspace cancel, same-
   await authPage.click('.tv-packs article:nth-child(1) .tv-pay');
   await guestLoginSeen.promise;
   assert.equal(loginHooks[1], 'pricing_modal_signin');
+
+  // Part 4: Seam Gap 2 browser check — already_paid with awaiting_payment/not_started keeps tracking & shows info toast (no success toast).
+  const asyncPage = await browser.newPage();
+  await asyncPage.setRequestInterception(true);
+  const OP_ASYNC = '11111111-2222-4333-8444-5555555555c1';
+  let asyncStep = 0;
+  let asyncPolls = 0;
+  asyncPage.on('request', req => {
+    const target = new URL(req.url());
+    const respond = (data: unknown, status = 200) =>
+      req.respond({ status, contentType: 'application/json', body: JSON.stringify(data) });
+    if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+    if (target.pathname === '/api/pricing/go') return void respond([]);
+    if (target.pathname === '/api/models') return void respond({ models: [] });
+    if (target.pathname === '/api/pricing/config') return void respond(buildFallbackPricingConfig('off', 'en'));
+    if (target.pathname === '/api/account/status') {
+      return void respond({ account: { signedIn: true, userId: 'u-1', workspaceId: 'A', accountScope: 'scope-async' } });
+    }
+    if (target.pathname === '/api/billing/balance') {
+      return void respond({ workspaceId: 'A', workspaceName: 'Studio A', balanceCents: 1000, canRecharge: true });
+    }
+    if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+      asyncStep += 1;
+      if (asyncStep === 1) {
+        return void respond({ mode: 'direct', operationId: OP_ASYNC, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_async' });
+      }
+      return void respond({ mode: 'already_paid', operationId: OP_ASYNC, paymentStatus: 'awaiting_payment', entitlementStatus: 'not_started' });
+    }
+    if (target.pathname === `/api/billing/recharge/${OP_ASYNC}` && req.method() === 'GET') {
+      asyncPolls += 1;
+      return void respond({ operationId: OP_ASYNC, paymentStatus: 'awaiting_payment', entitlementStatus: 'not_started' });
+    }
+    void req.continue();
+  });
+  await asyncPage.evaluateOnNewDocument(() => {
+    Object.assign(window, { __OPENTV_DESKTOP__: {
+      platform: 'darwin',
+      openExternal: async (link: string) => {
+        document.documentElement.dataset.opened = link;
+        return { ok: true };
+      },
+    } });
+  });
+  await asyncPage.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+  await asyncPage.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+  await asyncPage.click('.tv-packs article:nth-child(1) .tv-pay');
+  await asyncPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_async');
+  await asyncPage.evaluate(() => { delete document.documentElement.dataset.opened; });
+  await asyncPage.click('.tv-packs article:nth-child(2) .tv-pay');
+  await asyncPage.waitForFunction(() =>
+    /Payment is being confirmed/.test(document.querySelector('.otv-toast[data-variant="info"]')?.textContent ?? ''));
+  assert.equal(await asyncPage.$('.otv-toast[data-variant="success"]'), null);
+  assert.equal(await asyncPage.evaluate(() => document.documentElement.dataset.opened), undefined);
+  assert.ok(asyncPolls >= 1);
 });
