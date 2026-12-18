@@ -202,6 +202,19 @@ export async function startPlatformViteServer(options: PlatformViteOptions) {
     optimizeDeps: {
       entries: ['packages/opentv/src/App.tsx'],
       exclude: ['open-design-ui'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'use-sync-external-store/shim',
+        'use-sync-external-store/shim/with-selector',
+        'open-design-ui > @base-ui/react/menu',
+        'open-design-ui > @base-ui/react/popover',
+        'open-design-ui > @base-ui/react/slider',
+        'open-design-ui > @base-ui/react/tabs',
+      ],
     },
     plugins: [
       createOpentvLocalPlatformPlugin(options),

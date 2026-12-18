@@ -300,6 +300,9 @@ async function main({ argv, env: hostEnv }: Pick<NodeJS.Process, 'argv' | 'env'>
     cleanups.push(() => db.end());
 
     // 2. Ensure MinIO bucket & browser CORS exist for direct S3 uploads.
+    // Lazy Redis subscribers inside generation routes read DATABASE_URL/REDIS_URL from hostEnv.
+    hostEnv.DATABASE_URL = infra.databaseUrl;
+    hostEnv.REDIS_URL = infra.redisUrl;
     const env: NodeJS.ProcessEnv = {
       ...hostEnv,
       DATABASE_URL: infra.databaseUrl,
