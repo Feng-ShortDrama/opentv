@@ -379,7 +379,7 @@ export async function createServer(
   }
 
   const diagnosticsRecorder = new DiagnosticsRecorder(150, desktopFailure);
-  const failure = (scope: 'job' | 'mcp' | 'template_sync' | 'pricing_sync' | 'remake') =>
+  const failure = (scope: 'job' | 'mcp' | 'template_sync' | 'pricing_sync') =>
     (error: unknown) => diagnosticsRecorder.record({ scope, errorCategory: classifyDiagnosticError(error).category });
   const executor = new WorkflowExecutor(
     store,
@@ -3606,7 +3606,7 @@ export async function createServer(
     }
   };
 
-  const remake = lazyRemake({ hosted: !!options.canAccessProject, store, providers, tracker, onProjectCreated: watchCreatedProject }, failure('remake'));
+  const remake = lazyRemake({ hosted: !!options.canAccessProject, store, providers, tracker, onProjectCreated: watchCreatedProject });
   app.all('/mcp', async (c) => {
     const { handleMcpHttp } = await import('./mcp/http.ts');
     const { adaptService } = await remake();

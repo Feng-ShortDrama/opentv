@@ -30,7 +30,7 @@ test('both API prefixes and separately mounted routes reject foreign writes befo
   for (const [method, route] of [
     ['POST', '/api/agents/custom'], ['POST', '/api/projects'], ['PUT', '/api/opentv/projects/p'],
     ['PATCH', '/api/settings'], ['DELETE', '/api/projects/p'],
-    ['POST', '/api/billing/recharge'], ['POST', '/api/remake/sessions'],
+    ['POST', '/api/billing/recharge'], ['POST', '/api/remake/adapt/analyze'],
     ['POST', '/api/skills/import'], ['POST', '/api/agent-models/restore'],
     ['POST', '/api/projects/import'], ['PUT', '/api/projects/p/assets/recovery'],
     ['POST', '/api/opentv/skills/sync'], ['POST', '/api/projects/p/assets'],
