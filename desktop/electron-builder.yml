@@ -77,6 +77,10 @@ mac:
   hardenedRuntime: true
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
+  # Sign the canonical framework and native modules once. The Python data
+  # archive and symlink aliases are sealed by the enclosing bundle.
+  signIgnore:
+    - '/app-server/resolver/_internal/(base_library\.zip$|Python$|Python\.framework/(Python$|Versions/Current/))'
   binaries:
     - Contents/Resources/app-server/media/ffmpeg
     - Contents/Resources/app-server/media/ffprobe

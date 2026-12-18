@@ -50,11 +50,13 @@ export async function stageResolver(platform, arch, desktop = path.resolve(impor
       !(arch === 'x64' || (platform === 'darwin' && arch === 'arm64'))) {
     throw new Error('Unsupported video resolver target');
   }
-  const asset = baseline[platform];
+  const asset = platform === 'darwin' ? baseline.darwinDesktop : baseline[platform];
   const release = 'https://github.com/yt-dlp/yt-dlp/releases/download/' + baseline.version;
   const cache = path.join(desktop, '.media-src');
   const dir = path.join(desktop, '.stage', 'resolver');
   await mkdir(cache, { recursive: true });
+  // Remove artifacts from earlier targets, including obsolete Python extensions.
+  await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true });
   const data = await resolverFile(cache, release + '/' + asset.name, asset);
   const notices = await resolverFile(cache,
@@ -62,9 +64,14 @@ export async function stageResolver(platform, arch, desktop = path.resolve(impor
   const pyinstaller = await resolverFile(cache,
     'https://raw.githubusercontent.com/pyinstaller/pyinstaller/v' + baseline.pyinstaller.version + '/COPYING.txt', baseline.pyinstaller);
   await writeFile(path.join(dir, 'PyInstaller-COPYING.txt'), pyinstaller);
-  const binary = path.join(dir, asset.name);
-  await writeFile(binary, data);
-  await chmod(binary, 0o755);
+  if (platform === 'darwin') {
+    const { stageMacResolver } = await import('./mac-resolver.mjs');
+    await stageMacResolver(dir, arch, data);
+  } else {
+    const binary = path.join(dir, asset.name);
+    await writeFile(binary, data);
+    await chmod(binary, 0o755);
+  }
   const license = await readFile(new URL('../licenses/yt-dlp-GPL-3.0.txt', import.meta.url));
   await writeFile(path.join(dir, 'COPYING.txt'), license);
   await writeFile(path.join(dir, 'THIRD_PARTY_LICENSES.txt'), notices);

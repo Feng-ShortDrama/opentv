@@ -613,7 +613,8 @@ test('CycloneDX inventory records licenses, scope, the dependency graph, the mac
   for (const os of ['darwin', 'linux', 'win32']) {
     const tool = find(desktopSbom('.', sources, os + '-x64'), 'yt-dlp');
     assert.equal(tool?.version, pins.version);
-    assert.deepEqual(tool?.hashes, [{ alg: 'SHA-256', content: pins[os].sha256 }]);
+    const asset = os === 'darwin' ? pins.darwinDesktop : pins[os];
+    assert.deepEqual(tool?.hashes, [{ alg: 'SHA-256', content: asset.sha256 }]);
     assert.deepEqual(tool?.licenses, [{ expression: 'GPL-3.0-or-later' }]);
   }
   assert.deepEqual(find(mac, 'ffmpeg')?.licenses, [{ expression: 'LGPL-2.1-or-later' }]);

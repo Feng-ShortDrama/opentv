@@ -147,9 +147,9 @@ export function desktopSbom(root: string, sources: string, platform: string) {
       'bom-ref': purl, scope: 'required', licenses: licenses(MEDIA_LICENSES[name]), hashes: [{ alg: 'SHA-256', content }] });
   }
   if (required.size) throw new Error('Missing media source: ' + [...required].join(', '));
-  // Record the upstream executable before the platform signing step changes its digest.
+  // Pin the actual desktop input before architecture selection and platform signing.
   const resolver = JSON.parse(readFileSync(join(root, 'shared/yt-dlp.json'), 'utf8'));
-  const asset = resolver[targetOs];
+  const asset = targetOs === 'darwin' ? resolver.darwinDesktop : resolver[targetOs];
   if (!['win32', 'darwin', 'linux'].includes(targetOs) || !/^[a-f0-9]{64}$/.test(asset?.sha256)) {
     throw new Error('Missing resolver build pin');
   }

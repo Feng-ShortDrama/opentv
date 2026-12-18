@@ -26,13 +26,19 @@ can fall back to Electron in Node mode while the installation is available.
 
 ## Video links
 
-Before packing, the desktop build stages one official standalone yt-dlp executable
-from the pinned release in `shared/yt-dlp.json`. The build checks SHA-256. Smoke
-checks run the packaged resolver with an empty PATH. The 2026.12.12 binaries add
-37,929,376 bytes on macOS, 23,676,803 on Windows and 41,443,808 on Linux.
-Compressed individually with DEFLATE level 9 they measure 37,468,084, 23,438,907
-and 40,963,515 bytes respectively. The download budgets include 38/24/42 MB for
-these files and notices. No startup, JS or ASAR ceiling changed.
+Desktop packaging verifies the size and SHA-256 of each upstream input in
+`shared/yt-dlp.json`. Windows and Linux use the standalone executables. macOS
+uses the official `yt-dlp_macos.zip` directory build so the signing tool can
+reach the Python runtime, extension modules and shared libraries. The separate
+`darwin` executable pin remains in use for source deployments.
+
+For the macOS archive, `scripts/mac-resolver.mjs` checks duplicate framework
+files before restoring the relative symlinks. It keeps the universal launcher
+intact and selects each library's target architecture. Update the Python
+framework version and native library count when upgrading the pin. The signed
+candidate checks the Developer ID and architecture of the launcher and every
+library. The packaged smoke test runs the resolver with an empty PATH and
+checks the server capabilities. These checks keep library validation enabled.
 
 The resolver is a separate GPL-3.0-or-later program. The package includes
 GPL, PyInstaller and upstream third-party license texts in `app-server/resolver`.
@@ -40,7 +46,7 @@ The release job assembles `resolver-sources.tar` from SHA-256 pins in
 `scripts/release/resolver-sources.lock`. It ships beside the installers and is
 included in SHA256SUMS. It contains the tagged build scripts and source for
 the Python packages, runtimes and native libraries listed in the lock.
-Recheck the dependencies against all three binaries on each upgrade. To test
+Recheck the dependencies against all three desktop inputs on each upgrade. To test
 the archive locally, run `python3 scripts/release/resolver-sources.py /tmp/resolver-sources.tar` on Linux or macOS.
 
 The resolver is updated only when OpenTV is updated. To upgrade it, verify the

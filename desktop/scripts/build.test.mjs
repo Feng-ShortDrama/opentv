@@ -1063,3 +1063,46 @@ test('resolver staging retries transient failures and only caches verified bytes
   assert.deepEqual(await readdir(root), [pin.sha256]);
   assert.deepEqual(await get(() => assert.fail('cache miss')), bytes);
 });
+
+test('macOS resolver restores only matching Python aliases and signs canonical binaries', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { restoreFramework, verifyMacResolver } = await import('./mac-resolver.mjs');
+  const { darwin, darwinDesktop } = JSON.parse(await readFile(new URL('../../shared/yt-dlp.json', import.meta.url)));
+  const root = await mkdtemp(path.join(os.tmpdir(), 'resolver framework '));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const internal = path.join(root, '_internal');
+  const framework = path.join(internal, 'Python.framework');
+  const versions = path.join(framework, 'Versions');
+  const version = path.join(versions, darwinDesktop.pythonVersion);
+  for (const dir of [version, path.join(versions, 'Current'), framework]) {
+    await mkdir(path.join(dir, 'Resources'), { recursive: true });
+    await writeFile(path.join(dir, 'Resources/Info.plist'), 'metadata');
+    await writeFile(path.join(dir, 'Python'), 'runtime');
+  }
+  await writeFile(path.join(internal, 'Python'), 'other');
+  await assert.rejects(restoreFramework(internal), /Unexpected Python framework copy/);
+  assert.equal(await readFile(path.join(internal, 'Python'), 'utf8'), 'other');
+  await writeFile(path.join(internal, 'Python'), 'runtime');
+  await restoreFramework(internal);
+  assert.equal(await readFile(path.join(internal, 'Python'), 'utf8'), 'runtime');
+  assert.equal(await readFile(path.join(framework, 'Resources/Info.plist'), 'utf8'), 'metadata');
+  await assert.rejects(verifyMacResolver(root, 'test', () => assert.fail()), /library set/);
+  const expected = [path.join(root, darwin.name), path.join(version, 'Python')];
+  for (let i = 1; i < darwinDesktop.libraryCount; i++) {
+    const file = path.join(internal, i === 1 ? 'libssl.dylib' : 'module-' + i + '.so');
+    await writeFile(file, 'fixture');
+    expected.push(file);
+  }
+  const signed = [];
+  await verifyMacResolver(root, 'test', (program, args) => {
+    if (program === '/usr/bin/codesign') {
+      assert.deepEqual(args.slice(0, -1), ['--verify', '--strict', '-R=test']);
+      signed.push(args.at(-1));
+    }
+  });
+  assert.deepEqual(signed.sort(), expected.sort());
+  await assert.rejects(verifyMacResolver(root, 'test', (program, args) => {
+    if (program.endsWith('codesign') && args.at(-1).endsWith('libssl.dylib')) throw new Error('wrong team');
+  }), /wrong team/);
+});

@@ -132,10 +132,9 @@ async function verifyInstalled(binary) {
   if (process.platform !== 'darwin' || !process.env.APPLE_TEAM_ID) return;
   const team = process.env.APPLE_TEAM_ID;
   assert.match(team, /^[A-Z0-9]{10}$/);
-  const tool = join(binary, 'Contents/Resources/app-server/resolver/yt-dlp_macos');
+  const { verifyMacResolver } = await import('./mac-resolver.mjs');
   const requirement = 'anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' +
     ' and certificate leaf[subject.OU] = "' + team + '"';
-  execFileSync('codesign', ['--verify', '--strict', '-R=' + requirement, tool]);
-  execFileSync('lipo', [tool, '-verify_arch', process.arch === 'arm64' ? 'arm64' : 'x86_64']);
+  await verifyMacResolver(join(binary, 'Contents/Resources/app-server/resolver'), requirement);
 }
 if (require.main === module) verifyInstalled(process.argv[2]).catch(error => { console.error(error); process.exitCode = 1; });
