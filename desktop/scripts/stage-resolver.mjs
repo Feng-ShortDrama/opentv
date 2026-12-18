@@ -34,8 +34,8 @@ export async function stageResolver(platform, arch, desktop = path.resolve(impor
   const binary = path.join(dir, asset.name);
   await writeFile(binary, data);
   await chmod(binary, 0o755);
-  const license = await get('https://www.gnu.org/licenses/gpl-3.0.txt',
-    '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986');
+  // Vendor the unmodified GPL text so offline runners never depend on gnu.org.
+  const license = await readFile(new URL('../licenses/yt-dlp-GPL-3.0.txt', import.meta.url));
   await writeFile(path.join(dir, 'COPYING.txt'), license);
   await writeFile(path.join(dir, 'NOTICE.txt'), [
     'yt-dlp ' + baseline.version + ' (' + asset.name + ')',
