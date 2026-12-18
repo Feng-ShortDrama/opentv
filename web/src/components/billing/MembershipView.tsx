@@ -184,18 +184,31 @@ function Plans({ view, period, contact }: { view: View; period: Interval; contac
   </div>;
 }
 
-export function MembershipView({ children, busy, contact }: { children: ReactNode; busy: boolean; contact: ReactNode }) {
+export function MembershipView({
+  children, walletFocusSeq = 0, onTabChange, contact,
+}: {
+  children: ReactNode; walletFocusSeq?: number; onTabChange?: (tab: 'plans' | 'wallet') => void; contact: ReactNode;
+}) {
   const view = useMembership();
   const { data, campaign, text: t, error, reload } = view;
   const [chosenPeriod, setPeriod] = useState<Interval>();
   const period = chosenPeriod ?? view.current?.interval ?? 'year';
-  const [tab, setTab] = useState<string>();
+  const [tab, setTab] = useState<'plans' | 'wallet'>();
+  const [lastWalletSeq, setLastWalletSeq] = useState(walletFocusSeq);
+  if (walletFocusSeq !== lastWalletSeq) {
+    setLastWalletSeq(walletFocusSeq);
+    if (tab !== 'wallet') setTab('wallet');
+  }
   if (!data?.config && !error && (!view.current || view.current.tier === 'free')) return children;
-  const selected = busy ? 'wallet' : tab ?? (campaign ? 'plans' : 'wallet');
+  const selected = tab ?? (campaign ? 'plans' : 'wallet');
   return <>
     <div className="tm-toolbar">
       <div className="tm-switch">
-        <Switch label={t.plans} value={selected} items={[['plans', t.plans], ['wallet', t.wallet]]} change={setTab} />
+        <Switch label={t.plans} value={selected} items={[['plans', t.plans], ['wallet', t.wallet]]} change={next => {
+          const nextTab = next === 'plans' ? 'plans' : 'wallet';
+          setTab(nextTab);
+          onTabChange?.(nextTab);
+        }} />
       </div>
       {selected === 'plans' && data?.config && <div className="tm-period">
         <Switch label={t.period} value={period} items={[['month', t.monthly], ['year', t.yearly]]}

@@ -61,6 +61,8 @@ export default function PricingPage() {
   const minCustomUsd = cmsConfig.minCustomUsd;
   const largeAmountThresholdUsd = cmsConfig.largeAmountThresholdUsd;
   const [category, select] = useState('all');
+  const [walletFocusSeq, setWalletFocusSeq] = useState(0);
+  const focusWallet = () => setWalletFocusSeq(n => n + 1);
   const [editedAmount, setCustom] = useState<string>();
   const custom = editedAmount ?? String(minCustomUsd);
   const minimumLabel = t.min.replace('{minimum}', usd(minCustomUsd));
@@ -93,6 +95,7 @@ export default function PricingPage() {
   }, [failure]);
 
   async function startCheckout(source: number | 'custom', bonus?: number, overrideAmount?: number) {
+    focusWallet();
     setFailure(undefined);
     submitted.current = true;
     const reason = source === 'custom'
@@ -268,7 +271,11 @@ export default function PricingPage() {
   }
   return <section className="tv-pricing">
     <LazyStyle id="pricing" css={pricingCss} />
-    <MembershipView busy={busy} contact={salesContact('membership')}>
+    <MembershipView
+      walletFocusSeq={walletFocusSeq}
+      onTabChange={next => { if (next === 'plans') clearPendingRecharge(); }}
+      contact={salesContact('membership')}
+    >
     <div className="tv-title">
       <div className="tv-title-heading">
         <h1>{t.title}</h1>
@@ -287,6 +294,7 @@ export default function PricingPage() {
             icon={<RiRefreshLine size={16} aria-hidden="true" />}
             className="tv-refresh" loading={refreshing} disabled={busy || refreshing}
             onClick={() => {
+              focusWallet();
               trackUiClick('pricing', 'refresh_balance', context);
               refresh();
             }}
@@ -298,6 +306,7 @@ export default function PricingPage() {
       {failure?.source === 'login' ? t.loginFailed : t[warning]}
       {warning === 'expired' && <Button type="button" variant="plain" disabled={busy}
         onClick={async () => {
+          focusWallet();
           setFailure(undefined);
           const reason = await signIn('login');
           if (reason) setFailure({ source: 'login', reason });
@@ -387,6 +396,7 @@ export default function PricingPage() {
       $
       <input id="tv-amount" placeholder={minimumLabel} inputMode="numeric" value={custom} aria-invalid={!valid} readOnly={pending === 'custom'}
         onChange={e => {
+          focusWallet();
           if (failure?.source === 'custom') setFailure(undefined);
           dirty.current = true;
           setCustom(e.target.value);

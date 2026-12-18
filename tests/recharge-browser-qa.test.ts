@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { buildFallbackPricingConfig } from '../shared/prism-pricing.ts';
+import { resetPricingCmsCache } from '../server/pricing-cms.ts';
 import { createServer } from './fixtures/server.ts';
 import { browserTestConfig } from './helpers/browser.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
@@ -25,11 +26,13 @@ test('OPEND-7747/7763/7764/7765: live mode switch, cross-workspace cancel, same-
   if (!executablePath || !existsSync(path.join(webDistDir, 'index.html'))) {
     return t.skip('Requires Chrome and npm run build');
   }
+  resetPricingCmsCache();
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-qa-r5-browser-'));
   const runtime = manageOpenDesignFixture(t, home);
   runtime.setEnvironment({
     HOME: home, USERPROFILE: home, AMR_HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home,
     PATH: '/usr/bin:/bin', OPENTV_VELA_BIN: path.join(home, 'no-vela'), OPENTV_TELEMETRY: '0',
+    OPENTV_PRISM_ENV: 'off',
   });
   const studio = await createServer({
     projectsDir: path.join(home, 'projects'),
