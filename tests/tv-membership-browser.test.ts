@@ -566,7 +566,8 @@ test('Membership tabs cooperate with direct top-up resume, wallet errors, and si
   assert.equal(await switchPage.$('.tv-packs'), null);
   loginGate.resolve();
   await switchPage.waitForSelector('[data-testid="sidebar-quick-signin-btn"]', { hidden: true });
-  assert.ok(await switchPage.$('.tm-grid'));
+  await switchPage.waitForSelector('.tm-grid');
+  assert.equal(await switchPage.$('.tv-packs'), null);
 
   // Now test switching to plans while signed-out top-up login is in flight clears pendingRecharge.
   switchSignedIn = false;
@@ -586,8 +587,9 @@ test('Membership tabs cooperate with direct top-up resume, wallet errors, and si
     switchPage.waitForSelector('[data-testid="sidebar-quick-signin-btn"]', { hidden: true }),
     postLoginBalance,
   ]);
+  await switchPage.waitForSelector('.tm-grid');
+  assert.equal(await switchPage.$('.tv-packs'), null, 'User who switched to plans during login stays on plans');
   await new Promise(resolve => setTimeout(resolve, 100));
-  assert.ok(await switchPage.$('.tm-grid'), 'User who switched to plans during login stays on plans');
   assert.equal(switchRecharges, 0, 'Switching to plans during login must clear pendingRecharge');
   assert.equal(await switchPage.evaluate(() => document.documentElement.dataset.opened), undefined);
 });
