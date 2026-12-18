@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { findExecutable, pathCandidates } from '../executables.ts';
+import { findExecutable, pathCandidates, toolPath } from '../executables.ts';
 import { REPO_ROOT } from '../paths.ts';
 
 
@@ -202,15 +202,14 @@ export async function buildEditorSrt(
   return buildSrtFromShots(shots, durations);
 }
 
-let cachedBinaryPaths: { ffmpeg?: string; ffprobe?: string } | null = null;
+type MediaBinaries = { ffmpeg?: string; ffprobe?: string };
+let cachedBinaryPaths: { key: string; paths: MediaBinaries } | undefined;
 
-export async function resolveMediaBinaries(): Promise<{
-  ffmpeg?: string;
-  ffprobe?: string;
-}> {
-  if (cachedBinaryPaths) {
-    return cachedBinaryPaths;
-  }
+export async function resolveMediaBinaries(): Promise<MediaBinaries> {
+  const env = process.env;
+  const search = toolPath(env);
+  const key = JSON.stringify([search, env.FFMPEG_PATH, env.FFPROBE_PATH]);
+  if (cachedBinaryPaths?.key === key) return cachedBinaryPaths.paths;
   const windows = process.platform === 'win32';
   const ext = windows ? '.exe' : '';
   const standardDirs = windows ? [] : ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'];
@@ -218,13 +217,13 @@ export async function resolveMediaBinaries(): Promise<{
     ...(import.meta.url.endsWith('.mjs') ? [path.join(REPO_ROOT, 'media', name + ext)] : []),
     sibling,
     ...standardDirs.map(dir => path.join(dir, name)),
-    ...pathCandidates([name + ext]),
+    ...pathCandidates([name + ext], search),
   ];
-  const ffmpeg = await findExecutable([process.env.FFMPEG_PATH, ...candidates('ffmpeg')]);
+  const ffmpeg = await findExecutable([env.FFMPEG_PATH, ...candidates('ffmpeg')]);
   const sibling = ffmpeg && path.join(path.dirname(ffmpeg), 'ffprobe' + ext);
-  const ffprobe = await findExecutable([process.env.FFPROBE_PATH, ...candidates('ffprobe', sibling)]);
-  cachedBinaryPaths = { ffmpeg, ffprobe };
-  return cachedBinaryPaths;
+  const ffprobe = await findExecutable([env.FFPROBE_PATH, ...candidates('ffprobe', sibling)]);
+  cachedBinaryPaths = { key, paths: { ffmpeg, ffprobe } };
+  return cachedBinaryPaths.paths;
 }
 
 export async function getMediaToolStatus(): Promise<MediaToolStatus> {

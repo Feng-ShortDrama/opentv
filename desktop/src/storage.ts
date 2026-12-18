@@ -5,11 +5,11 @@ import path from 'node:path';
 import { directorySafe, managedNames, managedTemplateCache, reserveH3 } from '../../server/storage-maintenance.ts';
 import { API_ENV } from '../../shared/api-environment.ts';
 import { storageGroups, type StorageCommand, type StorageGroup, type StorageRow } from '../../shared/storage-contract.ts';
-import { archivedLogFiles, sidecarRotations } from './logger.ts';
+import { archivedLogFiles, rotations } from './logger.ts';
 import { storageLayout, type initializeStorage, type Paths } from './storageLayout.ts';
 import type { NativeLocale } from './i18n.ts';
 
-function managed(group: StorageGroup, relative: string, index: number) {
+function managed(group: StorageGroup, relative: string, index: number, mtimeMs: number) {
   switch (group) {
     case 'projects': return false;
     case 'updates':
@@ -21,7 +21,12 @@ function managed(group: StorageGroup, relative: string, index: number) {
     case 'logs': return index === 0
       ? archivedLogFiles.includes(relative)
       : /^local-h3\.log(?:\.1)?$/.test(relative);
-    case 'crashes': return /^(?:(?:reports|completed|pending)\/)?[a-f0-9-]{36}\.dmp$/i.test(relative);
+    case 'crashes': {
+      // Never touch pending/. Windows reports/ mixes queued and uploaded files,
+      // so keep a full week of dumps in both upload databases on every platform.
+      const dump = /^(upload-(?:stable|candidate-prod)\/)?(?:(?:reports|completed)\/)?[a-f0-9-]{36}\.dmp$/i.exec(relative);
+      return !!dump && (!dump[1] || mtimeMs <= Date.now() - 7 * 86400000);
+    }
   }
 }
 
@@ -102,7 +107,7 @@ async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
           const { ino, dev, size, mtimeMs } = stat;
           const item = { file, ino, dev, size, mtimeMs };
           if (group === 'models' && !sky && relative === '.fl2va-complete') marker = item;
-          else if (sky || managed(group, relative, index)) candidates.push(item);
+          else if (sky || managed(group, relative, index, mtimeMs)) candidates.push(item);
         }
       }
       if (models && !sky && candidates.length && !models.completeH3(paths.home, root, row.partial, Boolean(marker))) {
@@ -127,7 +132,7 @@ async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
 type Storage = ReturnType<typeof initializeStorage>;
 
 export function createInventory({ paths, writable: isWritable }: Storage) {
-  return {
+  const inventory = {
     async scan() {
       const writable = isWritable();
       const groups = storageGroups.filter(group => group !== 'updates' || paths.updates);
@@ -152,7 +157,7 @@ export function createInventory({ paths, writable: isWritable }: Storage) {
         // remove a directory or touch files created while waiting for consent.
         const verified = await inspect(paths, group, true);
         const current = new Map(verified.files.map(entry => [entry.file, entry]));
-        const rotates = (entry: Entry) => group === 'logs' && sidecarRotations.includes(path.basename(entry.file));
+        const rotates = (entry: Entry) => group === 'logs' && rotations.includes(path.basename(entry.file));
         const confirmed = files.filter(entry => {
           const next = current.get(entry.file);
           // A sidecar rollover can replace both archives during the prompt.
@@ -177,6 +182,16 @@ export function createInventory({ paths, writable: isWritable }: Storage) {
       }
     },
   };
+  // Native prompts queue behind each other. Repeated requests join the open
+  // one, so a second click can never stack another confirmation.
+  let cleaning: Promise<void> | undefined;
+  return {
+    ...inventory,
+    clean(group: StorageGroup, confirm: (bytes: number) => Promise<boolean>) {
+      cleaning ??= inventory.clean(group, confirm).finally(() => { cleaning = undefined; });
+      return cleaning;
+    },
+  };
 }
 
 interface StorageHost {
@@ -190,9 +205,16 @@ interface StorageHost {
   }) => Promise<{ response: number }>;
 }
 
+// IPC calls share the active confirmation, but each profile has its own inventory.
+const inventories = new WeakMap<Storage, ReturnType<typeof createInventory>>();
+
 export async function manageStorage(storage: Storage, command: StorageCommand, group: StorageGroup,
   { trusted, loadFailed, currentLocale, openPath, showMessageBox }: StorageHost) {
-  const inventory = createInventory(storage);
+  let inventory = inventories.get(storage);
+  if (!inventory) {
+    inventory = createInventory(storage);
+    inventories.set(storage, inventory);
+  }
   if (command === 'scan') return inventory.scan();
   if (!storageGroups.includes(group)) throw new Error('Invalid storage group');
   if (command === 'reveal') {

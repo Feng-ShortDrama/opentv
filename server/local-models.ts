@@ -1,32 +1,32 @@
+import { voiceReady } from './voice-readiness.ts';
+import { receiveVisionSession, visionSession, voiceServices, visionHealthy } from './voice-services.ts';
 // Local model inventory, auto-mirror selection (HuggingFace <-> hf-mirror),
 // exact byte-level speed telemetry, deterministic HTTP Range multi-file resumable downloader,
 // and safe weight-only cleanup.
 
 import type { ChildProcess } from 'node:child_process';
 import lockfile from 'proper-lockfile';
-import { copyFileSync, existsSync, mkdirSync, rmdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AMPHION_LIVE_MODEL_DIR, AMPHION_LIVE_MODEL_SPEC } from './amphion-live.ts';
 import { buildExternalAgentEnv } from './agents/environment.ts';
-import { currentRegistrySignal, spawnManaged, stopChild, withJobSignal } from './child-processes.ts';
+import { currentJobSignal, currentRegistrySignal, spawnManaged, stopChild, withJobSignal } from './child-processes.ts';
 import pins from '../shared/local-models.json' with { type: 'json' };
 import { downloadModel, expectedBytes, modelAvailable, modelInstalled, modelState, modelProgress, modelTransport, removeModelFiles, reserveModelUse, stopModelVerification, verifiedModel, type ModelLocation } from './local-model-weights.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 
 const OPENSKYDIVE_DIR = resolveOpenSkydiveHome();
+const localEnv = process.env;
+const voice = voiceServices(localEnv);
 const DEXTER_MODEL_DIR =
-  process.env.OPENTV_DEXTER_MODEL_DIR?.trim() || path.join(OPENSKYDIVE_DIR, pins['dexter-0.8b'].folder);
+  localEnv.OPENTV_DEXTER_MODEL_DIR?.trim() || path.join(OPENSKYDIVE_DIR, pins['dexter-0.8b'].folder);
 
 export const BUILTIN_LOCAL_VLM_MODEL_ID = 'qwen2.5-vl-7b';
-export const BUILTIN_LOCAL_VLM_PORT = 8086;
-export const BUILTIN_LOCAL_VLM_BASE_URL = `http://127.0.0.1:${BUILTIN_LOCAL_VLM_PORT}`;
-export const BUILTIN_LOCAL_VLM_CHAT_URL = `${BUILTIN_LOCAL_VLM_BASE_URL}/v1/chat/completions`;
 export const BUILTIN_LOCAL_VLM_DIR = path.join(OPENSKYDIVE_DIR, pins[BUILTIN_LOCAL_VLM_MODEL_ID].folder);
 const BUILTIN_LOCAL_VLM_VENV_PY = path.join(OPENSKYDIVE_DIR, 'mlx-vlm', '.venv', 'bin', 'python');
 const VLM_INSTALL_PENDING = path.join(OPENSKYDIVE_DIR, 'mlx-vlm', '.install-pending');
-const BUILTIN_LOCAL_VLM_SCRIPT_USER = path.join(OPENSKYDIVE_DIR, 'mlx-vlm', 'server.py');
 const BUILTIN_LOCAL_VLM_SCRIPT_REPO = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   'scripts',
@@ -81,7 +81,7 @@ const MODEL_SPECS: ModelSpec[] = [
     tier: 'core',
     format: 'ONNX fp32',
     localPath: path.join(OPENSKYDIVE_DIR, pins['streaming-asr'].folder),
-    healthUrl: 'http://127.0.0.1:8082/',
+    get healthUrl() { return voice.streaming; },
     deletable: true,
   },
   {
@@ -93,7 +93,7 @@ const MODEL_SPECS: ModelSpec[] = [
     tier: 'core',
     format: 'ONNX q8',
     localPath: path.join(OPENSKYDIVE_DIR, pins['livekit-eou'].folder),
-    healthUrl: 'http://127.0.0.1:8085/',
+    get healthUrl() { return voice.livekit; },
     deletable: true,
   },
   {
@@ -105,7 +105,7 @@ const MODEL_SPECS: ModelSpec[] = [
     tier: 'optional',
     format: 'ONNX int8',
     localPath: path.join(OPENSKYDIVE_DIR, pins['sensevoice'].folder),
-    healthUrl: 'http://127.0.0.1:8081/',
+    get healthUrl() { return voice.sensevoice; },
     deletable: true,
   },
   {
@@ -117,7 +117,7 @@ const MODEL_SPECS: ModelSpec[] = [
     tier: 'optional',
     format: 'MLX fp16',
     localPath: DEXTER_MODEL_DIR,
-    healthUrl: 'http://127.0.0.1:8084/',
+    get healthUrl() { return voice.dexter; },
     deletable: true,
   },
   {
@@ -140,7 +140,6 @@ const MODEL_SPECS: ModelSpec[] = [
     tier: 'optional',
     format: 'MLX 4-bit',
     localPath: BUILTIN_LOCAL_VLM_DIR,
-    healthUrl: `${BUILTIN_LOCAL_VLM_BASE_URL}/v1/models`,
     deletable: true,
   },
   AMPHION_LIVE_MODEL_SPEC,
@@ -236,15 +235,7 @@ async function resolveBestMirror(request: typeof fetch, signal: AbortSignal): Pr
   return { endpoint: 'https://hf-mirror.com', label: '国内镜像 (hf-mirror)' };
 }
 
-async function isHealthy(url?: string): Promise<boolean> {
-  if (!url) return false;
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(500) });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
+export { voiceReady };
 
 export async function listLocalModels(locale?: string): Promise<{
   models: LocalModelEntry[];
@@ -258,7 +249,7 @@ export async function listLocalModels(locale?: string): Promise<{
     MODEL_SPECS.map(async (spec): Promise<LocalModelEntry> => {
       const [{ bytes, diskBytes, storageIncomplete }, running] = await Promise.all([
         modelProgress(spec),
-        isHealthy(spec.healthUrl),
+        spec.id === BUILTIN_LOCAL_VLM_MODEL_ID ? visionHealthy(localVlmState.proc) : voiceReady(spec.healthUrl, spec.id === 'sensevoice' ? 'speech' : spec.id === 'streaming-asr' ? 'stream' : 'base'),
       ]);
       totalBytes += diskBytes;
       const expectedMb = Math.ceil(expectedBytes(spec) / (1024 * 1024));
@@ -398,7 +389,7 @@ export async function startLocalModelDownload(
     transport = await modelTransport(buildExternalAgentEnv());
     const [mirror, { bytes: initialBytes }] = await Promise.all([resolveBestMirror(transport.fetch, signal), modelProgress(spec)]);
 
-    // Abort cleanly if the user paused or deleted this model while mirror probing was in flight.
+    currentJobSignal()?.throwIfAborted();
     if (activeDownloads.get(id) !== record || record.state !== 'downloading') {
       return { ok: true, mirrorLabel: mirror.label };
     }
@@ -476,7 +467,7 @@ export async function deleteLocalModel(id: string): Promise<{ ok: boolean; error
   }
 }
 
-// Built-in zero-Ollama MLX-VLM server lifecycle (127.0.0.1:8086).
+// Built-in zero-Ollama MLX-VLM server lifecycle.
 const localVlmState: {
   proc: ChildProcess | null;
   starting: boolean;
@@ -492,7 +483,7 @@ const localVlmState: {
 
 function runSubprocess(cmd: string, args: string[], timeoutMs = 180_000): Promise<{ ok: boolean; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawnManaged(cmd, args, { ...mlxChildOptions(), stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawnManaged(cmd, args, { ...mlxChildOptions(), windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     let settled = false;
     const timer = setTimeout(async () => {
@@ -634,20 +625,8 @@ async function ensureLocalVlmRuntime(): Promise<{ ok: boolean; error?: string }>
   return result;
 }
 
-function resolveLocalVlmScript(): string | null {
-  if (existsSync(BUILTIN_LOCAL_VLM_SCRIPT_REPO)) {
-    try {
-      mkdirSync(path.dirname(BUILTIN_LOCAL_VLM_SCRIPT_USER), { recursive: true });
-      copyFileSync(BUILTIN_LOCAL_VLM_SCRIPT_REPO, BUILTIN_LOCAL_VLM_SCRIPT_USER);
-      return BUILTIN_LOCAL_VLM_SCRIPT_USER;
-    } catch {
-      return BUILTIN_LOCAL_VLM_SCRIPT_REPO;
-    }
-  }
-  if (existsSync(BUILTIN_LOCAL_VLM_SCRIPT_USER)) {
-    return BUILTIN_LOCAL_VLM_SCRIPT_USER;
-  }
-  return null;
+export function localVisionSession() {
+  return visionSession(localVlmState.proc);
 }
 
 export async function getLocalVlmStatus(): Promise<{
@@ -660,7 +639,7 @@ export async function getLocalVlmStatus(): Promise<{
   const spec = MODEL_SPECS.find((m) => m.id === BUILTIN_LOCAL_VLM_MODEL_ID)!;
   const [installed, running] = await Promise.all([
     activeDownloads.get(spec.id)?.state !== 'downloading' && modelAvailable(spec),
-    isHealthy(`${BUILTIN_LOCAL_VLM_BASE_URL}/v1/models`),
+    visionHealthy(localVlmState.proc),
   ]);
   if (running) {
     localVlmState.starting = false;
@@ -748,8 +727,8 @@ async function startVlm(signal: AbortSignal): Promise<VlmStart> {
 }
 
 async function launchVlm(signal: AbortSignal, onLaunch: (proc: ChildProcess) => void): Promise<VlmStart> {
-  const scriptPath = resolveLocalVlmScript();
-  if (!scriptPath) {
+  const scriptPath = BUILTIN_LOCAL_VLM_SCRIPT_REPO;
+  if (!existsSync(scriptPath)) {
     return { ok: false, error: '未找到内置 mlx_vlm_server.py 启动脚本' };
   }
   if (!runtimeReady()) {
@@ -771,16 +750,13 @@ async function launchVlm(signal: AbortSignal, onLaunch: (proc: ChildProcess) => 
       BUILTIN_LOCAL_VLM_DIR,
       '--model-id',
       'qwen2.5-vl-7b-4bit',
-      '--host',
-      '127.0.0.1',
-      '--port',
-      String(BUILTIN_LOCAL_VLM_PORT),
     ],
     {
       ...mlxChildOptions(undefined, { HF_HUB_OFFLINE: '1', PYTHONUNBUFFERED: '1' }),
-      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true, stdio: ['ignore', 'ignore', 'pipe', 'pipe'],
     },
   );
+  receiveVisionSession(proc);
   localVlmState.proc = proc;
   onLaunch(proc);
 
@@ -808,7 +784,7 @@ async function launchVlm(signal: AbortSignal, onLaunch: (proc: ChildProcess) => 
   // Wait briefly (up to 4s) to catch instant startup or immediate errors; model loading finishes in background if slower.
   const deadline = Date.now() + 4_000;
   while (Date.now() < deadline) {
-    if (await isHealthy(`${BUILTIN_LOCAL_VLM_BASE_URL}/v1/models`)) {
+    if (await visionHealthy(localVlmState.proc)) {
       localVlmState.starting = false;
       return { ok: true, running: true };
     }
@@ -868,7 +844,7 @@ export async function ensureLocalVlmReady(
     if (signal?.aborted) {
       return { ok: false, error: '已取消' };
     }
-    if (await isHealthy(`${BUILTIN_LOCAL_VLM_BASE_URL}/v1/models`)) {
+    if (await visionHealthy(localVlmState.proc)) {
       localVlmState.starting = false;
       return { ok: true };
     }

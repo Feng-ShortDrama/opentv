@@ -888,7 +888,7 @@ const desktopAccount = desktopSecrets ? new DesktopAccount<VelaProfile>(
 async function resolveActiveCredentials(): Promise<{ amrHome?: string; profile: VelaProfile | null }> {
   if (!desktopAccount) return resolveLegacyCredentials();
   const profile = await desktopAccount.read(async privateFile => {
-    if (privateFile) {
+    if (privateFile || desktopEnvironment?.testChannel) {
       const dir = desktopEnvironment?.candidate?.velaHome;
       return dir ? readVelaConfigAt(dir) : null;
     }

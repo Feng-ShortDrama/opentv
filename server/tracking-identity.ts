@@ -20,21 +20,11 @@ import {
   hasUtmParams,
   parseUtmSource,
   sanitizeUtmTouch,
+  TRACKING_UUID_RE,
   type UtmTouch,
 } from '../shared/tracking-config.ts';
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export interface TrackingIdentity {
-  readonly installation_id: string;
-  readonly utm_source: string | null;
-  readonly utm_medium?: string | null;
-  readonly utm_campaign?: string | null;
-  readonly utm_content?: string | null;
-  readonly utm_term?: string | null;
-  readonly ref?: string | null;
-  readonly created_at: string;
-}
+import type { TrackingIdentity } from './tracking-inputs.ts';
+export type { TrackingIdentity } from './tracking-inputs.ts';
 
 export function readJsonFileSafe<T>(filePath: string): T | null {
   try {
@@ -49,7 +39,7 @@ export function readJsonFileSafe<T>(filePath: string): T | null {
 function normalizeStoredIdentity(raw: unknown): TrackingIdentity | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
-  if (typeof record.installation_id !== 'string' || !UUID_RE.test(record.installation_id)) {
+  if (typeof record.installation_id !== 'string' || !TRACKING_UUID_RE.test(record.installation_id)) {
     return null;
   }
   const utmSource =

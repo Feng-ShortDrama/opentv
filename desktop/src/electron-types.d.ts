@@ -178,10 +178,6 @@ declare module 'electron' {
     themeSource: 'system' | 'light' | 'dark';
   };
 
-  export const session: {
-    defaultSession: { resolveProxy(url: string): Promise<string> };
-  };
-
   export const shell: {
     openExternal(url: string): Promise<void>;
   };
@@ -193,6 +189,8 @@ declare module 'electron' {
 
   export const session: {
     defaultSession: {
+      resolveProxy(url: string): Promise<string>;
+      fetch(url: string, init: RequestInit): Promise<Response>;
       setPermissionRequestHandler(
         handler: (webContents: unknown, permission: string, callback: (granted: boolean) => void) => void,
       ): void;

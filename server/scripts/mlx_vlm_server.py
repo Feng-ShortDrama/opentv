@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hmac
+import secrets
 import json
 import os
 import tempfile
@@ -109,7 +111,17 @@ class VlmRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _authorized(self) -> bool:
+        value = self.headers.get("Authorization", "").encode("utf-8")
+        if hmac.compare_digest(value, self.server.authorization):
+            return True
+        self.close_connection = True
+        self._send_json(401, {"error": "authentication required"})
+        return False
+
     def do_GET(self) -> None:
+        if not self._authorized():
+            return
         if self.path in ("/", "/health"):
             self._send_json(
                 200,
@@ -140,6 +152,8 @@ class VlmRequestHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not found"})
 
     def do_POST(self) -> None:
+        if not self._authorized():
+            return
         if not self.path.startswith("/v1/chat/completions"):
             self._send_json(404, {"error": "not found"})
             return
@@ -270,8 +284,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="OpenSkydive local MLX-VLM OpenAI server")
     parser.add_argument("--model", required=True, help="Path to local MLX VLM model directory")
     parser.add_argument("--model-id", default="qwen2.5-vl-7b-4bit", help="Exposed model identifier")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8086)
     args = parser.parse_args()
 
     MODEL_DIR = os.path.abspath(args.model)
@@ -281,9 +293,12 @@ def main() -> None:
     print(f"[mlx-vlm] Loading {MODEL_DIR} ...", flush=True)
     MODEL, PROCESSOR = load(MODEL_DIR)
     CONFIG = load_config(MODEL_DIR)
-    print(f"[mlx-vlm] Ready on http://{args.host}:{args.port} in {time.time() - t0:.2f}s", flush=True)
-
-    server = ThreadingHTTPServer((args.host, args.port), VlmRequestHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), VlmRequestHandler)
+    token = secrets.token_urlsafe(32)
+    server.authorization = ("Bearer " + token).encode("ascii")
+    with os.fdopen(3, "wb") as channel:
+        channel.write(f"{server.server_port} {token}".encode("ascii"))
+    print(f"[mlx-vlm] Ready in {time.time() - t0:.2f}s", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

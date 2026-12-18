@@ -750,7 +750,7 @@ export function installTests({ nsisFixture, readyFixture, readyOffer, tick, desk
 }
 
 test('ShipIt diagnostics only include categorized signals in the last 64 KiB', async t => {
-  const { createDesktopArchive } = await import('../src/diagnostics.ts');
+  const { createDesktopArchive } = await import('../src/diagnostic-archive.ts');
   const { default: JSZip } = await import('jszip');
   const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');

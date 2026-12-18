@@ -7,9 +7,11 @@ import { BRAND } from '../shared/brand.ts';
 // 4. Accessibility/DOM element table formatting (inspired by freefall/elements.py)
 // 5. Code-enforced Guide mode sandbox + Safety Gate risk assessment (inspired by freefall/safety/gate.py)
 
+import { loopbackFetch } from './loopback-fetch.ts';
+import { currentJobSignal } from './child-processes.ts';
 import type { ProviderService } from './providers/store.ts';
 import type { ChatMessage } from './providers/atlascloud.ts';
-import { BUILTIN_LOCAL_VLM_CHAT_URL, BUILTIN_LOCAL_VLM_MODEL_ID, ensureLocalVlmReady, getLocalVlmStatus } from './local-models.ts';
+import { localVisionSession, BUILTIN_LOCAL_VLM_MODEL_ID, ensureLocalVlmReady, getLocalVlmStatus } from './local-models.ts';
 
 export type FreefallMode = 'drive' | 'guide' | 'dry-run';
 
@@ -327,7 +329,7 @@ export async function listAvailableVisionModels(
     }
   }
 
-  // 2. Built-in zero-Ollama local MLX-VLM (Qwen2.5-VL-7B-Instruct 4-bit on 127.0.0.1:8086).
+  // 2. Built-in zero-Ollama local MLX-VLM (Qwen2.5-VL-7B-Instruct 4-bit).
   const localVlm = await getLocalVlmStatus().catch(() => ({
     installed: false,
     running: false,
@@ -856,7 +858,6 @@ type ResolvedTarget =
     }
   | {
       kind: 'builtin-local';
-      url: string;
       model: string;
     }
   | {
@@ -895,7 +896,6 @@ function resolveModelTarget(
   if (spec.startsWith('builtin-local:')) {
     return {
       kind: 'builtin-local',
-      url: BUILTIN_LOCAL_VLM_CHAT_URL,
       model: 'qwen2.5-vl-7b-4bit',
     };
   }
@@ -943,23 +943,15 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
   const streamAbort = new AbortController();
   let closed = false;
 
-  const abortFromInput = () => {
-    closed = true;
-    if (!streamAbort.signal.aborted) streamAbort.abort();
-  };
-  if (input.signal) {
-    if (input.signal.aborted) {
-      abortFromInput();
-    } else {
-      input.signal.addEventListener('abort', abortFromInput, { once: true });
-    }
-  }
+  const job = currentJobSignal();
+  const signal = job && input.signal ? AbortSignal.any([job, input.signal]) : job ?? input.signal;
+  let abortFromInput: () => void;
 
   return new ReadableStream<Uint8Array>({
     cancel() {
       closed = true;
       if (!streamAbort.signal.aborted) streamAbort.abort();
-      input.signal?.removeEventListener('abort', abortFromInput);
+      signal?.removeEventListener('abort', abortFromInput);
     },
     async start(controller) {
       const t0 = performance.now();
@@ -974,7 +966,7 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
         }
       };
       const safeClose = () => {
-        input.signal?.removeEventListener('abort', abortFromInput);
+        signal?.removeEventListener('abort', abortFromInput);
         if (closed) return;
         closed = true;
         try {
@@ -984,10 +976,12 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
         }
       };
 
-      if (streamAbort.signal.aborted) {
+      abortFromInput = () => {
+        streamAbort.abort();
         safeClose();
-        return;
-      }
+      };
+      if (signal?.aborted) return abortFromInput();
+      signal?.addEventListener('abort', abortFromInput, { once: true });
 
       // 1. Freefall Instant Commands (<1ms, zero model call) on Round 1.
       if (input.round === 1) {
@@ -1101,7 +1095,7 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
         return;
       }
 
-      // Path B: Built-in zero-Ollama MLX-VLM (auto-starts local 127.0.0.1:8086 server if weights are downloaded).
+      // Path B: Built-in zero-Ollama MLX-VLM (auto-starts local server if weights are downloaded).
       let httpUrl: string;
       let httpModel: string;
       let httpHeaders: Record<string, string>;
@@ -1114,15 +1108,16 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
           safeClose();
           return;
         }
-        if (!ready.ok) {
+        const session = localVisionSession();
+        if (!ready.ok || !session) {
           emit({ type: 'error', message: ready.error || '内置本地视觉模型未就绪' });
           emit({ type: 'done', done: true });
           safeClose();
           return;
         }
-        httpUrl = target.url;
+        httpUrl = session.origin + '/v1/chat/completions';
         httpModel = target.model;
-        httpHeaders = { 'Content-Type': 'application/json' };
+        httpHeaders = { ...session.headers, 'Content-Type': 'application/json' };
       } else if (target.kind === 'http') {
         httpUrl = target.url;
         httpModel = target.model;
@@ -1148,7 +1143,7 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
       }
 
       try {
-        const upstream = await fetch(httpUrl, {
+        const upstream = await (target.kind === 'builtin-local' ? loopbackFetch : fetch)(httpUrl, { redirect: 'error',
           method: 'POST',
           headers: httpHeaders,
           body: JSON.stringify(bodyPayload),

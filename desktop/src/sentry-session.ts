@@ -26,7 +26,7 @@ export function sessionHealth(dir: string, release: string, channel: string, sen
   const prefix = BRAND.internal.sentryReleasePrefix + '@';
   const file = path.join(dir, 'session.json');
   const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
-  let current: { sid: string; started: string; errors: number; crashed: boolean; did: string; release: string; channel: string } | undefined;
+  let current: { sid: string; started: string; end?: string; errors: number; crashed: boolean; did: string; release: string; channel: string } | undefined;
   return {
     start(hasDump: (time: number) => boolean) {
       if (current) return;
@@ -35,11 +35,16 @@ export function sessionHealth(dir: string, release: string, channel: string, sen
       if (uuid.test(prev?.sid) && Number.isFinite(Date.parse(prev.started)) &&
           typeof prev.release === 'string' && prev.release.startsWith(prefix) &&
           /^\d+\.\d+\.\d+(?:-[\w.-]{1,64})?$/.test(prev.release.slice(prefix.length)) && prev.channel === channel) {
-        const crashed = prev.crashed || (!prev.end && hasDump(Date.parse(prev.started)));
+        const started = Date.parse(prev.started);
+        const end = Date.parse(prev.end);
+        const ended = Number.isFinite(end);
+        const crashed = prev.crashed || (!ended && hasDump(started));
         send({
           sid: prev.sid, did, init: false, started: new Date(prev.started).toISOString(),
-          timestamp: new Date(Date.parse(prev.end) || Date.now()).toISOString(),
-          status: crashed ? 'crashed' : prev.end ? 'exited' : 'abnormal',
+          timestamp: new Date(ended ? end : Date.now()).toISOString(),
+          // An interrupted session has no known duration. Exclude time spent offline.
+          ...(ended && { duration: Math.max(0, end - started) / 1000 }),
+          status: crashed ? 'crashed' : ended ? 'exited' : 'abnormal',
           errors: Number(prev.errors) || Number(crashed), attrs: { release: prev.release, environment: channel },
         });
       }
@@ -57,7 +62,9 @@ export function sessionHealth(dir: string, release: string, channel: string, sen
       persist(file, current);
     },
     end() {
-      if (current) persist(file, { ...current, end: new Date().toISOString() });
+      if (!current || current.end) return;
+      current.end = new Date().toISOString();
+      persist(file, current);
     },
     forget() {
       current = undefined;

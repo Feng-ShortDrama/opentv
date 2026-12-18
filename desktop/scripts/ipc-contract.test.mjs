@@ -90,6 +90,7 @@ export function registerIpcContracts(desktopFixture) {
       isDesktop: true, platform: 'linux', arch: 'x64', appVersion: '0.1.0', isPackaged: true,
       electronVersion: '', chromeVersion: '', nodeVersion: '', projectsDir,
     }],
+    ['getTrackingContext', 'tracking-context', []],
     ['canvasDrafts', 'canvas-drafts', [{ action: 'list', scope: 'local' }], { keys: [] }],
     ['selectFolder', 'select-folder', [], null],
     ['saveMedia', 'save-media', ['https://example.org/video.mp4', 'Video'], false],
@@ -123,6 +124,7 @@ export function registerIpcContracts(desktopFixture) {
       assert.equal(bridge.isDesktop, true);
       assert.equal(bridge.platform, 'linux');
       assert.equal(bridge.insetLeft, 0);
+      assert.equal(bridge.pageZoom(), 1.25);
       assert.equal(dom.opentvDesktop.selectFolder, bridge.selectFolder);
       f.event.sender.emit('did-navigate', {}, f.event.senderFrame.url);
       const invoke = t.mock.method(ipcRenderer, 'invoke');
@@ -131,7 +133,7 @@ export function registerIpcContracts(desktopFixture) {
       else assert.equal(bridge.switchApiEnvironment, undefined);
       const expected = new Set(['storage', 'update-ready-state', ...cases.map(([, name]) => name)]);
       assert.deepEqual([...handlers.keys()].sort(), [...expected].map(name => 'opentv:' + name).sort());
-      const methods = new Set([...cases.map(([name]) => name), 'storage', 'startAppDrag',
+      const methods = new Set([...cases.map(([name]) => name), 'storage', 'startAppDrag', 'pageZoom',
         'subscribeUpdateReady', 'subscribeUpdateStatus', 'subscribeUpdateChecking', 'subscribeMenuActions']);
       assert.deepEqual(Object.keys(bridge).filter(k => typeof bridge[k] === 'function').sort(), [...methods].sort());
 
@@ -143,8 +145,10 @@ export function registerIpcContracts(desktopFixture) {
       electron.shell.openPath = async () => '';
       electron.screen = { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }) };
       electron.BrowserWindow = class extends EventEmitter {
-        webContents = { executeJavaScript: async () => true };
-        loadURL() {}
+        webContents = Object.assign(new EventEmitter(), {
+        mainFrame: { url: '' }, setWindowOpenHandler() {}, executeJavaScript: async () => true,
+      });
+        loadURL(url) { this.webContents.mainFrame.url = url; }
         showInactive() {}
         isDestroyed() { return false; }
         close() { this.emit('closed'); }

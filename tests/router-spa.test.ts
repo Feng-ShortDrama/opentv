@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { testHttpShutdown } from './helpers/http-shutdown.ts';
 import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,7 +17,7 @@ import { createServer } from './fixtures/server.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { eventBus } from '../server/events.ts';
 import { rendererPolicy } from '../server/renderer-policy.ts';
-import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
 import {
   buildProjectPath,
   buildWorkspacePath,
@@ -288,7 +289,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
           `Expected no-store Cache-Control for SPA route ${route}`,
         );
         const csp = res.headers.get('content-security-policy') || '';
-        assert.match(csp, /connect-src [^;]* ws:\/\/127\.0\.0\.1:8082;/);
+        assert.doesNotMatch(csp, /connect-src [^;]* ws:\/\/127\.0\.0\.1:8082/);
         assert.match(csp, /script-src 'self';/);
         assert.match(csp, /frame-ancestors 'none'/);
         assert.doesNotMatch(csp, /script-src [^;]*unsafe/);
@@ -717,11 +718,11 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     }
   });
 
-  async function eventServer() {
+  async function eventServer(initialProxy?: Promise<void>) {
     const dir = await makeTempDir('opentv-sse-shutdown-');
     return createServer({
       port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
-      configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
+      initialProxy, configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
       enableWatcher: false, writeRuntimeState: false,
     });
   }
@@ -740,50 +741,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     }
   });
 
-  async function assertShutdownWithStreams(
-    handle: Awaited<ReturnType<typeof eventServer>>, endpoints: string[],
-  ) {
-    const clients = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const { url } = await handle.listen();
-      const readers = await Promise.all(endpoints.map(async endpoint => {
-        const response = await fetch(url + endpoint, { signal: clients.signal });
-        assert.equal(response.status, 200);
-        const reader = response.body!.getReader();
-        assert.ok(!(await reader.read()).done);
-        return reader;
-      }));
-      // A hidden Electron window keeps its HTTP streams open until after
-      // shutdown. They must finish before the 3.5 s forced-stop deadline.
-      await Promise.race([
-        Promise.all([handle.close(), ...readers.map(async reader => {
-          while (!(await reader.read()).done) { /* drain queued events */ }
-        })]),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('SSE delayed shutdown')), 2500);
-        }),
-      ]);
-      assert.equal(handle.server.listening, false);
-    } finally {
-      clearTimeout(timer);
-      clients.abort();
-      if (handle.server.listening) await handle.close();
-    }
-  }
-
-  it('stops the sidecar with project and session event streams still open', async () => {
-    const handle = await eventServer();
-    const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
-    const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
-    await assertShutdownWithStreams(handle, [standaloneApiPrefix, hostedApiPrefix].flatMap(prefix => [
-      `${prefix}/events`, `${prefix}/projects/${project.id}/agent/sessions/${session.id}/events`,
-    ]));
-  });
-
-  it('stops the sidecar with an external MCP event stream still open', async () => {
-    await assertShutdownWithStreams(await eventServer(), ['/mcp']);
-  });
+  testHttpShutdown(eventServer);
 
   it('filters sibling subtitles and opens only the chosen asset preview (OPEND-7326)', async context => {
     const chrome = resolveChromeBinary();

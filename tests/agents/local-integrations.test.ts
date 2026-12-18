@@ -109,7 +109,7 @@ test('official npx.cmd bypasses cmd.exe and only the Electron fallback re-enable
   await writeFile(cmd, '"%NODE_EXE%" "%NPX_CLI_JS%" %*');
   const args = ['-p', 'sculta-3d', 'sculta', 'space & %VAR% "literal"'];
   const base = { ELECTRON_RUN_AS_NODE: '1', OPENTV_PARENT_PID: '3', OPENTV_MCP_URL: 'old', PATH: 'keep' };
-  t.mock.property(process, 'env', { ...process.env, ...base });
+  t.mock.property(process, 'env', { ...base });
   const fallback = await agentInvocation(cmd, args);
   assert.equal(fallback.bin, process.execPath);
   assert.deepEqual(fallback.args, [script, ...args]);
@@ -159,7 +159,7 @@ test('packaged Windows app runs npm shims with console node.exe so native CLIs s
     env.PATH = ['relative', empty, nodeDir].join(path.delimiter);
     const consoleNode = await agentInvocation(cmd, args);
     assert.deepEqual(consoleNode, { bin: node, args: [script, ...args] });
-    assert.equal(buildExternalAgentEnv(process.env, undefined, consoleNode.spawnOptions?.env).ELECTRON_RUN_AS_NODE, undefined);
+    assert.equal(buildExternalAgentEnv(env, undefined, consoleNode.spawnOptions?.env).ELECTRON_RUN_AS_NODE, undefined);
   } finally {
     platform.mock.restore();
   }
@@ -413,16 +413,17 @@ test('MCP routes consume startup notices once and replace stale failures on unin
     writeRuntimeState: true, enableWatcher: false, projectsDir: path.join(root, 'projects'),
     configPath: path.join(root, 'config.json'),
   });
+  const auth = { 'X-OpenTV-Token': server.apiToken! };
   const post = (route: string, body: object, headers: Record<string, string> = { 'content-type': 'application/json' }) =>
-    server.app.request('/api/mcp/' + route, { method: 'POST', body: JSON.stringify(body), headers });
+    server.app.request('/api/mcp/' + route, { method: 'POST', body: JSON.stringify(body), headers: { ...auth, ...headers } });
   const config = async () => {
-    const response = await server.app.request('/api/mcp/config');
+    const response = await server.app.request('/api/mcp/config', { headers: auth });
     assert.equal(response.status, 200);
     return response.json() as Promise<{ newHosts: string[]; failedHosts: string[] }>;
   };
   try {
     await server.listen(0, '127.0.0.1');
-    assert.equal((await server.app.request('/api/mcp/config', { headers: { host: 'example.org' } })).status, 403);
+    assert.equal((await server.app.request('/api/mcp/config', { headers: { ...auth, host: 'example.org' } })).status, 403);
     assert.equal((await post('cleanup', { confirm: true }, { 'content-type': 'text/plain' })).status, 415);
     assert.equal((await post('cleanup', {})).status, 403);
     assert.equal((await post('cleanup', { confirm: true }, {

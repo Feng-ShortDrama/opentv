@@ -1,8 +1,11 @@
+import { getVoiceStatus, transcribeVoice, type VoiceStatus } from '../../api/voice';
+import { useI18n } from '../../store/useI18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { Button } from 'open-design-ui/button';
 import { getHost } from '../../host';
 import { getTranslations } from '../../i18n';
+import { canTryStreaming, connectStreamingAsr, encodeWav16k, SAMPLE_RATE_TARGET, openVoiceCapture, useVoiceInput } from './useVoiceInput';
 import { buildWorkspacePath, homeTabToPath } from '../../router/paths';
 import { canOpenExport, canvasKey, useAppStore } from '../../store/useAppStore';
 import {
@@ -15,11 +18,12 @@ import {
   type FreefallModelOption,
   type GuideAnnotation,
 } from './freefallClient';
+import { useVoiceMedia } from './useVoiceMedia';
 import { FreefallOverlay } from './FreefallOverlay';
 import { createDelegateQueue, resampleToInt16, startAmphionLiveSession, type AmphionLiveHandle, type DelegateQueue } from './amphionLiveClient';
 import { captureDesktopWindowDataUrl, OpenSkydiveCursorSvg, sendDesktopCursorOverlay } from './OpenSkydiveCursorSvg';
 import { OpenSkydivePermissionCard } from './OpenSkydivePermissionCard';
-import { collectOrbObstacles, computeOrbOffset, type OrbOffset } from './orbPlacement';
+import { VoiceDock, matchesVoiceShortcut, type useDockPosition } from './VoiceDock';
 import {
   formatShortVisionLabel,
   observeOpenSkydiveVisibility,
@@ -42,7 +46,6 @@ import type {
   VoiceAction,
 } from './openSkydiveTypes';
 
-const SAMPLE_RATE_TARGET = 16_000;
 const VAD_RMS_THRESHOLD = 0.013;
 const VAD_PEAK_MIN_RMS = 0.022;
 const VAD_MIN_SPEECH_CHUNKS = 4; // ~170ms sustained voice required to ignore keyboard/mouse clicks.
@@ -101,32 +104,6 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
 
-function encodeWav16k(pcm: Int16Array): ArrayBuffer {
-  const buffer = new ArrayBuffer(44 + pcm.length * 2);
-  const view = new DataView(buffer);
-  const writeStr = (off: number, str: string) => {
-    for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
-  };
-  writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + pcm.length * 2, true);
-  writeStr(8, 'WAVE');
-  writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, SAMPLE_RATE_TARGET, true);
-  view.setUint32(28, SAMPLE_RATE_TARGET * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, 'data');
-  view.setUint32(40, pcm.length * 2, true);
-  let off = 44;
-  for (let i = 0; i < pcm.length; i++, off += 2) {
-    view.setInt16(off, pcm[i], true);
-  }
-  return buffer;
-}
-
 const DEMO_CHIPS_ZH = [
   '让 Agent 写一个三镜赛博朋克短剧分镜',
   '停一下，中止 Agent',
@@ -143,7 +120,13 @@ const DEMO_CHIPS_EN = [
   'Open Safari',
 ];
 
-export function VoiceCompanion() {
+export function VoiceCompanion({ position, startListening, temporaryExpansion, onMounted }: {
+  position: ReturnType<typeof useDockPosition>;
+  onMounted: (mounted: true) => void;
+  startListening: boolean;
+  temporaryExpansion: boolean;
+}) {
+  const t = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
@@ -152,26 +135,11 @@ export function VoiceCompanion() {
   const isZh = locale === 'zh-CN';
   const demoChips = isZh ? DEMO_CHIPS_ZH : DEMO_CHIPS_EN;
 
+  const voiceCopy = t.voiceCompanion;
   const browserSttAvailable = Boolean(getSpeechRecognitionCtor());
-  const [open, setOpen] = useState(false);
-  const [pillPos, setPillPos] = useState<{ x: number; y: number } | null>(() => {
-    try {
-      const raw = window.localStorage.getItem('otv_openskydive_pos') || window.localStorage.getItem('otv_opendive_pos');
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as { x?: number; y?: number };
-      if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-        return { x: parsed.x, y: parsed.y };
-      }
-    } catch {
-      // Ignore invalid stored coordinates.
-    }
-    return null;
-  });
-  const [isDraggingPill, setIsDraggingPill] = useState(false);
-  const hudRootRef = useRef<HTMLDivElement | null>(null);
-  const dragMovedRef = useRef(false);
   const initialPrefs = useMemo(() => readOpenSkydivePrefs(), []);
   const isDesktopHost = useMemo(() => getHost().surface === 'desktop', []);
+  const [open, setOpen] = useState(startListening && !initialPrefs.hidden);
   const [sttEngine, setSttEngine] = useState<SttEngine>(initialPrefs.sttEngine);
   const [controlMode, setControlMode] = useState<ControlMode>(() =>
     isDesktopHost && initialPrefs.screenControl !== false ? 'dexter' : 'bridge',
@@ -193,9 +161,10 @@ export function VoiceCompanion() {
     elementMap: Map<number, HTMLElement>;
   } | null>(null);
   const [screenReady, setScreenReady] = useState(false);
+  const { micNotice, setMicNotice, checkVoiceInput, cancelStart, pendingMic } = useVoiceInput(sttEngine, locale);
   const [micOn, setMicOn] = useState(false);
   const [ttsOn, setTtsOn] = useState(initialPrefs.ttsOn);
-  const [pillCollapsed, setPillCollapsed] = useState(initialPrefs.collapsed);
+  const [pillCollapsed, setPillCollapsed] = useState(initialPrefs.collapsed && !temporaryExpansion && !startListening);
   const [pillHidden, setPillHidden] = useState(initialPrefs.hidden);
   const [phase, setPhase] = useState<CompanionPhase>('idle');
   const [liveTranscript, setLiveTranscript] = useState('');
@@ -203,23 +172,7 @@ export function VoiceCompanion() {
   const [textInput, setTextInput] = useState('');
   const [levels, setLevels] = useState<number[]>([4, 6, 8, 5, 7, 5, 4]);
   const [feed, setFeed] = useState<FeedItem[]>([]);
-  const [backendStatus, setBackendStatus] = useState<{
-    streamingAsrReady?: boolean;
-    streamingAsrWsUrl?: string;
-    sensevoiceReady?: boolean;
-    whisperReady: boolean;
-    livekitEouReady?: boolean;
-    dexterReady?: boolean;
-    localSttName?: string;
-    localMlxReady?: boolean;
-    localMlxModel?: string;
-    amrReady: boolean;
-    model: string;
-    visionModels?: FreefallModelOption[];
-    defaultVisionModel?: string;
-    amphionLiveReady?: boolean;
-    amphionLiveWsUrl?: string;
-  } | null>(null);
+  const [backendStatus, setBackendStatus] = useState<VoiceStatus | null>(null);
   const [cursor, setCursor] = useState<CursorVisual>({
     visible: false,
     x: 420,
@@ -231,8 +184,8 @@ export function VoiceCompanion() {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const amphionRef = useRef<AmphionLiveHandle | null>(null);
   const delegateQueueRef = useRef<DelegateQueue | null>(null);
-  const userPickedSttRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
+  const { capture, stopScreen, screenStreamRef, screenVideoRef, stopAudio } = useVoiceMedia();
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const micDesiredRef = useRef(false);
   const chunksRef = useRef<Float32Array[]>([]);
@@ -275,8 +228,6 @@ export function VoiceCompanion() {
   const yieldedRef = useRef(false);
   const freefallAbortRef = useRef<AbortController | null>(null);
   const guideClearTimerRef = useRef<number | null>(null);
-  const screenStreamRef = useRef<MediaStream | null>(null);
-  const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const lastClickedElRef = useRef<HTMLElement | null>(null);
   const incompleteClauseRef = useRef(false);
   const executedClauseCountRef = useRef(0);
@@ -310,31 +261,15 @@ export function VoiceCompanion() {
     async () => undefined,
   );
 
-  // Stay bidirectionally synced with SettingsCenter -> OpenSkydive.
-  useEffect(() => {
-    return subscribeOpenSkydivePrefs((next) => {
-      if (next.visionModelSpec) setVisionModelSpec(next.visionModelSpec);
-      if (next.customLocalUrl) setCustomLocalUrl(next.customLocalUrl);
-      setFreefallMode(next.mode);
-      setSttEngine(next.sttEngine);
-      setTtsOn(next.ttsOn);
-      setPillCollapsed(next.collapsed);
-      setPillHidden(next.hidden);
-    });
-  }, []);
-
   useEffect(() => {
     if (!open) return;
     return observeOpenSkydiveVisibility((signal) => {
       const poll = () => {
         if (document.hidden || signal.aborted) return;
-        fetch(`/api/voice-companion/status?locale=${encodeURIComponent(locale)}`, { signal })
-          .then((r) => (r.ok ? r.json() : null))
+        getVoiceStatus(locale, signal, false, sttEngine === 'duplex')
           .then((data) => {
             if (signal.aborted || !data) return;
             setBackendStatus(data);
-            if (data.amphionLiveReady && !userPickedSttRef.current) setSttEngine('duplex');
-            else if (data.amphionLiveReady === false) setSttEngine((cur) => (cur === 'duplex' ? 'stream' : cur));
             // Auto-adopt the best available vision model if the stored spec is unavailable or legacy.
             if (Array.isArray(data.visionModels) && typeof data.defaultVisionModel === 'string' && data.defaultVisionModel) {
               const cur = visionModelSpecRef.current;
@@ -346,14 +281,13 @@ export function VoiceCompanion() {
                 writeOpenSkydivePrefs({ visionModelSpec: data.defaultVisionModel });
               }
             }
-          })
-          .catch(() => undefined);
+          });
       };
       poll();
       const timer = window.setInterval(poll, 12_000);
       signal.addEventListener('abort', () => window.clearInterval(timer));
     });
-  }, [open, locale]);
+  }, [open, locale, sttEngine]);
 
   const driveCursor = useCallback(
     (x: number, y: number, label: string, opts?: { action?: 'move' | 'click' | 'guide'; rect?: { x: number; y: number; width: number; height: number }; isOs?: boolean; autoHideMs?: number }) => {
@@ -990,18 +924,15 @@ export function VoiceCompanion() {
       return true;
     }
     try {
-      const displayOpts = {
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 5 } },
-        audio: false,
-        preferCurrentTab: true,
-      } as DisplayMediaStreamOptions;
-      const stream = await navigator.mediaDevices.getDisplayMedia(displayOpts);
+      const stream = await capture(true);
+      if (!stream) return false;
       const video = document.createElement('video');
       video.srcObject = stream;
       video.muted = true;
       video.playsInline = true;
       await video.play();
       await waitUntil(() => video.videoWidth > 0 && video.videoHeight > 0, 1500, 30);
+      if (screenStreamRef.current !== stream) return false;
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
         screenStreamRef.current = null;
         screenVideoRef.current = null;
@@ -1009,18 +940,18 @@ export function VoiceCompanion() {
         setControlMode('bridge');
         setEouStatus(skT.screenShareEnded);
       });
-      screenStreamRef.current = stream;
       screenVideoRef.current = video;
       setScreenReady(true);
       return true;
     } catch {
+      stopScreen();
       setScreenReady(false);
       setControlMode('bridge');
       setEouStatus(skT.screenShareDenied);
       useAppStore.getState().pushToast(skT.screenShareDenied, 'info');
       return false;
     }
-  }, [skT]);
+  }, [skT, capture, stopScreen, screenStreamRef, screenVideoRef]);
 
   const captureViewportJpeg = useCallback(async (): Promise<string | null> => {
     const video = screenVideoRef.current;
@@ -1035,14 +966,14 @@ export function VoiceCompanion() {
       }
     }
     return captureDesktopWindowDataUrl();
-  }, []);
+  }, [screenVideoRef]);
 
   const captureScreenFrameAndThumb = useCallback(async () => {
     const fromVideo = captureFrameAndThumb(screenVideoRef.current, 800, 450, 0.72);
     if (fromVideo) return fromVideo;
     const shot = await captureDesktopWindowDataUrl();
     return shot ? captureFrameAndThumbFromDataUrl(shot, 800, 450, 0.72) : null;
-  }, []);
+  }, [screenVideoRef]);
 
   // Helper: write text cleanly into either a rich contenteditable editor (e.g. PromptMentionEditor) or native input/textarea.
   const writeTextToElement = useCallback((el: HTMLElement | null, text: string) => {
@@ -1798,14 +1729,12 @@ export function VoiceCompanion() {
         setPhase(micDesiredRef.current ? 'listening' : 'idle');
       }
     },
-    [armWatcher, ensureScreenCapture, resolveCommandAnnotation, runSingleFreefallCommand],
+    [armWatcher, backendStatus?.visionModels, ensureScreenCapture, isZh, locale, resolveCommandAnnotation, runSingleFreefallCommand, screenVideoRef],
   );
 
   const toggleControlMode = useCallback(async () => {
     if (controlMode === 'dexter') {
-      screenStreamRef.current?.getTracks().forEach((t) => t.stop());
-      screenStreamRef.current = null;
-      screenVideoRef.current = null;
+      stopScreen();
       setScreenReady(false);
       setControlMode('bridge');
       writeOpenSkydivePrefs({ screenControl: false });
@@ -1818,7 +1747,7 @@ export function VoiceCompanion() {
       writeOpenSkydivePrefs({ screenControl: true });
       setEouStatus(skT.screenControlOn);
     }
-  }, [controlMode, ensureScreenCapture, skT]);
+  }, [controlMode, ensureScreenCapture, skT, stopScreen]);
 
   const submitTurn = useCallback(
     async (transcript: string, isFinalPause: boolean, localOnly = false): Promise<boolean> => {
@@ -1901,21 +1830,6 @@ export function VoiceCompanion() {
     [submitTurn],
   );
 
-  const transcribeCurrentBuffer = useCallback(async (): Promise<{ text: string; ms: number }> => {
-    const ctx = audioCtxRef.current;
-    if (!ctx || chunksRef.current.length === 0) return { text: '', ms: 0 };
-    const pcm = resampleToInt16(chunksRef.current, ctx.sampleRate);
-    if (pcm.length < SAMPLE_RATE_TARGET * 0.3) return { text: '', ms: 0 };
-    const wav = encodeWav16k(pcm);
-    const res = await fetch('/api/voice-companion/transcribe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'audio/wav' },
-      body: wav,
-    });
-    if (!res.ok) return { text: '', ms: 0 };
-    return (await res.json()) as { text: string; ms: number };
-  }, []);
-
   const cancelSpeculative = useCallback(() => {
     if (specTimerRef.current) {
       window.clearTimeout(specTimerRef.current);
@@ -1943,6 +1857,8 @@ export function VoiceCompanion() {
   }, []);
 
   const stopMic = useCallback(() => {
+    cancelStart();
+    setMicNotice(null);
     micDesiredRef.current = false;
     clearBrowserTimers();
     cancelSpeculative();
@@ -1971,32 +1887,53 @@ export function VoiceCompanion() {
       void audioCtxRef.current.close().catch(() => undefined);
       audioCtxRef.current = null;
     }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
+    stopAudio();
+    streamRef.current?.getTracks().forEach(track => track.stop());
+    streamRef.current = null;
     chunksRef.current = [];
     preRollRef.current = [];
     browserAccumRef.current = '';
     streamTextRef.current = '';
     speechActiveRef.current = false;
     shortPauseCheckedRef.current = false;
+    voiceChunkStreakRef.current = 0;
+    peakRmsRef.current = 0;
+    lastInterimAtRef.current = 0;
+    incompleteClauseRef.current = false;
+    executedClauseCountRef.current = 0;
     setMicOn(false);
     setPhase('idle');
     setLevels([4, 6, 8, 5, 7, 5, 4]);
     setEouStatus('已停止收音 · 点击「一键连麦」或按 ⌥Space');
-  }, [cancelSpeculative, clearBrowserTimers]);
+  }, [cancelSpeculative, cancelStart, clearBrowserTimers, setMicNotice, stopAudio]);
+
+  const transcribeCurrentBuffer = useCallback(async (purpose: 'speech' | 'polish' = 'speech'): Promise<{ text: string; ms: number } | null> => {
+    const ctx = audioCtxRef.current;
+    if (!ctx || chunksRef.current.length === 0) return { text: '', ms: 0 };
+    const pcm = resampleToInt16(chunksRef.current, ctx.sampleRate);
+    if (pcm.length < SAMPLE_RATE_TARGET * 0.3) return { text: '', ms: 0 };
+    const wav = encodeWav16k(pcm);
+    const res = await transcribeVoice(wav);
+    if (ctx !== audioCtxRef.current) return null;
+    if (res.status === 503) {
+      if (purpose === 'polish') return null;
+      stopMic();
+      setLiveTranscript('');
+      setMicNotice('model');
+      return null;
+    }
+    if (!res.ok) return { text: '', ms: 0 };
+    return (await res.json()) as { text: string; ms: number };
+  }, [setMicNotice, stopMic]);
 
   const startWaveformVisualizer = useCallback(async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      const stream = await capture();
+      if (!stream) return;
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx();
       const source = ctx.createMediaStreamSource(stream);
       const processor = ctx.createScriptProcessor(2048, 1, 1);
-      streamRef.current = stream;
       audioCtxRef.current = ctx;
       processor.onaudioprocess = (ev) => {
         const input = ev.inputBuffer.getChannelData(0);
@@ -2019,7 +1956,7 @@ export function VoiceCompanion() {
     } catch {
       // Waveform is optional when using browser speech recognition.
     }
-  }, []);
+  }, [capture]);
 
   const startBrowserStt = useCallback(async () => {
     const Ctor = getSpeechRecognitionCtor();
@@ -2146,20 +2083,9 @@ export function VoiceCompanion() {
     launch();
   }, [clearBrowserTimers, startWaveformVisualizer, stopMic, submitTurn]);
 
-  const startWhisperStt = useCallback(async () => {
+  const startWhisperStt = useCallback(async (signal: AbortSignal) => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
-      const source = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(2048, 1, 1);
-
+      const { stream, ctx, source, processor } = await openVoiceCapture(signal);
       micDesiredRef.current = true;
       streamRef.current = stream;
       audioCtxRef.current = ctx;
@@ -2172,7 +2098,7 @@ export function VoiceCompanion() {
       setEouStatus('本地 SenseVoice 实时聆听中（离线中文高准 + 防切字头）');
 
       processor.onaudioprocess = (ev) => {
-        if (speakingTtsRef.current) return;
+        if (ctx !== audioCtxRef.current || speakingTtsRef.current) return;
         const input = new Float32Array(ev.inputBuffer.getChannelData(0));
         let sumSq = 0;
         for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
@@ -2220,7 +2146,9 @@ export function VoiceCompanion() {
             lastInterimAtRef.current = now;
             busyRef.current = true;
             void transcribeCurrentBuffer()
-              .then(async ({ text }) => {
+              .then(async result => {
+                if (!result || ctx !== audioCtxRef.current) return;
+                const { text } = result;
                 if (!text) return;
                 setLiveTranscript(text);
                 // Execute any clause that already ended with a comma/period right away!
@@ -2234,7 +2162,9 @@ export function VoiceCompanion() {
           if (now - speechStartAtRef.current > MAX_UTTERANCE_MS && !busyRef.current) {
             busyRef.current = true;
             void transcribeCurrentBuffer()
-              .then(async ({ text }) => {
+              .then(async result => {
+                if (!result || ctx !== audioCtxRef.current) return;
+                const { text } = result;
                 chunksRef.current = [];
                 speechActiveRef.current = false;
                 if (text) {
@@ -2264,7 +2194,9 @@ export function VoiceCompanion() {
             shortPauseCheckedRef.current = true;
             busyRef.current = true;
             void transcribeCurrentBuffer()
-              .then(async ({ text }) => {
+              .then(async result => {
+                if (!result || ctx !== audioCtxRef.current) return;
+                const { text } = result;
                 if (!text) return;
                 setLiveTranscript(text);
                 const tail = await tryExecuteFinishedClauses(text);
@@ -2292,7 +2224,9 @@ export function VoiceCompanion() {
           } else if (silenceMs >= commitWaitMs && !busyRef.current) {
             busyRef.current = true;
             void transcribeCurrentBuffer()
-              .then(async ({ text }) => {
+              .then(async result => {
+                if (!result || ctx !== audioCtxRef.current) return;
+                const { text } = result;
                 chunksRef.current = [];
                 speechActiveRef.current = false;
                 voiceChunkStreakRef.current = 0;
@@ -2325,41 +2259,21 @@ export function VoiceCompanion() {
       source.connect(processor);
       processor.connect(ctx.destination);
     } catch (err) {
+      if (signal.aborted) return;
+      setMicNotice('microphone');
       setEouStatus(err instanceof Error ? `麦克风启动失败：${err.message}` : '麦克风启动失败');
     }
-  }, [submitTurn, transcribeCurrentBuffer, tryExecuteFinishedClauses]);
+  }, [submitTurn, setMicNotice, transcribeCurrentBuffer, tryExecuteFinishedClauses]);
 
   // True streaming WebSocket ASR (sherpa-onnx Zipformer ~8ms/frame) + 250ms Speculative MLX Pre-flight.
-  const startStreamingAsr = useCallback(async () => {
-    const wsUrl = backendStatus?.streamingAsrWsUrl || 'ws://127.0.0.1:8082';
+  const startStreamingAsr = useCallback(async (status: VoiceStatus, signal: AbortSignal) => {
+    let socket: WebSocket | undefined;
     try {
-      const ws = await new Promise<WebSocket>((resolve, reject) => {
-        const sock = new WebSocket(wsUrl);
-        const timer = window.setTimeout(() => {
-          sock.close();
-          reject(new Error('Streaming ASR WebSocket timeout'));
-        }, 1800);
-        sock.onopen = () => {
-          window.clearTimeout(timer);
-          resolve(sock);
-        };
-        sock.onerror = () => {
-          window.clearTimeout(timer);
-          reject(new Error('Streaming ASR WebSocket unreachable'));
-        };
-      });
-
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-      const AudioCtx =
-        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
-      const source = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(2048, 1, 1);
-
-      micDesiredRef.current = true;
+      const ws = await connectStreamingAsr(signal, status.streamingAsrWsUrl);
+      socket = ws;
+      const { stream, ctx, source, processor } = await openVoiceCapture(signal, ws);
       wsRef.current = ws;
+      micDesiredRef.current = true;
       streamRef.current = stream;
       audioCtxRef.current = ctx;
       preRollRef.current = [];
@@ -2394,11 +2308,13 @@ export function VoiceCompanion() {
       };
 
       // Polish buffered utterance through local SenseVoice (~60ms) when nothing has been consumed mid-stream yet.
+      let canPolish = status.sensevoiceReady;
       const polishWithSenseVoice = async (fallbackText: string): Promise<string> => {
-        if (consumedLengthRef.current > 0) return fallbackText;
-        if (!backendStatus?.sensevoiceReady || chunksRef.current.length < 4) return fallbackText;
+        if (!canPolish || consumedLengthRef.current > 0 || chunksRef.current.length < 4) return fallbackText;
         try {
-          const { text } = await transcribeCurrentBuffer();
+          const result = await transcribeCurrentBuffer('polish');
+          if (!result) canPolish = false;
+          const text = result?.text;
           return text && text.trim().length >= 2 ? text.trim() : fallbackText;
         } catch {
           return fallbackText;
@@ -2422,6 +2338,7 @@ export function VoiceCompanion() {
           if (specPlanRef.current && specPlanRef.current.transcript === remaining && specPlanRef.current.plan.turnComplete) {
             const hitPlan = specPlanRef.current.plan;
             const cleanDisplay = await polishWithSenseVoice(remaining);
+            if (wsRef.current !== ws) return;
             resetStreamUtterance();
             commitResolvedPlan(cleanDisplay, hitPlan, true);
             return;
@@ -2435,6 +2352,7 @@ export function VoiceCompanion() {
             if (streamTextRef.current.trim() !== latestFull) return;
             if (resolved && resolved.turnComplete) {
               const cleanDisplay = await polishWithSenseVoice(remaining);
+              if (wsRef.current !== ws) return;
               resetStreamUtterance();
               commitResolvedPlan(cleanDisplay, resolved, true);
               return;
@@ -2628,15 +2546,14 @@ export function VoiceCompanion() {
         // At 580ms silence: execute pre-computed plan in 0ms!
         scheduleCommit(text, STREAM_COMMIT_MS);
       };
-
       ws.onclose = () => {
-        if (micDesiredRef.current) {
-          setEouStatus('流式语音连接已断开，可重新连麦或切至本地 SenseVoice');
-        }
+        if (wsRef.current !== ws) return;
+        stopMic();
+        setLiveTranscript('');
+        setMicNotice(status.sensevoiceReady || status.whisperReady ? 'unreachable' : 'model');
       };
-
       processor.onaudioprocess = (ev) => {
-        if (speakingTtsRef.current) return;
+        if (ctx !== audioCtxRef.current || speakingTtsRef.current) return;
         const input = new Float32Array(ev.inputBuffer.getChannelData(0));
         let sumSq = 0;
         for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
@@ -2697,35 +2614,54 @@ export function VoiceCompanion() {
       source.connect(processor);
       processor.connect(ctx.destination);
     } catch {
-      // Automatically fall back to local SenseVoice chunk mode if streaming WS is unavailable.
-      setSttEngine('local');
-      setEouStatus('流式端口未就绪，已自动回退至本地 SenseVoice');
-      await startWhisperStt();
+      if (signal.aborted) return;
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        socket.close();
+        setMicNotice('microphone');
+        return;
+      }
+      if (!status.sensevoiceReady && !status.whisperReady) {
+        setMicNotice('model');
+        return;
+      }
+      await startWhisperStt(signal);
+      if (!signal.aborted) setSttEngine('local');
     }
   }, [
-    backendStatus?.sensevoiceReady,
-    backendStatus?.streamingAsrWsUrl,
     cancelSpeculative,
     collectUiContext,
     commitResolvedPlan,
+    setMicNotice,
     startWhisperStt,
+    stopMic,
     submitTurn,
     transcribeCurrentBuffer,
-    tryExecuteFinishedClauses,
   ]);
 
-  const startAmphionDuplex = useCallback(async () => {
-    const wsUrl = backendStatus?.amphionLiveWsUrl || 'ws://127.0.0.1:8769/ws/amphionlive';
-    micDesiredRef.current = true;
+  // Stay bidirectionally synced with SettingsCenter -> OpenSkydive.
+  useEffect(() => {
+    return subscribeOpenSkydivePrefs((next) => {
+      if (next.visionModelSpec) setVisionModelSpec(next.visionModelSpec);
+      if (next.customLocalUrl) setCustomLocalUrl(next.customLocalUrl);
+      setFreefallMode(next.mode);
+      if (next.sttEngine !== 'duplex' && (amphionRef.current || (sttEngine === 'duplex' && pendingMic.current))) stopMic();
+      setSttEngine(next.sttEngine);
+      setTtsOn(next.ttsOn);
+      setPillCollapsed(next.collapsed);
+      setPillHidden(next.hidden);
+    });
+  }, [pendingMic, stopMic, sttEngine]);
+
+  const startAmphionDuplex = useCallback(async (wsUrl: string, signal: AbortSignal) => {
     const queue = createDelegateQueue(async (instruction) => {
       if (controlModeRef.current === 'dexter') await executeVisionDexterTurn(instruction);
       else await submitTurn(instruction, true, false);
     });
     delegateQueueRef.current = queue;
     try {
-      amphionRef.current = await startAmphionLiveSession({
-        wsUrl, locale, sceneInstructions: skT.duplexSceneInstructions,
-        onReady: () => { setMicOn(true); setPhase('listening'); setEouStatus(skT.duplexListening); },
+      const session = await startAmphionLiveSession({
+        wsUrl, signal, locale, sceneInstructions: skT.duplexSceneInstructions,
+        onReady: () => { micDesiredRef.current = true; setMicOn(true); setPhase('listening'); setEouStatus(skT.duplexListening); },
         onLevels: (lv) => setLevels(lv),
         onReplyText: (txt, isFinal) => { setLiveTranscript(isFinal ? '' : txt); if (isFinal) setEouStatus(txt); },
         onDelegate: (instruction) => {
@@ -2737,37 +2673,45 @@ export function VoiceCompanion() {
           if (isDrivingRef.current) { yieldedRef.current = true; freefallAbortRef.current?.abort(); setEouStatus(skT.duplexYielded); }
         },
         onFallback: () => {
+          micDesiredRef.current = false;
           amphionRef.current = null;
           setMicOn(false);
           setPhase('idle');
-          setSttEngine('stream');
-          setEouStatus(skT.duplexFallback);
+          setEouStatus(skT.duplexUnavailable);
         },
       });
+      if (signal.aborted) session.stop();
+      else amphionRef.current = session;
+      return true;
     } catch {
-      // fail-open: AmphionLive is optional; absent server seamlessly falls back to streaming ASR.
-      amphionRef.current = null;
-      setSttEngine('stream');
-      setEouStatus(skT.duplexFallback);
-      await startStreamingAsr();
+      // fail-open: only fall back to services configured for this Studio.
+      return false;
     }
-  }, [backendStatus?.amphionLiveWsUrl, executeVisionDexterTurn, locale, skT, startStreamingAsr, submitTurn]);
+  }, [executeVisionDexterTurn, locale, skT, submitTurn]);
 
   const startMic = useCallback(async () => {
-    if (sttEngine === 'duplex') await startAmphionDuplex();
-    else if (sttEngine === 'stream') await startStreamingAsr();
-    else if (sttEngine === 'browser' && browserSttAvailable) await startBrowserStt();
-    else await startWhisperStt();
-  }, [browserSttAvailable, startAmphionDuplex, startBrowserStt, startStreamingAsr, startWhisperStt, sttEngine]);
+    if (micDesiredRef.current) return;
+    if (sttEngine === 'browser' && browserSttAvailable) return startBrowserStt();
+    await checkVoiceInput(async (status, signal) => {
+      if (sttEngine === 'duplex' && status.amphionLiveReady && status.amphionLiveWsUrl &&
+          await startAmphionDuplex(status.amphionLiveWsUrl, signal)) return;
+      if (signal.aborted) return;
+      if ((sttEngine === 'stream' || sttEngine === 'duplex') && canTryStreaming(status)) {
+        await startStreamingAsr(status, signal);
+      } else if (status.sensevoiceReady || status.whisperReady) {
+        await startWhisperStt(signal);
+        if (!signal.aborted && sttEngine === 'stream') setSttEngine('local');
+      } else setMicNotice('model');
+    });
+  }, [browserSttAvailable, checkVoiceInput, setMicNotice, startAmphionDuplex, startBrowserStt, startStreamingAsr, startWhisperStt, sttEngine]);
 
   const toggleSttEngine = useCallback(() => {
     const order: SttEngine[] = [
-      ...(backendStatus?.amphionLiveReady ? (['duplex'] as const) : []),
+      ...(sttEngine === 'duplex' ? (['duplex'] as const) : []),
       'stream', 'local', ...(browserSttAvailable ? (['browser'] as const) : []),
     ];
     const next = order[(order.indexOf(sttEngine) + 1) % order.length];
-    userPickedSttRef.current = true;
-    if (micOn) stopMic();
+    if (micOn || pendingMic.current) stopMic();
     setSttEngine(next);
     writeOpenSkydivePrefs({ sttEngine: next });
     setEouStatus(
@@ -2776,31 +2720,29 @@ export function VoiceCompanion() {
         : next === 'browser' ? (isZh ? '已切至浏览器原生语音识别' : 'Switched to browser speech recognition')
         : (isZh ? '已切至本机整句精修 (SenseVoice)' : 'Switched to local utterance ASR (SenseVoice)'),
     );
-  }, [backendStatus?.amphionLiveReady, browserSttAvailable, isZh, micOn, skT.duplexSwitched, stopMic, sttEngine]);
+  }, [browserSttAvailable, isZh, micOn, pendingMic, skT.duplexSwitched, stopMic, sttEngine]);
 
-  // Global shortcuts: Option+Space toggles mic, Double-Esc emergency stop.
+  const micActive = micOn || micNotice === 'checking';
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.defaultPrevented || ev.repeat) return;
-      if (ev.altKey && ev.code === 'Space') {
-        if (pillHidden || getHost().platform === 'win32') return;
-        const target = ev.composedPath()[0];
-        if (target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable)) return;
+      if (!pillHidden && matchesVoiceShortcut(ev)) {
         ev.preventDefault();
         if (pillCollapsed) {
           setPillCollapsed(false);
           writeOpenSkydivePrefs({ collapsed: false });
         }
         setOpen(true);
-        if (micOn) stopMic();
+        if (micActive) stopMic();
         else void startMic();
         return;
       }
       if (ev.key === 'Escape') {
+        if (pendingMic.current) stopMic();
         // The first active Esc can end driving or dismiss the last confirmation.
         const now = performance.now();
         const doubleEscape = lastEscAtRef.current !== null && now - lastEscAtRef.current < 450;
-        if (!doubleEscape && !micOn && !isDrivingRef.current && !pendingConfirm) {
+        if (!doubleEscape && !micActive && !isDrivingRef.current && !pendingConfirm) {
           lastEscAtRef.current = null;
           return;
         }
@@ -2832,9 +2774,25 @@ export function VoiceCompanion() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isZh, micOn, pendingConfirm, pillCollapsed, pillHidden, startMic, stopMic]);
+  }, [isZh, micActive, pendingMic, pendingConfirm, pillCollapsed, pillHidden, startMic, stopMic]);
 
-  useEffect(() => stopMic, [stopMic]);
+  useEffect(() => () => {
+    yieldedRef.current = true;
+    freefallAbortRef.current?.abort();
+    stopMic();
+  }, [stopMic]);
+
+  // Deliver the first shortcut once, after StrictMode's setup/cleanup cycle.
+  useEffect(() => { onMounted(true); }, [onMounted]);
+  const pendingShortcut = useRef(startListening && !initialPrefs.hidden);
+  useEffect(() => {
+    if (!pendingShortcut.current) return;
+    const timer = window.setTimeout(() => {
+      pendingShortcut.current = false;
+      if (!pillHidden && !document.hidden) void startMic();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [pillHidden, startMic]);
 
   const phaseLabel =
     phase === 'listening'
@@ -2926,94 +2884,13 @@ export function VoiceCompanion() {
       .filter((x): x is { group: FreefallModelOption['group']; label: string; items: FreefallModelOption[] } => Boolean(x));
   }, [availableVisionModels]);
 
-  // Smooth drag-to-reposition for the OpenSkydive floating capsule (clamped inside viewport, persisted in localStorage).
-  const handlePillPointerDown = useCallback((ev: React.PointerEvent<HTMLDivElement>) => {
-    if (ev.button !== 0) return;
-    const target = ev.target as HTMLElement | null;
-    if (target?.closest('.otv-sk-pill-actions')) return;
-    const root = hudRootRef.current;
-    if (!root) return;
-    const rect = root.getBoundingClientRect();
-    const startX = ev.clientX;
-    const startY = ev.clientY;
-    const origCx = rect.left + rect.width / 2;
-    const origY = rect.top;
-    dragMovedRef.current = false;
-
-    const onMove = (moveEv: PointerEvent) => {
-      const dx = moveEv.clientX - startX;
-      const dy = moveEv.clientY - startY;
-      if (!dragMovedRef.current && Math.hypot(dx, dy) < 5) return;
-      if (!dragMovedRef.current) {
-        dragMovedRef.current = true;
-        setIsDraggingPill(true);
-      }
-      const halfW = (root.offsetWidth || 260) / 2;
-      const nextCx = Math.max(halfW + 12, Math.min(window.innerWidth - halfW - 12, Math.round(origCx + dx)));
-      const nextY = Math.max(8, Math.min(window.innerHeight - 62, Math.round(origY + dy)));
-      setPillPos({ x: nextCx, y: nextY });
-    };
-
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      if (dragMovedRef.current) {
-        setIsDraggingPill(false);
-        const latest = hudRootRef.current?.getBoundingClientRect();
-        if (latest) {
-          const saved = { x: Math.round(latest.left + latest.width / 2), y: Math.round(latest.top) };
-          try {
-            window.localStorage.setItem('otv_openskydive_pos', JSON.stringify(saved));
-          } catch {
-            // Ignore storage errors.
-          }
-        }
-        window.setTimeout(() => {
-          dragMovedRef.current = false;
-        }, 60);
-      }
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  }, []);
-
-  // Keep dragged pill within viewport bounds on window resize.
-  useEffect(() => {
-    const onResize = () => {
-      setPillPos((prev) => {
-        if (!prev) return null;
-        const halfW = (hudRootRef.current?.offsetWidth || 260) / 2;
-        return {
-          x: Math.max(halfW + 12, Math.min(window.innerWidth - halfW - 12, prev.x)),
-          y: Math.max(8, Math.min(window.innerHeight - 62, prev.y)),
-        };
-      });
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  // Just-In-Time onboarding: never interrupt cold launch!
-  // Auto-reopen Settings -> OpenSkydive when returning from a macOS Screen Recording "Restart to apply" relaunch.
-  useEffect(() => {
-    try {
-      const target = window.localStorage.getItem('otv_relaunch_return');
-      if (target === 'openskydive-settings' || target === 'permissions') {
-        window.localStorage.removeItem('otv_relaunch_return');
-        const timer = window.setTimeout(() => {
-          useAppStore.getState().openSettings('openskydive');
-        }, 450);
-        return () => window.clearTimeout(timer);
-      }
-    } catch {
-      // Ignore storage errors.
-    }
-    return undefined;
-  }, []);
-
   const voiceEnergy = Math.min(1, Math.max(0, (Math.max(...levels) - 4) / 14));
+  const needsModel = micNotice === 'model';
   const compactSubtitle =
+    (needsModel && `${voiceCopy.setup} · ${t.transcriptionUnavailable}`) ||
+    (micNotice === 'checking' && voiceCopy.checking) ||
+    (micNotice === 'unreachable' && voiceCopy.unreachable) ||
+    (micNotice === 'microphone' && voiceCopy.microphone) ||
     liveTranscript ||
     (phase === 'acting' || phase === 'waiting_eou'
       ? eouStatus
@@ -3036,69 +2913,6 @@ export function VoiceCompanion() {
   const isCompactOrb = pillCollapsed && !micOn && !open && !pendingConfirm && !dryRunPreview;
   // The idle orb sits over the export action on narrow screens. Keep active voice controls available.
   const isCompletelyHidden = (pillHidden || (exportOpen && pillCollapsed)) && !micOn && !open && !pendingConfirm && !dryRunPreview;
-
-  // Default-docked compact orb: step aside when the bottom-right corner holds a control
-  // (e.g. the Agent composer on the canvas page). A dragged position is left untouched.
-  const [orbOffset, setOrbOffset] = useState<OrbOffset>({ dx: 0, dy: 0 });
-  const orbOffsetRef = useRef<OrbOffset>(orbOffset);
-  const autoPlaceOrb = isCompactOrb && !pillPos && !isCompletelyHidden;
-  useEffect(() => {
-    if (!autoPlaceOrb) {
-      if (orbOffsetRef.current.dx || orbOffsetRef.current.dy) {
-        orbOffsetRef.current = { dx: 0, dy: 0 };
-        setOrbOffset(orbOffsetRef.current);
-      }
-      return;
-    }
-    let timer = 0;
-    let settleTimer = 0;
-    const place = () => {
-      const root = hudRootRef.current;
-      const orb = root?.querySelector('.otv-sk-mini-orb');
-      if (!root || !orb) return;
-      // The DOM currently shows the last committed offset; undo it (and the hover scale) to get the CSS dock.
-      const prev = orbOffsetRef.current;
-      const r = orb.getBoundingClientRect();
-      const cx = r.left + r.width / 2 + prev.dx;
-      const cy = r.top + r.height / 2 + prev.dy;
-      const size = (orb as HTMLElement).offsetWidth || r.width;
-      const base = { left: cx - size / 2, right: cx + size / 2, top: cy - size / 2, bottom: cy + size / 2 };
-      const next = computeOrbOffset({ base, obstacles: collectOrbObstacles(root) });
-      if (next.dx === prev.dx && next.dy === prev.dy) return;
-      orbOffsetRef.current = next;
-      setOrbOffset(next);
-    };
-    const schedule = () => {
-      if (!timer) {
-        timer = window.setTimeout(() => {
-          timer = 0;
-          place();
-        }, 80);
-      }
-      window.clearTimeout(settleTimer);
-      // Panels animate open/closed; check again once layout has settled.
-      settleTimer = window.setTimeout(place, 450);
-    };
-    place();
-    const observer = new MutationObserver((records) => {
-      const root = hudRootRef.current;
-      if (records.every((rec) => root?.contains(rec.target))) return;
-      schedule();
-    });
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['class', 'hidden', 'aria-expanded', 'data-state'],
-    });
-    window.addEventListener('resize', schedule);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', schedule);
-      window.clearTimeout(timer);
-      window.clearTimeout(settleTimer);
-    };
-  }, [autoPlaceOrb, location.pathname]);
 
   return (
     <>
@@ -3123,68 +2937,14 @@ export function VoiceCompanion() {
       )}
 
       {!isCompletelyHidden && (
-      <div
-        ref={hudRootRef}
-        className={`otv-vc-root ${pillPos ? 'is-custom-pos' : ''}`}
-        style={
-          pillPos
-            ? { left: pillPos.x, top: pillPos.y }
-            : autoPlaceOrb && (orbOffset.dx || orbOffset.dy)
-              ? { transform: `translate(${-orbOffset.dx}px, ${-orbOffset.dy}px)` }
-              : undefined
-        }
-        data-orb-offset={autoPlaceOrb ? `${orbOffset.dx},${orbOffset.dy}` : undefined}
-        data-testid="voice-companion-hud"
-      >
-        {isCompactOrb ? (
-          <div
-            className={`otv-sk-mini-orb ${orbClass} ${isDraggingPill ? 'is-dragging' : ''}`}
-            onPointerDown={handlePillPointerDown}
-            onClick={() => {
-              if (dragMovedRef.current) return;
-              handleExpandPill();
-            }}
-            onDoubleClick={() => {
-              setPillPos(null);
-              try {
-                window.localStorage.removeItem('otv_openskydive_pos');
-                window.localStorage.removeItem('otv_opendive_pos');
-              } catch {
-                // Ignore storage errors.
-              }
-            }}
-            role="button"
-            tabIndex={0}
-            data-tip={isZh ? '点击展开 OpenSkydive · 按住可拖动 · ⌥Space 说话' : 'Click to expand OpenSkydive · Drag to move · ⌥Space to speak'}
-            aria-label={isZh ? '展开 OpenSkydive' : 'Expand OpenSkydive'}
-          >
-            <span className={`otv-sk-orb ${orbClass}`} style={{ ['--otv-energy' as string]: '0' }}>
-              <span className="otv-sk-orb-ambient" />
-              <span className="otv-sk-orb-shell">
-                <span className="otv-sk-orb-blob is-a" />
-                <span className="otv-sk-orb-blob is-b" />
-                <span className="otv-sk-orb-blob is-c" />
-                <span className="otv-sk-orb-specular" />
-                <span className="otv-sk-orb-caustic" />
-              </span>
-              <span className="otv-sk-orb-ring" />
-            </span>
-          </div>
-        ) : (
+        <VoiceDock position={position} compact={isCompactOrb} orbClass={orbClass} onExpand={handleExpandPill}>
+        {({ isDraggingPill, handlePillPointerDown, resetPosition, dragMovedRef }) => (
         <>
         {/* Skydive-inspired Liquid-Glass floating capsule: draggable anywhere on screen, double-click to snap back to top center. */}
         <div
           className={`otv-sk-pill ${orbClass} ${micOn || phase === 'acting' ? 'is-active' : ''} ${isDraggingPill ? 'is-dragging' : ''}`}
           onPointerDown={handlePillPointerDown}
-          onDoubleClick={() => {
-            setPillPos(null);
-            try {
-              window.localStorage.removeItem('otv_openskydive_pos');
-              window.localStorage.removeItem('otv_opendive_pos');
-            } catch {
-              // Ignore storage errors.
-            }
-          }}
+          onDoubleClick={resetPosition}
         >
           <Button
             type="button"
@@ -3193,13 +2953,15 @@ export function VoiceCompanion() {
             className="otv-sk-pill-main"
             onClick={() => {
               if (dragMovedRef.current) return;
+              if (needsModel) {
+                setOpen(false);
+                setMicNotice(null);
+                useAppStore.getState().openSettings('openskydive');
+                return;
+              }
               setOpen((v) => !v);
             }}
-            title={
-              isZh
-                ? '点击展开面板 · 按住拖动位置 · 双击回到顶部居中'
-                : 'Click to expand · Drag to move · Double-click to reset position'
-            }
+            title={needsModel ? voiceCopy.setup : voiceCopy.expand}
           >
             <span
               className={`otv-sk-orb ${orbClass}`}
@@ -3217,9 +2979,9 @@ export function VoiceCompanion() {
               </span>
               <span className="otv-sk-orb-ring" />
             </span>
-            <span className="otv-sk-meta">
+            <span className="otv-sk-meta" role={needsModel ? 'status' : undefined}>
               <span className="otv-sk-meta-top">
-                <span className="otv-sk-phase">{phase === 'idle' ? 'OpenSkydive' : phaseLabel}</span>
+                <span className="otv-sk-phase">{needsModel ? voiceCopy.model : phase === 'idle' ? 'OpenSkydive' : phaseLabel}</span>
                 {micOn && <span className="otv-sk-sensor is-mic" title={isZh ? '麦克风收音中' : 'Microphone active'} />}
                 {controlMode === 'dexter' && screenReady && (
                   <span className="otv-sk-sensor is-screen" title={isZh ? '实时看屏已开启' : 'Live screen view active'} />
@@ -3241,10 +3003,10 @@ export function VoiceCompanion() {
               type="button"
               variant="ghost"
               size="xs"
-              className={`otv-sk-circle-btn otv-tip-below ${micOn ? 'is-stop' : 'is-mic'}`}
-              onClick={() => (micOn ? stopMic() : void startMic())}
+              className={`otv-sk-circle-btn otv-tip-below ${micActive ? 'is-stop' : 'is-mic'}`}
+              onClick={() => (micActive ? stopMic() : void startMic())}
               data-tip={
-                micOn
+                micActive
                   ? isZh
                     ? '停止收音 · 双击 Esc 急停'
                     : 'Stop listening · Double-Esc emergency stop'
@@ -3252,9 +3014,9 @@ export function VoiceCompanion() {
                     ? '开始语音对话 · ⌥Space'
                     : 'Start voice control · ⌥Space'
               }
-              aria-label={micOn ? (isZh ? '停止收音' : 'Stop listening') : (isZh ? '开始语音对话' : 'Start voice control')}
+              aria-label={micActive ? (isZh ? '停止收音' : 'Stop listening') : (isZh ? '开始语音对话' : 'Start voice control')}
             >
-              {micOn ? (
+              {micActive ? (
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
                   <rect x="5" y="5" width="14" height="14" rx="3" />
                 </svg>
@@ -3352,7 +3114,7 @@ export function VoiceCompanion() {
                   setGuideAnnotations([]);
                 }}
               >
-                {isZh ? '取消' : 'Cancel'}
+                {t.app.cancel}
               </Button>
             </div>
           </div>
@@ -3456,7 +3218,7 @@ export function VoiceCompanion() {
                     <circle cx="12" cy="12" r="3" />
                     <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
                   </svg>
-                  <span>{isZh ? '设置' : 'Settings'}</span>
+                  <span>{t.app.settings}</span>
                 </Button>
               </div>
             </div>
@@ -3635,7 +3397,7 @@ export function VoiceCompanion() {
         )}
         </>
         )}
-      </div>
+        </VoiceDock>
       )}
     </>
   );

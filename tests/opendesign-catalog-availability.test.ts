@@ -9,7 +9,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { NATIVE_AGENT_TOOLS } from '../server/agents/runtime.ts';
 import { createServer as createStudio } from './fixtures/server.ts';
-import { manageOpenDesignFixture } from './opendesign-fixture.ts';
+import { manageOpenDesignFixture, reloadSavedCanvas } from './opendesign-fixture.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { missingAccountRequirement } from '../shared/account-models.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
@@ -919,7 +919,7 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
   assert.match(await page.$eval(activeModel, item => item.textContent), /Private TTS/);
   await page.click('[data-testid="dock-models-btn"]');
   await providers.upsertProvider({ id: 'byok', enabled: false });
-  await page.reload({ waitUntil: 'networkidle2' });
+  await reloadSavedCanvas(page);
   await choose('.react-flow__node', '角色对白配音');
   await page.waitForSelector('[data-testid="dock-modes-btn"]');
   await chooseMode('语音配音');
@@ -942,7 +942,7 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
   await checkMode('场景音效', 'text-to-sfx');
   await checkMode('语音配音', 'text-to-speech', 'elevenlabs-v3', 'el2');
   await providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID() });
-  await page.reload({ waitUntil: 'networkidle2' });
+  await reloadSavedCanvas(page);
   await choose('.react-flow__node', '角色对白配音');
   await page.waitForSelector('[data-testid="dock-models-btn"]');
   await page.click('[data-testid="dock-models-btn"]');

@@ -505,6 +505,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     const spawn = t.mock.method(childProcess, 'spawn', (file: string, _args: string[], options: childProcess.SpawnOptions) => {
       const child = Object.assign(new ChildProcess(), { pid: 100 + launches, stdout: new PassThrough(), stderr: new PassThrough() });
       if (file.endsWith('powershell.exe')) {
+        assert.equal(options.windowsHide, true);
         verified++;
         queueMicrotask(() => {
           child.stdout.end(JSON.stringify({ status: 'Valid', certificate: freeVideo.signer }));
@@ -513,6 +514,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
         });
       } else {
         assert.equal(file, path.join(dir, 'FreeVideo.exe'));
+        assert.equal(options.windowsHide, false);
         for (const [key, value] of Object.entries(network)) assert.equal(options.env?.[key], value);
         for (const key of ['OPENTV_TOKEN', 'NODE_OPTIONS', 'ELECTRON_RUN_AS_NODE']) assert.equal(options.env?.[key], undefined);
         assert.equal(++launches, verified);

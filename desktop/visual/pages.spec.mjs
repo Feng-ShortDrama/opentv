@@ -76,6 +76,8 @@ for (const [name, path, selector, theme] of [
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await expect(page.locator(selector)).toBeVisible();
     if (name === 'home') {
+      // The launcher loads in its own Suspense boundary after the home cards.
+      await expect(page.getByTestId('voice-companion-hud').locator('.otv-sk-mini-orb')).toBeVisible();
       await expect(page.getByTestId('github-stars-link')).toHaveText('12.3K');
       await expect(page.locator('.otv-featured-cover img').first()).toBeVisible();
     }

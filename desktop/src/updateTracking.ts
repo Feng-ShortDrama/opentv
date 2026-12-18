@@ -3,7 +3,8 @@ import type { MacLocation } from './macInstall.ts';
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createDesktopTracker, desktopVersion, releaseVersion } from './desktopTracking.ts';
-import { getUiClickSpec, getUiViewSpec } from '../../shared/tracking-registry.ts';
+import { parseTrackingUuid } from '../../shared/tracking-config.ts';
+import { DESKTOP_UPDATE_PROMPT } from '../../shared/tracking-registry.ts';
 
 export type UpdateTrigger = 'startup' | 'scheduled' | 'manual';
 const categories = [
@@ -48,27 +49,27 @@ export function createUpdateTracking(
   const updateVersion = channel === 'test' ? desktopVersion : releaseVersion;
   const current = updateVersion(version);
   let checkStart: number | undefined;
-  let install: { target: string; mode: Install['mode']; from: string; startedAt: number; startId: string; finishId: string; retryStart?: boolean; downloadMs?: number } | undefined;
+  let install: { target: string; mode: Install['mode']; from: string; startedAt: number; startId: string; finishId: string; sessionId?: string; retryStart?: boolean; downloadMs?: number } | undefined;
   let deferred = false;
   let downloaded: { target: string; at: number } | undefined;
 
-  function capture(event: UpdateEvent, from = current, startedAt = install?.startedAt, observed = current, observedAt = Date.now(), eventUuid?: string, downloadMs?: number) {
+  function capture(event: UpdateEvent, from = current, startedAt = install?.startedAt, observed = current, observedAt = Date.now(), eventUuid?: string, downloadMs?: number, sessionId?: string | null) {
     if (event.type === 'check_started') checkStart = performance.now();
     const target = updateVersion('target' in event ? event.target : undefined);
     const common = {
       current_version: observed ?? 'unknown', target_version: target ?? 'unknown',
       platform: process.platform, arch: process.arch, update_source: channel, release_channel: channel,
     };
-    const ctx = { surface: 'desktop', eventUuid } as const;
+    const ctx = { surface: 'desktop', eventUuid, sessionId } as const;
     if (event.type === 'prompt_shown' || event.type === 'prompt_choice') {
       const area = 'desktop_update';
       const element = 'prompt';
-      const ui = { ...common, page: 'other', area, element, prompt_kind: event.prompt };
+      const ui = { ...common, page: 'other', area, element, prompt_kind: event.prompt, ui_tier: DESKTOP_UPDATE_PROMPT.tier };
       if (event.type === 'prompt_shown') {
-        tracker.capture('element_viewed', { ...ui, ui_tier: getUiViewSpec(area, element).tier }, ctx);
+        tracker.capture('element_viewed', ui, ctx);
       } else {
         tracker.capture('element_clicked', {
-          ...ui, ui_tier: getUiClickSpec(area, element).tier, option_value: event.choice,
+          ...ui, option_value: event.choice,
           nav_target: event.choice === 'open_download' ? 'external' : 'none',
         }, ctx);
       }
@@ -131,6 +132,7 @@ export function createUpdateTracking(
         // The sidecar has stopped. Replay from the stable profile on the next launch.
         if (afterStop) {
           install.retryStart = true;
+          install.sessionId = tracker.processSessionId;
           install.downloadMs = downloadMs;
         }
         if (save(install) && afterStop) return;
@@ -139,14 +141,14 @@ export function createUpdateTracking(
     if (event.type === 'install_finished') {
       // An NSIS error inside the synchronous quit hook has to wait until next launch.
       if ((event.mode === 'quit' || deferred) && event.outcome === 'failure' && install && tracker.isActive()) {
-        save({ ...install, observedAt: Date.now(), error_category: event.error_category });
+        save({ ...install, sessionId: tracker.processSessionId, observedAt: Date.now(), error_category: event.error_category });
         return;
       }
       if (install && install.target === updateVersion(event.target) && install.mode === event.mode) {
         if (event.outcome === 'failure' && tracker.isActive()) {
           const observedAt = Date.now();
           const { finishId } = install;
-          backlog.push({ ...install, observed: current, observedAt, finishId, error_category: event.error_category });
+          backlog.push({ ...install, sessionId: tracker.processSessionId, observed: current, observedAt, finishId, error_category: event.error_category });
           persistResults();
           capture(event, current, install.startedAt, current, observedAt, finishId);
           install = undefined;
@@ -213,13 +215,15 @@ export function createUpdateTracking(
       }
       const downloadMs = Number.isSafeInteger(pending.downloadMs) && pending.downloadMs >= 0 ? pending.downloadMs : undefined;
       const error = category ?? (target !== observed ? 'not_applied' : undefined);
+      const sessionId = parseTrackingUuid(pending.sessionId);
+      const resultSession = parseTrackingUuid(pending.resultSession) ?? (category ? sessionId : tracker.processSessionId);
       submit.push(() => {
-        if (retryStart) capture({ type: 'install_started', mode, target }, from, startedAt, from, startedAt, startId, downloadMs);
+        if (retryStart) capture({ type: 'install_started', mode, target }, from, startedAt, from, startedAt, startId, downloadMs, sessionId);
         capture(error
           ? { type: 'install_finished', mode, target, outcome: 'failure', error_category: error }
-          : { type: 'install_finished', mode, target, outcome: 'success' }, from, startedAt, observed, observedAt, finishId);
+          : { type: 'install_finished', mode, target, outcome: 'success' }, from, startedAt, observed, observedAt, finishId, undefined, resultSession);
       });
-      backlog.push({ target, mode, from, startedAt, observed, observedAt, retryStart, startId, finishId, downloadMs, retries: retries + 1, error_category: error });
+      backlog.push({ target, mode, from, startedAt, sessionId, resultSession, observed, observedAt, retryStart, startId, finishId, downloadMs, retries: retries + 1, error_category: error });
     }
   }
 
@@ -272,6 +276,7 @@ export function createUpdateTracking(
     if (install && !active) remove();
     else if (install && (!result || result.status === 'pending')) {
       install.retryStart = true;
+      install.sessionId = tracker.processSessionId;
       save(install);
     }
     return result;

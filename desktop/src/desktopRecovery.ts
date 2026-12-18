@@ -18,6 +18,7 @@ export function desktopRecovery(options: {
   manager: DesktopSidecarManager;
   locale: () => NativeLocale;
   shuttingDown: () => boolean;
+  prepareStorage?: (url: string, session: Electron.Session) => Promise<void>;
   publish: (url: string | null) => void;
   ready: () => void;
   rendererGone?: (reason: string) => void;
@@ -37,12 +38,13 @@ export function desktopRecovery(options: {
   });
 
   async function open(win: BrowserWindow, afterCanvasSave: ReturnType<typeof guardCanvasLeave>, {
-    closing, initialUrl, launch, splash,
+    closing, initialUrl, launch, loaded, splash,
   }: {
     splash?: string;
     closing?: () => boolean;
     initialUrl?: (origin: string) => string;
-    launch?: { sidecarReady(): void; loaded(): void; failed(error: unknown): void };
+    loaded?: () => void;
+    launch?: { sidecarReady(): void; failed(error: unknown): void };
   } = {}) {
     const live = () => !shuttingDown() && !closing?.() && !win.isDestroyed();
     // Only the first window has a launch. Until both milestones, failStartup
@@ -86,6 +88,16 @@ export function desktopRecovery(options: {
     async function navigate(url: string, recovered: boolean) {
       const attempt = ++navigation;
       needsLoad = true;
+      if (options.prepareStorage && loadedUrl !== url) {
+        try {
+          await options.prepareStorage(url, win.webContents.session);
+        } catch {
+          // Do not accept new drafts on an origin we could not persist for the next launch.
+          if (live() && attempt === navigation && service.url === url && !paused) show({ type: 'Renderer', reason: 'load-failed' });
+          return;
+        }
+        if (!live() || attempt !== navigation || service.url !== url || paused) return;
+      }
       // Keep the route, never the old origin (including a //-prefixed pathname).
       const target = new URL(!loadedUrl && initialUrl ? initialUrl(url) : url);
       if (loadedUrl) {
@@ -111,7 +123,7 @@ export function desktopRecovery(options: {
       }
       if (!live() || attempt !== navigation) return;
       if (service.url !== url || paused) return;
-      if (!loadedUrl) launch?.loaded();
+      if (!loadedUrl) loaded?.();
       loadedUrl = url;
       needsLoad = false;
       options.ready();

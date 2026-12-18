@@ -12,7 +12,7 @@ import { clearRuntimeStateIfOwned, readRuntimeState, writeRuntimeState } from '.
 import { uploadBundle } from '../desktop/src/import-bundle.ts';
 import { findActivation, parseLink } from '../desktop/src/activation.ts';
 import { DesktopLogger, logFiles, streams } from '../desktop/src/logger.ts';
-import { createInventory as openInventory } from '../desktop/src/storage.ts';
+import { createInventory as openInventory, manageStorage } from '../desktop/src/storage.ts';
 import { initializeStorage, storageLayout, updateCacheRoot, type Paths } from '../desktop/src/storageLayout.ts';
 import { directorySafe, pruneCache, reserveH3, rotateH3Log } from '../server/storage-maintenance.ts';
 import type { TestContext } from 'node:test';
@@ -146,7 +146,7 @@ test('log cleanup reclaims only logger archives while all live streams append du
   for (const stream of streams) first.log(stream, 'info', 'first');
   const logger = new DesktopLogger(logs, 'info');
   for (const stream of streams) logger.log(stream, 'info', 'current');
-  for (const name of ['sidecar.1.log', 'sidecar.2.log', 'custom.previous.log', 'sidecar.3.log']) {
+  for (const name of [...streams.map(stream => stream + '.1.log'), 'sidecar.2.log', 'custom.previous.log', 'sidecar.3.log']) {
     await writeFile(path.join(logs, name), 'abc');
   }
   const active = streams.map(stream => stream + '.log');
@@ -163,6 +163,38 @@ test('log cleanup reclaims only logger archives while all live streams append du
   assert.deepEqual((await readdir(logs)).sort(), [...active, 'custom.previous.log', 'sidecar.3.log'].sort());
   for (const name of active) assert.match(await readFile(path.join(logs, name), 'utf8'), /current\n.*during/);
   await inventory.clean('logs', async () => assert.fail('no remaining archives'));
+});
+
+test('repeated cleanup requests while the confirmation is open never queue another prompt', async t => {
+  const { paths: { logs }, roots, inventory } = await fixture(t);
+  const rotations = async () => (await readdir(logs)).filter(name => /^sidecar\.\d\.log$/.test(name));
+  for (const name of ['sidecar.1.log', 'sidecar.2.log']) await writeFile(path.join(logs, name), 'abc');
+  // Another group's request is ignored too, not queued behind the open prompt.
+  const dump = path.join(roots.crashes[0], '0f0e0d0c-0b0a-4908-8706-050403020100.dmp');
+  await writeFile(dump, 'dump');
+  const prompts: number[] = [];
+  const confirm = (answer: boolean) => async (bytes: number) => {
+    prompts.push(bytes);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    return answer;
+  };
+  const first = inventory.clean('logs', confirm(true));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const repeats = [inventory.clean('logs', confirm(true)), inventory.clean('crashes', confirm(true)),
+    inventory.clean('logs', confirm(true))];
+  const results = await Promise.allSettled([first, ...repeats]);
+  assert.deepEqual(prompts, [6]);
+  assert.deepEqual(results.map(result => result.status), ['fulfilled', 'fulfilled', 'fulfilled', 'fulfilled']);
+  assert.deepEqual(await rotations(), []);
+  assert.equal(await readFile(dump, 'utf8'), 'dump');
+
+  // A declined prompt does not block the next request from asking again.
+  await writeFile(path.join(logs, 'sidecar.1.log'), 'abc');
+  await inventory.clean('logs', confirm(false));
+  assert.deepEqual(await rotations(), ['sidecar.1.log']);
+  await inventory.clean('logs', confirm(true));
+  assert.deepEqual(prompts, [6, 3, 3]);
+  assert.deepEqual(await rotations(), []);
 });
 
 test('sidecar rotation during confirmation preserves replacement logs and permits other cleanup', async t => {
@@ -520,4 +552,74 @@ test('storage labels distinguish unknown usage from an empty folder', async () =
   assert.equal(formatStorage(0, 'en-US', true), '—');
   assert.equal(formatStorage(1024, 'en-US', true), '≥ 1 KiB');
   assert.equal(formatStorage(0, 'en-US'), '0 B');
+});
+
+test('confirmed Crashpad cleanup includes only known upload databases and preserves new dumps', async t => {
+  const { roots, inventory } = await fixture(t);
+  const dump = '00000000-0000-4000-8000-000000000000.dmp';
+  const dirs = ['upload-stable/reports', 'upload-candidate-prod/completed', 'upload-candidate-prod'];
+  const ignored = ['pending', 'upload-stable/pending', 'upload-candidate-prod/pending',
+    'upload-other/reports', 'upload-stable/nested/pending', 'upload-stable/attachments'];
+  const expired = new Date(Date.now() - 8 * 86400000);
+  const file = (dir: string) => path.join(roots.crashes[0], dir, dump);
+  for (const dir of [...dirs, ...ignored]) {
+    await mkdir(path.dirname(file(dir)), { recursive: true });
+    await writeFile(file(dir), 'old');
+    await utimes(file(dir), expired, expired);
+  }
+  const recent = path.join(roots.crashes[0], 'upload-stable', dump);
+  const metadata = path.join(roots.crashes[0], 'upload-stable', 'settings.dat');
+  await writeFile(metadata, 'settings');
+  assert.equal((await inventory.scan()).find(row => row.group === 'crashes')?.reclaimable, 3 * dirs.length);
+  await inventory.clean('crashes', async () => false);
+  await inventory.clean('crashes', async bytes => {
+    assert.equal(bytes, 3 * dirs.length);
+    await writeFile(recent, 'new');
+    await utimes(recent, expired, expired);
+    return true;
+  });
+  for (const dir of dirs) await assert.rejects(lstat(file(dir)), { code: 'ENOENT' });
+  for (const dir of ignored) assert.equal(await readFile(file(dir), 'utf8'), 'old');
+  assert.equal(await readFile(recent, 'utf8'), 'new');
+  assert.equal(await readFile(metadata, 'utf8'), 'settings');
+});
+
+test('Crashpad cleanup protects recent Windows reports and never touches queued uploads', async t => {
+  const { roots, inventory } = await fixture(t);
+  const root = roots.crashes[0];
+  const dump = '00000000-0000-4000-8000-000000000001.dmp';
+  const paths = ['upload-stable/reports', 'upload-candidate-prod', 'upload-stable/completed',
+    'upload-candidate-prod/pending', 'upload-stable/pending'].map(dir => path.join(root, dir, dump));
+  for (const file of paths) {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'new');
+    const recent = new Date(Date.now() - 6 * 86400000);
+    await utimes(file, recent, recent);
+  }
+  const row = (await inventory.scan()).find(item => item.group === 'crashes');
+  assert.equal(row?.bytes, paths.length * 3);
+  assert.equal(row?.reclaimable, 0);
+  await inventory.clean('crashes', async () => assert.fail('no expired reports'));
+  for (const file of paths) assert.equal(await readFile(file, 'utf8'), 'new');
+});
+
+test('concurrent storage IPC requests prompt once and cancellation permits a new confirmation', async t => {
+  const { paths } = await fixture(t);
+  const storage = initializeStorage(paths);
+  const archive = path.join(paths.logs, 'sidecar.1.log');
+  await writeFile(archive, 'keep until approved');
+  let prompts = 0;
+  const clean = () => manageStorage(storage, 'clean', 'logs', {
+    trusted: () => true,
+    loadFailed: () => assert.fail('storage translations unavailable'),
+    currentLocale: () => 'en-US',
+    openPath: async () => assert.fail('unexpected reveal'),
+    showMessageBox: async () => ({ response: prompts++ === 0 ? 0 : 1 }),
+  });
+  await Promise.all([clean(), clean()]);
+  assert.equal(prompts, 1);
+  assert.equal(await readFile(archive, 'utf8'), 'keep until approved');
+  await clean();
+  assert.equal(prompts, 2);
+  await assert.rejects(readFile(archive), { code: 'ENOENT' });
 });

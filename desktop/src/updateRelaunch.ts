@@ -1,7 +1,6 @@
 import { isUiUrl } from './window-security.ts';
 import type { Updater } from './updates.ts';
-import { viewPaths } from './relaunchRoute.ts';
-import { findActivation, type Activation } from './activation.ts';
+import { viewPaths, findActivation, type Activation } from './activation.ts';
 import { lstatSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 

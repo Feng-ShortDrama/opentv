@@ -51,10 +51,10 @@ export async function installation(installer, legacy = false) {
   return { work, get root() { return root; }, get executable() { return executable(); }, windows, install, remove };
 }
 
-export async function seedProject(origin) {
+export async function seedProject(origin, apiToken) {
   async function save(path, method, data) {
     const result = await fetch(origin + '/api/projects' + path, {
-      method, headers: { Origin: origin, 'Content-Type': 'application/json' },
+      method, headers: { ...(apiToken && { 'X-OpenTV-Token': apiToken }), Origin: origin, 'Content-Type': 'application/json' },
       body: JSON.stringify(data), signal: AbortSignal.timeout(15_000),
     });
     assert.ok(result.ok, method + ' returned ' + result.status);
@@ -67,9 +67,9 @@ export async function seedProject(origin) {
   return { project, canvas };
 }
 
-export async function verifyProject({ project, canvas }, config, origin) {
+export async function verifyProject({ project, canvas }, config, origin, apiToken) {
   const saved = origin
-    ? (await (await fetch(origin + '/api/projects/' + project.id, { signal: AbortSignal.timeout(5000) })).json()).activeCanvas
+    ? (await (await fetch(origin + '/api/projects/' + project.id, { headers: apiToken ? { 'X-OpenTV-Token': apiToken } : {}, signal: AbortSignal.timeout(5000) })).json()).activeCanvas
     : await json(join(project.rootDir, 'canvases', canvas.id + '.canvas.json'));
   assert.equal(saved.id, canvas.id);
   assert.equal(saved.name, canvas.name);
@@ -94,8 +94,9 @@ async function smoke(installer) {
         windows: win ? target.windows : undefined, isPublic,
       });
       const origin = new URL(page.url()).origin;
-      seed ??= await seedProject(origin);
-      await verifyProject(seed, config, origin);
+      const { apiToken } = await readRuntime(env.OPENTV_RUNTIME_PATH, origin);
+      seed ??= await seedProject(origin, apiToken);
+      await verifyProject(seed, config, origin, apiToken);
       if (overwriteRunning) {
         const { pid } = await readRuntime(env.OPENTV_RUNTIME_PATH, origin);
         await install(true);

@@ -1,4 +1,5 @@
 import { BRAND } from '@shared/brand';
+import { visibleInterval } from '@/utils/visibleInterval';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
@@ -43,7 +44,9 @@ export function OpenSkydiveSettingsSection() {
   const setSettingsSection = useAppStore((s) => s.setSettingsSection);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const [duplexReady, setDuplexReady] = useState(false);
   const [prefs, setPrefs] = useState<OpenSkydivePrefs>(() => readOpenSkydivePrefs());
+  const duplex = prefs.sttEngine === 'duplex';
   const [visionModels, setVisionModels] = useState<VisionModelOption[]>([]);
   const [defaultVisionSpec, setDefaultVisionSpec] = useState<string>('');
   const [localModels, setLocalModels] = useState<LocalModelEntry[]>([]);
@@ -67,15 +70,17 @@ export function OpenSkydiveSettingsSection() {
     try {
       const qs = `?locale=${encodeURIComponent(locale)}`;
       const [statusRes, localRes] = await Promise.all([
-        fetch(`/api/voice-companion/status${qs}`, { signal }),
+        fetch(`/api/voice-companion/status${qs}${duplex ? '&duplex=1' : ''}`, { signal }),
         fetch(`/api/voice-companion/local-models${qs}`, { signal }),
       ]);
       if (statusRes.ok) {
         const data = (await statusRes.json()) as {
+          amphionLiveReady?: boolean;
           visionModels?: VisionModelOption[];
           defaultVisionModel?: string;
         };
         if (signal.aborted) return;
+        setDuplexReady(data.amphionLiveReady === true);
         if (Array.isArray(data.visionModels)) setVisionModels(data.visionModels);
         if (data.defaultVisionModel) {
           setDefaultVisionSpec(data.defaultVisionModel);
@@ -97,7 +102,7 @@ export function OpenSkydiveSettingsSection() {
     } finally {
       if (!signal.aborted) setLoading(false);
     }
-  }, [locale]);
+  }, [duplex, locale]);
 
   const refreshPermissions = useCallback(async () => {
     if (host.available(nativePermissions)) {
@@ -141,18 +146,14 @@ export function OpenSkydiveSettingsSection() {
 
   // Poll native TCC permissions every 1.5s while this settings page is open so toggles update immediately.
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      void refreshPermissions();
-    }, 1500);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => void refreshPermissions(), 1500, null);
   }, [refreshPermissions]);
 
   // Poll while downloading or starting local VLM so speed/progress stays live.
   useEffect(() => {
     const active = localModels.some((m) => m.downloadState === 'downloading' || m.starting || m.verifying) || vlmStarting;
     if (!active) return;
-    const timer = window.setInterval(() => void fetchStatus(), 1500);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => void fetchStatus(), 1500, null);
   }, [localModels, vlmStarting, fetchStatus]);
 
   const activeSpec = prefs.visionModelSpec || defaultVisionSpec;
@@ -205,8 +206,7 @@ export function OpenSkydiveSettingsSection() {
         pushToast(data.error || (isZh ? '启动内置本地视觉模型失败' : 'Failed to start local VLM'), 'error');
       } else {
         pushToast(
-          data.running
-            ? (isZh ? '内置本地视觉模型已就绪 (127.0.0.1:8086)' : 'Local VLM is ready on 127.0.0.1:8086')
+          data.running ? t.agentFeedback.providerReady
             : (isZh ? '正在加载 Qwen2.5-VL-7B 到本机 Apple Silicon...' : 'Loading Qwen2.5-VL-7B on Apple Silicon...'),
           'info',
         );
@@ -216,7 +216,6 @@ export function OpenSkydiveSettingsSection() {
       setVlmStarting(false);
     }
   };
-
   const handleStopLocalVlm = async () => {
     setBusyId('qwen2.5-vl-7b');
     try {
@@ -655,7 +654,7 @@ export function OpenSkydiveSettingsSection() {
             <div className="otv-sc-row-info">
               <div className="otv-sc-row-label">{isZh ? '语音识别引擎' : 'Speech Recognition'}</div>
               <div className="otv-sc-row-desc">
-                {prefs.sttEngine === 'stream'
+                {duplex ? t.openskydive.duplexTip : prefs.sttEngine === 'stream'
                   ? isZh
                     ? '流式语音 (Zipformer)：纯本地运行，边说边出字、延迟最低。'
                     : 'Streaming local Zipformer ASR with lowest latency.'
@@ -670,6 +669,8 @@ export function OpenSkydiveSettingsSection() {
             </div>
             <div className="otv-sk-set-btn-group">
               {([
+                ['duplex', 'AmphionLive · ' + (!duplex ? t.openskydive.duplexDisabled
+                  : duplexReady ? t.openskydive.duplexLabel : t.openskydive.duplexUnavailable)],
                 ['stream', isZh ? '流式语音' : 'Streaming'],
                 ['local', isZh ? '本地精修' : 'Local'],
                 ['browser', isZh ? '浏览器' : 'Browser'],
@@ -753,7 +754,7 @@ export function OpenSkydiveSettingsSection() {
         {/* 4. Local Offline Model Library (grouped by role with clear pick-one / optional guidance) */}
         <OpenSkydiveLocalModelLibrary
           locale={locale}
-          localModels={localModels}
+          localModels={localModels.map(m => m.id === 'amphionlive-9b' ? { ...m, running: duplex && duplexReady && m.installed } : m)}
           totalMb={totalMb}
           loading={loading}
           busyId={busyId}

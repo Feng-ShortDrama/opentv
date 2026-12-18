@@ -26,10 +26,21 @@ can fall back to Electron in Node mode while the installation is available.
 
 ## Sidecar networking
 
-At startup, Electron resolves the active API host's HTTP and HTTPS routes
-through the default session, including system PAC settings. The local server
-uses this snapshot for outbound requests. Restart the app after changing the
-proxy. A PAC script that selects different routes by destination cannot be
+The local server starts with shell and fixed system proxy settings while
+Electron resolves the active API host's HTTP and HTTPS routes, including
+PAC. IPC readiness, the local UI, settings and project list do not wait.
+When Chromium has not answered yet, remote API work and signed configuration
+refresh wait for a routing decision. The two-second lookup deadline starts
+after Electron is ready. An incomplete first lookup retries immediately
+before falling back to available routes and the initial settings.
+Electron refreshes routes on focus, resume and once a minute. Changes apply
+to new requests and newly launched tools. Already running external tools
+keep their launch environment. Live agent updates use the bundled Node
+runtime. Older runtimes without the dynamic proxy API and custom
+`OPENTV_NODE_BINARY` executables keep the previous bounded startup lookup
+(up to two seconds for PAC) and require a restart for proxy changes.
+
+A PAC script that selects different routes by destination cannot be
 fully represented by environment variables. Only HTTP and HTTPS proxies are
 supported. The address-pinned video importer keeps its direct connections.
 

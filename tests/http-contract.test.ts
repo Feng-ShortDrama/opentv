@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { z } from 'zod';
+import { Hono } from 'hono';
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
+import { voiceCompanionRoutes } from '../server/voice-companion.ts';
 import { lazyRemake } from '../server/remake/lazy.ts';
 import { createServer } from './fixtures/server.ts';
 
@@ -22,12 +25,13 @@ async function fixture(t: TestContext, canAccessProject?: (request: Request, id:
 
 test('local HTTP methods and paths', async t => {
   const { app, store, providers } = await fixture(t);
-  // Include the inner router behind /api/remake/* as well as its public mount.
+  // Snapshot both lazy routers in full, including every method behind the wildcard mounts.
+  const voice = new Hono().route(standaloneApiPrefix + '/voice-companion', voiceCompanionRoutes(providers));
   const remake = await lazyRemake({ store, providers }, error => { throw error; })();
   const routes = (router: typeof app) => [...new Set(router.routes
     .filter(({ path }) => path !== '/*')
     .map(({ method, path }) => method + ' ' + path))].sort();
-  t.assert.snapshot({ mounted: routes(app), remake: routes(remake.app) });
+  t.assert.snapshot({ mounted: routes(app), remake: routes(remake.app), voice: routes(voice) });
 });
 
 const text = z.string().min(1);

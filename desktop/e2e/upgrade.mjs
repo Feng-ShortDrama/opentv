@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { launchPackaged } from './launch.mjs';
 import {
   backgroundCheck, baselineInfo, canUseMacDialogs, chooseDialog, macUpgradeMode, stageMacUpdate,
-  stageUpdate, stagedInstaller, verifyShipIt, waitForUpgradeExit,
+  stageUpdate, stagedInstaller, verifyShipIt, waitForUpgradeExit, windowsInstalledVersion,
 } from './upgrade-driver.mjs';
 import { serveUpdate, versionParts } from './feed.mjs';
 import { alive } from './fixture.mjs';
@@ -49,9 +49,12 @@ async function windowAction(action, pid) {
 }
 
 function installedVersion(bundle = target.root) {
-  if (win) return execFileSync('pwsh', ['-NoProfile', '-Command',
-    '(Get-Item -LiteralPath $env:CHECK_EXE).VersionInfo.ProductVersion'],
-  { env: { ...env, CHECK_EXE: target.executable }, encoding: 'utf8' }).trim();
+  if (win) {
+    const info = execFileSync('pwsh', ['-NoProfile', '-Command',
+      '(Get-Item -LiteralPath $env:CHECK_EXE -ErrorAction Stop).VersionInfo | Select-Object ProductVersion, FileVersion | ConvertTo-Json -Compress'],
+    { env: { ...env, CHECK_EXE: target.executable }, encoding: 'utf8' });
+    return windowsInstalledVersion(JSON.parse(info));
+  }
   return execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', join(bundle, 'Contents/Info.plist')],
     { encoding: 'utf8' }).trim();
 }
@@ -81,7 +84,7 @@ try {
     return current;
   }
   let before = await launchBaseline();
-  seed = await seedProject(before.origin);
+  seed = await seedProject(before.origin, before.apiToken);
   if (!dialogs) {
     await backgroundCheck(feed, async () => {
       await app.close();
@@ -101,7 +104,7 @@ try {
       verifyShipIt(request, target.root, feed.version, installedVersion);
     }, 180_000));
   assert.equal(installedVersion(), previous);
-  await verifyProject(seed, config, before.origin);
+  await verifyProject(seed, config, before.origin, before.apiToken);
   const staged = win && mode === 'quit' ? await stagedInstaller(target.root, env.LOCALAPPDATA, feed) : undefined;
   if (mode === 'restart') await restart();
   else await windowAction('Close', before.pid);
@@ -132,7 +135,7 @@ try {
     await windowAction('Window', current.pid);
     return current;
   });
-  await verifyProject(seed, config, updated.origin);
+  await verifyProject(seed, config, updated.origin, updated.apiToken);
   if (win) windows('Verify');
   const summary = {
     previous, version: feed.version, requestedMode, mode, dialogs, offlineChecks: feed.offlineChecks,

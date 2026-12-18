@@ -1,20 +1,22 @@
+import { mcpEn } from './mcp-session.ts';
+import { enTelemetry } from './telemetry.ts';
 import { enAgentToolTitles } from './agent-tool-titles.ts';
 import { credentialsEn } from './credentials.ts';
 import { enEditorSave } from './editor-save.ts';
 import { enExportTask } from './export-task.ts';
 import { enStageActors, enStageRecording } from './stage3d.ts';
-import { openskydiveEn } from './openskydive.ts';
+import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
   review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
-  exportTask: enExportTask,
-  editorSave: enEditorSave,
-  stageActors: enStageActors,
+  exportTask: enExportTask, editorSave: enEditorSave, stageActors: enStageActors,
   editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
   agentStatus: {
     step: 'Step-by-step', auto: 'Auto-approve', change: 'Change approval mode',
     unread: (count: number) => `${count} unread`,
   },
+  desktopControls: { projects: 'Open projects', model: 'Model name', script: 'Model script' },
+  transcriptionUnavailable: 'Speech recognition unavailable. Set OPENTV_VOICE_WHISPER_URL and restart, or use text input.',
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
     modelsFailed: 'Failed to load models.',
@@ -58,6 +60,7 @@ export const en = {
   app: {
     mediaPreview: { original: 'Preview original', insertHint: 'Drag to the canvas or click + to add', add: 'Add to canvas', saved: 'Saved', failed: 'Could not save the file. Please try again.' },
     name: BRAND.displayName,
+    ...voiceLauncherEn,
     tagline: 'Local-First · Agent-Native Infinite-Canvas AI Video & Short Drama Studio',
     home: 'Create',
     adaptDrama: 'Drama Adapt',
@@ -319,7 +322,7 @@ export const en = {
   plugins: {
     title: 'Plugins & Built-In Skills',
     subtitle: 'Built-in creative skills and local workspace extensions.',
-    mcpEndpoint: 'HTTP Streamable MCP Endpoint',
+    ...mcpEn,
     stdioCommand: 'Stdio MCP Command',
     builtInSkills: 'Built-In Skills',
     localAgents: 'Detected Local Agent CLIs',
@@ -793,5 +796,5 @@ export const en = {
       VIDEO_FAILED: 'The shot video failed to generate',
     },
   },
-  openskydive: openskydiveEn,
+  voiceCompanion: voiceCompanionEn, openskydive: openskydiveEn, telemetry: enTelemetry,
 } as const;

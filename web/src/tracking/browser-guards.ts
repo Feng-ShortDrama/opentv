@@ -13,16 +13,18 @@ declare const __OPENTV_MOUNTED__: boolean;
 const mountedProduct = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 
 export interface TrackingIdentityDraftLike {
-  readonly identity?: Record<string, unknown>;
+  readonly identity?: Record<string, unknown> & { readonly sessionId?: string | null };
   readonly previousIdentity?: Record<string, unknown>;
 }
 
 export interface TrackingEventDraftLike extends TrackingIdentityDraftLike {
   readonly context: {
+    readonly custom?: Record<string, unknown>;
     readonly attribution?: Record<string, unknown>;
     readonly page?: {
       readonly path?: string;
       readonly canonical_path?: string;
+      readonly canonicalPath?: string;
       readonly [key: string]: unknown;
     };
     readonly [key: string]: unknown;

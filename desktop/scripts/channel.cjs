@@ -1,13 +1,16 @@
 const { brand, internal } = require('../../shared/brand.json');
 
 // Match build.mjs. Switching a test binary to prod never changes its OS identity.
-module.exports = () => {
-  const candidate = process.env.OPENTV_API_ENV === 'test' || process.env.OPENTV_UPDATE_CHANNEL === 'test';
+module.exports = ({ platform = process.platform, env = process.env } = {}) => {
+  const candidate = env.OPENTV_API_ENV === 'test' || env.OPENTV_UPDATE_CHANNEL === 'test';
   const name = candidate ? brand.candidateDisplayName : brand.displayName;
   const artifact = brand.artifactPrefix + '-${version}-${os}-${arch}';
   return {
     appId: candidate ? internal.candidateAppId : internal.appId,
-    productName: internal.macBundleBaseName,
+    // Builds require native media tools. On Windows Electron's toast activator
+    // reads the PE ProductName (not app.name) to create or replace <name>.lnk.
+    // win.executableName separately pins OpenTV.exe for both channels.
+    productName: platform === 'win32' ? name : internal.macBundleBaseName,
     copyright: brand.copyright,
     artifactName: artifact + '.${ext}',
     mac: {

@@ -92,7 +92,7 @@ test('the signed config extends the desktop config and passes credentials only t
   const { sign, signingHashAlgorithms } = packager.config.win.signtoolOptions;
   assert.deepEqual(signingHashAlgorithms, ['sha256']);
   tempDir(t);
-  const files = ['win-unpacked/OpenTV.exe', 'win-unpacked/resources/app-server/media/ffmpeg.exe',
+  const files = ['win-unpacked/OpenTV.exe', 'win-unpacked/OpenTV_wer.dll', 'win-unpacked/resources/app-server/media/ffmpeg.exe',
     'win-unpacked/resources/app-server/media/ffprobe.exe', 'win-unpacked/resources/app-server/connector/vela.exe',
     'OpenTV-setup.__uninstaller.exe', 'OpenTV-setup.exe'];
   for (const file of files) {

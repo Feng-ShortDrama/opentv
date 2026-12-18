@@ -23,6 +23,8 @@ export const openskydiveZh = {
   permGrant: '前往开启',
   permRestart: '重启生效',
   permMicDenied: `麦克风未授权，请在系统设置中允许 ${BRAND.displayName} 访问麦克风`,
+  duplexDisabled: '未启用',
+  duplexUnavailable: '不可用',
   duplexLabel: '全双工',
   duplexTip: '当前：AmphionLive 全双工边说边干（80ms 音频直通 + 随时打断）。点击切换其他模式',
   duplexSwitched: '已切至 AmphionLive 全双工·边说边干',
@@ -98,6 +100,8 @@ export const openskydiveEn = {
   permGrant: 'Grant',
   permRestart: 'Restart',
   permMicDenied: 'Microphone access denied; allow it in System Settings',
+  duplexDisabled: 'Not enabled',
+  duplexUnavailable: 'Unavailable',
   duplexLabel: 'Duplex Live',
   duplexTip: 'AmphionLive full-duplex speak-while-acting (80ms audio stream + barge-in). Click to switch',
   duplexSwitched: 'Switched to AmphionLive Full-Duplex (speak while acting)',
@@ -156,6 +160,8 @@ export const openskydiveJa = {
   screenControlTip: 'デフォルト有効：画面を認識し専用カーソルでクリック。オフでショートカット操作へ切替',
   screenControlOn: '画面操作を有効にしました',
   screenControlOff: '画面操作をオフにしました',
+  duplexDisabled: '未有効',
+  duplexUnavailable: '利用不可',
   duplexLabel: '全二重',
   duplexTip: 'AmphionLive 全二重（話しながら即実行・割り込み停止対応）。クリックで切替',
   duplexSwitched: 'AmphionLive 全二重モードに切替ました',
@@ -208,6 +214,8 @@ export const openskydiveKo = {
   screenControlTip: '기본 켜짐: 화면을 인식해 전용 커서로 클릭합니다. 끄면 빠른 단축 제어를 사용합니다.',
   screenControlOn: '화면 제어가 켜졌습니다',
   screenControlOff: '화면 제어가 꺼졌습니다',
+  duplexDisabled: '활성화 안 됨',
+  duplexUnavailable: '사용 불가',
   duplexLabel: '전이중',
   duplexTip: 'AmphionLive 전이중(말하면서 즉시 실행 · 중간 중단 지원). 클릭하여 전환',
   duplexSwitched: 'AmphionLive 전이중 모드로 전환했습니다',
@@ -253,3 +261,53 @@ export const openskydiveKo = {
   modelsDescQwenVl: '완전 오프라인 로컬 비전 모델(Apple Silicon MLX). 클라우드 계정 있으면 생략 가능.',
   modelsDescDexter: '비-DOM 화면용 픽셀 정밀 포인터 보정(Apple Silicon MLX). 선택 사항.',
 } as const;
+
+export const voiceLauncherEn = {
+  retryVoice: 'Retry loading OpenSkydive',
+  voiceLoadFailed: 'OpenSkydive could not load. Try again.',
+  expandVoice: 'Expand OpenSkydive',
+  voiceOrbTip: 'Click to expand OpenSkydive · Drag to move · ⌥Space to speak',
+};
+
+export const voiceLauncherZh = {
+  retryVoice: '重新加载 OpenSkydive',
+  voiceLoadFailed: 'OpenSkydive 加载失败，请重试。',
+  expandVoice: '展开 OpenSkydive',
+  voiceOrbTip: '点击展开 OpenSkydive · 按住可拖动 · ⌥Space 说话',
+};
+
+export const voiceCompanionEn = {
+  expand: 'Click to expand · Drag to move · Double-click to reset position',
+  model: 'Speech model needed',
+  setup: 'Set up a model in Settings →',
+  checking: 'Checking speech recognition…',
+  microphone: 'Check microphone access',
+  unreachable: 'Check failed. Try again.',
+};
+
+export const voiceCompanionZh = {
+  expand: '点击展开面板 · 按住拖动位置 · 双击回到顶部居中',
+  model: '需要语音识别模型',
+  setup: '前往设置下载或配置 →',
+  checking: '正在检查语音识别…',
+  microphone: '请检查麦克风和录音权限',
+  unreachable: '无法检查语音识别，请重试',
+};
+
+export const voiceCompanionJa = {
+  expand: 'クリックで展開 · ドラッグで移動 · ダブルクリックで位置をリセット',
+  model: '音声認識モデルが必要です',
+  setup: '設定でダウンロード・設定 →',
+  checking: '音声認識を確認中…',
+  microphone: 'マイクのアクセス権を確認',
+  unreachable: '確認できません。再試行してください',
+};
+
+export const voiceCompanionKo = {
+  expand: '클릭하여 펼치기 · 드래그하여 이동 · 두 번 클릭하여 위치 재설정',
+  model: '음성 인식 모델 필요',
+  setup: '설정에서 다운로드 또는 구성 →',
+  checking: '음성 인식 확인 중…',
+  microphone: '마이크 권한을 확인하세요',
+  unreachable: '확인 실패. 다시 시도하세요.',
+};

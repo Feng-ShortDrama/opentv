@@ -122,6 +122,20 @@ test('Windows driver handles empty hives, synchronous NSIS results and staged in
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
+test('Windows upgrade distinguishes the installed baseline, candidate and prerelease', async () => {
+  const { windowsInstalledVersion } = await import('./upgrade-driver.mjs');
+  const read = (ProductVersion, FileVersion) => windowsInstalledVersion({ ProductVersion, FileVersion });
+  assert.equal(read('0.1.3.0', '0.1.3'), '0.1.3');
+  assert.equal(read('0.1.4.0', '0.1.4'), '0.1.4');
+  assert.equal(read('0.1.4.0', '0.1.4-test.2'), '0.1.4-test.2');
+  assert.equal(read('1.2.0', '1.2.0.0'), '1.2.0');
+  assert.equal(read('1.2.0.0', '1.2.0-test.0'), '1.2.0-test.0');
+  assert.throws(() => read('0.1.3.0', '0.1.4'));
+  assert.throws(() => read('0.1.4.1', '0.1.4'));
+  assert.throws(() => read('0.1.4.0.0', '0.1.4'));
+  assert.throws(() => read('0.1.4-test.2', '0.1.4'));
+});
+
 test('installed upgrade uses Chromium for both launches and never needs a main-process debugger', async () => {
   const source = await readFile(new URL('./upgrade.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /_electron|app\.evaluate|firstWindow|--inspect/);
@@ -365,8 +379,9 @@ test('Windows standard OK uses the language-independent Win32 IDOK instead of th
   const script = await readFile(new URL('./upgrade-dialog.ps1', import.meta.url), 'utf8');
   const action = script.slice(script.indexOf('$action ='), script.indexOf('while ('));
   assert.match(action, /if \(\$Button -eq 'OK'\) \{\s*\$property::new\(\$element::AutomationIdProperty, '1'\)\s*\} else \{\s*\$property::new\(\$element::NameProperty, \$Button\)/);
+  assert.match(action, /AutomationIdProperty, 'CommandButton_1'[\s\S]*ClassNameProperty, 'CCPushButton'[\s\S]*IsEnabledProperty, \$true/);
   assert.match(action, /ControlTypeProperty, .*::Button[\s\S]+IsEnabledProperty, \$true/);
-  assert.equal(action.match(/NameProperty/g)?.length, 1);
+  assert.equal(action.match(/::NameProperty/g)?.length, 1);
 });
 
 test('Mac notice must name the exact target in the title, even if the body mentions it', async () => {
@@ -388,23 +403,35 @@ test('Mac notice must name the exact target in the title, even if the body menti
   }
 });
 
-for (const [button, caption] of [['Later', 'Later'], ['OK', '确定']]) {
-  test('Windows invokes the owned native dialog button labeled ' + caption, {
+for (const [button, caption] of [['Later', 'Later'], ['OK', '确定'], ['OK', 'TaskDialog']]) {
+  test('Windows invokes the owned native dialog button for ' + caption, {
     skip: process.platform !== 'win32' && 'Win32 dialog required',
   }, async t => {
     const { chooseDialog } = await import('./upgrade-driver.mjs');
     const fixture = fileURLToPath(new URL('./upgrade-dialog.test.ps1', import.meta.url));
     const message = 'OpenDesign TV dialog test';
     const child = spawn('pwsh', ['-NoProfile', '-STA', '-File', fixture, message, caption], {
-      timeout: 45_000, stdio: ['ignore', 'pipe', 'inherit'],
+      stdio: ['ignore', 'pipe', 'inherit'],
     });
     t.after(() => { if (child.exitCode === null) child.kill(); });
     const exit = once(child, 'exit');
-    const lines = createInterface({ input: child.stdout });
-    const { value: executable } = await lines[Symbol.asyncIterator]().next();
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    async function within(promise, ms) {
+      const timer = setTimeout(() => child.kill(), ms);
+      try {
+        return await promise;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    // Cold pwsh, WinForms and Add-Type compilation precede the native dialog.
+    // Give setup the same budget as the separate pwsh driver in chooseDialog.
+    const ready = await within(lines.next(), 180_000);
+    assert.equal(ready.value, 'fixture-ready', 'Windows dialog fixture failed to initialize');
+    const { value: executable } = await within(lines.next(), 45_000);
     assert.ok(executable, 'No owned dialog was displayed');
     await chooseDialog(child.pid, executable, message, button);
-    assert.deepEqual(await exit, [0, null]);
+    assert.deepEqual(await within(exit, 45_000), [0, null]);
   });
 }
 

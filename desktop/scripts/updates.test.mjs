@@ -1,11 +1,17 @@
+import { testStartupLocale } from './startup-locale.test.mjs';
 import { BRAND } from '../../shared/brand.ts';
 import { registerIpcContracts } from './ipc-contract.test.mjs';
-import { testStartupLocale } from './startup-locale.test.mjs';
+import { nativeWindowTests, nativeWindowMocks } from './native-window.test.mjs';
+import { testLaunchTracking } from './launch-tracking.mjs';
+import { testUpdateDialogs } from './update-dialogs.mjs';
 import './sidecar-brand.test.mjs';
+import './sidecar-stop.test.mjs';
 import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
 import { installTests } from './update-install.test.mjs';
 import './permissionGuide.test.mjs';
 import { testStorageIpc, testUpdateCache } from './update-cache.test.mjs';
+import { testShutdownHealth } from './shutdown-health.mjs';
+import { testDesktopPolicy } from './runtime-updates.test.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -33,7 +39,8 @@ import { updateReadiness } from '../src/updatePolicy.ts';
 import { createDesktopUpdates, createShutdown, updateErrorCategory as requireUpdateCategory, notificationErrorCategory } from '../src/updates.ts';
 import { createUpdateBanner } from '../src/updateBanner.ts';
 import { prepareInstallUnlessRelaunching } from '../src/relaunch.ts';
-import { ownsUpdateProtocol, toastRequest } from '../src/windowsUpdateToast.ts';
+import * as updateActivation from '../src/updateActivation.ts';
+import { testTrackingProfile } from './tracking-profile.mjs';
 
 const toastId = '4b2fa79e-7624-412d-a5bb-1a62063932e8';
 const toastUri = 'opentv-update://restart/' + toastId;
@@ -124,7 +131,6 @@ async function nsisFixture(t, signatureError = null) {
   };
 }
 testUpdateCache(nsisFixture);
-
 test('NSIS checks the stable artifact and its SHA-512 before arming silent install on quit', async t => {
   const fixture = await nsisFixture(t);
   const { url, sha512, updates, calls, publish } = fixture;
@@ -738,46 +744,49 @@ test('later checks replace superseded Mac and NSIS downloads and announce new Ap
     assert.deepEqual(downloads, platform === 'linux' ? [] : ['1.2.3', '1.2.4']);
   }
 });
-
 // Execute both entry points against the same in-memory Electron channels.
 describe('desktop update entry points', () => {
   registerIpcContracts(desktopFixture);
+  testDesktopPolicy(desktopFixture);
   async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system', startup = {}) {
     const { readiness = [], responses = [], channel = 'stable', testApi = false } = startup;
     const handlers = new Map();
     const dialogs = [];
-    const actions = [];
+    const actions = [], proxyCalls = [];
     const healthEvents = [];
     const launches = [];
     const splashes = [];
-    const proxyCalls = [];
     const electronReady = Promise.withResolvers();
     let starts = 0;
-    const navigations = [];
-    const pages = [];
+    const navigations = [], pages = [];
     const errors = [];
     let window;
     let updates;
     let menuCount = 0;
     let activate;
     let toast;
-    let sidecarDir;
-    let sidecarDiagnostics;
+    let sidecarDir, sidecarDiagnostics;
     const ipcRenderer = new EventEmitter();
-    const defaultSession = {
+    const defaultSession = Object.assign(new EventEmitter(), { fetch: startup.sessionFetch, webRequest: { onBeforeSendHeaders() {} },
       async resolveProxy(url) { proxyCalls.push(url); return 'DIRECT'; },
-      setDevicePermissionHandler() {}, setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
-    };
+      setDevicePermissionHandler() {}, setPermissionRequestHandler() {}, setPermissionCheckHandler(fn) { this.check = fn; },
+    });
     const sender = Object.assign(new EventEmitter(), {
       session: defaultSession,
       mainFrame: { url: 'http://localhost/projects/one' },
       getURL() { return this.mainFrame.url; },
+      isDestroyed: () => false,
       async executeJavaScript(code) {
-        if (code.includes('home-view') || code.includes('checkVisibility')) return code.includes('home-view');
+        if (code.includes('home-view')) {
+          startup.observed?.push(navigations.at(-1));
+          return startup.frame?.promise ?? true;
+        }
+        if (code.includes('checkVisibility')) return false;
         actions.push('save');
         return true;
       },
-      setWindowOpenHandler() {}, setVisualZoomLevelLimits() {},
+      setWindowOpenHandler() {}, setVisualZoomLevelLimits(...limits) { this.zoomLimits = limits; },
+      replaceMisspelling(word) { this.replacement = word; },
       send(channel, value) { ipcRenderer.emit(channel, {}, value); },
     });
     const event = { sender, senderFrame: sender.mainFrame };
@@ -805,7 +814,7 @@ describe('desktop update entry points', () => {
     const exited = new Error('mock process exit');
     const lockRequests = [];
     const electron = {
-      session: { defaultSession },
+      webFrame: { getZoomFactor: () => 1.25 }, session: { defaultSession },
       app: Object.assign(new EventEmitter(), {
         isPackaged: true,
         commandLine: { appendSwitch(name, value) {
@@ -854,10 +863,11 @@ describe('desktop update entry points', () => {
         isReady: () => true, whenReady: () => electronReady.promise,
       }),
       BrowserWindow: class extends EventEmitter {
-        static getFocusedWindow() { return null; }
+        static getFocusedWindow() { return window?.focused ? window : null; }
         webContents = sender;
         constructor(options) {
           super();
+          this.options = options;
           this.visible = options.show !== false;
           if (options.modal) {
             this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {} });
@@ -867,6 +877,9 @@ describe('desktop update entry points', () => {
             assert.equal(options.webPreferences.v8CacheOptions, 'bypassHeatCheck');
             this.arguments = options.webPreferences.additionalArguments;
             window = this;
+            this.focused = true;
+            this.on('blur', () => { this.focused = false; });
+            this.on('focus', () => { this.focused = true; });
           }
         }
         destroy() { this.destroyed = true; this.emit('closed'); }
@@ -876,7 +889,12 @@ describe('desktop update entry points', () => {
         isVisible() { return this.visible; }
         isDestroyed() { return this.destroyed === true; }
         isMinimized() { return false; }
-        focus() { if (platform === 'win32') actions.push('focus'); }
+        setProgressBar(value) { this.progress = value; }
+        getNormalBounds() { return this.bounds; }
+        isFullScreen() { return false; }
+        maximize() { this.maximized = true; }
+        isMaximized() { return Boolean(this.maximized); }
+        focus() { this.emit('focus'); if (platform === 'win32') actions.push('focus'); }
         close() {
           let cancelled = false;
           this.emit('close', { preventDefault() { cancelled = true; } });
@@ -916,7 +934,7 @@ describe('desktop update entry points', () => {
         }
       },
       nativeTheme: {}, powerMonitor: new EventEmitter(),
-      Menu: { buildFromTemplate: items => items, setApplicationMenu(items) { menu = items; menuCount++; } },
+      ...nativeWindowMocks(startup, sender, items => { menu = items; menuCount++; }),
       shell: { async openExternal(url) { actions.push(url); } },
       dialog: {
         showErrorBox(_title, message) { actions.push('error'); errors.push(message); },
@@ -945,7 +963,7 @@ describe('desktop update entry points', () => {
     });
     const mocks = {
       get './storage.ts'() { return startup.loadStorage?.(); },
-      electron,
+      electron, './permissionGuide.ts': startup.guide, ...startup.mocks,
       // The real module snapshots the build host's OPENTV_API_ENV on import.
       '../../shared/api-environment.ts': {
         API_ENV: testApi ? 'test' : 'prod',
@@ -953,19 +971,24 @@ describe('desktop update entry points', () => {
       },
       '../../server/config-path.ts': { resolveIsolatedDesktopHome: env => resolveIsolatedDesktopHome(env, home) },
       './import-bundle.ts': { uploadBundle: startup.uploadBundle },
-      './updatePolicy.ts': { updateReadiness: async () => readiness.shift() ?? 'idle' },
+      './updateActivation.ts': { ...updateActivation, updateReadiness: async () => readiness.shift() ?? 'idle' },
       './desktopTracking.ts': { createDesktopTracker: (_root, _version, trackerHome) => ({
         profile: startup.onTrackerHome?.(trackerHome),
-        isActive: () => true, flush: async timeout => { actions.push(`flush:${timeout}`); },
-        capture: (event, facts) => (event === 'desktop_startup' ? launches : healthEvents).push({ event, ...facts }),
+        getDesktopTrackingContext: () => undefined, isActive: () => startup.active ?? true, flush: async timeout => { actions.push(`flush:${timeout}`); },
+        capture: (event, facts, context) => (event === 'desktop_startup' ? launches : healthEvents)
+          .push({ event, ...facts, sessionId: context.sessionId }),
       }) },
+      get './firstFrame.ts'() { return startup.firstFrame?.(); },
       './updateTracking.ts': startup.tracking
         ? { then: (resolve, reject) => startup.tracking.promise.then(resolve, reject) }
+        : channel === 'test' ? await import('../src/updateTracking.ts')
         : { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
-        origin = 'http://localhost';
+        origin = 'http://localhost'; runtimeConfig = startup.runtimeConfig;
         constructor(options) {
-          ({ projectsDir: sidecarDir, diagnostics: sidecarDiagnostics, resolveProxy: this.resolveProxy } = options);
+          ({ projectsDir: sidecarDir, diagnostics: sidecarDiagnostics } = options);
+          this.resolveProxy = url => options.proxyOptions.ready.then(() => options.resolveProxy(url));
+          startup.onSpawn?.(options.onSpawn);
           startup.onFocus?.(options.onFocusStudio);
         }
         async stop() {
@@ -976,6 +999,7 @@ describe('desktop update entry points', () => {
         }
         async archive() { return undefined; }
         refreshProjects() {}
+        refreshProxy() { proxyCalls.push('refresh'); }
         async healthy() { return true; }
         isRunning() { return startup.exited !== true || starts > 1; }
         async start() {
@@ -987,9 +1011,12 @@ describe('desktop update entry points', () => {
       } },
       './updates.ts': {
         createShutdown, updateErrorCategory: requireUpdateCategory,
-        createDesktopUpdates: options => updates = createDesktopUpdates({
-          ...options, macLocation: async () => startup.location ?? 'applications', platform, env: { APPIMAGE: 'app' }, signed: async () => true, load: async () => updater,
-        }),
+        createDesktopUpdates: options => {
+          startup.onUpdateOptions?.(options);
+          return updates = createDesktopUpdates({
+            ...options, macLocation: async () => startup.location ?? 'applications', platform, env: startup.updateEnv ?? { APPIMAGE: 'app' }, signed: async () => true, load: async () => updater,
+          });
+        },
       },
     };
     const runtime = Object.assign(new EventEmitter(), {
@@ -999,7 +1026,7 @@ describe('desktop update entry points', () => {
     const rethrows = [];
     if (startup.dom) mocks['node:os'] = { ...os, homedir: () => home, tmpdir: () => home };
     if (startup.dom) mocks['./cursorOverlay.ts'] = { updateSystemCursorOverlay(payload) { assert.equal(payload.action, 'hide'); } };
-    for (const entry of ['preload', 'observability', 'permissionGuide', 'saveMedia', 'main']) {
+    for (const entry of ['preload', 'observability', 'permissionGuide', 'saveMedia', 'nativeWindow', 'diagnostic-export', 'updatePrompts', 'main']) {
       const url = new URL('../src/' + entry + '.ts', import.meta.url);
       const require = createRequire(url);
       const { code } = transformSync(await readFile(url, 'utf8'), {
@@ -1013,12 +1040,13 @@ describe('desktop update entry points', () => {
           module, require: id => {
             startup.onImport?.(id);
             if (entry === 'saveMedia' && id === 'node:path' && platform === 'win32') return path.win32;
-            return startup.modules?.[id] ?? mocks[id] ?? require(id);
-          }, process: runtime, URL, setTimeout,
+            return startup.loadModule?.(id, electron) ?? startup.modules?.[id] ?? startup.mocks?.[id] ?? mocks[id] ?? require(id);
+          }, process: runtime, URL, setTimeout, performance: startup.clock ?? performance,
+          console: startup.console ?? console,
           setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
         });
         // Expose a spyable copy of the lazy guide's read-only ESM exports.
-        mocks['./' + entry + '.ts'] = entry === 'permissionGuide' ? { ...module.exports } : module.exports;
+        mocks['./' + entry + '.ts'] ??= entry === 'permissionGuide' ? { ...module.exports } : module.exports;
       } catch (error) {
         if (error !== exited) throw error;
         await new Promise(resolve => setImmediate(resolve));
@@ -1039,15 +1067,16 @@ describe('desktop update entry points', () => {
     electronReady.resolve();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(proxyCalls, ['https://example.invalid/']);
+    if (startup.missingWindowModule) return { actions, dialogs, healthEvents, window, splashes };
     assert.equal(splashes.length, 1);
     if (platform === 'win32') assert.equal(await readFile(path.join(profile, 'Preferences'), 'utf8'), 'existing');
     assert.deepEqual(names, platform === 'win32' ? [BRAND.displayName] : [profileName, BRAND.displayName]);
     return {
-      launches, splashes, get starts() { return starts; },
-      handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
+      launches, splashes, proxyCalls, get starts() { return starts; },
+      handlers, event, bridge, dialogs, result, updater, get updates() { return updates; }, actions, sidecarDir,
       permissionGuide: mocks['./permissionGuide.ts'],
       home, electron, pages, sidecarDiagnostics, runtime, rethrows, logs: paths.get('logs'),
-      app: electron.app, window, navigations, healthEvents, errors, marker: path.join(profile, 'desktop-session.json'),
+      app: electron.app, get window() { return window; }, navigations, healthEvents, errors, marker: path.join(profile, 'desktop-session.json'),
       setSystemLocale(locale) { electron.app.getLocale = () => locale; },
       get menu() { return menu; }, get menuCount() { return menuCount; },
       get toast() { return toast; }, get activate() { return activate; },
@@ -1055,53 +1084,11 @@ describe('desktop update entry points', () => {
     };
   }
 
+  nativeWindowTests(desktopFixture);
   testStartupLocale(desktopFixture);
-
-  test('a splash crash and interrupted navigation share a single fatal startup path', async t => {
-    const splash = Promise.withResolvers();
-    const f = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', { splash });
-    f.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
-    splash.reject(new Error('ERR_ABORTED'));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(f.navigations, []);
-    assert.deepEqual(f.healthEvents.map(item => item.outcome), ['failure']);
-    assert.deepEqual(f.actions, ['flush:1000', 'stop', 'quit']);
-    assert.equal(f.dialogs.length, 1);
-    assert.match(f.dialogs[0].detail, /Incident ID/);
-  });
-
-  test('the first home frame is measured once even if the update module is late', async t => {
-    const tracking = Promise.withResolvers();
-    const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { tracking });
-    assert.deepEqual(f.navigations, ['http://localhost/']);
-    assert.deepEqual(f.launches.map(item => item.event), ['desktop_startup']);
-    assert.ok(f.launches[0].home_interactive_ms >= f.launches[0].window_shown_ms);
-    tracking.resolve({ createUpdateTracking: () => ({ report() {}, flush() {} }) });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(f.launches.length, 1);
-  });
-
-  for (const state of ['failed', 'exited', 'pending']) {
-    test('Mac reopen after closing the splash shares or retries a ' + state + ' boot', async t => {
-      const sidecar = Promise.withResolvers();
-      const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { sidecar, exited: state === 'exited' });
-      const closed = once(f.window, 'closed');
-      f.window.close();
-      await closed;
-      assert.deepEqual(f.actions, []);
-      assert.deepEqual(f.dialogs, []);
-      if (state === 'failed') sidecar.reject(new Error('first boot failed'));
-      if (state === 'exited') sidecar.resolve({ appUrl: 'http://old', managed: true });
-      await new Promise(resolve => setImmediate(resolve));
-      f.app.emit('activate');
-      if (state === 'pending') sidecar.resolve({ appUrl: 'http://localhost', managed: true });
-      await new Promise(resolve => setImmediate(resolve));
-      assert.equal(f.starts, state === 'pending' ? 1 : 2);
-      assert.deepEqual(f.navigations, ['http://localhost/']);
-      assert.deepEqual(f.errors, []);
-    });
-  }
-
+  testTrackingProfile(desktopFixture);
+  testLaunchTracking(desktopFixture);
+  testShutdownHealth(desktopFixture);
   test('local Crashpad starts before windows and diagnostic IPC rejects foreign frames and origins', async t => {
     const { electron, logs, handlers, event, bridge } = await desktopFixture(t, 'linux', false);
     assert.equal(electron.crashOptions.productName, BRAND.displayName);
@@ -1194,10 +1181,10 @@ describe('desktop update entry points', () => {
         url: 'https://recovery.invalid/export', preventDefault() {},
       });
     }
-    assert.equal(saves, 1);
     for (let i = 0; i < 100; i++) {
       const bytes = await readFile(filePath).catch(() => undefined);
       if (bytes?.length) {
+        assert.equal(saves, 1);
         const zip = await JSZip.loadAsync(bytes);
         const manifest = JSON.parse(await zip.file('manifest.json').async('string'));
         assert.equal(manifest.incidentId, marker.incidentId);
@@ -1275,8 +1262,8 @@ describe('desktop update entry points', () => {
   async function openGuide(f) {
     await f.handlers.get('opentv:close-permission-guide')(f.event, false);
     const guide = Object.assign(new EventEmitter(), {
-      webContents: { executeJavaScript: async () => true },
-      setAlwaysOnTop() {}, setVisibleOnAllWorkspaces() {}, async loadURL() {}, showInactive() {},
+      webContents: { executeJavaScript: async () => true, mainFrame: { url: '' }, on() {}, setWindowOpenHandler() {} },
+      setAlwaysOnTop() {}, setVisibleOnAllWorkspaces() {}, async loadURL(u) { this.webContents.mainFrame.url = u; }, showInactive() {},
       isDestroyed() { return this.destroyed === true; },
       close() { this.destroyed = true; f.actions.push('close guide'); this.emit('closed'); },
     });
@@ -1285,7 +1272,7 @@ describe('desktop update entry points', () => {
       electronApi: { BrowserWindow: function () { return guide; }, screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
         systemPreferences: { isTrustedAccessibilityClient: () => false, getMediaAccessStatus: () => 'not-determined' } },
     });
-    return { sender: guide.webContents, senderFrame: { url: 'data:text/html' } };
+    return { sender: guide.webContents, senderFrame: guide.webContents.mainFrame };
   }
 
   test('a restart from the guide window closes it, saves the canvas and relaunches after the sidecar stops', async t => {
@@ -1440,10 +1427,13 @@ describe('desktop update entry points', () => {
 
   test('required updates use the selected Japanese or Korean dialog strings', async t => {
     for (const [locale, label] of [['ja-JP', '再確認'], ['ko-KR', '다시 확인']]) {
+      const imports = [];
       const f = await desktopFixture(t, 'darwin', false, 'silent', {}, locale,
-        { readiness: ['unavailable'], responses: ['escape', 'escape'], channel: 'test' });
+        { readiness: ['unavailable'], responses: ['escape', 'escape'], channel: 'test', onImport: id => imports.push(id) });
+      assert.ok(!imports.includes('./updatePrompts.ts'));
       f.result.resolve(requiredOffer);
       await f.updates.check('startup');
+      assert.equal(imports.filter(id => id === './updatePrompts.ts').length, 1);
       assert.equal(f.dialogs[0].buttons[0], label);
     }
   });
@@ -1487,7 +1477,7 @@ describe('desktop update entry points', () => {
     assert.deepEqual(fixture.actions, []);
     fixture.app.quit();
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(fixture.actions, ['save', 'hide', 'stop', 'quit']);
+    assert.deepEqual(fixture.actions, ['save', 'hide', 'flush:1000', 'stop', 'quit']);
   });
 
   test('required retries yield between checks and only an explicit download opens the browser', async t => {
@@ -2014,6 +2004,7 @@ describe('desktop update entry points', () => {
       assert.ok(f.reports.some(event => event.type === 'install_started' && event.mode === 'quit'), platform);
     }
   });
+  testUpdateDialogs({ readyFixture, requiredOffer, tick });
   installTests({ nsisFixture, readyFixture, readyOffer, tick, desktopFixture });
 
   test('the in-app ready notice appears without notification permission and survives Later in Settings', async t => {
@@ -2081,7 +2072,7 @@ describe('desktop update entry points', () => {
   });
 
   test('a snoozed notice returns on Mac resume or window focus once 24 hours have passed', async t => {
-    for (const trigger of ['resume', 'focus']) {
+    for (const refresh of [f => f.electron.powerMonitor.emit('resume'), f => f.app.emit('browser-window-focus')]) {
       const f = await readyFixture(t, 'darwin', 'show');
       f.result.resolve(readyOffer);
       await f.updates.check('startup');
@@ -2091,12 +2082,11 @@ describe('desktop update entry points', () => {
       await f.bridge.updateReadyAction('later', '0.1.1');
       assert.deepEqual(f.states.at(-1), { version: '0.1.1', dismissed: true });
       t.mock.timers.tick(23 * 60 * 60 * 1000);
-      if (trigger === 'resume') f.electron.powerMonitor.emit('resume');
-      else f.app.emit('browser-window-focus');
+      refresh(f);
       assert.equal(f.states.at(-1).dismissed, true);
       t.mock.timers.tick(60 * 60 * 1000);
-      if (trigger === 'resume') f.electron.powerMonitor.emit('resume');
-      else f.app.emit('browser-window-focus');
+      refresh(f);
+      assert.deepEqual(f.proxyCalls.slice(1), ['refresh', 'refresh']);
       assert.deepEqual(f.states.at(-1), { version: '0.1.1', dismissed: false });
       t.mock.timers.reset();
     }
@@ -2182,7 +2172,7 @@ describe('desktop update entry points', () => {
     assert.deepEqual(f.actions, ['notify']);
     f.app.emit('second-instance', {}, ['OpenTV.exe', '--', uri], '', { updateToast: uri });
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(f.actions, ['notify', 'save', 'stop', 'restart']);
+    assert.deepEqual(f.actions, ['notify', 'save', 'flush:1000', 'stop', 'restart']);
   });
 
   test('Windows routes a retained toast URI through the singleton and the one-shot restart guard', async t => {
@@ -2190,7 +2180,7 @@ describe('desktop update entry points', () => {
       const fixture = await desktopFixture(t, 'win32', false, 'show');
       const { app, result, actions } = fixture;
       const second = (...args) => app.emit('second-instance', {},
-        ['OpenTV.exe', '--allow-file-access-from-files', '--', ...args], '', toastRequest(['--', ...args]));
+        ['OpenTV.exe', '--allow-file-access-from-files', '--', ...args], '', updateActivation.toastRequest(['--', ...args]));
       second(toastUri);
       result.resolve({ isUpdateAvailable: true, updateInfo: { version: '0.1.1' }, downloadPromise: Promise.resolve() });
       await fixture.updates.check('startup');
@@ -2267,7 +2257,7 @@ describe('desktop update entry points', () => {
     f.updater.checkForUpdates = async () => ({ isUpdateAvailable: false });
     await f.updates.check('scheduled');
     assert.equal(f.updates.staged, undefined);
-    f.app.emit('second-instance', {}, argv, '', toastRequest(argv.slice(1)));
+    f.app.emit('second-instance', {}, argv, '', updateActivation.toastRequest(argv.slice(1)));
     f.toast.emit('click');
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(f.actions, ['notify']);
@@ -2303,17 +2293,17 @@ describe('desktop update entry points', () => {
       getApplicationInfoForProtocol: async () => ({ path: exe.toLowerCase() }),
       isDefaultProtocolClient: () => true,
     };
-    assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => assert.fail('HKCU command matched')), true);
+    assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => assert.fail('HKCU command matched')), true);
     handler.isDefaultProtocolClient = () => false;
-    assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => command), true);
+    assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => command), true);
     for (const value of [command + ' --extra', command.replace(' -- ', ' '), command.replace('安装', 'other'), '']) {
-      assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => value), false);
+      assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => value), false);
     }
-    assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => { throw new Error('denied'); }), false);
+    assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => { throw new Error('denied'); }), false);
     handler.getApplicationInfoForProtocol = async () => ({ path: 'C:\\Other\\OpenTV.exe' });
     for (const user of [true, false]) {
       handler.isDefaultProtocolClient = () => user;
-      assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => command), false);
+      assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => command), false);
     }
   });
 
@@ -2440,11 +2430,11 @@ test('only development sidecars mirror stdout and stderr, and restarts retain th
   await mkdir(path.join(root, 'server'));
   await writeFile(path.join(root, 'server', 'index.mjs'), `
     import { createServer } from 'node:http';
-    createServer((_req, res) => res.end(JSON.stringify({ ok: true, pid: process.pid }))).listen(Number(process.env.PORT), '127.0.0.1', () => {
+    const server = createServer((_req, res) => res.end(JSON.stringify({ ok: true, pid: process.pid }))).listen(Number(process.env.PORT), '127.0.0.1', () => {
       process.send({ type: 'opentv:secret', id: '1', operation: 'seal', data: 'private-value' });
       console.log('OpenTV server listening private-stdout access_token=private-value');
       console.error('ENOSPC private-stderr');
-      process.send({ type: 'opentv:ready', url: 'http://127.0.0.1:' + process.env.PORT });
+      process.send({ type: 'opentv:ready', url: 'http://127.0.0.1:' + server.address().port });
     });
     process.on('message', () => process.exit(0));
   `);
