@@ -76,6 +76,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
+      OPENTV_TELEMETRY: '0'
+      DO_NOT_TRACK: '1'
       OPENTV_DISPOSABLE_USER: '1'
       CANDIDATE_RUN: ${{ inputs.candidate_run }}
     steps:
