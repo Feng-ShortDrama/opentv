@@ -1581,7 +1581,7 @@ const CanvasInner: React.FC = () => {
         return;
       }
       const files = Array.from(ev.clipboardData?.files ?? []);
-      if (files.length === 0 || !stageRef.current) return;
+      if (files.length === 0 || !stageRef.current || stageRef.current.closest('[inert]')) return;
       ev.preventDefault();
       const rect = stageRef.current.getBoundingClientRect();
       const center = reactFlow.screenToFlowPosition({

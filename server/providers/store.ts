@@ -124,7 +124,7 @@ import {
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
   getAgentLinkProfile as getOpenDesignAgentLinkProfile,
-  getAgentSessionIdentity, getOpenDesignCacheEpoch,
+  getAgentSessionIdentity, getOpenDesignCacheEpoch, localCanvasDraftScope,
   listOpenDesignModelsWithWarnings, listOpenDesignTextModels,
   logoutOpenDesign,
   startLogin as startOpenDesignLogin,
@@ -975,10 +975,9 @@ export class ProviderService {
 
   private async getOpenDesignScopeOptions(): Promise<GetAccountStatusOptions> {
     const cfg = await this.readConfigFile();
-    const legacyRaw =
-      cfg.settings && typeof cfg.settings === 'object' && !Array.isArray(cfg.settings)
-        ? (cfg.settings as Record<string, unknown>).openDesignWorkspaceByUser
-        : undefined;
+    const legacyRaw = cfg.settings && typeof cfg.settings === 'object' && !Array.isArray(cfg.settings)
+      ? (cfg.settings as Record<string, unknown>).openDesignWorkspaceByUser
+      : undefined;
     const map = {
       ...sanitizeWorkspaceByUserMap(legacyRaw),
       ...sanitizeWorkspaceByUserMap(cfg.openDesignWorkspaceByUser),
@@ -1197,10 +1196,11 @@ export class ProviderService {
       this.clearModelCatalogCache();
     }
     this.lastAccountCacheKey = nextKey;
-    return {
-      ...status,
-      mode,
-    };
+    return { ...status, mode };
+  }
+
+  async getCanvasDraftScope() {
+    return localCanvasDraftScope(await this.getOpenDesignScopeOptions());
   }
 
   async getAgentSessionIdentity() {

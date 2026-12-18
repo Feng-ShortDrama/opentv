@@ -1,3 +1,4 @@
+import { draftScope } from '../../shared/canvas-drafts.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import type { OpenDesignVideoOptions } from './opendesign-video-options.ts';
 import { amrHeaders } from './amr-request.ts';
@@ -6,7 +7,8 @@ import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginError, type AuthStage
 import { loginFields, type PendingLoginState, type Reauthorization, reauthSatisfied, verifyKeptRuntime, VelaLoginProgress } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
-import { readConfigBytes, writePrivateConfig } from './private-config.ts';
+import { readVelaProfile, type VelaProfile } from './vela-profile.ts';
+import { writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
 import { API_ENV, desktopEnvironment, endpoints } from '../../shared/api-environment.ts';
@@ -123,25 +125,6 @@ const ACCOUNT_REMOTE_TIMEOUT_MS = 8_000;
 export interface GetAccountStatusOptions {
   workspaceId?: string;
   workspaceByUser?: Record<string, string>;
-}
-
-interface VelaProfile {
-  linkUrl?: string;
-  linkBaseUrl?: string;
-  apiUrl?: string;
-  controlKey?: string;
-  controlKeyId?: string;
-  runtimeKey?: string;
-  pendingLogin?: unknown;
-  user?: {
-    id?: string;
-    email?: string;
-    name?: string;
-  };
-}
-
-interface VelaConfigFile {
-  profiles?: Record<string, VelaProfile>;
 }
 
 export interface AccountLoginAttribution {
@@ -849,35 +832,8 @@ function buildVelaEnv(amrHome = isolatedVelaHome()): NodeJS.ProcessEnv {
   };
 }
 
-function matchesEndpoint(value: unknown, expected: string) {
-  const url = nonEmptyString(value)?.replace(/\/$/, '');
-  if (!url || url === expected) return true;
-  // Source tests use local mock upstreams. Packaged clients never honor URL overrides.
-  return !desktopEnvironment && resolveAmrProfile().profileName === 'prod' && URL.canParse(url) &&
-    /^(127\.0\.0\.1|localhost|.*\.invalid)$/.test(new URL(url).hostname);
-}
-
-async function readVelaConfigAt(dir: string): Promise<VelaProfile | null> {
-  try {
-    const raw = await readConfigBytes(path.join(dir, 'config.json'));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw.toString('utf8')) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    const profiles = (parsed as VelaConfigFile).profiles;
-    if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) return null;
-    const { profileName, apiUrl, linkUrl } = resolveAmrProfile();
-    const active = profiles[profileName];
-    if (!active || typeof active !== 'object' || Array.isArray(active)) return null;
-    if (!matchesEndpoint(active.apiUrl, apiUrl) ||
-        !matchesEndpoint(active.linkUrl, linkUrl) ||
-        !matchesEndpoint(active.linkBaseUrl, linkUrl)) {
-      throw new MissingProviderCredentialsError('Vela profile endpoints do not match the API environment.');
-    }
-    return active;
-  } catch (error) {
-    if (error instanceof MissingProviderCredentialsError) throw error;
-    return null;
-  }
+function readVelaConfigAt(dir: string, strict = false) {
+  return readVelaProfile(dir, resolveAmrProfile(), strict);
 }
 
 const desktopAccount = desktopSecrets ? new DesktopAccount<VelaProfile>(
@@ -885,38 +841,51 @@ const desktopAccount = desktopSecrets ? new DesktopAccount<VelaProfile>(
   desktopSecrets,
 ) : undefined;
 
-async function resolveActiveCredentials(): Promise<{ amrHome?: string; profile: VelaProfile | null }> {
-  if (!desktopAccount) return resolveLegacyCredentials();
+async function resolveActiveCredentials(strict = false): Promise<{ amrHome?: string; profile: VelaProfile | null }> {
+  if (!desktopAccount) return resolveLegacyCredentials(strict);
   const profile = await desktopAccount.read(async privateFile => {
     if (privateFile || desktopEnvironment?.testChannel) {
       const dir = desktopEnvironment?.candidate?.velaHome;
-      return dir ? readVelaConfigAt(dir) : null;
+      return dir ? readVelaConfigAt(dir, strict) : null;
     }
-    const { profile } = await resolveLegacyCredentials();
+    const { profile } = await resolveLegacyCredentials(strict);
     return profile?.controlKey && !profile.pendingLogin ? profile : null;
   });
   return { profile };
 }
 
-async function resolveLegacyCredentials(): Promise<{
+async function resolveLegacyCredentials(strict: boolean): Promise<{
   amrHome?: string;
   profile: VelaProfile | null;
 }> {
   const isolated = isolatedVelaHome();
-  if (isolated) return { amrHome: isolated, profile: await readVelaConfigAt(isolated) };
+  if (isolated) return { amrHome: isolated, profile: await readVelaConfigAt(isolated, strict) };
   const defaultAmrDir = process.env.AMR_HOME || path.join(resolveHomeDir(), '.amr');
-  const defaultProfile = await readVelaConfigAt(defaultAmrDir);
+  const defaultProfile = await readVelaConfigAt(defaultAmrDir, strict);
   if (nonEmptyString(defaultProfile?.controlKey) && !defaultProfile?.pendingLogin) {
     return { amrHome: process.env.AMR_HOME ? defaultAmrDir : undefined, profile: defaultProfile };
   }
 
   const sharedDir = sharedOpenDesignCredentialsDir();
-  const sharedProfile = await readVelaConfigAt(sharedDir);
+  const sharedProfile = await readVelaConfigAt(sharedDir, strict);
   if (nonEmptyString(sharedProfile?.controlKey) && !sharedProfile?.pendingLogin) {
     return { amrHome: sharedDir, profile: sharedProfile };
   }
 
   return { amrHome: process.env.AMR_HOME ? defaultAmrDir : undefined, profile: defaultProfile ?? sharedProfile };
+}
+
+// A deep link can open before PAC permits whoami or workspace discovery.
+// Only bind new writes here. Recovery still requires the full account status.
+export async function localCanvasDraftScope(options: GetAccountStatusOptions) {
+  const { profile } = await resolveActiveCredentials(true);
+  if (pendingLogin || profile?.pendingLogin) return;
+  if (!profile) return draftScope({ signedIn: false });
+  const userId = nonEmptyString(profile.user?.id);
+  if (!userId || !nonEmptyString(profile.controlKey)) return;
+  // An implicit default workspace can only be identified by the remote lookup.
+  const { workspaceId } = resolveWorkspaceSelection(userId, options);
+  if (workspaceId) return draftScope({ signedIn: true, userId, workspaceId });
 }
 
 function isRejectedProfile(tokenHash: string | undefined, runtimeKey: unknown) {

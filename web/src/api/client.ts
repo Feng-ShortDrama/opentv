@@ -369,20 +369,15 @@ export const api = {
     return { project: unwrap<ProjectMetadata>(data, 'project'), canvas: data.canvas as CanvasDocument | undefined };
   },
 
-  async getProject(projectId: string): Promise<{
-    project: ProjectMetadata;
-    canvases?: CanvasDocument[];
-    activeCanvas?: CanvasDocument;
-  }> {
-    const data = await request<Record<string, unknown>>(`/projects/${encodeURIComponent(projectId)}`);
-    if ('project' in data) {
-      return {
-        project: data.project as ProjectMetadata,
-        canvases: data.canvases as CanvasDocument[] | undefined,
-        activeCanvas: data.activeCanvas as CanvasDocument | undefined,
-      };
-    }
-    return { project: data as unknown as ProjectMetadata };
+  async getProject(projectId: string, includeDraftScope = false) {
+    const data = await request<{
+      project: ProjectMetadata;
+      canvases?: CanvasDocument[];
+      activeCanvas?: CanvasDocument;
+      draftScope?: string;
+    } | ProjectMetadata>(`/projects/${encodeURIComponent(projectId)}`,
+      includeDraftScope ? { headers: { 'X-OpenTV-Draft-Scope': '1' }, cache: 'no-store' } : undefined);
+    return 'project' in data ? data : { project: data };
   },
 
   async updateProject(

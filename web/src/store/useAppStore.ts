@@ -760,6 +760,7 @@ export interface AppState extends ConfirmationState {
   locale: Locale;
   languagePreference: LanguagePreference;
   bootstrapped: boolean;
+  startupDraftScope?: string;
   projectsLoaded: boolean;
   health: HealthResponse | null;
   route: 'home' | 'workspace' | 'settings';
@@ -1994,7 +1995,8 @@ function createAppStore(
     const navSeq = ++workspaceNavSeq;
     set({ syncState: 'syncing' });
     try {
-      const { project, canvases, activeCanvas } = await api.getProject(projectId);
+      const { project, canvases, activeCanvas, draftScope } = await api.getProject(projectId,
+        !mountedBuild && !host && !get().accountStatus && !get().bootstrapped);
       if (navSeq !== workspaceNavSeq) {
         return { ok: false, stale: true };
       }
@@ -2004,14 +2006,8 @@ function createAppStore(
       let targetCanvasId = canvasId ?? fallbackCanvasId;
 
       const canvasMap = { ...get().canvases };
-      if (canvases) {
-        for (const c of canvases) {
-          canvasMap[canvasKey(projectId, c.id)] = c;
-        }
-      }
-      if (activeCanvas) {
-        canvasMap[canvasKey(projectId, activeCanvas.id)] = activeCanvas;
-      }
+      for (const c of canvases ?? []) canvasMap[canvasKey(projectId, c.id)] = c;
+      if (activeCanvas) canvasMap[canvasKey(projectId, activeCanvas.id)] = activeCanvas;
 
       if (!canvases?.some(doc => doc.id === targetCanvasId) && activeCanvas?.id !== targetCanvasId) {
         try {
@@ -2041,6 +2037,7 @@ function createAppStore(
         if (canvasMap[key]) rememberCanvasBase(undefined, canvasMap[key]);
         return {
           route: 'workspace',
+          startupDraftScope: draftScope,
           projects: state.projects.some((p) => p.id === project.id)
             ? state.projects.map((p) => (p.id === project.id ? project : p))
             : [project, ...state.projects],

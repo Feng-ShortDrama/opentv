@@ -828,13 +828,13 @@ export async function createServer(
   });
 
   api.get('/projects/:id', async (c) => {
-    const projectId = c.req.param('id');
-    const project = await store.getProject(projectId);
+    const project = await store.getProject(c.req.param('id'));
     await store.readAssetIndex(project.rootDir);
     const canvases = await store.readCanvases(project, c.req.query('includeAllCanvases') === '1');
-    const activeCanvas =
-      canvases.find((cv) => cv.id === project.activeCanvasId) ?? canvases[0];
-    return c.json({ project: clientProject(project), canvases, activeCanvas });
+    const activeCanvas = canvases.find(cv => cv.id === project.activeCanvasId) ?? canvases[0];
+    const startup = c.req.header('X-OpenTV-Draft-Scope') === '1';
+    const draftScope = startup ? await providers.getCanvasDraftScope().catch(() => undefined) : undefined;
+    return c.json({ project: clientProject(project), canvases, activeCanvas, draftScope }, 200, { 'Cache-Control': 'no-store' });
   });
 
   const handleProjectUpdate = async (c: { req: { param: (k: string) => string; json: () => Promise<unknown> }; json: (d: unknown) => Response }) => {

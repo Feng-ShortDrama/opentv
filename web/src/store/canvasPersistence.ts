@@ -121,7 +121,8 @@ export function canvasPersistence({
         await canvasSaves.flush(key, { resetFailures: true });
         return;
       }
-      const scope = !mounted && !hosted && draftScope(get().accountStatus);
+      const { accountStatus, bootstrapped, startupDraftScope } = get();
+      const scope = !mounted && !hosted && (accountStatus || bootstrapped ? draftScope(accountStatus) : startupDraftScope);
       const root = scope && get().projects.find(project => project.id === activeProjectId)?.rootDir;
       let retireDraft: ReturnType<typeof persist>;
       if (!mounted && !hosted) {
