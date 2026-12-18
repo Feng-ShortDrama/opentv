@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -42,6 +42,10 @@ test('availability is passive, concurrent requests share a verified install and 
   const file = path.join(root, baseline.version, asset.name);
   assert.deepEqual(await Promise.all([tool.ensure(), tool.ensure()]), [file, file]);
   assert.equal(await readFile(file, 'utf8'), bytes);
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(file)).mode & 0o077, 0);
+    assert.equal((await stat(path.dirname(file))).mode & 0o077, 0);
+  }
   assert.deepEqual(await readdir(path.dirname(file)), [asset.name]);
   assert.equal(await createResolver(options).ensure(), file);
   assert.equal(count, 1);
@@ -53,9 +57,10 @@ test('availability is passive, concurrent requests share a verified install and 
 
 test('failed and corrupt downloads leave no executable and the next request can recover', async t => {
   const root = await temp(t);
-  const attempts = [new Response(null, { status: 503 }), new Response(bytes.toUpperCase()), new Response(bytes)];
+  const attempts = [new Response(null, { status: 503 }), new Response(bytes.toUpperCase()), new Response(bytes + "!"), new Response(bytes)];
   const tool = createResolver({ asset, roots: [root], system: () => [], download: async () => attempts.shift()! });
   await assert.rejects(tool.ensure(), /download failed/);
+  await assert.rejects(tool.ensure(), /Invalid video resolver/);
   await assert.rejects(tool.ensure(), /Invalid video resolver/);
   assert.deepEqual(await readdir(root), []);
   assert.ok(await tool.ensure());
@@ -73,13 +78,17 @@ test('read-only project falls back to private storage without a second download'
   assert.equal(calls, 1);
 });
 
-test('existing system tools are usable and packaged builds never download binaries', async t => {
+test('only pinned system tools are reusable and packaged builds fail closed', async t => {
   const root = await temp(t);
   const bundled = path.join(root, 'bundled');
-  const options = { asset, roots: [root], system: () => [process.execPath],
+  const system = path.join(root, 'system');
+  await writeFile(system, bytes.toUpperCase(), { mode: 0o700 });
+  const options = { asset, roots: [root], system: () => [system],
     download: async (): Promise<Response> => assert.fail('unexpected download') };
-  assert.equal(await createResolver(options).ensure(), process.execPath);
-  const app = createResolver({ ...options, bundled, system: () => [] });
+  assert.equal(await createResolver(options).find(), undefined);
+  await writeFile(system, bytes);
+  assert.equal(await createResolver(options).ensure(), system);
+  const app = createResolver({ ...options, bundled });
   assert.equal(app.autoSetup, false);
   assert.equal(await app.ensure(), undefined);
   await writeFile(bundled, 'signed', { mode: 0o755 });

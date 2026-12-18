@@ -142,12 +142,15 @@ cp .env.example .env.local   # 填入 ATLASCLOUD_API_KEY（或在设置中登录
 npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新用 npm run dev）
 ```
 
-源码和自托管部署仍需准备 FFmpeg 与 FFprobe。平台链接会复用已有的 yt-dlp。未安装时，
+源码和自托管部署仍需准备 FFmpeg 与 FFprobe。优先使用已校验的缓存。系统 yt-dlp 只有在 SHA-256 与固定版本相符时才会复用。没有匹配项时，
 `npm install` 或 `npm ci` 会将固定版本下载到 `node_modules/.cache/opentv`，校验后使用，
 无需全局安装。若跳过安装脚本、Docker 构建时只复制了依赖清单，或下载失败，首次使用平台
 链接时会自动重试。项目只读时会尝试服务用户的 `~/.opentv/tools`。下载工具需要服务端能访问
 GitHub Releases。离线容器可以在构建阶段复制源码后执行 `npm run postinstall`，并在最终镜像
 中保留缓存。本地上传和视频直链不依赖 yt-dlp。
+CI 或设置 `OPENTV_SKIP_YTDLP_DOWNLOAD=1` 只跳过安装阶段的下载。CI 制作离线镜像时可在联网阶段运行
+`node --experimental-strip-types -e "import('./server/remake/resolver.ts').then(m => m.resolver.ensure())"`。
+支持环境代理的 Node 版本可设置 `NODE_USE_ENV_PROXY=1` 通过代理下载安装工具。
 
 <a id="agent-wall"></a>
 

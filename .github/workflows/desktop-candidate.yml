@@ -751,6 +751,8 @@ jobs:
           test -x "$app/Contents/MacOS/OpenTV"
           test -x "$app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt"
           server="$app/Contents/Resources/app-server"
+          codesign --verify --strict -R="$developer_id" "$server/resolver/yt-dlp_macos"
+          lipo "$server/resolver/yt-dlp_macos" -verify_arch "$(uname -m)"
           for binary in "$app/Contents/MacOS/OpenTV" "$server/connector/vela" "$server/media/ffmpeg" "$server/media/ffprobe"; do
             lipo "$binary" -verify_arch "$(uname -m)"
           done

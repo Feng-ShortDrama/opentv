@@ -1028,3 +1028,22 @@ test('the Windows sidecar replaces explicit directory grants and rejects reparse
   `], { env: { ...process.env, PRIVATE_DIR: dir }, encoding: 'utf8' });
   assert.equal(check.status, 0, check.stderr);
 });
+
+test('resolver staging retries transient failures and only caches verified bytes', async t => {
+  const { resolverFile } = await import('./stage-resolver.mjs');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'resolver-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bytes = Buffer.from('asset');
+  const pin = { size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  const get = download => resolverFile(root, 'https://example.invalid', pin, download);
+  await assert.rejects(get(async () => new Response('other')), /digest mismatch/);
+  await assert.rejects(get(async () => new Response('too long')), /Oversized/);
+  await assert.rejects(get(async () => new Response(null, { status: 404 })), /404/);
+  assert.deepEqual(await readdir(root), []);
+  let calls = 0;
+  const actual = await get(async () => ++calls === 1 ? new Response(null, { status: 503 }) : new Response(bytes));
+  assert.equal(calls, 2);
+  assert.deepEqual(actual, bytes);
+  assert.deepEqual(await readdir(root), [pin.sha256]);
+  assert.deepEqual(await get(() => assert.fail('cache miss')), bytes);
+});

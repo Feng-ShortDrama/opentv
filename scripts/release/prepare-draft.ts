@@ -209,7 +209,7 @@ if (import.meta.main) {
   if (notes.includes(marker)) throw new Error('Reserved upgrade evidence marker in notes');
   writeFileSync(join(temp, 'notes.md'), notes);
   execFileSync('gh', ['run', 'download', id, '--repo', repo, '--dir', source], { stdio: 'inherit' });
-  await assemble(source, output, { tag, prerelease, dryRun });
+  await assemble(source, output, { tag, prerelease, dryRun, resolverSources: join(temp, 'resolver-sources.tar') });
   const checksums = readFileSync(join(output, sums), 'utf8');
   if (baseline) {
     if (!run.run_attempt || !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) throw new Error('Invalid candidate attempt');

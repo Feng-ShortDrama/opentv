@@ -35,15 +35,19 @@ and 40,963,515 bytes respectively. The download budgets include 38/24/42 MB for
 these files and notices. No startup, JS or ASAR ceiling changed.
 
 The resolver is a separate GPL-3.0-or-later program. The package includes
-`app-server/resolver/COPYING.txt` and `NOTICE.txt`. Release owners must make
-corresponding source, dependencies and build instructions available alongside
-downloads and verify notices before distribution.
+GPL, PyInstaller and upstream third-party license texts in `app-server/resolver`.
+The release job assembles `resolver-sources.tar` from SHA-256 pins in
+`scripts/release/resolver-sources.lock`. It ships beside the installers and is
+included in SHA256SUMS. It contains the tagged build scripts and source for
+the Python packages, runtimes and native libraries listed in the lock.
+Recheck the dependencies against all three binaries on each upgrade. To test
+the archive locally, run `python3 scripts/release/resolver-sources.py /tmp/resolver-sources.tar` on Linux or macOS.
 
 The resolver is updated only when OpenTV is updated. To upgrade it, verify the
 official release, update the version, sizes and SHA-256 values in the manifest,
 and rerun the package smoke checks. Pasting a link previews the video without
 calling an AI model. A restored draft does not start a download. Source and
-self-hosted servers reuse a local yt-dlp or prepare the same pinned version
+self-hosted servers reuse only a digest-matching yt-dlp or prepare the pinned version
 during dependency installation, with a retry on the first platform link.
 
 ## Sidecar networking

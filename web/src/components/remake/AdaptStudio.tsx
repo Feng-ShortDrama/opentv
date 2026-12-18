@@ -52,6 +52,7 @@ import {
 import type { AdaptProductionSettings } from '@shared/types';
 import { buildAdaptStoryboardPath } from '../../router/paths';
 import { useI18n } from '../../store/useI18n';
+import { isApiMounted } from '../../api/transport';
 import { useLinkPreview } from './useLinkPreview';
 import { extractFirstUrl, storyLimits, validateVideo } from './adapt-input';
 import { agentDraftScope, homeDraftKey, useAppStore } from '../../store/useAppStore';
@@ -1113,9 +1114,10 @@ export function AdaptStudio() {
   }, [draft]);
 
   const link = useMemo(() => extractFirstUrl(videoUrl), [videoUrl]);
-  const videoLink = useLinkPreview(!analysis && sourceTab === 'link' ? link : null);
+  const allowPreview = !isApiMounted();
+  const videoLink = useLinkPreview(allowPreview && !analysis && sourceTab === 'link' ? link : null);
   const { pasted, prepare } = videoLink;
-  const needsPreview = sourceTab === 'link' && !videoLink.preview;
+  const needsPreview = allowPreview && sourceTab === 'link' && !videoLink.preview;
   const lookupTarget = useMemo(() => {
     if (sourceTab === 'link') {
       return link ? { key: `link:${link}`, body: { videoUrl: link } } : null;

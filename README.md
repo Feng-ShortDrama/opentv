@@ -143,7 +143,8 @@ npm run build && npm start   # open http://127.0.0.1:41730 (`npm run dev` for ho
 ```
 
 Source and self-hosted installs still need FFmpeg and FFprobe. For platform links,
-OpenTV reuses a local yt-dlp or downloads the pinned executable into
+OpenTV prefers its verified cache, reuses a local yt-dlp only if its SHA-256
+matches the pinned version, or downloads that executable into
 `node_modules/.cache/opentv` during `npm install` or `npm ci`. No system install
 is required. If scripts were skipped, only manifests were copied into a Docker
 build layer, or setup failed, the first platform link retries automatically.
@@ -151,7 +152,10 @@ A read-only project uses the service user's `~/.opentv/tools` as fallback.
 The server needs access to GitHub Releases for a missing binary. For offline
 containers run `npm run postinstall` with the source present during the build
 and keep the cache in the final image. Local uploads and direct video links
-do not need yt-dlp.
+do not need yt-dlp. CI or `OPENTV_SKIP_YTDLP_DOWNLOAD=1` skips install-time
+setup only. For offline CI builds, populate the cache before going offline
+with `node --experimental-strip-types -e "import('./server/remake/resolver.ts').then(m => m.resolver.ensure())"`.
+Set `NODE_USE_ENV_PROXY=1` on supported Node versions for proxy downloads.
 
 <a id="agent-wall"></a>
 

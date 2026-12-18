@@ -51,6 +51,7 @@ async function downloadVerified(url: string, asset: Asset, download: typeof fetc
     let offset = 0;
     for await (const chunk of response.body) {
       timer.refresh();
+      if (chunk.length > bytes.length - offset) throw new Error('Invalid video resolver');
       bytes.set(chunk, offset);
       offset += chunk.length;
     }
@@ -62,11 +63,11 @@ async function downloadVerified(url: string, asset: Asset, download: typeof fetc
 }
 
 async function publish(file: string, data: Uint8Array, asset: Asset) {
-  await mkdir(path.dirname(file), { recursive: true });
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = file + '.' + randomUUID() + '.tmp';
   try {
     await writeFile(tmp, data, { flag: 'wx', mode: 0o600 });
-    await chmod(tmp, 0o755);
+    await chmod(tmp, 0o700);
     await rename(tmp, file);
   } catch (err) {
     // Another process may have finished the same install on Windows.
@@ -87,9 +88,11 @@ export function createResolver(options: {
   // Capability requests must never start downloads. The signed app's executable
   // may differ from the release digest after signing and is managed by the app.
   async function find() {
-    if (bundled) return findExecutable([bundled, ...system()]);
+    if (bundled) return findExecutable([bundled]);
     if (asset) for (const file of files) if (await valid(file, asset)) return file;
-    return findExecutable(system());
+    // Reuse a local standalone executable only when it matches the pinned release.
+    if (asset) for (const file of system()) if (await valid(file, asset)) return file;
+    return undefined;
   }
 
   async function prepare() {

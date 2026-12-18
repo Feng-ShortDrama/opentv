@@ -385,7 +385,7 @@ test('the SBOM command emits the renamed candidate filename and component for th
   for (const path of ['shared', 'scripts/release', 'desktop/scripts', 'desktop/.media', 'desktop/release']) {
     mkdirSync(join(dir, path), { recursive: true });
   }
-  for (const file of ['shared/brand.ts', 'scripts/release/sbom.ts', 'desktop/scripts/media.sh']) {
+  for (const file of ['shared/brand.ts', 'shared/yt-dlp.json', 'scripts/release/sbom.ts', 'desktop/scripts/build-h3.mjs', 'desktop/scripts/media.sh']) {
     writeFileSync(join(dir, file), read(file));
   }
   const config = JSON.parse(read('shared/brand.json'));
@@ -609,6 +609,13 @@ test('CycloneDX inventory records licenses, scope, the dependency graph, the mac
   assert.deepEqual(h3.licenses, [{ expression: 'MIT' }]);
   assert.equal(find(linux, 'h3'), undefined);
   assert.equal(find(desktopSbom('.', sources, 'win32-x64'), 'h3'), undefined);
+  const pins = JSON.parse(read('shared/yt-dlp.json'));
+  for (const os of ['darwin', 'linux', 'win32']) {
+    const tool = find(desktopSbom('.', sources, os + '-x64'), 'yt-dlp');
+    assert.equal(tool?.version, pins.version);
+    assert.deepEqual(tool?.hashes, [{ alg: 'SHA-256', content: pins[os].sha256 }]);
+    assert.deepEqual(tool?.licenses, [{ expression: 'GPL-3.0-or-later' }]);
+  }
   assert.deepEqual(find(mac, 'ffmpeg')?.licenses, [{ expression: 'LGPL-2.1-or-later' }]);
 
   for (const name of ['electron', 'electron-updater', 'hono', 'react']) {

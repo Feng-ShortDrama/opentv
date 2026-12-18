@@ -125,6 +125,9 @@ jobs:
           package-manager-cache: false
       - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
+      - name: Collect pinned resolver sources alongside installers
+        run: python3 scripts/release/resolver-sources.py "$RUNNER_TEMP/resolver-sources.tar"
+
       - name: Verify run and assemble release assets
         id: prepare
         env:
