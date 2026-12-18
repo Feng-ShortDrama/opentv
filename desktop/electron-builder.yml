@@ -80,6 +80,7 @@ mac:
   binaries:
     - Contents/Resources/app-server/media/ffmpeg
     - Contents/Resources/app-server/media/ffprobe
+    - Contents/Resources/app-server/resolver/yt-dlp_macos
     - Contents/Resources/app-server/connector/vela
     - Contents/Resources/app-server/h3/h3
   gatekeeperAssess: false

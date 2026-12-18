@@ -24,6 +24,27 @@ in `resources/app-server` alongside the web build and skills. No system
 Node is needed to run the UI. The manual MCP **stdio** command uses Node. The managed launcher
 can fall back to Electron in Node mode while the installation is available.
 
+## Video links
+
+Before packing, the desktop build stages one official standalone yt-dlp executable
+from the pinned release in `shared/yt-dlp.json`. The build checks SHA-256. Smoke
+checks run the packaged resolver with an empty PATH. The 2026.12.12 binaries add
+37,929,376 bytes on macOS, 23,676,803 on Windows and 41,443,808 on Linux.
+Compressed individually with DEFLATE level 9 they measure 37,468,084, 23,438,907
+and 40,963,515 bytes respectively. The download budgets include 38/24/42 MB for
+these files and notices. No startup, JS or ASAR ceiling changed.
+
+The resolver is a separate GPL-3.0-or-later program. The package includes
+`app-server/resolver/COPYING.txt` and `NOTICE.txt`. Release owners must make
+corresponding source, dependencies and build instructions available alongside
+downloads and verify notices before distribution.
+
+The resolver is updated only when OpenTV is updated. To upgrade it, verify the
+official release, update the version, sizes and SHA-256 values in the manifest,
+and rerun the package smoke checks. Pasting a link previews the video without
+calling an AI model. A restored draft does not start a download. In source and
+hosted deployments, platform links use the server's own yt-dlp installation.
+
 ## Sidecar networking
 
 The local server starts with shell and fixed system proxy settings while
@@ -307,9 +328,9 @@ These are initial safety ceilings for heterogeneous runners. Review job
 logs and explain any intentional increase alongside the corresponding change.
 
 Before attestation and upload, `node desktop/scripts/check-package.mjs`
-checks every DMG (198 MB), updater ZIP (192 MB), NSIS installer (180 MB),
-AppImage (201 MB) and the packaged ASAR (1.85 MB). These decimal limits
-allow about 5% over the largest 0.1.3-test.3 download per format and
+checks every DMG (236 MB), updater ZIP (230 MB), NSIS installer (204 MB),
+AppImage (243 MB) and the packaged ASAR (1.85 MB). These decimal limits
+include one bundled resolver (see Video links above), about 5% over the previous 0.1.3-test.3 downloads and
 about 11% for the ASAR. The AppImage and ASAR references were built on
 Linux x64 at a25a4215. The Actions summary compares unpacked resources
 with `scripts/package-resources.json` from the same build. Review changes

@@ -437,12 +437,8 @@ export const en = {
       previewLink: 'Preview link',
       previewBusy: 'Reading video…',
       previewHint: 'Download and preview before AI analysis. Up to 500 MB.',
-      installTool: 'Install and preview',
-      installingTool: 'Installing video resolver…',
-      installHint: 'Download yt-dlp from GitHub for OpenTV only (about {size} MB).',
       linkErrors: {
         YT_DLP_REQUIRED: 'This server cannot resolve platform pages. Use a direct video link or upload the video.',
-        INSTALL_FAILED: 'Installation failed. Check access to GitHub and retry or upload the video.',
         DOWNLOAD_FAILED: 'Could not read the video. Check that it plays publicly or upload it.',
         DOWNLOAD_TIMEOUT: 'Download timed out. Check your connection or upload the video.',
         VIDEO_RESTRICTED: 'Access restricted. Use a public link or upload a video you have permission to use.',

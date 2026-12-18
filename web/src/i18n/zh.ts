@@ -435,12 +435,8 @@ export const zh = {
       previewLink: '解析链接',
       previewBusy: '正在读取视频…',
       previewHint: '先下载并预览视频，确认后再用 AI 拆解。最大 500 MB。',
-      installTool: '安装并解析',
-      installingTool: '正在安装解析组件…',
-      installHint: '首次使用需从 GitHub 下载 yt-dlp（约 {size} MB），仅供 OpenTV 使用。',
       linkErrors: {
         YT_DLP_REQUIRED: '当前服务无法解析平台网页，请改用视频直链或上传本地视频。',
-        INSTALL_FAILED: '解析组件安装失败。请检查 GitHub 连接后重试，或上传本地视频。',
         DOWNLOAD_FAILED: '无法读取视频，请检查链接是否可公开播放，或上传本地视频。',
         DOWNLOAD_TIMEOUT: '读取超时，请检查网络后重试，或上传本地视频。',
         VIDEO_RESTRICTED: '平台限制访问。请使用公开可播放的链接，或上传有权使用的视频。',

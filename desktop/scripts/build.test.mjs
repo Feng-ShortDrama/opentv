@@ -443,19 +443,21 @@ test('package preflight checks platform and requires nonempty third-party licens
   const root = await fixture(t, 'check-media.cjs');
   const check = require(path.join(root, 'scripts', 'check-media.cjs'));
   const target = { electronPlatformName: 'linux', arch: require('electron-builder').Arch.x64 };
-  assert.throws(() => check(target), /Missing desktop media tools.*npm --prefix desktop run media/);
+  await assert.rejects(check(target), /Missing desktop media tools.*npm --prefix desktop run media/);
   await mkdir(path.join(root, '.media'));
   const marker = path.join(root, '.media', 'platform');
   await writeFile(marker, 'darwin-arm64');
-  assert.throws(() => check(target), /darwin-arm64.*linux-x64/);
+  await assert.rejects(check(target), /darwin-arm64.*linux-x64/);
   await writeFile(marker, 'linux-x64\n');
-  assert.throws(() => check(target), /THIRD_PARTY_LICENSES/);
+  await assert.rejects(check(target), /THIRD_PARTY_LICENSES/);
   await mkdir(path.join(root, '.stage'));
   const licenses = path.join(root, '.stage', 'THIRD_PARTY_LICENSES');
   await writeFile(licenses, '  ');
-  assert.throws(() => check(target), /Empty THIRD_PARTY_LICENSES/);
+  await assert.rejects(check(target), /Empty THIRD_PARTY_LICENSES/);
   await writeFile(licenses, 'MIT License');
-  check(target);
+  await writeFile(path.join(root, 'scripts', 'stage-resolver.mjs'),
+    "export function stageResolver(platform, arch) { if (platform !== 'linux' || arch !== 'x64') throw new Error('Wrong target'); }");
+  await check(target);
 });
 
 test('a corrupt download never reaches the cache and the next run retries',

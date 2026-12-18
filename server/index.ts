@@ -3606,7 +3606,7 @@ export async function createServer(
     }
   };
 
-  const remake = lazyRemake({ desktopApp, hosted: !!options.canAccessProject, store, providers, tracker, onProjectCreated: watchCreatedProject }, failure('remake'));
+  const remake = lazyRemake({ hosted: !!options.canAccessProject, store, providers, tracker, onProjectCreated: watchCreatedProject }, failure('remake'));
   app.all('/mcp', async (c) => {
     const { handleMcpHttp } = await import('./mcp/http.ts');
     const { adaptService } = await remake();

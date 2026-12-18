@@ -1114,6 +1114,7 @@ export function AdaptStudio() {
 
   const link = useMemo(() => extractFirstUrl(videoUrl), [videoUrl]);
   const videoLink = useLinkPreview(!analysis && sourceTab === 'link' ? link : null);
+  const { pasted, prepare } = videoLink;
   const needsPreview = sourceTab === 'link' && !videoLink.preview;
   const lookupTarget = useMemo(() => {
     if (sourceTab === 'link') {
@@ -1136,8 +1137,17 @@ export function AdaptStudio() {
       () => {
         void remakeApi
           .lookupAdaptSource(lookupTarget.body, controller.signal)
-          .then((res) => setLookup({ key: lookupTarget.key, match: res.match }))
-          .catch(() => {});
+          .then((res) => {
+            if (controller.signal.aborted) return;
+            setLookup({ key: lookupTarget.key, match: res.match });
+            if (link && link === pasted.current) {
+              pasted.current = null;
+              if (!res.match) void prepare();
+            }
+          })
+          .catch(() => {
+            if (!controller.signal.aborted && link && link === pasted.current) void prepare();
+          });
       },
       sourceTab === 'link' ? LOOKUP_DEBOUNCE_MS : 0,
     );
@@ -1145,7 +1155,7 @@ export function AdaptStudio() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [lookupKey, inHub]);
+  }, [lookupTarget, inHub, link, sourceTab, prepare, pasted]);
 
   const maxUnlockedStep: WorkspaceStep = workflow ? 3 : draft ? 2 : 1;
   const effectiveStep: WorkspaceStep = activeStep <= maxUnlockedStep ? activeStep : maxUnlockedStep;
@@ -1230,7 +1240,7 @@ export function AdaptStudio() {
     : storyLength < min ? formatCopy(t.remaining, { count: storyLength, remaining: min - storyLength })
     : storyLength > max ? formatCopy(t.over, { count: storyLength - max, max })
     : formatCopy(t.count, { count: storyLength, max });
-  const canAnalyze = !busy && !videoLink.phase && (
+  const canAnalyze = !busy && !videoLink.loading && (
     sourceTab === 'link' ? Boolean(link) :
     sourceTab === 'story' ? storyLength >= min && storyLength <= max :
     Boolean(videoFile)
@@ -1242,6 +1252,7 @@ export function AdaptStudio() {
   const example = useExampleReplacement(draftStore, { title: storyTitle, text: storyText },
     next => editSource({ storyTitle: next.title, storyText: next.text }));
   const changeSource = (tab: SourceTab) => {
+    pasted.current = null;
     editSource({ sourceTab: tab });
     setDropActive(false);
   };
@@ -1777,7 +1788,13 @@ export function AdaptStudio() {
                     inputMode="url"
                     disabled={busy}
                     value={videoUrl}
-                    onChange={(e) => editSource({ videoUrl: e.target.value })}
+                    onChange={e => {
+                      const text = e.target.value;
+                      const next = extractFirstUrl(text);
+                      pasted.current = (e.nativeEvent as InputEvent).inputType === 'insertFromPaste' ? next : null;
+                      editSource({ videoUrl: text });
+                      if (next && next === link && pasted.current && !reuseMatch) void prepare();
+                    }}
                     onKeyDown={(e) => {
                       if (e.key !== 'Enter' || e.nativeEvent.isComposing || busy) return;
                       e.preventDefault();
@@ -1913,7 +1930,7 @@ export function AdaptStudio() {
                   <span>{sourceClock(videoLink.preview.durationSec)}</span>
                 </div>
               )}
-              {videoLink.error && !reuseMatch && !videoLink.phase && !analyzing && (
+              {videoLink.error && !reuseMatch && !videoLink.loading && !analyzing && (
                 <Alert variant="error"
                   description={t.linkErrors[videoLink.error as keyof typeof t.linkErrors] ?? t.linkErrors.DOWNLOAD_FAILED}
                   action={<Button variant="secondary" size="sm" onClick={() => changeSource('upload')}>{t.kind.upload}</Button>} />
@@ -1926,9 +1943,8 @@ export function AdaptStudio() {
                     <span className="adp-note" id="adp-source-status" role="status"
                       data-error={invalidLink || (sourceTab === 'story' && storyLength > max)}>
                       {analyzing ? <>{analyzeStatus} <ElapsedTime /></>
-                        : videoLink.phase ? <>{videoLink.phase === 'install' ? t.installingTool : t.previewBusy} <ElapsedTime /></>
+                        : videoLink.loading ? <>{t.previewBusy} <ElapsedTime /></>
                         : invalidLink ? t.invalidUrl
-                        : videoLink.installBytes ? formatCopy(t.installHint, { size: Math.ceil(videoLink.installBytes / 1_000_000) })
                         : needsPreview && link ? t.previewHint
                         : sourceTab === 'story' ? storyHint
                         : formatCopy(t.limit, { seconds: MAX_EPISODE_SEC })}
@@ -1940,12 +1956,11 @@ export function AdaptStudio() {
                     variant="primary"
                     size="md"
                     disabled={!canAnalyze}
-                    loading={analyzing || Boolean(videoLink.phase)}
+                    loading={analyzing || videoLink.loading}
                     onClick={() => void handleAnalyze()}
                     data-testid="adapt-analyze-btn"
                   >
-                    {analyzing ? t.analyzing : !needsPreview ? t.submit
-                      : videoLink.installBytes ? t.installTool : t.previewLink}
+                    {analyzing ? t.analyzing : needsPreview ? t.previewLink : t.submit}
                   </Button>
                 </div>
               )}

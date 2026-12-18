@@ -350,13 +350,8 @@ export interface AdaptLinkPreview {
   durationSec: number;
   cover?: string;
 }
-export interface AdaptLinkTool { available: boolean; installBytes: number }
 
 export const api = {
-  adaptLinkTool: () => request<AdaptLinkTool>('/api/remake/adapt/link-tool'),
-  installAdaptLinkTool: () => request<AdaptLinkTool>('/api/remake/adapt/link-tool', {
-    method: 'POST', body: JSON.stringify({ confirm: true }),
-  }),
   previewAdaptLink: (videoUrl: string, signal: AbortSignal) =>
     request<AdaptLinkPreview>('/api/remake/adapt/link-preview', {
       method: 'POST', body: JSON.stringify({ videoUrl }), signal,

@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
 const { checkBudgets, limits } = require('./budgets.cjs');
 
 // Serialized below to run inside the packaged Electron, including on Windows.
-async function checkServer(check, limits) {
+async function checkServer(check, limits, expectedVersion) {
   const { strictEqual } = await import('node:assert');
   const { execFileSync } = await import('node:child_process');
   const { writeFile } = await import('node:fs/promises');
@@ -36,6 +36,11 @@ async function checkServer(check, limits) {
     const ext = process.platform === 'win32' ? '.exe' : '';
     strictEqual(health.ffmpegPath, join(media, 'ffmpeg' + ext));
     strictEqual(health.ffprobePath, join(media, 'ffprobe' + ext));
+
+    const resolver = process.platform === 'darwin' ? 'yt-dlp_macos' : process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp_linux';
+    const version = execFileSync(join(process.cwd(), 'app-server', 'resolver', resolver),
+      ['--ignore-config', '--no-plugin-dirs', '--version'], { encoding: 'utf8', timeout: 30_000 }).trim();
+    strictEqual(version, expectedVersion);
 
     const { samples } = await (await fetch(server.url + '/api/remake/samples', { headers })).json();
     if (!samples.length) throw new Error('No built-in remake samples');
@@ -142,7 +147,7 @@ function smoke(executable, resources) {
     const sidecar = join(home, 'app-server');
     cpSync(join(resources, 'app-server'), sidecar, { recursive: true });
     const checks = [
-      ['server/index.mjs', `await (${checkServer})(${checkBudgets}, ${JSON.stringify(limits)});`],
+      ['server/index.mjs', `await (${checkServer})(${checkBudgets}, ${JSON.stringify(limits)}, ${JSON.stringify(require('../../shared/yt-dlp.json').version)});`],
       ['mcp/index.mjs', 'await import(process.argv[1])'],
     ];
     for (const [entry, script] of checks) {

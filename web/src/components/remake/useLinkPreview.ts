@@ -1,41 +1,49 @@
-import { useEffect, useRef, useState } from 'react';
-import { api, type AdaptLinkPreview, type AdaptLinkTool } from '../../api/client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, type AdaptLinkPreview } from '../../api/client';
 import { remakeErrorCode } from '../../api/remake';
-import { requiresPlatformResolver } from '@shared/remake-link';
 
 function release(id: string) {
   void api.releaseAdaptLink(id).catch(() => {
-    // fail-open: The server expires unused receipts even when the tab closes during cleanup.
+    // fail-open: The server expires unused receipts even if the page closes during cleanup.
   });
 }
 
 export function useLinkPreview(link: string | null) {
-  const [tool, setTool] = useState<AdaptLinkTool>();
   const [result, setResult] = useState<AdaptLinkPreview & { url: string }>();
   const [failure, setFailure] = useState<{ url: string; code: string }>();
-  const [phase, setPhase] = useState<'install' | 'preview'>();
+  const [loading, setLoading] = useState(false);
   const active = useRef<AbortController | null>(null);
   const receipt = useRef<string | null>(null);
-  const hasLink = Boolean(link);
-  const platform = Boolean(link && requiresPlatformResolver(new URL(link)));
+  const pasted = useRef<string | null>(null);
   const preview = result?.url === link ? result : undefined;
-  const error = failure?.url === link ? failure.code : undefined;
-  const missing = (platform && tool?.available === false) || error === 'YT_DLP_REQUIRED';
-  const installBytes = missing || error === 'INSTALL_FAILED' ? tool?.installBytes ?? 0 : 0;
 
-  // Preflight capability only. Never download up to 500 MB on a keystroke or a restored draft.
-  useEffect(() => {
-    let current = true;
-    if (hasLink) void api.adaptLinkTool().then(status => {
-      if (current && !active.current) setTool(status);
-    }).catch(() => {
-      // fail-open: The preview request can still work without capability discovery.
-    });
-    return () => { current = false; };
-  }, [hasLink]);
+  const prepare = useCallback(async () => {
+    if (!link || active.current || receipt.current) return;
+    pasted.current = null;
+    const controller = new AbortController();
+    active.current = controller;
+    setFailure(undefined);
+    setLoading(true);
+    try {
+      const data = await api.previewAdaptLink(link, controller.signal);
+      if (controller.signal.aborted) {
+        release(data.id);
+        return;
+      }
+      receipt.current = data.id;
+      setResult({ ...data, url: link });
+    } catch (err) {
+      if (!controller.signal.aborted) setFailure({ url: link, code: remakeErrorCode(err) ?? 'DOWNLOAD_FAILED' });
+    } finally {
+      if (active.current === controller) {
+        active.current = null;
+        setLoading(false);
+      }
+    }
+  }, [link]);
 
   useEffect(() => {
-    setPhase(undefined);
+    setLoading(false);
     setResult(undefined);
     setFailure(undefined);
     return () => {
@@ -47,53 +55,12 @@ export function useLinkPreview(link: string | null) {
     };
   }, [link]);
 
-  const prepare = async () => {
-    if (!link || active.current) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setFailure(undefined);
-    let installing = Boolean(installBytes);
-    try {
-      if (installing) {
-        setPhase('install');
-        const status = await api.installAdaptLinkTool();
-        if (controller.signal.aborted) return;
-        if (!status.available) throw new Error('Resolver not available');
-        setTool(status);
-        installing = false;
-      }
-      setPhase('preview');
-      const data = await api.previewAdaptLink(link, controller.signal);
-      if (controller.signal.aborted) {
-        release(data.id);
-        return;
-      }
-      receipt.current = data.id;
-      setResult({ ...data, url: link });
-    } catch (err) {
-      if (!controller.signal.aborted) {
-        const code = installing ? 'INSTALL_FAILED' : remakeErrorCode(err) ?? 'DOWNLOAD_FAILED';
-        setFailure({ url: link, code });
-        if (code === 'YT_DLP_REQUIRED') {
-          void api.adaptLinkTool().then(status => {
-            if (!controller.signal.aborted) setTool(status);
-          }).catch(() => {
-            // fail-open: Keep the upload fallback if the desktop installer is unavailable.
-          });
-        }
-      }
-    } finally {
-      if (active.current === controller) {
-        active.current = null;
-        setPhase(undefined);
-      }
-    }
-  };
-
   const consume = () => {
     receipt.current = null;
     setResult(undefined);
     return preview?.id;
   };
-  return { phase, prepare, preview, consume, installBytes, error: error ?? (missing && !installBytes ? 'YT_DLP_REQUIRED' : undefined) };
+
+  // Only a real paste opts in. Navigating back or restoring a saved draft never starts a download.
+  return { loading, prepare, preview, consume, pasted, error: failure?.url === link ? failure.code : undefined };
 }

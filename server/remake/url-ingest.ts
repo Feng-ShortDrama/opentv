@@ -1,5 +1,6 @@
 import { requiresPlatformResolver } from '../../shared/remake-link.ts';
-import { installedLinkTool } from './link-tool.ts';
+import baseline from '../../shared/yt-dlp.json' with { type: 'json' };
+import { REPO_ROOT } from '../paths.ts';
 import { runCommand } from '../child-processes.ts';
 import { lookup } from 'node:dns/promises';
 import { createWriteStream } from 'node:fs';
@@ -70,8 +71,12 @@ export async function resolvePublicUrl(raw: string, resolve = lookup) {
 }
 
 export async function findYtDlp() {
-  return (await installedLinkTool()) ?? findExecutable([...pathCandidates(['yt-dlp', 'yt-dlp.exe']),
-    '/opt/homebrew/bin/yt-dlp', '/usr/local/bin/yt-dlp']);
+  const platform = process.platform;
+  const bundled = import.meta.url.endsWith('.mjs') && (platform === 'darwin' || platform === 'win32' || platform === 'linux');
+  return findExecutable([
+    ...(bundled ? [path.join(REPO_ROOT, 'resolver', baseline[platform].name)] : []),
+    ...pathCandidates(['yt-dlp', 'yt-dlp.exe']), '/opt/homebrew/bin/yt-dlp', '/usr/local/bin/yt-dlp',
+  ]);
 }
 
 // Pin each connection to a checked address. Keep the URL hostname for Host, TLS and SNI.
@@ -143,7 +148,9 @@ async function downloadPage(url: URL, dir: string, signal: AbortSignal, progress
       '--ignore-config', '--no-plugin-dirs', '--no-playlist', '--no-progress',
       '--proxy', 'http://127.0.0.1:' + addr.port, '--downloader', 'native',
       '--socket-timeout', String(DOWNLOAD_IDLE_MS / 1000), '--max-filesize', '500M', '-f',
-      'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
+      // The bundled FFmpeg has no software AV1 decoder. Prefer a decodable MP4 at the same size.
+      'bestvideo[height<=1080][ext=mp4][vcodec^=avc]+bestaudio[ext=m4a]/best[ext=mp4][vcodec^=avc]/' +
+        'bestvideo[height<=1080][ext=mp4][vcodec!^=av01]+bestaudio[ext=m4a]/best[ext=mp4]/best',
       '--merge-output-format', 'mp4', '-o', 'source.%(ext)s', '--', url.href,
     ], { cwd: dir, signal, killSignal: 'SIGKILL',
       env: { ...process.env, NO_PROXY: '', no_proxy: '' } });

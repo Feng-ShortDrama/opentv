@@ -166,7 +166,7 @@ test('examples protect user drafts and restore paired story fields', async conte
   assert.equal(await value(body), 'Original story');
 });
 
-test('remake has three sources and separates resolver setup, preview and paid analysis', async t => {
+test('remake has three sources and previews a paste without any installer or paid analysis', async t => {
   const studio = await openStudio(t);
   if (!studio) return;
   const { page, url } = studio;
@@ -183,15 +183,7 @@ test('remake has three sources and separates resolver setup, preview and paid an
       status, body: JSON.stringify(data), contentType: 'application/json',
     });
     if (route === 'samples') samples++;
-    if (route === 'adapt/link-tool') {
-      if (req.method() === 'GET') return void reply({ available: false, installBytes: 37929376 });
-      if (!actions.length) {
-        actions.push('install-error');
-        return void reply({ code: 'INSTALL_FAILED' }, 502);
-      }
-      actions.push('install');
-      return void reply({ available: true, installBytes: 0 });
-    }
+    if (route === 'adapt/link-tool') actions.push('unexpected-setup');
     if (route === 'adapt/link-preview') {
       actions.push('preview');
       if (req.postData()?.includes('blocked')) return void reply({ code: 'VIDEO_RESTRICTED' }, 422);
@@ -209,16 +201,14 @@ test('remake has three sources and separates resolver setup, preview and paid an
   await page.waitForSelector(input);
   assert.deepEqual(await page.$$eval('.adp-composer [role="tab"]', tabs =>
     tabs.map(tab => tab.textContent?.trim())), ['视频链接', '短篇故事', '本地视频']);
-  await page.locator(input).fill('分享 https://b23.tv/watch');
-  await page.waitForFunction(() => document.body.innerText.includes('安装并解析'));
-  assert.deepEqual(actions, []);
-  await page.click(button);
-  await page.waitForFunction(() => document.body.innerText.includes('解析组件安装失败'));
-  assert.deepEqual(actions, ['install-error']);
-  await page.click(button);
+  await page.$eval(input, el => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    setter.call(el, 'share https://b23.tv/watch');
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+  });
   await page.waitForSelector('[data-testid="adapt-link-preview"]');
   assert.match(await page.$eval('[data-testid="adapt-link-preview"]', el => el.textContent), /First episode.*03:17/);
-  assert.deepEqual(actions, ['install-error', 'install', 'preview']);
+  assert.deepEqual(actions, ['preview']);
   await page.click(button);
   await page.waitForFunction(() => document.body.innerText.includes('视频预览已过期'));
   assert.equal(JSON.parse(charged).previewId, 'test-receipt');
@@ -226,7 +216,7 @@ test('remake has three sources and separates resolver setup, preview and paid an
   await page.locator(input).fill('https://example.org/blocked.mp4');
   await page.click(button);
   await page.waitForFunction(() => document.body.innerText.includes('平台限制访问'));
-  assert.deepEqual(actions, ['install-error', 'install', 'preview', 'analyze', 'preview']);
+  assert.deepEqual(actions, ['preview', 'analyze', 'preview']);
   assert.equal(samples, 0);
   assert.equal(await page.$('#adp-samples-title'), null);
 });

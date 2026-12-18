@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { access, copyFile, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -8,7 +7,6 @@ import { Hono } from 'hono';
 import { requiresPlatformResolver } from '../shared/remake-link.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { LinkPreviews } from '../server/remake/link-preview.ts';
-import { installedLinkTool, installLinkTool, linkToolTarget } from '../server/remake/link-tool.ts';
 import { registerRemakeRoutes } from '../server/remake/routes.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import type { ProviderService } from '../server/providers/store.ts';
@@ -21,40 +19,16 @@ test('platform links share the server rule and file links do not need a resolver
   assert.ok(!requiresPlatformResolver(new URL('https://notbilibili.com/watch')));
 });
 
-test('resolver installer rejects altered bytes and coalesces concurrent installs', async t => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'link tool '));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const mac = linkToolTarget('darwin', 'arm64', root)!;
-  assert.ok(mac.url.endsWith('/yt-dlp_macos'));
-  assert.ok(linkToolTarget('win32', 'x64', root)?.url.endsWith('/yt-dlp.exe'));
-  assert.equal(linkToolTarget('linux', 'x64', root), null);
-  let calls = 0;
-  const get = async () => { calls++; return new Response('junk'); };
-  const target = { ...mac, size: 4 };
-  const first = installLinkTool(target, get);
-  assert.equal(first, installLinkTool(target, get));
-  await assert.rejects(first, /checksum/);
-  assert.equal(calls, 1);
-  assert.deepEqual(await readdir(path.dirname(mac.file)), []);
-  if (process.platform === 'win32') return;
-  const data = '#!/bin/sh\necho ' + path.basename(path.dirname(mac.file)) + '\n';
-  const valid = { ...mac, size: data.length, sha256: createHash('sha256').update(data).digest('hex') };
-  await installLinkTool(valid, async () => new Response(data));
-  assert.equal(await installedLinkTool(valid), valid.file);
-  await writeFile(valid.file, 'x'.repeat(data.length));
-  assert.equal(await installedLinkTool(valid), undefined);
-});
-
 test('hosted and non-desktop sessions cannot install tools and private URLs remain blocked', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'preview-api-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const hosted of [false, true]) {
     const app = new Hono();
-    registerRemakeRoutes(app, { hosted, desktopApp: hosted, store: new ProjectStore(root), providers: {} as ProviderService });
+    registerRemakeRoutes(app, { hosted, store: new ProjectStore(root), providers: {} as ProviderService });
     const post = (route: string, data: object) => app.request('/api/remake/adapt/' + route, {
       method: 'POST', headers: { host: '127.0.0.1', 'content-type': 'application/json' }, body: JSON.stringify(data),
     });
-    assert.equal((await post('link-tool', { confirm: true })).status, 403);
+    assert.equal((await post('link-tool', { confirm: true })).status, 404);
     assert.equal((await post('analyze', { videoUrl: 'https://example.org/x', previewId: 'path' })).status, 400);
     const tools = await resolveMediaBinaries();
     if (tools.ffmpeg && tools.ffprobe) {

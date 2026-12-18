@@ -5,9 +5,8 @@ import { Hono, type Context } from 'hono';
 import { loopbackPort } from '../request-guard.ts';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { installLinkTool, linkToolTarget } from './link-tool.ts';
 import { LinkPreviews } from './link-preview.ts';
-import { checkSize, findYtDlp, MAX_UPLOAD_BYTES, RemakeError } from './url-ingest.ts';
+import { checkSize, MAX_UPLOAD_BYTES, RemakeError } from './url-ingest.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import type { ProviderService } from '../providers/store.ts';
 import { AdaptService } from './adapt.ts';
@@ -18,7 +17,6 @@ import { RemakeService, type UploadedFilePayload } from './service.ts';
 import { extractRequestTrackingContext, type OpenTvTracker } from '../tracking.ts';
 export interface RegisterRemakeRoutesOptions {
   hosted?: boolean;
-  desktopApp?: boolean;
   store: ProjectStore;
   providers: ProviderService;
   remakeService?: RemakeService;
@@ -405,21 +403,6 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
     return c.json({ sessions });
   });
   const previews = new LinkPreviews();
-  const target = opts.desktopApp && !opts.hosted ? linkToolTarget() : null;
-  api.get('/adapt/link-tool', async c => {
-    const available = Boolean(await findYtDlp());
-    return c.json({ available, installBytes: !available && target ? target.size : 0 });
-  });
-  api.post('/adapt/link-tool', async c => {
-    if (!target) return c.json({ error: 'Desktop only.', code: 'UNAVAILABLE' }, 403);
-    z.object({ confirm: z.literal(true) }).strict().parse(await json(c));
-    if (!(await findYtDlp())) {
-      await installLinkTool(target).catch(() => {
-        throw new RemakeError(502, 'INSTALL_FAILED', 'Video resolver installation failed.');
-      });
-    }
-    return c.json({ available: Boolean(await findYtDlp()), installBytes: 0 });
-  });
   api.post('/adapt/link-preview', async c => {
     const { videoUrl } = z.object({ videoUrl: text.min(1) }).strict().parse(await json(c));
     return c.json(await previews.prepare(videoUrl, c.req.raw.signal));

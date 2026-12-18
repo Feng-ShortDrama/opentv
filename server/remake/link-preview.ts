@@ -45,6 +45,9 @@ export class LinkPreviews {
         return null;
       });
       signal.throwIfAborted();
+      if (!thumbnail?.stdout.length && probe.videoCodec === 'av1') {
+        throw new RemakeError(422, 'INVALID_MEDIA', 'No decodable video track.');
+      }
       const id = randomUUID();
       const timer = setTimeout(() => void this.release(id), lifetime).unref();
       this.entries.set(id, { url, file, dir, timer });
