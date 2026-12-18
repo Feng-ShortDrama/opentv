@@ -1,3 +1,5 @@
+import { requiresPlatformResolver } from '../../shared/remake-link.ts';
+import { installedLinkTool } from './link-tool.ts';
 import { runCommand } from '../child-processes.ts';
 import { lookup } from 'node:dns/promises';
 import { createWriteStream } from 'node:fs';
@@ -68,7 +70,7 @@ export async function resolvePublicUrl(raw: string, resolve = lookup) {
 }
 
 export async function findYtDlp() {
-  return findExecutable([...pathCandidates(['yt-dlp', 'yt-dlp.exe']),
+  return (await installedLinkTool()) ?? findExecutable([...pathCandidates(['yt-dlp', 'yt-dlp.exe']),
     '/opt/homebrew/bin/yt-dlp', '/usr/local/bin/yt-dlp']);
 }
 
@@ -85,7 +87,7 @@ function requestMedia(url: URL, address: string, signal: AbortSignal) {
 
 // yt-dlp follows redirects and obtains additional URLs from the page. Check every
 // tunnel and HTTP request at the point of connection, including CDN hosts.
-async function downloadPage(url: URL, dir: string, signal: AbortSignal, progress: () => void) {
+async function downloadPage(url: URL, dir: string, signal: AbortSignal, progress: () => void, onTitle?: (value: string) => void) {
   const binary = await findYtDlp();
   if (!binary) throw new RemakeError(422, 'YT_DLP_REQUIRED',
     'Direct MP4 links work directly. For platform pages install yt-dlp or drag and drop a local file.');
@@ -135,8 +137,9 @@ async function downloadPage(url: URL, dir: string, signal: AbortSignal, progress
     const addr = proxy.address();
     if (!addr || typeof addr === 'string') throw unsafeUrl();
     const { ffmpeg } = await resolveMediaBinaries();
-    await runCommand(binary, [
+    const { stdout } = await runCommand(binary, [
       ...(ffmpeg ? ['--ffmpeg-location', ffmpeg] : []),
+      ...(onTitle ? ['--print', 'after_move:%(title)j', '--no-simulate'] : []),
       '--ignore-config', '--no-plugin-dirs', '--no-playlist', '--no-progress',
       '--proxy', 'http://127.0.0.1:' + addr.port, '--downloader', 'native',
       '--socket-timeout', String(DOWNLOAD_IDLE_MS / 1000), '--max-filesize', '500M', '-f',
@@ -144,6 +147,12 @@ async function downloadPage(url: URL, dir: string, signal: AbortSignal, progress
       '--merge-output-format', 'mp4', '-o', 'source.%(ext)s', '--', url.href,
     ], { cwd: dir, signal, killSignal: 'SIGKILL',
       env: { ...process.env, NO_PROXY: '', no_proxy: '' } });
+    if (onTitle) {
+      try {
+        const title: unknown = JSON.parse(stdout.trim());
+        if (typeof title === 'string' && title.trim()) onTitle(title.trim().slice(0, 240));
+      } catch { /* fail-open: Use the page name if this version omits the optional title. */ }
+    }
     const file = (await readdir(dir)).find(name =>
       path.parse(name).name === 'source' && VIDEO_EXTENSIONS.has(path.extname(name)));
     if (!file) throw new Error('Missing download');
@@ -156,18 +165,20 @@ async function downloadPage(url: URL, dir: string, signal: AbortSignal, progress
   }
 }
 
-export async function downloadVideo(raw: string, dir: string): Promise<string> {
+export async function downloadVideo(raw: string, dir: string, options?: {
+  signal?: AbortSignal; onTitle?: (value: string) => void;
+}): Promise<string> {
   const controller = new AbortController();
-  const { signal } = controller;
+  const signal = options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
   const idle = setTimeout(() => controller.abort(), DOWNLOAD_IDLE_MS);
   const progress = () => { idle.refresh(); };
   try {
     for (let redirects = 0; redirects <= 5; redirects++) {
       const { url, address } = await resolvePublicUrl(raw);
+      signal.throwIfAborted();
       const ext = path.extname(url.pathname).toLowerCase();
-      if (!VIDEO_EXTENSIONS.has(ext) &&
-          /(^|\.)(youtube\.com|youtu\.be|bilibili\.com|b23\.tv|douyin\.com|tiktok\.com|xiaohongshu\.com|xhslink\.com)$/i.test(url.hostname)) {
-        return await downloadPage(url, dir, signal, progress);
+      if (requiresPlatformResolver(url)) {
+        return await downloadPage(url, dir, signal, progress, options?.onTitle);
       }
       const response = await requestMedia(url, address, signal);
       try {
@@ -176,11 +187,13 @@ export async function downloadVideo(raw: string, dir: string): Promise<string> {
           raw = new URL(response.headers.location, url).href;
           continue;
         }
+        if ([401, 403, 451].includes(status)) throw new RemakeError(422, 'VIDEO_RESTRICTED', 'Access denied.');
+        if ([404, 410].includes(status)) throw new RemakeError(422, 'VIDEO_GONE', 'Video unavailable.');
         if (status < 200 || status >= 300) throw new Error('HTTP download failed');
         const mime = response.headers['content-type']?.split(';')[0].toLowerCase() || '';
         if (!VIDEO_EXTENSIONS.has(ext) && !mime.startsWith('video/')) {
           response.destroy();
-          return await downloadPage(url, dir, signal, progress);
+          return await downloadPage(url, dir, signal, progress, options?.onTitle);
         }
         checkSize(Number(response.headers['content-length']));
         const suffix = VIDEO_EXTENSIONS.has(ext) ? ext :
@@ -201,6 +214,11 @@ export async function downloadVideo(raw: string, dir: string): Promise<string> {
   } catch (error) {
     if (error instanceof RemakeError) throw error;
     if (signal.aborted) throw new RemakeError(504, 'DOWNLOAD_TIMEOUT', 'The video download timed out.');
+    const reason = error instanceof Error && 'stderr' in error ? String(error.stderr) : '';
+    if (/login required|log in|sign in|cookies|private video|HTTP Error 403|authentication/i.test(reason)) {
+      throw new RemakeError(422, 'VIDEO_RESTRICTED', 'Video requires access.');
+    }
+    if (/unsupported url/i.test(reason)) throw new RemakeError(422, 'VIDEO_UNSUPPORTED', 'Unsupported link.');
     throw new RemakeError(422, 'DOWNLOAD_FAILED', 'Could not download the video. Try a direct MP4 URL or local upload.');
   } finally {
     clearTimeout(idle);

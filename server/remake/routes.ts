@@ -5,7 +5,9 @@ import { Hono, type Context } from 'hono';
 import { loopbackPort } from '../request-guard.ts';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { checkSize, MAX_UPLOAD_BYTES, RemakeError } from './url-ingest.ts';
+import { installLinkTool, linkToolTarget } from './link-tool.ts';
+import { LinkPreviews } from './link-preview.ts';
+import { checkSize, findYtDlp, MAX_UPLOAD_BYTES, RemakeError } from './url-ingest.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import type { ProviderService } from '../providers/store.ts';
 import { AdaptService } from './adapt.ts';
@@ -16,6 +18,7 @@ import { RemakeService, type UploadedFilePayload } from './service.ts';
 import { extractRequestTrackingContext, type OpenTvTracker } from '../tracking.ts';
 export interface RegisterRemakeRoutesOptions {
   hosted?: boolean;
+  desktopApp?: boolean;
   store: ProjectStore;
   providers: ProviderService;
   remakeService?: RemakeService;
@@ -401,13 +404,39 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
     const sessions = await adaptService.listSessions();
     return c.json({ sessions });
   });
+  const previews = new LinkPreviews();
+  const target = opts.desktopApp && !opts.hosted ? linkToolTarget() : null;
+  api.get('/adapt/link-tool', async c => {
+    const available = Boolean(await findYtDlp());
+    return c.json({ available, installBytes: !available && target ? target.size : 0 });
+  });
+  api.post('/adapt/link-tool', async c => {
+    if (!target) return c.json({ error: 'Desktop only.', code: 'UNAVAILABLE' }, 403);
+    z.object({ confirm: z.literal(true) }).strict().parse(await json(c));
+    if (!(await findYtDlp())) {
+      await installLinkTool(target).catch(() => {
+        throw new RemakeError(502, 'INSTALL_FAILED', 'Video resolver installation failed.');
+      });
+    }
+    return c.json({ available: Boolean(await findYtDlp()), installBytes: 0 });
+  });
+  api.post('/adapt/link-preview', async c => {
+    const { videoUrl } = z.object({ videoUrl: text.min(1) }).strict().parse(await json(c));
+    return c.json(await previews.prepare(videoUrl, c.req.raw.signal));
+  });
+  api.delete('/adapt/link-preview/:id', async c => {
+    await previews.release(z.string().uuid().parse(c.req.param('id')));
+    return c.body(null, 204);
+  });
   api.post('/adapt/lookup', async c => {
     return c.json(await adaptService.lookupReuse(lookupSchema.parse(await json(c))));
   });
   api.post('/adapt/analyze', async c => {
     const { fields, videoFile } = await input(c, true);
-    const parsed = analyzeAdaptSchema.parse(fields);
-    const result = await adaptService.analyzeReference({ ...parsed, videoFile });
+    const { previewId, ...parsed } = analyzeAdaptSchema.extend({ previewId: z.string().uuid().optional() }).parse(fields);
+    if (previewId && !parsed.videoUrl) throw new RemakeError(400, 'INVALID_INPUT', 'Missing preview URL.');
+    const analyze = (file?: string) => adaptService.analyzeReference({ ...parsed, videoFile }, file);
+    const result = previewId ? await previews.consume(previewId, parsed.videoUrl!, analyze) : await analyze();
     return c.json(result, result.reused ? 200 : 201);
   });
   api.get('/adapt/:analysisId', async c => {

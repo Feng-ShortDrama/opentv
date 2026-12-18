@@ -70,3 +70,17 @@ test('source drafts survive navigation when browser storage is damaged or unavai
   assert.equal(reopened.getState().storyTitle, '');
   assert.equal(reopened.getState().sourceTab, 'story');
 });
+
+test('retired sample tab restores the link composer while preserving old story and link drafts', () => {
+  const values = new Map<string, string>();
+  const prefs = localPreferences({
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => { values.set(key, value); },
+    removeItem: key => { values.delete(key); },
+  });
+  prefs.set('homeDraft.adapt.legacy', JSON.stringify({
+    sourceTab: 'sample', sampleId: 'old', videoUrl: 'old link', storyText: 'draft',
+  }));
+  const draft = sourceDraftStore(prefs, 'legacy', true);
+  assert.deepEqual(draft.getState(), { sourceTab: 'link', storyTitle: '', videoUrl: 'old link', storyText: 'draft' });
+});

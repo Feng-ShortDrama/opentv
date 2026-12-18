@@ -106,6 +106,7 @@ export interface RemakeRoleResult {
 }
 
 export interface AnalyzeReferenceRequest {
+  previewId?: string;
   videoFile?: File;
   sampleId?: string;
   videoUrl?: string;
