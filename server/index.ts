@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { BRAND } from '../shared/brand.ts';
+import { localObservability } from './local-observability.ts';
 import { withTraceSampling } from './providers/amr-request.ts';
 import { prepareDesktopEnvironment } from './desktop-tools.ts';
 import { sessionProfile } from './mcp/session.ts';
@@ -352,7 +353,6 @@ export async function createServer(
   const h3Enabled = () => !initialPolicy && config().killSwitches?.localH3Install !== false;
   if (runtime) setLocalH3InstallPolicy(providers, h3Enabled);
   const unavailable = (c: Context) => c.json({ error: 'Temporarily disabled' }, 503, { 'Cache-Control': 'no-store' });
-
   const tracker = new OpenTvTracker({
     configFilePath: providers.configPath, configDir: path.dirname(providers.configPath),
     getUserId: getCachedAccountUserId, ...options.tracking,
@@ -421,7 +421,6 @@ export async function createServer(
     mcpUrl: localMcpUrl(host, configuredPort || DEFAULT_OPENTV_PORT),
     repoRoot: REPO_ROOT,
   });
-
   const app = new Hono();
   const server = createHttpServer(getRequestListener(app.fetch));
   const http = httpShutdown(server);
@@ -436,7 +435,7 @@ export async function createServer(
   const { markPending, proxyPending } = deferDesktopNetwork(app, options.initialProxy, () => http.signal);
   const api = new Hono();
 
-  // Capture sanitized HTTP 4xx/5xx telemetry into the in-memory diagnostics ring buffer.
+  const traces = !desktopApp && !options.canAccessProject ? localObservability(api, tracker, isLocalStudio, env) : undefined;
   api.use('*', async (c, next) => {
     const startedAt = Date.now();
     await next();
@@ -3837,6 +3836,7 @@ export async function createServer(
     const results = await Promise.allSettled([closeWatcher, clearState, cancelPendingLogin(), runtime?.close(), stopLocalModelProcesses(),
       children.close(), jobs.close(stopped), agentRuntime.close(), waitForStartupMcpReady(startupMcpReady)]);
     await providers.drainWrites();
+    await traces?.shutdown(Math.max(1, Math.min(850, deadline - performance.now())));
     await tracker.shutdown(Math.max(1, Math.ceil(deadline - performance.now())));
     for (const result of results) if (result.status === 'rejected') throw result.reason;
   };

@@ -1959,7 +1959,7 @@ exec sleep 30`);
           autoChange?: boolean;
           autoDeadClick?: boolean;
           spmPre?: boolean;
-          resources?: boolean;
+          resources?: { mode: string };
         };
         consentCalls: string[];
         stampedDraft: {
@@ -1993,7 +1993,7 @@ exec sleep 30`);
     assert.equal(transient.lensGuard.autoChange, false);
     assert.equal(transient.lensGuard.autoDeadClick, false);
     assert.equal(transient.lensGuard.spmPre, false);
-    assert.equal(transient.lensGuard.resources, false);
+    assert.equal(transient.lensGuard.resources?.mode, 'summary');
     assert.deepEqual(transient.consentCalls, ['denied']);
     assert.equal(transient.stampedDraft?.properties?.build_channel, 'candidate');
     assert.equal(transient.stampedDraft?.properties?.is_packaged, true);

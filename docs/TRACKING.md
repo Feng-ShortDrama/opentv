@@ -7,7 +7,7 @@
 ## 1. 接入概览与上线配置
 
 - **SDK**：`@powerformer/lens@^0.1.7`（统一埋点 Facade，内部托管 `@powerformer/tracert@^0.10.1`）
-  - 浏览器 / Electron Renderer：`@powerformer/lens/web`（`createWebLens`，独立懒加载分包 `vendor-tracking`；未配置 `spmA` 时零下载、零初始化；显式关闭 `fallbackSession` 与全量 DOM `autoClick`/`autoExpo`/`autoSubmit`/`autoChange`/`autoDeadClick` 以及 `webPerformance.resources`，通过 `tracker.extraConfig.beforeSend` 保障全事件 UTM 注入与脱敏兜底）
+  - 浏览器 / Electron Renderer：`@powerformer/lens/web`（`createWebLens`，独立懒加载分包 `vendor-tracking`；未配置 `spmA` 时零下载、零初始化；显式关闭 `fallbackSession` 与全量 DOM `autoClick`/`autoExpo`/`autoSubmit`/`autoChange`/`autoDeadClick`，`webPerformance.resources` 仅发送数字汇总，通过 `tracker.extraConfig.beforeSend` 保障全事件 UTM 注入与脱敏兜底）
   - Node 服务端 / HTTP MCP / Stdio MCP：`@powerformer/lens/plugins/tracert/node`（`TracertNode`，避免污染 MCP stdio `stdout` 并完整保留 `context.attribution`）
   - 挂载版由宿主负责埋点。仅 standalone 入口注册浏览器 SDK 的动态加载函数；未注册 loader 时 `shouldCollectNow` / `syncTrackingConsent` / `getTrackingAttributionHeaders` 严格零操作，挂载包不包含 SDK 和独立版出站归因参数写入逻辑，不写浏览器存储、不缓存本地事件。
 - **默认采集入口**：`https://tracert-analytics.com/t/events`
@@ -94,6 +94,8 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `element_clicked` | 界面交互 | Web / Desktop 前端 | 首页启创、模板探索、画布编辑/运行、3D 舞台、故事板、Agent 协作、导出、生态连接、付费转化与弹窗关闭 `dismiss` | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts) 及各交互入口 | 功能渗透率、主漏斗点击意图与主动放弃 |
 | `draft_edited` | 界面交互 | Web / Desktop 前端 | 首页导演输入框首次有效动笔输入（带中文输入法合成防抖，单草稿只报一次，不含文本） | [`web/src/components/home/HomeView.tsx`](../web/src/components/home/HomeView.tsx) | 拆分「到达未动笔」vs「动笔未提交」 |
 | `external_navigation_result` | 外部跳转诊断 | Web / Desktop 前端 | 尝试打开外部服务后记录客户端处理结果 | [Billing.tsx](../web/src/components/billing/Billing.tsx) | 区分跳转发起、失败与中止 |
+| `page_resources` | 性能 | Web / Desktop 前端 | SDK 加载资源汇总，仅保留 resource_count、cached_count、total_transfer_bytes 三个数字，不传逐条记录 | [发送前过滤](../web/src/tracking/web-monitor.ts) | 资源总量 |
+| `web_error` | 稳定性 | 独立 Web | 使用统计和基础诊断均开启，按页面实例每类别每分钟最多一条 | [Lens 自定义监控](../web/src/tracking/web-monitor.ts) | error_category 取 runtime、rejection、resource、http_4xx、http_5xx |
 | `renderer_long_frame` | 性能 | Web / Desktop 前端 | 已授权页面的 5%，前台每分钟至多一次 | [帧采样](../web/src/tracking/renderer-performance.ts) | 长帧与脚本归因 |
 | `desktop_stall` | 稳定性 | Electron 主进程 | 每进程角色每 5 分钟至多一次 | [卡顿采样](../desktop/src/stability.ts) | 卡顿分布 |
 | `desktop_sidecar_health` | 稳定性 | Electron 主进程 | 本地服务首次异常及恢复 | [服务健康](../desktop/src/stability.ts) | 重启震荡 |
@@ -134,6 +136,10 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 独立 Web 和桌面渲染器在允许统计时捕获可信控件点击。同步业务点击优先，缺少时下一任务补 `control.activate`。按 `element_clicked` 中非空的 `action_id` 去重统计这类操作。异步业务回调、程序触发或快捷键可能没有此键。平台挂载版由宿主管理。
 
 在对应版本仓库根目录运行 `node --experimental-strip-types scripts/control-catalog.ts` 导出 `control_id` 映射。一个源码位置可能渲染多个实例，未透传标记的控件记 `unmapped`。编号由静态源码生成，跨版本可能改变。不上报显示文本、输入值或源文件路径。
+
+带已映射控件 ID 的点击使用四段 SPM。A 是站点，B 是脱敏路由，C 是 `control`，D 是静态控件 ID。依旧按业务 area 和 element 分析功能。Web 错误监控使用 Lens 自定义适配器和 Tracert 通道，归类未捕获异常、Promise 拒绝、同源及受信静态站资源加载失败和 API HTTP 错误，不保存异常正文、堆栈、请求内容或地址。桌面端沿用原有 Sentry。
+
+本地独立 Studio API 的额外运维指标默认关闭。仅直连回环地址且允许使用统计与诊断、无 DNT 时生效，排除桌面和托管模式。`OPENTV_LOCAL_METRICS=1` 提供 `/api/metrics`，仅按 HTTP 状态码类别累计 `lens_http_requests_total`。`OPENTV_LOCAL_TRACES=1` 且 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 为 `http://127.0.0.1:<port>/v1/traces` 时向本机接收器导出独立 API 耗时 span，不传入站 ID、路径、参数和用户信息。它与 AMR 独立生成的 traceparent 不做跨服务拼接。
 
 同次点击分发的请求和显式传递操作 ID 的异步流程使用 `X-OpenTV-Action-Id`。服务端仅接受 UUID。没有上游 ID 时工具或轮次可独立生成 ID，不能反推发生过点击。此键仅用于统计关联，不用于身份验证。
 

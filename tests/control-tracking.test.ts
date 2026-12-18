@@ -13,7 +13,7 @@ it('maps static control sites uniquely, excluding dynamic values', () => {
   const { controls, code } = instrumentControls(input, 'test.tsx');
   assert.equal(controls.length, 3);
   assert.doesNotMatch(JSON.stringify(controls), /privateId|secret/);
-  assert.equal(code.replace(/ data-otv-control="[a-f0-9]{12}"/g, ''), input);
+  assert.equal(code.replace(/ data-otv-control="[a-f0-9]{12}" data-tracert-spm-c="control" data-tracert-spm-d="[a-f0-9]{12}"/g, ''), input);
 });
 
 it('scopes action IDs to synchronous dispatch and accepts only UUID headers', async () => {

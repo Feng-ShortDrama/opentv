@@ -33,7 +33,7 @@ export function instrumentControls(code: string, file: string) {
         const id = createHash('sha256').update(key + ':' + ordinal).digest('hex').slice(0, 12);
         controls.push({ id, file, line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1, tag, hint });
         const pos = node.typeArguments?.length ? code.indexOf('>', node.typeArguments.end) + 1 : node.tagName.end;
-        output += code.slice(offset, pos) + ' data-otv-control="' + id + '"';
+        output += code.slice(offset, pos) + ' data-otv-control="' + id + '" data-tracert-spm-c="control" data-tracert-spm-d="' + id + '"';
         offset = pos;
       }
     }

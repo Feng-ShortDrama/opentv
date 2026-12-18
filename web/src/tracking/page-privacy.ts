@@ -28,6 +28,12 @@ export function pageFields(
     properties.spm_b = route;
     properties.spm = `${spmA}.${route}`;
   }
+  if (typeof raw.control_id === 'string' && /^[a-f0-9]{12}$/.test(raw.control_id)) {
+    properties.spm_b = route;
+    properties.spm_c = 'control';
+    properties.spm_d = raw.control_id;
+    properties.spm = [spmA, route, properties.spm_c, properties.spm_d].join('.');
+  }
   for (const key of ['from_path', 'to_path']) {
     if (typeof raw[key] === 'string') properties[key] = trackingRoute(raw[key]);
   }

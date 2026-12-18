@@ -1864,10 +1864,8 @@ function createAppStore(
           startLoginPoll(currentState.accountStatus);
         }
         void initWebTracking({
-          telemetryEnabled:
-            settingsR.status === 'fulfilled'
-              ? Boolean(currentState.userSettings.telemetryEnabled)
-              : false,
+          diagnosticsEnabled: currentState.userSettings.diagnosticsEnabled,
+          telemetryEnabled: settingsR.status === 'fulfilled' && Boolean(currentState.userSettings.telemetryEnabled),
           clearStoredOnDisable: settingsR.status === 'fulfilled',
           locale: currentState.locale,
           account: currentState.accountStatus,
@@ -4034,7 +4032,7 @@ function createAppStore(
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
-      if (!host) syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
+      if (!host) syncTrackingConsent(Boolean(userSettings.telemetryEnabled), userSettings.diagnosticsEnabled);
     } catch {
       // ignore
     }
@@ -4058,8 +4056,8 @@ function createAppStore(
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
-      if (!host && (patch.telemetryEnabled !== undefined || userSettings.telemetryEnabled === false)) {
-        syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
+      if (!host && (patch.telemetryEnabled !== undefined || patch.diagnosticsEnabled !== undefined || userSettings.telemetryEnabled === false)) {
+        syncTrackingConsent(Boolean(userSettings.telemetryEnabled), userSettings.diagnosticsEnabled);
       }
       return true;
     } catch (err) {

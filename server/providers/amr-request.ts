@@ -1,7 +1,11 @@
+import { createNodeLens } from '@powerformer/lens/node';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { API_ENDPOINTS } from '../../shared/api-environment.ts';
 
+// No tracker or exporter on this isolated propagation client. Only extract
+// traceparent, never send identity or request headers to account services.
+const propagation = createNodeLens({ app: 'opentv-amr' });
 const sampling = new AsyncLocalStorage<() => boolean>();
 
 // Inherit only a W3C sampling decision. Never forward an inbound identifier.
@@ -15,8 +19,10 @@ export function amrHeaders(target: string | URL): Record<string, string> {
   if (url.protocol !== 'https:' || url.username || url.password ||
       (url.origin !== API_ENDPOINTS.prod.api && url.origin !== API_ENDPOINTS.prod.link)) return {};
   const flags = sampling.getStore()?.() ? '01' : '00';
-  return {
+  return propagation.withContext({
+    traceId: randomBytes(16).toString('hex'), spanId: randomBytes(8).toString('hex'), traceFlags: flags,
+  }, () => ({
     'X-AMR-Client-Source': 'opentv',
-    traceparent: `00-${randomBytes(16).toString('hex')}-${randomBytes(8).toString('hex')}-${flags}`,
-  };
+    traceparent: propagation.getPropagationHeaders().traceparent,
+  }));
 }

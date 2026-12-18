@@ -1,3 +1,4 @@
+import { type InitWebTrackingInput, type QueuedEvent, webMonitor, observeWebErrors, resourceCounts, setWebDiagnostics } from './web-monitor.ts';
 import { captureInitialLanding, type RawLandingSnapshot } from './landing.ts';
 import { clickAttribution, currentActionId, observeControls } from './control.ts';
 import { API_ENV } from '../../../shared/api-environment.ts';
@@ -66,20 +67,6 @@ export interface WebTrackingStatus {
   readonly reason: TrackingLockReason;
   readonly dntBlocked: boolean;
   readonly active: boolean;
-}
-
-interface InitWebTrackingInput {
-  readonly telemetryEnabled: boolean;
-  readonly locale?: string;
-  readonly account?: AccountStatus | null;
-  /** False when disabling only because /api/settings bootstrap failed transiently (preserve persisted first_touch). */
-  readonly clearStoredOnDisable?: boolean;
-}
-
-interface QueuedEvent {
-  readonly event: string;
-  readonly properties: Record<string, unknown>;
-  readonly sendInstantly?: boolean;
 }
 
 // Only standalone owns the browser SDK. The mounted entry leaves analytics
@@ -457,6 +444,7 @@ async function ensureLensInitialized(
       const installId = parseTrackingUuid(join?.install_id);
       const desktopSession = parseTrackingUuid(join?.tracert_session_id);
       const client = createWebLens({
+        monitor: surface === 'web' ? webMonitor(shouldCollectNow, trackEvent) : false,
         app: OPENTV_PRODUCT,
         environment: targetTracert.environment,
         release: targetTracert.appVersion,
@@ -483,7 +471,7 @@ async function ensureLensInitialized(
               softNavigation: true,
               reportMode: 'load+final',
               longTasks: true,
-              resources: false,
+              resources: { enabled: true, mode: 'summary', maxItems: 1 },
             },
             httpPropagation: origin
               ? {
@@ -511,7 +499,8 @@ async function ensureLensInitialized(
               const snapshot = syncInboundUtmAttribution();
               const utmProps = buildUtmEventProperties(snapshot);
               const utmContext = buildUtmContextAttribution(snapshot);
-              const rawProps = draft.properties ?? {};
+              if (draft.event === 'page_resource') return null;
+              const rawProps = draft.event === 'page_resources' ? resourceCounts(draft.properties ?? {}) : draft.properties ?? {};
               const page = draft.context.page;
               const pathname = [page?.path, page?.canonicalPath, page?.canonical_path]
                 .find(value => typeof value === 'string' && value.trim()) ??
@@ -559,6 +548,7 @@ async function ensureLensInitialized(
         }),
       });
       lensClient = client;
+      if (surface === 'web') observeWebErrors(client);
       if (surface === 'desktop') sampleFps(shouldCollectNow, subscribeTrackingStatus, trackEvent);
       client.setContext({ locale: currentLocale }, { scope: 'browser' });
       applyIdentity(client, latestAccount);
@@ -583,6 +573,7 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
     return () => trackUiClick('control', 'activate', { control_id: control, action_id: id, page, work_id });
   });
   const wasDisabled = consentEnabled === false;
+  setWebDiagnostics(input.diagnosticsEnabled === true);
   consentEnabled = Boolean(input.telemetryEnabled);
   if (input.locale) currentLocale = input.locale;
   if (input.account !== undefined) latestAccount = input.account;
@@ -616,7 +607,8 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
   await ensureLensInitialized();
 }
 
-export function syncTrackingConsent(enabled: boolean): void {
+export function syncTrackingConsent(enabled: boolean, diagnostics?: boolean): void {
+  setWebDiagnostics(diagnostics === true);
   if (mounted || !loadTracking) return;
   const wasDisabled = consentEnabled !== true;
   consentEnabled = Boolean(enabled);

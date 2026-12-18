@@ -1,3 +1,4 @@
+import { observeApiStatus } from '../tracking/web-monitor.ts';
 import { BRAND } from '../../../shared/brand.ts';
 import { productApiPrefix, type AuthFailure, type SessionAccount } from '@opendesignai/contracts';
 import { shellFetch, type ShellSdk } from '@opendesignai/shell-sdk';
@@ -111,7 +112,9 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       await waitForProxyOrAbort(pendingProxy, init?.signal);
       init?.signal?.throwIfAborted();
     }
-    return standaloneFetch(url, init);
+    const response = await standaloneFetch(url, init);
+    observeApiStatus(response.status);
+    return response;
   }
   if (host === null) throw new DOMException(`${BRAND.displayName} API unmounted`, 'AbortError');
   const signal = init?.signal ? AbortSignal.any([host.requests.signal, init.signal]) : host.requests.signal;

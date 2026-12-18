@@ -45,7 +45,8 @@ export function observeControls(
     const target = event.target.closest('[data-otv-control],button,a[href],summary,[role="button"],[role="tab"],[role="menuitem"],[role="switch"],input[type="checkbox"],input[type="radio"]');
     if (!target || target.matches(':disabled,[aria-disabled="true"]')) return;
     const key = target.getAttribute('data-otv-control');
-    const control = key && /^[a-f0-9]{12}$/.test(key) ? key : 'unmapped';
+    const control = key && /^[a-f0-9]{12}$/.test(key) && target.getAttribute('data-tracert-spm-c') === 'control' &&
+      target.getAttribute('data-tracert-spm-d') === key ? key : 'unmapped';
     const activation = { event, control, id: uuid(), reported: false };
     pending = activation;
     const fallback = prepareFallback(control, activation.id);

@@ -1,3 +1,4 @@
+import { observeApiStatus } from '../tracking/web-monitor';
 import type {
   AdaptAnalysis,
   AdaptDraft,
@@ -232,6 +233,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
+  observeApiStatus(res.status);
   const parsed = parseBody(await res.text());
   if (!res.ok) throw toApiError(res.status, parsed);
   return parsed as T;
@@ -253,6 +255,7 @@ function uploadForm<T>(url: string, form: FormData, onProgress?: (fraction: numb
       if (evt.lengthComputable && evt.total > 0) onProgress?.(evt.loaded / evt.total);
     };
     xhr.onload = () => {
+      observeApiStatus(xhr.status);
       const parsed = parseBody(xhr.responseText);
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(parsed as T);

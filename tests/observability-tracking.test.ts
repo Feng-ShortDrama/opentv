@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict';
+import { createServer as httpServer } from 'node:http';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { createServer } from '../server/index.ts';
+import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
+import { startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
+import { resourceCounts } from '../web/src/tracking/web-monitor.ts';
+
+async function studio(t: TestContext) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'opentv-metrics-'));
+  const configPath = path.join(dir, 'config.json');
+  const set = (diagnosticsEnabled: boolean) => writeFile(configPath, JSON.stringify({
+    settings: { telemetryEnabled: true, diagnosticsEnabled },
+  }));
+  await set(true);
+  const collector = await startMockCollector();
+  const handle = await createServer({
+    configPath, projectsDir: path.join(dir, 'projects'), templatesPath: path.join(dir, 'templates.json'),
+    webDistDir: path.resolve('web/dist'), enableWatcher: false,
+    tracking: { spmA: 99, endpoint: collector.url, environment: 'test', forceAllowInTests: true },
+  });
+  const { url } = await handle.listen(0, '127.0.0.1');
+  t.after(async () => {
+    handle.server.closeAllConnections();
+    await handle.close();
+    await collector.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  return { url, collector, set, handle };
+}
+
+test('local scrape and OTLP omit paths, DNT requests and revoked diagnostics', async t => {
+  const payloads: string[] = [];
+  const sink = httpServer((req, res) => {
+    let body = '';
+    req.on('data', buf => body += buf);
+    req.on('end', () => { payloads.push(body); res.end('{}'); });
+  });
+  sink.listen(0, '127.0.0.1');
+  await once(sink, 'listening');
+  t.after(() => { sink.close(); });
+  const address = sink.address();
+  assert.ok(address && typeof address !== 'string');
+  const env = t.mock.property(process, 'env');
+  env.env = { ...env.env, OPENTV_LOCAL_METRICS: '1', OPENTV_LOCAL_TRACES: '1',
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'http://127.0.0.1:' + address.port + '/v1/traces' };
+  const { url, handle } = await studio(t);
+  const read = (route: string, headers = {}) => fetch(url + '/api/' + route, { headers });
+  await read('settings?key=privateCanary');
+  await read('settings', { DNT: '1' });
+  assert.equal((await read('metrics', { DNT: '1' })).status, 404);
+  const metrics = await (await read('metrics')).text();
+  assert.match(metrics, /lens_http_requests_total\{status_class="2xx"\} 1\n/);
+  assert.doesNotMatch(metrics, /Canary|session|settings/);
+  await handle.close();
+  assert.equal(payloads.length, 1);
+  assert.doesNotMatch(payloads[0], /Canary|settings|session/);
+  assert.equal(JSON.parse(payloads[0]).resourceSpans[0].scopeSpans[0].spans.length, 1);
+  const second = await studio(t);
+  await fetch(second.url + '/api/settings');
+  await second.set(false);
+  assert.equal((await fetch(second.url + '/api/metrics')).status, 404);
+  await second.handle.close();
+  assert.equal(payloads.length, 1);
+});
+
+test('Web reports only bounded error categories and honors the diagnostics preference', async t => {
+  const executablePath = resolveChromeBinary();
+  if (!executablePath) return t.skip('Requires Chrome');
+  const { url, collector, set } = await studio(t);
+  const browser = await launchBrowser(t, { executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  await page.setRequestInterception(true);
+  const endpoint = url + '/api/remake/adapt/analyze';
+  page.on('request', req => {
+    if (req.url() === endpoint) return req.respond({ status: 500, contentType: 'application/json', body: '{"error":"serverCanary"}' });
+    return new URL(req.url()).hostname === '127.0.0.1' ? req.continue() : req.abort();
+  });
+  const errors = () => collector.events.filter(e => e.event === 'web_error');
+  const trigger = () => page.evaluate(() => new Promise<void>(resolve => {
+    setTimeout(() => { throw new Error('privateCanary'); });
+    setTimeout(() => { throw new Error('anotherCanary'); });
+    const img = new Image();
+    img.onerror = () => resolve();
+    img.src = '/assets/missingCanary.png';
+    document.body.append(img);
+  }));
+  for (const enabled of [true, false]) {
+    await set(enabled);
+    const n = collector.events.filter(e => e.event === 'page_view').length;
+    await page.goto(url + '/remake?lang=zh', { waitUntil: 'domcontentloaded' });
+    await waitForCondition(() => collector.events.filter(e => e.event === 'page_view').length > n, 15000);
+    await trigger();
+    await page.locator('::-p-aria(短篇故事[role="tab"])').click();
+    await page.locator('[data-testid="adapt-story-input"]').fill('A lighthouse keeper finds a letter from storyCanary.');
+    const response = page.waitForResponse(r => r.url() === endpoint);
+    await page.locator('[data-testid="adapt-analyze-btn"]:enabled').click();
+    const id = (await response).request().headers()['x-opentv-action-id'];
+    assert.ok(id);
+    const clicks = () => collector.events.filter(e => e.event === 'element_clicked' && e.properties?.action_id === id);
+    await waitForCondition(() => clicks().length > 0, 12000);
+    assert.equal(clicks().length, 1);
+    assert.equal(clicks()[0].properties?.element, 'analyze_reference');
+    if (enabled) await waitForCondition(() => errors().length >= 3, 12000);
+  }
+  await page.close();
+  assert.deepEqual(errors().map(e => e.properties?.error_category).sort(), ['http_5xx', 'resource', 'runtime']);
+  assert.doesNotMatch(JSON.stringify(collector.batches), /Canary/);
+  const resources = collector.events.filter(e => e.event === 'page_resources');
+  assert.ok(resources.some(e => Number(e.properties?.resource_count) > 0));
+  assert.ok(resources.every(e => !e.properties?.slow_resources));
+  assert.deepEqual(resourceCounts({ resource_count: 5, slow_resources: ['private'], cached_count: -1 }), { resource_count: 5 });
+});
+
+test('adaptation preview and full generation preserve distinct click IDs across canvas and account refresh', async t => {
+  const executablePath = resolveChromeBinary();
+  if (!executablePath) return t.skip('Requires Chrome');
+  const { url, collector } = await studio(t);
+  const browser = await launchBrowser(t, { executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  const shots = [1, 2, 3].map(index => ({ index, title: 'Shot', characterIds: [], dialogue: '', durationSec: 5 }));
+  const nodes = shots.map(({ index }) => ({
+    id: 'adapt-shot-' + index + '-vid', type: 'video', data: { label: 'Clip', status: 'idle', outputAssets: [] },
+  }));
+  const canvas = { id: 'story', revision: 'v1', nodes, edges: [] };
+  const base = url + '/api/projects/fixture/canvases/story';
+  await page.setRequestInterception(true);
+  page.on('request', req => {
+    const reply = (data: unknown) => req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
+    if (req.url().startsWith(url + '/api/remake/adapt/session-test')) return reply({
+      analysis: { id: 'session-test', sourceKind: 'story', sourceTitle: 'Test', aspectRatio: '9:16',
+        characters: [], relationships: [], beats: [], suggestions: [], viralFormula: {} },
+      workflow: { projectId: 'fixture', canvasId: 'story', runId: 'r1', characters: [], scenes: [], shots, aspectRatio: '9:16' },
+      activeRunId: 'r1', runs: [],
+    });
+    if (req.url() === base || req.url() === base + '/run') return reply({ canvas });
+    if (req.method() === 'POST' && req.url() !== collector.url) return req.abort();
+    return new URL(req.url()).hostname === '127.0.0.1' ? req.continue() : req.abort();
+  });
+  await page.goto(url + '/remake?lang=zh&session=session-test&run=r1');
+  await waitForCondition(() => collector.events.some(e => e.event === 'page_view'), 15000);
+  const ids = new Set();
+  for (const mode of ['preview', 'full']) {
+    const [req] = await Promise.all([
+      page.waitForRequest(r => r.url() === base + '/run'),
+      page.locator('[data-testid="adapt-run-' + mode + '-btn"]').click(),
+    ]);
+    const id = req.headers()['x-opentv-action-id'];
+    assert.ok(id);
+    ids.add(id);
+    assert.equal(JSON.parse(req.postData()!).nodeIds.length, mode === 'preview' ? 2 : 3);
+    const clicks = () => collector.events.filter(e => e.event === 'element_clicked' && e.properties?.action_id === id);
+    await waitForCondition(() => clicks().length > 0, 12000);
+    assert.equal(clicks().length, 1);
+    assert.partialDeepStrictEqual(clicks()[0].properties, { area: 'remake', element: 'start_job', option_value: mode });
+  }
+  assert.equal(ids.size, 2);
+});

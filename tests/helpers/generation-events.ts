@@ -73,6 +73,8 @@ export function assertProjectAction(events: Events, correlatedWork: Events[numbe
   const blank = events.find(e => e.event === 'element_clicked' && e.properties?.trigger === 'projects_new_btn');
   assert.match(String(blank?.properties?.control_id), /^[a-f0-9]{12}$/);
   assert.ok(blank?.properties?.action_id);
+  assert.equal(blank.properties.spm_d, blank.properties.control_id);
+  assert.equal(blank.properties.spm, '99.' + blank.properties.spm_b + '.control.' + blank.properties.control_id);
   assert.equal(correlatedWork.properties?.action_id, blank.properties?.action_id);
   assert.equal(events.filter(e => e.event === 'element_clicked' &&
     e.properties?.action_id === blank.properties?.action_id).length, 1);
