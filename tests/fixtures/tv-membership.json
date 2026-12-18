@@ -63,15 +63,15 @@
   "outputExamples": [
     {
       "name": "Seedance 2.6",
-      "specification": "1080p · 有参",
+      "specification": "720p",
       "unit": "second",
-      "microsPerUnit": 647352,
+      "microsPerUnit": 264384,
       "model": "example-standard",
       "details": "参考视频 4 秒 · 生成 5 秒 · 16:9 · 24 fps"
     },
     {
       "name": "Seedance 2.5",
-      "specification": "720p · 有参",
+      "specification": "720p",
       "unit": "second",
       "microsPerUnit": 138240,
       "details": "参考视频 · 生成 5 秒"

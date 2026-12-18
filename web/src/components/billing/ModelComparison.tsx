@@ -26,18 +26,35 @@ export function ModelComparison({ plans, config, quotes, period, text: t }: {
 }) {
   const [expanded, setExpanded] = useState(false);
   if (!plans.some(p => p.offer?.mediaUsd)) return null;
+  // Older catalog entries include the input mode in the label as well as the tooltip.
+  const referenceSuffix = ' · ' + t.withReference;
+  function specLabel(spec: string) {
+    return spec.endsWith(referenceSuffix) ? spec.slice(0, -referenceSuffix.length) : spec;
+  }
+
   const examples = config.outputExamples ?? [];
-  const outputs: Row[] = examples.map(row => ({
-    ...row, values: plans.map(p => outputCount(p.offer?.mediaUsd, row.microsPerUnit)),
-  }));
+  const outputs: Row[] = examples.map(row => {
+    const reference = config.models.find(m => m.id === row.model)?.referenceExample;
+    const sample = reference && row.otherSpecs?.find(spec => specLabel(spec.specification) === '720p');
+    const rate = sample?.microsPerUnit ?? row.microsPerUnit;
+    return { ...row, ...sample, values: plans.map(p => outputCount(p.offer?.mediaUsd, rate)) };
+  });
   const prices: Row[] = [];
-  for (const quote of quotes) {
-    const model = config.models.find(m => m.id === quote.model);
-    if (!model) continue;
+  // The launch table compares one video-reference sample per resolution. The
+  // annual headline and cards use separate no-input quotes for their examples.
+  const comparisons = config.models.flatMap(model => {
+    const rows = quotes.filter(q => q.model === model.id);
+    if (!model.referenceExample) return rows.map(quote => ({ model, quote }));
+    return ['720p', '1080p', '4K'].flatMap(resolution => {
+      const quote = rows.find(q => q.resolution === resolution && q.referenceSeconds);
+      return quote ? [{ model, quote }] : [];
+    });
+  });
+  for (const { model, quote } of comparisons) {
     const values = plans.map(p => campaignRate(p.offer, quote,
       p.terms.find(term => term.model === quote.model)?.discountPercent)?.rate);
     if (values.some(v => v != null)) prices.push({
-      name: model.name, unit: 'second', specification: quote.resolution + (quote.referenceSeconds ? ' · ' + t.withReference : ''),
+      name: model.name, unit: 'second', specification: quote.resolution,
       promo: quote, values, details: [quote.specification, t.price + ' $' + quote.officialPerSecondUsd,
         t.member + ' $' + quote.memberPerSecondUsd].join(' · '),
     });
@@ -83,7 +100,7 @@ export function ModelComparison({ plans, config, quotes, period, text: t }: {
             <tr><th colSpan={plans.length + 1} scope="rowgroup">{unit === 'second' ? t.video : t.image}</th></tr>
             {group.map(({ name, specification, promo, values, details }) =>
               <tr key={JSON.stringify([name, specification, promo?.specification])} data-promo={promo ? true : undefined}>
-                <th scope="row">{name} <small>{specification}</small>
+                <th scope="row">{name} <small>{specLabel(specification)}</small>
                   {promo && <b>{t.promoRate}</b>}
                   {details && <Button variant="plain" className="tv-info" aria-label={details} data-icon-tooltip={details}>
                     <RiInformationLine size={14} aria-hidden="true" />

@@ -49,9 +49,11 @@ test('Membership compares effective unit prices separately from regular output a
         { resolution: '720p', officialPerSecondUsd: 0.24408, referenceSeconds: undefined },
         { resolution: '1080p', officialPerSecondUsd: 0.60264, referenceSeconds: 0 },
         { resolution: '1080p', officialPerSecondUsd: 0.71928, referenceSeconds: 5 },
-        { resolution: '720p', officialPerSecondUsd: 0.264384 },
-        { resolution: '1080p', officialPerSecondUsd: 0.647352 },
         { resolution: '4K', officialPerSecondUsd: 1.084752 },
+        { resolution: '480p', officialPerSecondUsd: 0.1 },
+        { resolution: '1080p', officialPerSecondUsd: 0.647352 },
+        { resolution: '720p', officialPerSecondUsd: 0.264384 },
+        { resolution: '720p', officialPerSecondUsd: 0.264384 },
       ].map(q => ({
         referenceSeconds: 4, ...q, model: grant.model, campaignId: grant.campaignId, verified: true,
         expiresAt: new Date(Date.now() + 600000).toISOString(), memberPerSecondUsd: q.officialPerSecondUsd / 2,
@@ -117,14 +119,15 @@ test('Membership compares effective unit prices separately from regular output a
     ['较官价省 75%', '较官价省 83.3%', '较官价省 85.7%']);
   const prices = () => page.$$eval('.tm-prices tr[data-promo] td', els => els.map(el => el.textContent));
   assert.deepEqual(await prices(), [
-    '$0.0610/秒', '$0.0407/秒', '$0.0349/秒',
-    '$0.1507/秒', '$0.1004/秒', '$0.0861/秒',
     '$0.0661/秒', '$0.0441/秒', '$0.0378/秒',
     '$0.1618/秒', '$0.1079/秒', '$0.0925/秒',
     '$0.2712/秒', '$0.1808/秒', '$0.1550/秒',
   ]);
   assert.deepEqual(await page.$$eval('.tm-prices tr[data-promo] small', els => els.map(el => el.textContent)),
-    ['720p', '1080p', '720p · 有参', '1080p · 有参', '4K · 有参']);
+    ['720p', '1080p', '4K']);
+  const details = await page.$$eval('.tm-prices tr[data-promo] .tv-info', els =>
+    els.map(e => e.getAttribute('data-icon-tooltip') ?? ''));
+  for (const detail of details) assert.match(detail, /参考视频 4 秒 · 生成 5 秒/);
   assert.doesNotMatch(await page.$eval('.tm-grid', el => el.textContent ?? ''), /按量约|Seedance 2\.5/);
   assert.match(await page.$eval('.tm-prices', el => el.textContent ?? ''), /Seedance 2\.5.*\$0\.0691\/秒/);
   assert.match(await page.$eval('.tm-prices', el => el.textContent ?? ''), /Nano Banana 3.*\$0\.0168\/张/);
@@ -132,15 +135,15 @@ test('Membership compares effective unit prices separately from regular output a
   assert.equal(await page.$('.tm-banner table'), null);
   const output = () => page.$$eval('.tm-output td', cells => cells.map(c => c.textContent));
   const normal = await output();
-  assert.deepEqual(normal.slice(0, 3), ['185 秒', '463 秒', '1,081 秒']);
-  assert.match(await page.$eval('.tm-output th[scope=row]', el => el.textContent ?? ''), /Seedance 2\.6 1080p · 有参/);
+  assert.deepEqual(normal.slice(0, 3), ['453 秒', '1,134 秒', '2,647 秒']);
+  assert.match(await page.$eval('.tm-output th[scope=row]', el => el.textContent ?? ''), /Seedance 2\.6 720p/);
   assert.match(await page.$eval('.tm-output .tv-info', el => el.getAttribute('data-icon-tooltip') ?? ''), /参考视频 4 秒 · 生成 5 秒/);
-  assert.doesNotMatch(await page.$eval('.tv-membership', e => e.textContent ?? ''), /无视频输入|中等质量 · 生图/);
+  assert.doesNotMatch(await page.$eval('.tv-membership', e => e.textContent ?? ''), /有参|无视频输入|中等质量 · 生图/);
   const specs = (table: string) => page.$$eval(table + ' th[scope=row]', cells =>
     cells.map(cell => cell.querySelector('small')?.textContent));
-  const common = ['720p · 有参', '1080p', '720p', '480p', '1K', '1K', '1K', '2K'];
-  assert.deepEqual(await specs('.tm-output'), ['1080p · 有参', ...common]);
-  assert.deepEqual((await specs('.tm-prices')).slice(5), common);
+  const common = ['720p', '1080p', '720p', '480p', '1K', '1K', '1K', '2K'];
+  assert.deepEqual(await specs('.tm-output'), ['720p', ...common]);
+  assert.deepEqual((await specs('.tm-prices')).slice(3), common);
   assert.deepEqual(normal.slice(-3), ['3,428 张', '8,571 张', '20,000 张']);
   assert.equal(normal[18], '8,255 张');
   assert.equal(normal[3], '868 秒');
@@ -166,7 +169,11 @@ test('Membership compares effective unit prices separately from regular output a
   await page.locator('.tm-period [role="tab"]:first-of-type').click();
   await page.waitForFunction(() => document.querySelector('.tm-rate b')?.textContent === '$0.0814/秒');
   assert.deepEqual(await rates(), ['$0.0814/秒', '$0.2009/秒', '$0.0651/秒', '$0.1607/秒', '$0.0523/秒', '$0.1291/秒']);
-  assert.deepEqual((await prices()).slice(0, 3), (await rates()).filter((_, i) => i % 2 === 0));
+  assert.deepEqual(await prices(), [
+    '$0.0881/秒', '$0.0705/秒', '$0.0567/秒',
+    '$0.2158/秒', '$0.1726/秒', '$0.1387/秒',
+    '$0.3616/秒', '$0.2893/秒', '$0.2324/秒',
+  ]);
   assert.equal(await headline(), '低至 $0.035/秒 · 最高省 85.7%');
   assert.deepEqual(await output(), normal);
   await page.locator('.tm-switch [role="tab"]:last-of-type').click();
