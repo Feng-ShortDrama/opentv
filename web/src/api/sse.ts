@@ -12,8 +12,10 @@ export function openApiEvents(projectId?: string | null): ApiEvents {
   if (!canOpenEvents()) {
     return Object.assign(new EventTarget(), { readyState: EventSource.CLOSED, close() {} });
   }
-  const path = projectId ? `/events?projectId=${encodeURIComponent(projectId)}` : '/events';
-  if (!isCloud() && !isApiMounted()) return new EventSource(apiUrl(path));
+  const cloud = isCloud();
+  const base = cloud ? '/generation/events' : '/events';
+  const path = projectId ? `${base}?projectId=${encodeURIComponent(projectId)}` : base;
+  if (!cloud && !isApiMounted()) return new EventSource(apiUrl(path));
 
   // Native EventSource cannot use the shell's fetch or surface an HTTP status.
   const controller = new AbortController();

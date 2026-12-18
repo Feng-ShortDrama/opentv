@@ -10,7 +10,7 @@ import manifest from '@opendesignai/opentv/open-design.json' with { type: 'json'
 
 const prefix = productApiPrefix(manifest.name);
 
-function setupWindow(t, path) {
+function setupWindow(t, path, eventsPath = '/events') {
   const window = new Window({ url: `http://localhost${path}` });
   t.after(() => window.happyDOM.close());
   for (const key of [
@@ -35,7 +35,7 @@ function setupWindow(t, path) {
   globalThis.fetch = window.fetch = async (url, init) => {
     const headers = new Headers(init?.headers);
     requests.push({ url, release: headers.get('x-od-release') });
-    if (url !== prefix + '/events') return Response.json([]);
+    if (url !== prefix + eventsPath) return Response.json([]);
     const body = new ReadableStream({
       start(controller) {
         streams.add(controller);
@@ -399,7 +399,8 @@ test('resuming a guest home launch clears the mounted draft only after turn acce
 
 test('cloud mount keeps a single stream through navigation and clears the old workspace', async t => {
   const basePath = '/studios/cloud';
-  const { window, streams } = setupWindow(t, basePath + '/');
+  const eventsPath = '/generation/events';
+  const { window, streams } = setupWindow(t, basePath + '/', eventsPath);
   const account = id => ({
     state: 'signed-in', user: { id: 'test' }, workspace: { id, name: id, role: 'owner' },
   });
@@ -413,7 +414,7 @@ test('cloud mount keeps a single stream through navigation and clears the old wo
     if (url === prefix + '/features') return Response.json({
       SingleMainShell: true, RemoteMcp: true, InteractiveStudio: true, Sculta3D: true, AdaptStudio: true,
     });
-    if (url === prefix + '/events') opened.push(workspace);
+    if (url === prefix + eventsPath) opened.push(workspace);
     if (url === prefix + '/projects') return Response.json({ projects: [
       { id: workspace, name: 'Film-' + workspace, createdAt: '2026-01-01' },
     ] });

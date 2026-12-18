@@ -284,6 +284,32 @@ test('generated asset uses the job ID for signing and HEAD while preserving its 
   assert.equal(calls.length, 3);
 });
 
+test('copy and delete use the generated video ID in cloud and preserve local filenames', async t => {
+  const vite = await createTestViteModuleLoader(t);
+  const cloud = await vite.ssrLoadModule('/src/api/cloud.ts');
+  const { api } = await vite.ssrLoadModule('/src/api/client.ts');
+  const id = 'abcad000-0101-0101-0101-001122334455';
+  const filename = id + '.mp4';
+  const calls: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push([init.method, url, init.body && JSON.parse(String(init.body))]);
+    if (init.method === 'DELETE') return new Response(null, { status: 204 });
+    if (url.endsWith('/assets/sign')) return Response.json({ urls: {} });
+    return Response.json({ assetId: 'copy' }, { status: 201 });
+  });
+  cloud.switchWorkspace('one');
+  assert.equal((await api.copyAsset('dst', 'src', filename)).id, 'copy');
+  await api.deleteAsset('src', filename);
+  cloud.switchWorkspace();
+  await api.deleteAsset('src', filename);
+  assert.deepEqual(calls, [
+    ['POST', cloudPrefix + '/projects/dst/assets/copy', { sourceProjectId: 'src', assetId: id }],
+    ['POST', cloudPrefix + '/assets/sign', { projectId: 'dst', assetIds: ['copy'] }],
+    ['DELETE', cloudPrefix + '/projects/src/assets?path=' + id, undefined],
+    ['DELETE', '/api/projects/src/assets?path=' + filename, undefined],
+  ]);
+});
+
 test('all six Adapt operations accept 202 and poll the job exactly once on immediate completion', async t => {
   const vite = await createTestViteModuleLoader(t);
   const cloud = await vite.ssrLoadModule('/src/api/cloud.ts');

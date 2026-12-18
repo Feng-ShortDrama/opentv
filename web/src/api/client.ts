@@ -451,7 +451,7 @@ export const api = {
   async copyAsset(projectId: string, sourceProjectId: string, relativePath: string): Promise<AssetItem> {
     if (isCloud()) {
       const { assetId } = await request<{ assetId: string }>(`/projects/${encodeURIComponent(projectId)}/assets/copy`, {
-        method: 'POST', body: JSON.stringify({ sourceProjectId, assetId: relativePath }),
+        method: 'POST', body: JSON.stringify({ sourceProjectId, assetId: cloudAssetId(relativePath) }),
       });
       await signAssets(request, projectId, [assetId]);
       return assetItem({ projectId, assetId });
@@ -476,8 +476,9 @@ export const api = {
   },
 
   async deleteAsset(projectId: string, relativePath: string): Promise<void> {
+    const path = isCloud() ? cloudAssetId(relativePath) : relativePath;
     await request(
-      `/projects/${encodeURIComponent(projectId)}/assets?path=${encodeURIComponent(relativePath)}`,
+      `/projects/${encodeURIComponent(projectId)}/assets?path=${encodeURIComponent(path)}`,
       { method: 'DELETE' },
     );
   },
