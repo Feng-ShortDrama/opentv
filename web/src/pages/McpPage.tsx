@@ -345,9 +345,10 @@ export function McpPage() {
               </div>
               <div className="otv-mcp-rail-list" role="listbox" aria-label={t.app.projects}>
                 {projects.map(p => (
-                  <button
+                  <Button
                     key={p.id}
                     type="button"
+                    variant="plain"
                     role="option"
                     aria-selected={p.id === project.id}
                     className={`otv-mcp-host-row ${p.id === project.id ? 'is-active' : ''}`}
@@ -357,7 +358,7 @@ export function McpPage() {
                       <RiFolderLine size={14} aria-hidden="true" />
                       <span className="otv-mcp-host-name" title={p.name}>{p.name}</span>
                     </span>
-                  </button>
+                  </Button>
                 ))}
               </div>
             </aside>
