@@ -270,7 +270,7 @@ exec sleep 30
       const home = await makeTempDir('opentv-account-');
       const configPath = path.join(home, 'settings.json');
       const authUrl = 'https://open-design.ai/authorize?code=sample';
-      const { vela, apiUrl, verified, observeLogin } = await mockVela(t, home, authUrl);
+      const { vela, apiUrl } = await mockVela(t, home, authUrl);
       const env = {
         OPENTV_HOME: home, HOME: home, AMR_HOME: home, XDG_DATA_HOME: home,
         OPENTV_CONFIG_PATH: configPath, OPENTV_VELA_BIN: vela, OPENTV_TELEMETRY: '0',
@@ -283,14 +283,10 @@ exec sleep 30
       let shutdown: () => Promise<void>;
       if (transport === 'stdio') {
         const config = JSON.parse(await readFile('.mcp.json', 'utf8')).mcpServers.opentv;
-        const stdio = new StdioClientTransport({
-          ...config, env, stderr: 'pipe', args: ['--import', './tests/fixtures/vela-events.ts', ...config.args],
-        });
-        observeLogin(stdio.stderr!);
+        const stdio = new StdioClientTransport({ ...config, env });
         await client.connect(stdio);
         shutdown = async () => { process.kill(stdio.pid!, 'SIGTERM'); };
       } else {
-        observeLogin();
         const previous = { ...process.env };
         Object.assign(process.env, env);
         clearOpenDesignCaches();
@@ -364,8 +360,6 @@ exec sleep 30
         }));
         await writeFile(path.join(home, 'confirmed'), '');
         await assertStopped();
-        // The process exits before the close handler verifies the account and releases the login.
-        await verified;
         assert.deepEqual(await status(), { signedIn: true, pending: false, mode: 'hybrid' });
         await rm(configPath);
         const signedIn = await login();

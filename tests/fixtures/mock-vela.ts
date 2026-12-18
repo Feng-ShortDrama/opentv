@@ -1,10 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
-import { Readable, type Stream } from 'node:stream';
 import type { TestContext } from 'node:test';
-import { eventBus } from '../../server/events.ts';
 
 export async function mockVela(t: TestContext, home: string, authUrl: string) {
   const vela = join(home, 'vela');
@@ -40,24 +37,12 @@ esac
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end('[]');
   });
-  t.after(() => api.close());
+  t.after(() => {
+    api.closeAllConnections();
+    api.close();
+  });
   await new Promise<void>(resolve => api.listen(0, '127.0.0.1', resolve));
   const address = api.address();
   if (!address || typeof address === 'string') throw new Error('Missing mock account server port');
-  const verified = Promise.withResolvers<void>();
-  function observeLogin(stderr?: Stream) {
-    if (stderr) {
-      if (!(stderr instanceof Readable)) throw new Error('Expected piped MCP stderr');
-      const lines = createInterface({ input: stderr });
-      lines.on('line', line => {
-        if (line === 'account:updated') verified.resolve();
-      });
-      t.after(() => lines.close());
-    } else {
-      t.after(eventBus.subscribe(event => {
-        if (event.type === 'account:updated') verified.resolve();
-      }));
-    }
-  }
-  return { vela, apiUrl: 'http://127.0.0.1:' + address.port, verified: verified.promise, observeLogin };
+  return { vela, apiUrl: 'http://127.0.0.1:' + address.port };
 }
