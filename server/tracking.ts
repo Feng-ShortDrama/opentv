@@ -725,16 +725,15 @@ export class OpenTvTracker extends OpenTvTrackingClient {
   trackWorkCreated(input: WorkCreated): void {
     const workId = toTrackingWorkId(input.workId);
     const draftId = input.source === 'home_prompt' ? parseTrackingUuid(input.draftId) : undefined;
-    const templateId = normalizeTrackingTemplateId(
-      input.templateId,
-      input.isOfficialTemplate ?? true,
-    );
+    const entryId = input.source === 'seedance_banner' ? parseTrackingUuid(input.entryId) : undefined;
+    const templateId = normalizeTrackingTemplateId(input.templateId, input.isOfficialTemplate ?? true);
     this.capture(
       'work_created',
       {
         ...(workId ? { work_id: workId } : {}),
         source: input.source,
         ...(draftId ? { draft_id: draftId } : {}),
+        ...(entryId ? { entry_id: entryId } : {}),
         caller: input.caller ?? 'ui',
         ...(input.kind ? { project_kind: input.kind } : {}),
         ...(templateId ? { template_id: templateId } : {}),

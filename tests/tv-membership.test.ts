@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { buildMediaEstimateRequest, confirmedPaidQuote, isVideoConditionedEstimate } from '../shared/media-estimate.ts';
 import { activeGrants, activePeriod, visiblePlanPerks, campaignRate, outputCount, confirmedWaiver, equivalentRate, membershipConfig } from '../shared/tv-membership.ts';
+import type { AssetRef, CanvasDocument, CanvasNode, ModelDescriptor } from '../shared/types.ts';
 import fixture from './fixtures/tv-membership.json' with { type: 'json' };
 
 test('Member campaign dates are half open and the launch grants a discount only', () => {
@@ -26,11 +28,131 @@ test('Keep the later expiry, show both benefits, and prefer unlimited', () => {
 test('Zero requires explicit unexpired model and workspace waiver evidence', () => {
   const q = { model: 'm', workspace_id: 'w', exact: true, credits: 0, max_concurrent_tasks: 1,
     quote_expires_at: new Date(2000).toISOString(), waiver_applied: true };
-  assert.equal(confirmedWaiver(q, 'w', 'm', 1000)?.costUsd, 0);
+  assert.deepEqual(confirmedWaiver(q, 'w', 'm', 1000), {
+    costUsd: 0, concurrency: 1, expiresAt: q.quote_expires_at,
+  });
+  const { max_concurrent_tasks: _omitted, ...unlimited } = q;
+  assert.deepEqual(confirmedWaiver(unlimited, 'w', 'm', 1000), {
+    costUsd: 0, expiresAt: q.quote_expires_at,
+  });
+  assert.deepEqual(confirmedWaiver({ ...unlimited, max_concurrent_tasks: null }, 'w', 'm', 1000), {
+    costUsd: 0, expiresAt: q.quote_expires_at,
+  });
+  assert.equal(confirmedWaiver({ ...unlimited, max_concurrent_tasks: 0 }, 'w', 'm', 1000), undefined);
+  assert.equal(confirmedWaiver({ ...unlimited, max_concurrent_tasks: -1 }, 'w', 'm', 1000), undefined);
+  assert.equal(confirmedWaiver({ ...unlimited, max_concurrent_tasks: 1.5 }, 'w', 'm', 1000), undefined);
+  assert.equal(confirmedWaiver({ ...q, exact: false }, 'w', 'm', 1000), undefined);
+  assert.equal(confirmedWaiver({ ...q, range: true }, 'w', 'm', 1000), undefined);
   assert.equal(confirmedWaiver(q, 'x', 'm', 1000), undefined);
   assert.equal(confirmedWaiver(q, 'w', 'm-other', 1000), undefined);
   assert.equal(confirmedWaiver(q, 'w', 'm', 2000), undefined);
   assert.equal(confirmedWaiver({ ...q, waiver_applied: false }, 'w', 'm', 1000), undefined);
+});
+
+test('buildMediaEstimateRequest quotes video reference modes and rounds reference video seconds', () => {
+  const videoModel: ModelDescriptor = {
+    id: 'opendesign:seedance-2.6', name: 'Seedance 2.6', displayName: 'Seedance 2.6',
+    providerId: 'opendesign-account', providerKind: 'opendesign-account', modality: 'video',
+    categories: [], description: '', costTier: 'flagship', priceUsd: 0.25, priceUnit: 'second',
+  };
+  const makeNode = (data: Partial<CanvasNode['data']>, type: CanvasNode['type'] = 'video', id = 'vid'): CanvasNode => ({
+    id, type, position: { x: 0, y: 0 },
+    data: { label: id, nodeType: type, status: 'idle', resolution: '1080p', durationSec: 5, ...data },
+  });
+  const asset = (overrides: Partial<AssetRef>): AssetRef => ({
+    id: 'a1', relativePath: 'assets/a1.mp4', kind: 'video', name: 'a1.mp4', createdAt: '', ...overrides,
+  });
+
+  // I2V with attached first frame sends inputImages and keeps has_video_input false.
+  const i2v = makeNode({
+    mode: 'image-to-video', aspectRatio: '16:9', generateAudio: true,
+    inputAssets: [asset({ id: 'img1', kind: 'image', relativePath: 'assets/img1.png', role: 'first_frame' })],
+  });
+  assert.deepEqual(buildMediaEstimateRequest(i2v, videoModel), {
+    model: 'opendesign:seedance-2.6', resolution: '1080p', aspectRatio: '16:9',
+    duration: 5, generateAudio: true, inputImages: 1,
+  });
+
+  // V2V with attached video rounds fractional duration up and counts accompanying reference images.
+  const v2v = makeNode({
+    mode: 'video-to-video', aspectRatio: '16:9',
+    inputAssets: [
+      asset({ id: 'v1', kind: 'video', relativePath: 'assets/ref.mp4', durationSec: 4.2 }),
+      asset({ id: 'img1', kind: 'image', relativePath: 'assets/style.png', role: 'reference' }),
+    ],
+  });
+  assert.deepEqual(buildMediaEstimateRequest(v2v, videoModel), {
+    model: 'opendesign:seedance-2.6', resolution: '1080p', aspectRatio: '16:9',
+    duration: 5, generateAudio: false, inputImages: 1, inputVideoSeconds: 5,
+  });
+
+  // Video-extend resolves duration from project assets fallback and omits image count.
+  const extend = makeNode({
+    mode: 'video-extend', aspectRatio: '16:9',
+    inputAssets: [
+      asset({ id: 'v2', kind: 'video', relativePath: 'assets/clip.mp4', durationSec: undefined }),
+      asset({ id: 'img1', kind: 'image', relativePath: 'assets/ignored.png' }),
+    ],
+  });
+  assert.equal(buildMediaEstimateRequest(extend, videoModel), undefined);
+  assert.deepEqual(
+    buildMediaEstimateRequest(extend, videoModel, undefined, '9:16', [
+      asset({ id: 'v2', kind: 'video', relativePath: 'assets/clip.mp4', durationSec: 0.4 }),
+    ]),
+    {
+      model: 'opendesign:seedance-2.6', resolution: '1080p', aspectRatio: '16:9',
+      duration: 5, generateAudio: false, inputVideoSeconds: 1,
+    },
+  );
+
+  // Connected upstream video node uses output asset duration, never substituting editable durationSec for a concrete asset.
+  const upstream = makeNode({ durationSec: 6, outputAssets: [asset({ id: 'out1', durationSec: 4 })] }, 'video', 'up');
+  const downstream = makeNode({ mode: 'video-to-video', aspectRatio: '16:9' }, 'video', 'down');
+  const canvas: CanvasDocument = {
+    id: 'c1', projectId: 'p1', name: 'c1', nodes: [upstream, downstream],
+    edges: [{ id: 'e1', source: 'up', target: 'down' }],
+    viewport: { x: 0, y: 0, zoom: 1 }, createdAt: '', updatedAt: '',
+  };
+  assert.equal(buildMediaEstimateRequest(downstream, videoModel, canvas)?.inputVideoSeconds, 4);
+  upstream.data.outputAssets = [asset({ id: 'out-unknown', durationSec: undefined })];
+  assert.equal(buildMediaEstimateRequest(downstream, videoModel, canvas), undefined);
+  // Empty upstream node defers to downstream's concrete uploaded video before falling back to planned duration.
+  upstream.data.outputAssets = [];
+  downstream.data.inputAssets = [asset({ id: 'own15', durationSec: 15 })];
+  assert.equal(buildMediaEstimateRequest(downstream, videoModel, canvas)?.inputVideoSeconds, 15);
+  downstream.data.inputAssets = [];
+  assert.equal(buildMediaEstimateRequest(downstream, videoModel, canvas)?.inputVideoSeconds, 6);
+
+  assert.equal(isVideoConditionedEstimate(downstream, canvas), true);
+  assert.equal(isVideoConditionedEstimate(extend), true);
+  assert.equal(isVideoConditionedEstimate(i2v), false);
+  assert.equal(isVideoConditionedEstimate(makeNode({ mode: 'text-to-video' })), false);
+
+  // Lipsync, upscale, and image-to-image stay skipped.
+  assert.equal(buildMediaEstimateRequest(makeNode({ mode: 'lipsync' }), videoModel), undefined);
+  assert.equal(buildMediaEstimateRequest(makeNode({ mode: 'upscale' }), videoModel), undefined);
+  const imageModel: ModelDescriptor = {
+    ...videoModel, id: 'opendesign:gpt-image-2', modality: 'image', priceUsd: undefined, priceUnit: undefined,
+  };
+  const i2i = makeNode({
+    mode: 'image-to-image', inputAssets: [asset({ id: 'i1', kind: 'image', relativePath: 'assets/i1.png' })],
+  }, 'image');
+  assert.equal(buildMediaEstimateRequest(i2i, imageModel), undefined);
+});
+
+test('confirmedPaidQuote enforces scope, expiry, range, and optional requireExact', () => {
+  const future = new Date(2000).toISOString();
+  const base = {
+    credits: 2000, exact: false, is_estimate: true, waiver_applied: false,
+    model: 'seedance-2.6', workspace_id: 'w', quote_expires_at: future,
+  };
+  assert.deepEqual(confirmedPaidQuote(base, 'w', 'seedance-2.6', 1000, 10_000), { costUsd: 0.2, expiresAt: future });
+  assert.equal(confirmedPaidQuote(base, 'w', 'seedance-2.6', 1000, 10_000, true), undefined);
+  assert.equal(confirmedPaidQuote({ ...base, range: true }, 'w', 'seedance-2.6', 1000, 10_000), undefined);
+  assert.equal(confirmedPaidQuote(base, 'other', 'seedance-2.6', 1000, 10_000), undefined);
+  assert.equal(confirmedPaidQuote(base, 'w', 'other', 1000, 10_000), undefined);
+  assert.equal(confirmedPaidQuote(base, 'w', 'seedance-2.6', 2000, 10_000), undefined);
+  assert.equal(confirmedPaidQuote({ credits: 4000, exact: true }, 'w', 'magi-2', 1000, 10_000, true), 0.4);
 });
 
 test('Compute with media credits only and omit missing denominators', () => {

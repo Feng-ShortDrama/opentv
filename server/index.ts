@@ -171,6 +171,7 @@ import {
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { observeConnection } from './connection-tracking.ts';
+import { resolveProjectCreateTracking } from './tracking-inputs.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
 import { injectUiPreferencesIntoHtml, parseUiPreferenceSource } from '../shared/ui-preferences.ts';
 import { lazyRemake, mountLazyRemake } from './remake/lazy.ts';
@@ -690,8 +691,7 @@ export async function createServer(
       aspectRatio?: AspectRatio;
       description?: string;
       rootDir?: string;
-      initialPrompt?: string;
-      draftId?: string;
+      initialPrompt?: string; draftId?: string; source?: string; entryId?: string;
       tags?: string[];
     };
 
@@ -730,12 +730,8 @@ export async function createServer(
     });
 
     tracker.trackWorkCreated({
-      workId: result.project.id,
-      draftId: body.draftId,
-      source: body.rootDir?.trim() ? 'link_folder' : body.initialPrompt?.trim() ? 'home_prompt' : 'blank',
-      kind: result.project.kind,
-      aspectRatio: result.project.aspectRatio,
-      caller: 'ui',
+      workId: result.project.id, draftId: body.draftId, ...resolveProjectCreateTracking(body),
+      kind: result.project.kind, aspectRatio: result.project.aspectRatio, caller: 'ui',
       ctx: extractRequestTrackingContext(c.req.raw),
     });
 
@@ -3818,7 +3814,7 @@ export async function createServer(
     cancelLocalH3(providers);
     const clearState = shouldWriteRuntimeState && clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
     const results = await Promise.allSettled([closeWatcher, clearState, cancelPendingLogin(), runtime?.close(), stopLocalModelProcesses(),
-      children.close(), jobs.close(stopped), agentRuntime.close(), waitForStartupMcpReady(startupMcpReady)]);
+      children.close(), remake.close(), jobs.close(stopped), agentRuntime.close(), waitForStartupMcpReady(startupMcpReady)]);
     await providers.drainWrites();
     await tracker.shutdown(Math.max(1, Math.ceil(deadline - performance.now())));
     for (const result of results) if (result.status === 'rejected') throw result.reason;

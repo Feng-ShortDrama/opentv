@@ -22,7 +22,7 @@ Use resolution as the comparison label (e.g. 2K or 1080p). Put the reference inp
 - Public pricing supplies published personal plan amounts and monthly-equivalent grants where present. For tiers absent there, the optional commerce plan field `monthlyPaygCredits` must be expressed in 10,000 credits per USD. Missing amounts stay blank.
 - The workspace snapshot supplies the plan period and plan grant balance. The model-discounts endpoint supplies model discounts without expiry. These alone cannot establish campaign enrollment.
 - Proposed optional snapshot fields `mediaBenefits` and `mediaQuotes` must match [the validated contract](../shared/tv-membership.ts). Invalid entries are ignored individually, including unverified quotes. Do not publish customer price comparisons until verified. When fields are missing, no active campaign, personal deadline or comparison price is inferred from tier.
-- A zero-cost estimate requires an exact zero quote plus `waiver_applied`, `workspace_id`, `model`, `quote_expires_at` and `max_concurrent_tasks`. Never infer free usage from a zero alone.
+- A zero-cost estimate requires an exact zero quote plus `waiver_applied`, `workspace_id`, `model`, `quote_expires_at` and optional `max_concurrent_tasks` (omitted when no per-workspace concurrency cap applies). Never infer free usage from a zero alone.
 
 The desktop does not backfill grants. Before enabling the campaign, validate effective eligibility at launch in AMR, grant the discount once per applicable workspace, retain later expiries, and compare real workspace quotes with settlement.
 

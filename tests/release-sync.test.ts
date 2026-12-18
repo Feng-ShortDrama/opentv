@@ -505,7 +505,10 @@ sha512: def==
         writeFileSync(path, JSON.stringify(manifest));
         return 'current';
       }
-      if (feeds.has(key)) return 'old-feed';
+      if (feeds.has(key)) {
+        writeFileSync(path, feeds.get(key)!);
+        return 'old-feed';
+      }
     },
     put(key, path, etag, headers) {
       events.push(key);
@@ -1390,15 +1393,35 @@ test('a configured artifact prefix outside the history works across release, cha
   }
 });
 
-test('every non-dry-run sync waits for desktop-production-release approval', () => {
+test('only sync downstream of the approved desktop release skips a second production approval', () => {
   const { sync } = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8')).jobs;
-  const environment = (inputs: object) => new Function('inputs', 'return ' + sync.environment.slice(3, -2))(inputs);
-  // The release event has no inputs, so it is a real sync.
-  assert.equal(environment({}), 'desktop-production-release');
-  assert.equal(environment({ dry_run: false }), 'desktop-production-release');
-  assert.equal(environment({ dry_run: true }), '');
-  // Draft publication calls this workflow, so the approval also covers desktop-release.yml.
-  const caller = parse(readFileSync(new URL('../.github/workflows/desktop-release.yml', import.meta.url), 'utf8')).jobs.sync;
+  const { release, sync: caller } = parse(readFileSync(new URL('../.github/workflows/desktop-release.yml', import.meta.url), 'utf8')).jobs;
+  assert.equal(release.environment, "${{ !inputs.dry_run && 'desktop-production-release' || '' }}");
+  assert.equal(caller.needs, 'release');
+  assert.equal(caller.if, '!inputs.dry_run');
   assert.equal(caller.uses, './.github/workflows/release-sync.yml');
   assert.equal(caller.with.dry_run, false);
+  assert.equal(caller.with.tag, '${{ github.ref_name }}');
+
+  const evaluate = new Function('github', 'inputs', 'format', 'return ' + sync.environment.slice(3, -2));
+  const format = (pattern: string, ...values: string[]) => pattern.replace(/\{(\d+)\}/g, (_, i) => values[i]);
+  const repository = 'nexu-io/opentv';
+  const tag = 'v0.1.5';
+  const ref = 'refs/tags/' + tag;
+  const environment = (workflow: string, event: string, inputs: object, source = ref) =>
+    evaluate({ repository, event_name: event, workflow_ref: repository + '/.github/workflows/' + workflow + '.yml@' + source }, inputs, format);
+  const approved = { ...caller.with, tag };
+  const production = 'desktop-production-release';
+  for (const event of ['push', 'workflow_dispatch']) {
+    assert.equal(environment('desktop-release', event, approved), '');
+    assert.equal(environment('desktop-release', event, approved, 'refs/tags/v0.1.4'), production);
+    assert.equal(environment('other', event, approved), production);
+  }
+  assert.equal(environment('release-sync', 'release', {}), production);
+  for (const source of ['refs/heads/main', ref]) {
+    for (const inputs of [approved, { tag, feeds_only: true }, { rollback_to: '0.1.4' }]) {
+      assert.equal(environment('release-sync', 'workflow_dispatch', { ...inputs, dry_run: false }, source), production);
+      assert.equal(environment('release-sync', 'workflow_dispatch', { ...inputs, dry_run: true }, source), '');
+    }
+  }
 });

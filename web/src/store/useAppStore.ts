@@ -99,6 +99,7 @@ import type {
   WorkflowTemplate,
 } from '@shared/types';
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
+import { pricingPageAreas, type OpenPricingPage } from '../tracking/pricing';
 import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
 import { matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
 import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricing';
@@ -887,7 +888,7 @@ export interface AppState extends ConfirmationState {
     kind?: ProjectMetadata['kind'];
     aspectRatio?: AspectRatio;
     description?: string;
-    initialPrompt?: string; draftId?: string;
+    initialPrompt?: string; draftId?: string; source?: 'seedance_banner'; entryId?: string;
     initialFiles?: File[];
     launchAgent?: boolean;
     agentId?: string;
@@ -1112,7 +1113,7 @@ export interface AppState extends ConfirmationState {
   setCanvasToolMode: (mode: CanvasToolMode) => void;
   setCanvasInputMode: (mode: CanvasInputMode) => void;
   setCanvasScrollbarMode: (mode: CanvasScrollbarMode) => void;
-  openPricingPage: (hookId: 'sidebar_pricing' | 'home_banner_pricing' | 'canvas_header_pricing', viaLink?: boolean) => void;
+  openPricingPage: OpenPricingPage;
   openModal: (
     kind: Exclude<NonNullable<ModalState>['kind'], 'missing-assets'>,
     section?: string,
@@ -2124,7 +2125,7 @@ function createAppStore(
       kind: input.kind ?? 'short-drama',
       aspectRatio: input.aspectRatio ?? get().defaultAspectRatio,
       description: input.description,
-      initialPrompt: input.initialPrompt, draftId: input.draftId,
+      initialPrompt: input.initialPrompt, draftId: input.draftId, source: input.source, entryId: input.entryId,
     }, needsDraftScope(get()));
 
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
@@ -4734,10 +4735,9 @@ function createAppStore(
     set({ canvasScrollbarMode });
   },
 
-  openPricingPage: (hookId, viaLink = false) => {
+  openPricingPage: (hookId, viaLink = false, campaign) => {
     if (!showPricing(get())) return;
-    const area = hookId === 'sidebar_pricing' ? 'sidebar' : hookId === 'home_banner_pricing' ? 'home_banner' : 'canvas_header';
-    trackUiClick(area, 'open_pricing', { hook_id: hookId, nav_target: 'pricing' });
+    trackUiClick(pricingPageAreas[hookId], 'open_pricing', { hook_id: hookId, nav_target: 'pricing', ...campaign });
     // NavLink owns link navigation, including modified clicks and new tabs.
     if (!viaLink) navigateApp(homeTabToPath('pricing'));
   },

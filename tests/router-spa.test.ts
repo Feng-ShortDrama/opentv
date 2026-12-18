@@ -539,8 +539,8 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox'] });
     const page = await browser.newPage();
     page.setDefaultTimeout(7000);
-    await page.goto(url + '/remake');
-    await page.locator('.adp-composer [role="tab"]:last-of-type').click();
+    await page.goto(url + '/remake?lang=zh');
+    await page.locator('::-p-aria(本地视频[role="tab"])').click();
     await page.waitForSelector('.adp-drop-wrap');
     const drop = (...names: string[]) => page.$eval('.adp-drop-wrap', (el, files) => {
       const transfer = new DataTransfer();
