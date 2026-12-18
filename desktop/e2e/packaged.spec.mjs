@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { checkLoopbackConnections, packagedChecks, sampleMemory } from './startup.mjs';
@@ -106,6 +106,48 @@ test('home drafts follow the renderer across sidecar ports', async ({ desktop })
   await expect(next.ui('home-composer-input')).toHaveValue(draft);
   await next.stop();
 });
+
+for (const [state, savedDraft] of [['missing', null], ['cleared', ''], ['edited', 'Keep this draft']]) {
+  test(`upgrade after a downgrade handles the ${state} draft behind a v2 marker`, async ({ desktop }) => {
+    test.skip(process.platform !== 'linux' || candidate, 'Models the stable profile under isolated XDG directories');
+    if (desktop.env.OPENTV_PORT === '41730') desktop.env.OPENTV_PORT = '41731';
+    const current = await desktop.start();
+    if (savedDraft !== null) {
+      await current.ui('home-composer-input').fill('Original draft');
+      await current.ui('home-composer-input').fill(savedDraft);
+    }
+    await current.stop();
+    const root = desktop.env.XDG_CONFIG_HOME;
+    const file = readdirSync(root, { recursive: true }).find(name => path.basename(name) === 'renderer-port');
+    const marker = path.join(root, file);
+    expect(readFileSync(marker, 'utf8')).toBe('v2:' + new URL(current.origin).port);
+
+    // A 0.1.3 launch uses the conventional port without reading or writing the journal.
+    // Bypass migration for that launch, then restore the original marker and its time.
+    const saved = marker + '.saved';
+    renameSync(marker, saved);
+    writeFileSync(marker, 'v2:41730');
+    desktop.env.OPENTV_PORT = '41730';
+    const previous = await desktop.start();
+    expect(new URL(previous.origin).port).toBe('41730');
+    await previous.ui('home-composer-input').fill('Edited after downgrade');
+    await previous.stop();
+    renameSync(saved, marker);
+    const cache = path.join(path.dirname(marker), 'compile-cache', '0.1.3');
+    mkdirSync(cache, { recursive: true });
+    utimesSync(cache, new Date(), new Date());
+
+    desktop.env.OPENTV_PORT = '0';
+    const upgraded = await desktop.start();
+    const recovered = await upgraded.ui('home-composer-input').inputValue();
+    await upgraded.ui('home-composer-input').fill('');
+    await upgraded.stop();
+    const next = await desktop.start();
+    await expect(next.ui('home-composer-input')).toHaveValue('');
+    await next.stop();
+    expect(recovered).toBe(savedDraft ?? 'Edited after downgrade');
+  });
+}
 
 for (const port of ['49201', '41730']) {
   test(`unmarked renderer storage survives ${port} → random → ${port}`, async ({ desktop }) => {
