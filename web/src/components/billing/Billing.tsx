@@ -277,7 +277,9 @@ function useWallet() {
                 trackedSettled.operationId.toLowerCase() === walletData.settledCreditOperationId.toLowerCase()),
             );
             setBonusOverrides(undefined);
-            controller.clearCheckout();
+            if (!trackedSettled || matchesTracked) {
+              controller.clearCheckout();
+            }
             if (matchesTracked) {
               activeOrdersRef.current.delete(workspaceId);
               if (!signal.aborted) {

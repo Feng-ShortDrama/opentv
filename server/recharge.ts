@@ -625,7 +625,7 @@ export function rechargeRoutes(
       const createOutcome = await createDirectOrder(effectiveClientOpId, alreadyPersistedSameClientOp);
       if (createOutcome.kind === 'response') return createOutcome.res;
       if (createOutcome.kind === 'terminal_unpaid') {
-        return rotateAndCreateDirectOrder(createOutcome.operationId, createOutcome.derivedOpId);
+        return await rotateAndCreateDirectOrder(createOutcome.operationId, createOutcome.derivedOpId);
       }
 
       // Security invariant: if checkoutUrl is present (non-nullish), strictly validate it as a Stripe URL.
@@ -634,7 +634,7 @@ export function rechargeRoutes(
           ? (createOutcome.data as { checkoutUrl?: unknown }).checkoutUrl
           : undefined;
       if (rawCheckoutUrl !== undefined && rawCheckoutUrl !== null) {
-        return finalizeDirectCheckout(createOutcome.data, effectiveClientOpId, createOutcome.derivedOpId, createOutcome.walWritten);
+        return await finalizeDirectCheckout(createOutcome.data, effectiveClientOpId, createOutcome.derivedOpId, createOutcome.walWritten);
       }
 
       // Idempotent 200 without checkoutUrl: dispatch by operation.paymentStatus instead of failing with 502.
@@ -696,7 +696,7 @@ export function rechargeRoutes(
       }
 
       if (paymentStatus === 'failed' || paymentStatus === 'expired') {
-        return rotateAndCreateDirectOrder(opId, createOutcome.derivedOpId);
+        return await rotateAndCreateDirectOrder(opId, createOutcome.derivedOpId);
       }
 
       if (paymentStatus === 'awaiting_payment' || paymentStatus === 'created' || paymentStatus === 'unknown') {

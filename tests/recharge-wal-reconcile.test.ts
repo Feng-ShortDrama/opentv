@@ -538,3 +538,76 @@ test('review P2 #2: concurrent GET /balance (and ?reconcile=1) during in-flight 
   const persisted = JSON.parse(await readFile(pendingStorePath, 'utf8')) as { entries: Array<{ operationId: string }> };
   assert.equal(persisted.entries[0]?.operationId, deriveDesktopOperationId('A', CLIENT_OP_1));
 });
+
+test('review P2 #2b: concurrent GET /balance during rotated retry after terminal_unpaid stays protected by inFlightCreates', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-review-p2-2b-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pendingStorePath = path.join(dir, 'pending-recharge.json');
+
+  const current = {
+    workspaceId: 'A', activeWorkspaceId: 'A', workspaceMemberId: 'member', workspaceName: 'Team A',
+    role: 'owner', lifecycleState: 'active', permissions: { canManageBilling: true },
+  };
+  const snapshot = {
+    ...current,
+    plan: { tier: 'free' },
+    permissions: { canRecharge: true },
+    apiWallet: { enabled: true, balanceUsd: '10.0000' },
+  };
+
+  let createCalls = 0;
+  let rotatedClientOp = '';
+  const rotatedStarted = Promise.withResolvers<void>();
+  const releaseRotated = Promise.withResolvers<void>();
+  let upstreamStatusPolls = 0;
+
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    const req = new Request(url, init);
+    const pathname = new URL(url).pathname;
+    if (pathname.endsWith('/current')) return Response.json(current);
+    if (pathname.endsWith('/billing/snapshot')) return Response.json(snapshot);
+    if (pathname.endsWith('/cancel') && req.method === 'POST') return Response.json({ status: 'already_expired' });
+    if (pathname.endsWith('/billing/desktop-recharges') && req.method === 'POST') {
+      const body = await req.json() as { clientOperationId: string };
+      createCalls += 1;
+      if (createCalls === 1) {
+        return Response.json(
+          { error: 'billing_unavailable', operation: { operationId: OP_ID_1, paymentStatus: 'failed', entitlementStatus: 'not_started' } },
+          { status: 503 },
+        );
+      }
+      rotatedClientOp = body.clientOperationId;
+      rotatedStarted.resolve();
+      await releaseRotated.promise;
+      throw new TypeError('socket hang up on rotated retry');
+    }
+    if (pathname.includes('/billing/desktop-recharges/') && req.method === 'GET') {
+      upstreamStatusPolls += 1;
+      return Response.json({ error: 'not_found' }, { status: 404 });
+    }
+    throw new Error('Unexpected fetch: ' + url);
+  });
+
+  const app = rechargeRoutes(
+    async () => ({ signedIn: true, accountScope: 'scope', workspaceId: 'A', userId: 'user-owner-1' }),
+    async () => ({ apiUrl: OPENDESIGN_API_URL, token: 'mock-control', userId: 'user-owner-1' }),
+    async () => 'direct',
+    { pendingStorePath },
+  );
+
+  const reqPromise = app.request('/recharge', {
+    method: 'POST',
+    headers: { 'X-OpenTV-Account-Scope': 'scope', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_1 }),
+  });
+  await rotatedStarted.promise;
+
+  const bal = await app.request('/balance?reconcile=1', { headers: { 'X-OpenTV-Account-Scope': 'scope' } });
+  assert.equal(bal.status, 200);
+  assert.equal(upstreamStatusPolls, 0);
+
+  releaseRotated.resolve();
+  assert.equal((await reqPromise).status, 502);
+  const persisted = JSON.parse(await readFile(pendingStorePath, 'utf8')) as { entries: Array<{ operationId: string }> };
+  assert.equal(persisted.entries[0]?.operationId, deriveDesktopOperationId('A', rotatedClientOp));
+});
