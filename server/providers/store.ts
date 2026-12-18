@@ -2972,7 +2972,7 @@ export class ProviderService {
         model: model.id,
         prompt: req.prompt,
         aspectRatio: req.aspectRatio,
-        resolution: req.resolution,
+        resolution: req.resolution, referenceImages: req.referenceImages,
         signal: req.signal,
         onProgress: req.onProgress,
       });
