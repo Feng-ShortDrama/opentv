@@ -80,8 +80,8 @@
       "name": "MAGI-2",
       "specification": "1080p",
       "unit": "second",
-      "microsPerUnit": 80000,
-      "details": "5 秒 · 原生音频"
+      "microsPerUnit": 48000,
+      "details": "5 秒 · 原生音频 · 无视频输入"
     },
     {
       "name": "HappyWan",

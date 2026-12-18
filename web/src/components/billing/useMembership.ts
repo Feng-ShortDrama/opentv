@@ -12,7 +12,7 @@ export function useMembership(enabled = true) {
   const workspace = account?.signedIn ? account.workspaceId : undefined;
   const key = enabled && standalone && account && !account.workspaceConfirmationRequired && !account.billingWorkspaceUnresolved &&
     (!account.signedIn || (scope && workspace)) ? JSON.stringify([scope, workspace, locale]) : undefined;
-  const [state, setState] = useState<{ key: string; data?: MembershipData; error?: boolean }>();
+  const [state, setState] = useState<{ key: string; data?: MembershipData; error?: 'workspace' | 'unavailable' }>();
   const [now, tick] = useState(Date.now);
   const [revision, refresh] = useState(0);
   useEffect(() => {
@@ -22,16 +22,23 @@ export function useMembership(enabled = true) {
       const response = await apiFetch('/billing/membership?locale=' + encodeURIComponent(locale), {
         signal: controller.signal, cache: 'no-store', headers: scope ? { 'X-OpenTV-Account-Scope': scope } : {},
       });
+      if (response.status === 409) {
+        if (!controller.signal.aborted) setState({ key, error: 'workspace' });
+        return;
+      }
       if (!response.ok) throw new Error('Membership unavailable');
       const data: MembershipData = await response.json();
-      if (data.config && data.workspaceId !== workspace) throw new Error('Workspace changed');
+      if (data.config && data.workspaceId !== workspace) {
+        if (!controller.signal.aborted) setState({ key, error: 'workspace' });
+        return;
+      }
       if (!controller.signal.aborted) {
         tick(Date.now());
         setState({ key, data: data.config ? data : undefined });
       }
     };
     void load().catch(() => {
-      if (!controller.signal.aborted) setState({ key, error: true });
+      if (!controller.signal.aborted) setState({ key, error: 'unavailable' });
     });
     const update = () => refresh(n => n + 1);
     const timer = window.setInterval(update, 60000);
@@ -42,7 +49,14 @@ export function useMembership(enabled = true) {
       window.removeEventListener('focus', update);
     };
   }, [key, workspace, scope, locale, revision]);
-  const data = key && state?.key === key ? state.data : undefined;
+  const result = key && state?.key === key ? state : undefined;
+  const data = result?.data;
+  const reload = async () => {
+    if (result?.error === 'workspace') {
+      await useAppStore.getState().refreshAccount(true, { skipModels: true });
+    }
+    refresh(n => n + 1);
+  };
   useEffect(() => {
     if (!data) return;
     const timer = window.setInterval(() => tick(Date.now()), 1000);
@@ -54,12 +68,12 @@ export function useMembership(enabled = true) {
   const date = (time: string) => new Date(time).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' });
   const text = tvMembership[locale];
   // The TV merchandising resource is optional. Subscription status belongs to the active workspace.
-  const billing = key && scope && workspace && !account?.billingSyncWarning && account?.billing?.source === 'workspace_snapshot'
+  const billing = result?.error !== 'workspace' && key && scope && workspace && !account?.billingSyncWarning && account?.billing?.source === 'workspace_snapshot'
     ? account.billing : undefined;
   const current = data?.current ?? (billing?.planTier ? {
     tier: billing.planTier, interval: billingCycle(billing.billingInterval), status: billing.planStatus,
     periodEnd: billing.planPeriodEnd, availableUsd: billing.subscriptionCreditsUsd,
   } : undefined);
   return { data, current, campaign, grants, now, date, text, workspaceName: account?.activeWorkspace?.workspaceName,
-    error: Boolean(key && state?.key === key && state.error), reload: () => refresh(n => n + 1) };
+    error: Boolean(result?.error), reload };
 }

@@ -28,10 +28,11 @@ const featured = [
   {
     name: 'MAGI-2', slug: 'magi-2', icon: 'magi',
     unit: 'clip',
-    settings: [
-      { label: '1080p · 5s · native audio', micros: 400000 },
-      { label: '1080p · 4s · native audio', micros: 320000 },
-    ],
+    // Go MAGI-2: $0.048/s without video input. Reference-video jobs have a different rate.
+    settings: [5, 4].map(seconds => ({
+      label: `1080p · ${seconds}s · native audio · no video input`,
+      durationSeconds: seconds, micros: 48_000 * seconds,
+    })),
   },
   {
     name: 'HappyWan', slug: 'happywan', icon: 'happywan',

@@ -1694,7 +1694,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         await page.waitForSelector(tip, { visible: true, timeout: 3000 }).catch(err => {
           throw new Error('Missing pricing tooltip in ' + area, { cause: err });
         });
-        assert.match(await page.$eval(tip, el => el.textContent ?? ''), /1080p.*\$0\.40/);
+        assert.match(await page.$eval(tip, el => el.textContent ?? ''), /1080p.*\$0\.048.*\$0\.24/);
         assert.ok(await page.$eval(tip, el => {
           const rect = el.getBoundingClientRect();
           return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;

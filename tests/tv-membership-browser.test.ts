@@ -114,7 +114,11 @@ test('Membership compares effective unit prices separately from regular output a
   const page = await browser.newPage();
   page.setDefaultTimeout(8000);
   await page.setRequestInterception(true);
+  let workspaceConflict = false;
   page.on('request', req => {
+    if (workspaceConflict && new URL(req.url()).pathname === '/api/billing/membership') {
+      return void req.respond({ status: 409, contentType: 'application/json', body: '{"error":"workspace_changed"}' });
+    }
     if (req.url().startsWith(url) || req.url().startsWith('data:')) void req.continue();
     else void req.abort();
   });
@@ -160,13 +164,19 @@ test('Membership compares effective unit prices separately from regular output a
   assert.match(await page.$eval('.tm-grid + .tv-sales', el => el.textContent ?? ''), /需要更高用量？.*联系我们/);
   const output = () => page.$$eval('.tm-output td', cells => cells.map(c => c.textContent));
   const normal = await output();
+  const magi = '.tm-prices tr:has(th[scope="row"])';
+  const magiPrices = () => page.$$eval(magi, rows => {
+    const row = rows.find(r => r.querySelector('th')?.textContent?.startsWith('MAGI-2'));
+    return Array.from(row?.querySelectorAll('td') ?? [], cell => cell.textContent);
+  });
+  assert.deepEqual(await magiPrices(), ['$0.0240/秒', '$0.0160/秒', '$0.0137/秒']);
   const outputHeader = () => page.$eval('.tm-output thead th', el => el.textContent);
   assert.equal(await outputHeader(), '年付 · 每月多模态额度 · 常规价');
   assert.equal(await page.$eval('.tm-output th[scope=rowgroup]', el => el.textContent), '视频 · 每条 5 秒');
   assert.deepEqual(normal.slice(0, 15), [
     '90 条', '226 条', '529 条',
     '173 条', '434 条', '1,012 条',
-    '300 条', '750 条', '1,750 条',
+    '500 条', '1,250 条', '2,916 条',
     '290 条', '727 条', '1,696 条',
     '431 条', '1,079 条', '2,517 条',
   ]);
@@ -209,6 +219,7 @@ test('Membership compares effective unit prices separately from regular output a
   ]);
   assert.equal(await headline(), '低至 $0.035/秒 · 最高省 85.7%');
   assert.equal(await salesHref(), membershipContact);
+  assert.deepEqual(await magiPrices(), ['$0.0320/秒', '$0.0256/秒', '$0.0206/秒']);
   assert.equal(await outputHeader(), '月付 · 每月多模态额度 · 常规价');
   assert.deepEqual(await output(), normal);
   await page.locator('.tm-switch [role="tab"]:last-of-type').click();
@@ -230,6 +241,15 @@ test('Membership compares effective unit prices separately from regular output a
   const reference = await page.$$eval('.tv-rates tbody tr', rows => rows.map(row => row.textContent ?? ''));
   assert.match(reference[0], /Seedance 2\.6.*\$6\.0264/);
   assert.equal(reference.filter(row => row.startsWith('Seedance 2.6')).length, 1);
+  assert.match(reference.find(row => row.startsWith('MAGI-2')) ?? '', /\$0\.24/);
+  const magiCard = '.tv-estimates [data-unit="clip"]:has([aria-label^="MAGI-2"])';
+  assert.deepEqual(await page.$$eval(magiCard + ' b', els => els.map(el => el.textContent)),
+    ['125 条', '250 条', '625 条', '1,250 条', '2,500 条']);
+  assert.match(await page.$eval(magiCard + ' .tv-info', el => el.getAttribute('aria-label') ?? ''),
+    /1080p.*5秒.*含原生音频.*无视频输入.*\$0\.048.*\$0\.24/);
+  await page.locator('#tv-amount').fill('24');
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('.tv-examples span'))
+    .some(el => el.textContent?.includes('MAGI-2') && el.querySelector('b')?.textContent?.includes('150')));
   member = true;
   await handle.providers.getAccountStatus(true);
   await page.reload({ waitUntil: 'domcontentloaded' });
@@ -270,6 +290,16 @@ test('Membership compares effective unit prices separately from regular output a
   await page.waitForSelector('.tm-grid');
   assert.equal(await page.$('.tm-error'), null);
 
+  workspaceConflict = true;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.tm-error');
+  assert.ok(await page.$('.tv-packs'));
+  assert.equal(await page.$('.tm-grid, .tm-active'), null);
+  workspaceConflict = false;
+  await page.click('.tm-error button');
+  await page.waitForSelector('.tm-grid');
+  assert.equal(await page.$('.tm-error'), null);
+
   const { project, canvas } = await handle.store.createProject({ name: 'Waiver Dock' });
   await handle.store.addNode(project.id, canvas.id, {
     id: 'vid-waiver', type: 'video', position: { x: 240, y: 180 },
@@ -294,7 +324,7 @@ test('Membership compares effective unit prices separately from regular output a
   await dock.goto(`${url}/projects/${project.id}/canvas/${canvas.id}?lang=zh`, { waitUntil: 'domcontentloaded' });
   await dock.waitForSelector('.react-flow__node[data-id="vid-waiver"]');
   await dock.$eval('.react-flow__node[data-id="vid-waiver"]', el => (el as HTMLElement).click());
-  await dock.waitForFunction(() => document.querySelector('.otv-dock-cost')?.textContent === '预计扣费 $0 · 并发 1');
+  await dock.waitForFunction(() => document.querySelector('.otv-dock-cost')?.textContent === '单次预计扣费 $0 · 并发 1');
   await dock.evaluate(() => {
     const seen: string[] = [];
     (window as unknown as { __dockCosts: string[] }).__dockCosts = seen;
@@ -306,5 +336,5 @@ test('Membership compares effective unit prices separately from regular output a
   await new Promise(resolve => setTimeout(resolve, 800));
   assert.ok(estimateCalls >= startCalls + 1);
   const seen = await dock.evaluate(() => (window as unknown as { __dockCosts: string[] }).__dockCosts);
-  assert.deepEqual([...new Set(seen)], ['预计扣费 $0 · 并发 1']);
+  assert.deepEqual([...new Set(seen)], ['单次预计扣费 $0 · 并发 1']);
 });

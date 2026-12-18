@@ -166,7 +166,7 @@ export default function PricingPage() {
   const cards = models.filter(m => m.featured && m.unit !== 'request');
   const launchClip = cards.find(m => m.name === seedance26.name && m.unit === 'clip');
   const sampleClip = launchClip ?? cards.find(m => m.slug === 'doubao-seedance-2-5-260628');
-  const examples = cards.filter(m => m === sampleClip || m.slug === 'nano-banana-3');
+  const examples = cards.filter(m => m === sampleClip || m.slug === 'magi-2' || m.slug === 'nano-banana-3');
   const groups = [
     ['all', t.all], ['video', t.video], ['image', t.picture],
     ['audio', t.audio], ['3d', '3D'],

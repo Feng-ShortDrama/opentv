@@ -28,17 +28,23 @@ function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, 
   const body = model && estimateBody(node, model, canvas, ratio);
   const [quote, setQuote] = useState<{ scope: string; body: string; costUsd: number; concurrency?: number; until?: number }>();
   const [nonce, retry] = useState(0);
+  // Keep a matching quote during refresh, but never past its actual expiry,
+  // even when the next request hangs. Timer setup must stay outside state updaters.
   useEffect(() => {
-    let stale: number | undefined;
-    setQuote(prev => {
-      if (!prev || prev.scope !== scope || prev.body !== body) return undefined;
-      if (!prev.until) return prev;
-      const left = prev.until - Date.now();
-      if (left <= 0) return undefined;
-      stale = window.setTimeout(() => setQuote(cur => cur?.until && cur.until <= Date.now() ? undefined : cur), left);
-      return prev;
-    });
-    if (!scope || !body) return () => window.clearTimeout(stale);
+    const until = quote?.until;
+    if (!until) return;
+    let timer: number;
+    const expire = () => {
+      const remaining = until - Date.now();
+      if (remaining > 0) timer = window.setTimeout(expire, Math.min(remaining, 2_147_483_647));
+      else setQuote(current => current?.until === until ? undefined : current);
+    };
+    expire();
+    return () => window.clearTimeout(timer);
+  }, [quote?.until]);
+  useEffect(() => {
+    setQuote(prev => prev?.scope === scope && prev?.body === body ? prev : undefined);
+    if (!scope || !body) return;
     const controller = new AbortController();
     let expiry: number | undefined;
     const timer = window.setTimeout(async () => {
@@ -65,7 +71,6 @@ function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, 
       }
     }, 150);
     return () => {
-      window.clearTimeout(stale);
       window.clearTimeout(timer);
       window.clearTimeout(expiry);
       controller.abort();
@@ -102,7 +107,7 @@ export function useDockCostLabel({
   if ((cloud && (!catalogReady || !model)) || (lite && model && !isLiteModelId(model.id))) return '';
   const { durationSec, resolution, batchCount } = node.data;
   const count = Math.max(1, Math.min(4, Math.round(batchCount ?? 1)));
-  if (online?.concurrency) return text.cost + ' $0 · ' + text.concurrent(online.concurrency);
+  if (online?.concurrency) return (count > 1 ? text.costEach : text.cost) + ' $0 · ' + text.concurrent(online.concurrency);
   const unitCost = model
     ? online?.costUsd ?? quoteModelGenerationCostUsd(model, { durationSec, resolution, charCount: promptLength })
     : modelId && computeEstimatedCostUsd(modelId, { durationSec });

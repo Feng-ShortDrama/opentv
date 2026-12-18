@@ -25,3 +25,7 @@ Use resolution as the comparison label (e.g. 2K or 1080p). Put the reference inp
 - A zero-cost estimate requires an exact zero quote plus `waiver_applied`, `workspace_id`, `model`, `quote_expires_at` and `max_concurrent_tasks`. Never infer free usage from a zero alone.
 
 The desktop does not backfill grants. Before enabling the campaign, validate effective eligibility at launch in AMR, grant the discount once per applicable workspace, retain later expiries, and compare real workspace quotes with settlement.
+
+### MAGI-2 reference example
+
+For [Go MAGI-2](https://router.open-design.ai/zh/models/magi-2/#pricing), use 1080p with native audio and no reference video. Set the membership resource's regular `outputExamples` rate to 48,000 USD micros per second. If the desktop resource overrides `featuredModels`, use 240,000 micros for a 5-second clip and 192,000 for 4 seconds. Update both resources together. The rate with reference video is different. None of these display examples set the settlement price.
