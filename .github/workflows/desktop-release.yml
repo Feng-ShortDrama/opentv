@@ -70,7 +70,7 @@ jobs:
           git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
           node --input-type=module -e "import { verifyTag } from './scripts/release/tag.ts'; verifyTag(process.env)"
       - name: Require a successful stable rehearsal before signing
-        if: steps.target.outputs.channel == 'stable'
+        if: steps.target.outputs.channel == 'stable' && !inputs.dry_run
         env:
           GH_TOKEN: ${{ github.token }}
           REQUIRE_REHEARSAL: ${{ vars.DESKTOP_REQUIRE_REHEARSAL }}

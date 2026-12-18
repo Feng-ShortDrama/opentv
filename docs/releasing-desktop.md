@@ -157,12 +157,12 @@ gh workflow run desktop-rehearsal.yml -R nexu-io/opentv --ref main \
   -f version="$version" -f sha="$sha"
 ```
 
-1. 在运行页核对标题中的版本和 SHA。`target` 要求该提交在 main 历史中，最近一次对应的 main 推送 `ci.yml` 和其中的 `OpenTV checks` 均成功，并校验该提交的正式发布说明和飞书摘要。main 可以继续前进，打包和升级始终检出输入的 SHA。
+1. 在运行页核对标题中的版本和 SHA。`target` 要求该提交在 main 历史中，最近一次对应的 main 推送 `ci.yml` 和其中的 `OpenTV checks` 均成功，并在签名前检查该提交是否包含 Confirm 所需脚本、正式发布说明和有效的飞书摘要。main 可以继续前进，打包和升级始终检出输入的 SHA。
 2. 按原流程批准 `macos-signing`、`windows-signing`。检查 `candidate` 的 Apple 芯片、Intel 和 Windows 签名、两台 Mac 公证、三平台安装后的界面冒烟。打包使用目标版本、生产 API 和 stable 更新渠道。
 3. 确认 `upgrade` 的三个 Verify 作业从同一 GitHub Latest 安装包升级到本次候选，最后的 **Confirm** 复核签名、冒烟和升级结果并在临时目录组装校验。整次运行成功后才可推送相同版本和 SHA 的正式 tag。失败时先修复，提交或版本变化后重新预演。
 4. 预演只保留 Actions 产物，不创建 tag 或 Release，不写 R2、更新源或 Sentry，不发飞书，不签发构建来源或 SBOM 证明，不进入生产发布审批。正式 tag 会重新签名打包、演练升级并按原流程审批。测试版 `vX.Y.Z-test.N` 不需要这一步。
 
-正式 tag 的推送与手动重试都会在调度候选前检查 main 上该版本和 SHA 最近一次预演及 Confirm 作业。若已推送 tag 才发现缺少预演，先补跑，成功后重跑原发布任务，保留原 tag。第 3 节的 `dry_run` 不能代替这里的签名预演。
+正式 tag 的推送与手动发布重试（`dry_run=false`）都会在调度候选前检查 main 上该版本和 SHA 最近一次预演及 Confirm 作业。若已推送 tag 才发现缺少预演，先补跑，成功后重跑原发布任务，保留原 tag。第 3 节的只读组装预览（`dry_run=true`）需要已有的同一 tag 候选，不检查预演记录，也不能代替签名预演。
 
 **紧急开关** 仅在获得应急批准后，由管理员将仓库 Actions 变量 `DESKTOP_REQUIRE_REHEARSAL` 临时设为精确的 `false`。它会跳过预演记录检查，并在运行摘要标出 **EMERGENCY BYPASS** 和对应的 tag、SHA。该开关影响期间所有正式 tag，使用后立即删除变量或改回 `true`。未设置和其他值均强制校验。标签保护、签名审批、正式打包、升级与生产审批照常执行。
 
@@ -182,7 +182,7 @@ git merge-base --is-ancestor "$sha" origin/main &&
 1. [Publish desktop release](../.github/workflows/desktop-release.yml) 校验标签格式、保护状态和 main 祖先关系，按该 tag 调度 [Desktop candidates](../.github/workflows/desktop-candidate.yml)。后者在签名前重复检查。只接受无前导零的数字，测试序号可从 0 开始。
 2. 正式版在打包作业前读取该提交的说明。通知开关开启时，用现有发布机器人向 OpenTV 推进群发送浅蓝色开包卡片，含摘要和该 tag 下的完整说明链接。内容校验失败会停止，发送失败只告警。测试版和手动触发的非完整正式构建（如跳过公证、缺 Intel 包或使用自托管 Mac）不发开包卡片。重新构建完整正式包会再次通知，复用候选不会。
 3. 两个渠道都使用 `profile=release`、`api_env=prod`、签名、公证和 Intel Mac。更新源分别为 stable 和 test。Apple 芯片的 `mac_arm64_runner` 默认使用 `macos-15`。仅正式版在 GitHub 托管运行器签发构建来源和 SBOM 证明。常驻的 `opentv-macos-arm64` Mac mini 拒绝签名、不签发证明，也不写入 R2 release 缓存。手动 main 候选不能用于 tag 发布。
-4. 构建从 tag 去掉 v 得到版本，执行 `node scripts/release/sync-versions.ts "$GITHUB_REF_NAME"`，只修改 runner 工作区。根目录和 desktop 各两份 npm 文件、packages/opentv 三份清单、三个插件清单和 Claude marketplace 同步更新。依赖和协议版本保持不变。组装时再次核对更新清单、文件名、渠道和 SBOM。
+4. 构建将正式 tag 或预演目标标签传给 `RELEASE_TAG`，执行 `node scripts/release/sync-versions.ts "$RELEASE_TAG"` 去掉 v 并注入版本，只修改 runner 工作区。根目录和 desktop 各两份 npm 文件、packages/opentv 三份清单、三个插件清单和 Claude marketplace 同步更新。依赖和协议版本保持不变。组装时再次核对更新清单、文件名、渠道和 SBOM。
 5. 两个渠道都核对该 SHA 的 main 推送 CI、Windows 验签、两台 Mac 公证和对应的界面冒烟。正式版自动在同一 tag 运行 [Desktop install check](../.github/workflows/desktop-install-check.yml)，从同一 GitHub Latest 基线升级。核对候选 ID、基线安装包 ID 和摘要。若 Latest 改变，可用 `gh workflow run desktop-install-check.yml --ref "$tag" -f candidate_run="$RUN_ID"` 重新验证原候选。
 
 ## 3. 发布、重试与撤销

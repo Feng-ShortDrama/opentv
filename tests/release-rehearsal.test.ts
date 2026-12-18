@@ -15,7 +15,7 @@ const release = workflow('release').jobs.candidate;
 const repo = 'owner/repo';
 type Step = { name?: string; run?: string; uses?: string; id?: string };
 
-function sparse(t: TestContext, job: typeof release) {
+function sparse(t: TestContext, job: typeof release, missing?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'desktop-rehearsal-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const checkout = job.steps.find((s: Step) => s.uses?.startsWith('actions/checkout@'));
@@ -29,7 +29,10 @@ function sparse(t: TestContext, job: typeof release) {
     return git('rev-parse', 'HEAD');
   };
   git('add', '.');
+  // Only the historical target lacks this file. The workflow's checkout has it.
+  if (missing) git('rm', '--cached', missing);
   const sha = commit();
+  if (missing) git('add', missing);
   const main = commit();
   git('update-ref', 'refs/remotes/origin/main', main);
   const other = commit();
@@ -72,10 +75,26 @@ test('sparse rehearsal entry requires a full SHA on main, stable version, green 
   assert.equal(readFileSync(output, 'utf8'), `sha=${sha}\ntag=v0.1.4\n`);
 });
 
+test('a green historical target missing a confirmation script fails before signing', t => {
+  const { target } = rehearsal.jobs;
+  const step = target.steps.find((s: Step) => s.id === 'validate');
+  for (const file of ['rehearsal.ts', 'evidence.ts', 'assemble.ts']) {
+    const missing = 'scripts/release/' + file;
+    const { dir, sha, execute, run } = sparse(t, target, missing);
+    const result = execute(step.run, {
+      GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_OUTPUT: join(dir, 'output'),
+      TARGET_SHA: sha, TARGET_VERSION: '0.1.4', RUNS: JSON.stringify({ workflow_runs: [run] }),
+      JOBS: JSON.stringify({ jobs: [{ name: 'OpenTV checks', conclusion: 'success' }] }),
+    });
+    assert.notEqual(result.status, 0);
+    assert.ok(result.stderr.includes('Target commit ' + sha + ' is missing ' + missing), result.stderr);
+  }
+});
+
 test('sparse stable tag gate matches a completed main run and its validated target before dispatch', t => {
   const { dir, sha, main, other, run, execute } = sparse(t, release);
   const gate = release.steps.find((s: Step) => s.run?.includes('requireRehearsal'));
-  assert.equal(gate.if, "steps.target.outputs.channel == 'stable'");
+  assert.equal(gate.if, "steps.target.outputs.channel == 'stable' && !inputs.dry_run");
   assert.equal(gate.env.REQUIRE_REHEARSAL, '${{ vars.DESKTOP_REQUIRE_REHEARSAL }}');
   assert.ok(release.steps.indexOf(gate) < release.steps.findIndex((s: Step) => s.id === 'build'));
   const proof = {
@@ -104,6 +123,27 @@ test('sparse stable tag gate matches a completed main run and its validated targ
   assert.match(readFileSync(summary, 'utf8'), new RegExp('EMERGENCY BYPASS.*v0.1.5.*' + sha));
 });
 
+test('rehearsal forwards only the declared signing and read-only cache secrets used by packaging', () => {
+  const { secrets } = rehearsal.jobs.candidate;
+  const { on, jobs } = workflow('candidate');
+  const allowed = [
+    'APPLE_SIGNING_CERTIFICATE_BASE64', 'APPLE_SIGNING_CERTIFICATE_PASSWORD', 'APPLE_TEAM_ID',
+    'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_ID', 'CERTUM_EMAIL', 'CERTUM_OTP',
+    'CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN', 'CLOUDFLARE_R2_CI_CACHE_BUCKET', 'CLOUDFLARE_R2_CI_CACHE_URL',
+    'CLOUDFLARE_R2_CI_CACHE_READ_AK', 'CLOUDFLARE_R2_CI_CACHE_READ_SK',
+  ].sort();
+  assert.notEqual(secrets, 'inherit');
+  assert.deepEqual(Object.keys(secrets).sort(), allowed);
+  for (const name of allowed) {
+    assert.ok(Object.hasOwn(on.workflow_call.secrets, name), name);
+    assert.equal(secrets[name], '${{ secrets.' + name + ' }}');
+  }
+  // Signed production builds skip cache writes and test endpoint injection.
+  const used = new Set(Array.from(JSON.stringify(jobs.package.steps).matchAll(/secrets\.([A-Z0-9_]+)/g), m => m[1]));
+  for (const name of ['CLOUDFLARE_R2_CI_CACHE_WRITE_AK', 'CLOUDFLARE_R2_CI_CACHE_WRITE_SK', 'OPENTV_TEST_ENDPOINTS']) used.delete(name);
+  assert.deepEqual([...used].sort(), allowed);
+});
+
 test('the same run signs and upgrades all three platforms without entering publication or a preview', () => {
   const { candidate, upgrade, confirm } = rehearsal.jobs;
   assert.deepEqual(Object.keys(rehearsal.on), ['workflow_dispatch']);
@@ -116,7 +156,7 @@ test('the same run signs and upgrades all three platforms without entering publi
     profile: 'release', api_env: 'prod', update_channel: 'stable', mac_arm64_runner: 'macos-15',
     include_mac_x64: true, sign: true, notarize: true,
   });
-  assert.doesNotMatch(JSON.stringify(rehearsal), /FEISHU|CACHE_WRITE|R2_RELEASES|production-release|release-sync|gh release|contents":"write/);
+  assert.doesNotMatch(JSON.stringify(rehearsal), /FEISHU|CACHE_WRITE|R2_RELEASES|SENTRY_AUTH_TOKEN|OPENTV_TEST_ENDPOINTS|production-release|release-sync|gh release|contents":"write/);
   assert.deepEqual(upgrade.needs, ['target', 'candidate']);
   assert.equal(upgrade.uses, './.github/workflows/desktop-install-check.yml');
   assert.equal(upgrade.with.candidate_run, '${{ github.run_id }}');
@@ -143,9 +183,12 @@ test('confirmation rejects missing signing, smoke or upgrade evidence on any pla
   const jobs = [mac, mac, win, ...['macos-15', 'macos-15-intel', 'windows-2025'].map(os =>
     job(`upgrade / Verify ${os} from release 456 ${installerKey(assets)}`,
       'Verify upgrade driver for hardened Electron', 'Check installation or real upgrade'))];
-  const check = (list: typeof jobs) => checkRehearsalJobs('123', path =>
-    JSON.stringify(path === 'releases/latest' ? { id: 456, assets } : { jobs: list }));
+  const check = (list: typeof jobs, id: unknown = 456) => checkRehearsalJobs('123', path =>
+    JSON.stringify(path === 'releases/latest' ? { id, assets } : { jobs: list }));
   check(jobs);
+  for (const id of [null, 0, -1, 1.5, '456', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => check(jobs, id), /Invalid latest stable release ID/);
+  }
   for (const [i, j] of jobs.entries()) {
     for (const step of j.steps) assert.throws(() => check(jobs.with(i, { ...j, steps: j.steps.filter(s => s !== step) })));
   }
