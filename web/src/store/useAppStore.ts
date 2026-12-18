@@ -1968,11 +1968,10 @@ function createAppStore(
   },
 
   syncHomeRoute: (homeTab) => {
-    workspaceNavSeq += 1;
     const state = get();
-    if (state.route === 'home' && state.homeTab === homeTab && state.activeProjectId === null) {
-      return;
-    }
+    // The lazy home shell can mount while a startup deep link is already opening.
+    if (state.route === 'home' && state.homeTab === homeTab && state.activeProjectId === null) return;
+    workspaceNavSeq += 1;
     set({ route: 'home', homeTab, activeProjectId: null });
   },
 
