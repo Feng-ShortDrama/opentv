@@ -10,6 +10,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const pendingRechargeRecordSchema = z.object({
   workspaceId: z.string().min(1).max(256),
   operationId: z.string().regex(UUID_RE),
+  clientOperationId: z.string().regex(UUID_RE).optional(),
+  amountUsd: z.number().int().positive().optional(),
+  expectedBonusCents: z.number().int().nonnegative().optional(),
   updatedAt: z.number().int().positive(),
 }).strict();
 

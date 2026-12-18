@@ -1,8 +1,12 @@
 const POLL_INTERVAL = 5 * 60_000;
 const CHECKOUT_DELAYS = [5_000, 15_000, 30_000, 60_000];
 
+export interface BalancePollRefreshOptions {
+  reconcile?: boolean;
+}
+
 interface BalancePollingOptions {
-  refresh: (signal: AbortSignal) => Promise<number | undefined>;
+  refresh: (signal: AbortSignal, options?: BalancePollRefreshOptions) => Promise<number | undefined>;
   hasPendingOrder?: () => boolean;
   onCheckoutTimeout?: () => void;
   window: Pick<Window, 'setTimeout' | 'clearTimeout' | 'addEventListener' | 'removeEventListener'>;
@@ -24,7 +28,7 @@ export function createBalancePolling({ refresh: readBalance, hasPendingOrder, on
     request = undefined;
   }
 
-  async function poll(force = false): Promise<number | undefined> {
+  async function poll(force = false, reconcile = false): Promise<number | undefined> {
     if (disposed || (!force && document.visibilityState !== 'visible')) return undefined;
     if (request) {
       if (!force) return undefined;
@@ -36,7 +40,7 @@ export function createBalancePolling({ refresh: readBalance, hasPendingOrder, on
     request = controller;
     let resolved: number | undefined;
     try {
-      const next = await readBalance(controller.signal);
+      const next = await readBalance(controller.signal, reconcile ? { reconcile: true } : undefined);
       if (!controller.signal.aborted && next !== undefined) {
         // Concurrent usage can debit the wallet while a top-up is settling.
         if (balance !== undefined && next > balance && !hasPendingOrder?.()) {
@@ -124,8 +128,8 @@ export function createBalancePolling({ refresh: readBalance, hasPendingOrder, on
         timer = window.setTimeout(refresh, POLL_INTERVAL);
       }
     },
-    refresh(options?: { force?: boolean }) {
-      return poll(Boolean(options?.force));
+    refresh(options?: { force?: boolean; reconcile?: boolean }) {
+      return poll(Boolean(options?.force), Boolean(options?.reconcile));
     },
     dispose() {
       disposed = true;

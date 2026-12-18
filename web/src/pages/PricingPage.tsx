@@ -11,7 +11,8 @@ import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiInformationLine from 'open-design-ui/icons/information-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
-import { type CheckoutIssue, type PendingRecharge, amounts as defaultAmounts, preview, usd, useBilling, useOffers, usePricingCms } from '../components/billing/Billing';
+import { MAX_CUSTOM_RECHARGE_USD } from '@shared/prism-pricing';
+import { type CheckoutIssue, type PendingRecharge, amounts as defaultAmounts, preview, usd, useBilling, useOffers } from '../components/billing/Billing';
 import { external, getHost } from '../host';
 import { localizedSpec, estimateUnit } from '../i18n/pricing';
 import { rates, seedance26 } from '../components/billing/rates';
@@ -51,9 +52,8 @@ function ModelInfo({ slug, name, hint, preset }: {
 export default function PricingPage() {
   const {
     t: baseCopy, locale, busy, pending, checkout, signIn, wallet, workspaceId, signedIn,
-    pendingRecharge, clearPendingRecharge, pricingConfigVersion, refresh, refreshing, stale, issue,
+    pendingRecharge, clearPendingRecharge, cmsConfig, cmsReady, refresh, refreshing, stale, issue,
   } = useBilling();
-  const { config: cmsConfig, ready: cmsReady } = usePricingCms(locale, pricingConfigVersion);
   const t = cmsConfig.copyOverrides ? { ...baseCopy, ...cmsConfig.copyOverrides } : baseCopy;
   const consoleMode = !preview && cmsConfig.checkoutMode === 'console';
   const presetAmounts = cmsConfig.presetsUsd.length > 0 ? cmsConfig.presetsUsd : defaultAmounts;
@@ -68,7 +68,9 @@ export default function PricingPage() {
   const [editedAmount, setCustom] = useState<string>();
   const custom = editedAmount ?? String(minCustomUsd);
   const minimumLabel = t.min.replace('{minimum}', usd(minCustomUsd));
-  const amount = Number(custom);
+  const trimmedCustom = custom.trim();
+  const wholeCustom = /^[1-9]\d*$/.test(trimmedCustom);
+  const amount = wholeCustom ? Number(trimmedCustom) : Number.NaN;
   const forbidden = wallet?.canRecharge === false || issue === 'forbidden';
   const warning = issue ?? (forbidden ? 'forbidden' : undefined);
   const [failure, setFailure] = useState<{ source: number | 'custom' | 'login'; reason: CheckoutIssue }>();
@@ -167,8 +169,8 @@ export default function PricingPage() {
       setCustom(String(pendingRecharge.amount));
     }
   }, [cmsReady, pendingRecharge, signedIn, wallet, stale, warning, busy, max, minCustomUsd, nativeExternal]);
-  const aboveLimit = max != null && amount > max;
-  const valid = /^\d+$/.test(custom) && amount >= minCustomUsd && Number.isSafeInteger(amount * 100) && !aboveLimit;
+  const aboveLimit = max != null && wholeCustom && amount > max;
+  const valid = wholeCustom && amount >= minCustomUsd && amount <= MAX_CUSTOM_RECHARGE_USD && !aboveLimit;
   const topUpLabel = (value: number) => consoleMode ? t.openRecharge : t.topUpAmount.replace('{amount}', usd(value));
   const opening = signedIn ? t.opening : t.openingLogin;
   const customBonus = valid ? bonusFor(amount) : undefined;
@@ -188,7 +190,7 @@ export default function PricingPage() {
     trackUiClick('pricing', 'custom_amount', {
       ...context,
       validation: valid ? 'valid' : aboveLimit ? 'above_limit'
-        : /^\d+$/.test(custom) && amount < minCustomUsd ? 'below_minimum' : 'invalid',
+        : wholeCustom && amount < minCustomUsd ? 'below_minimum' : 'invalid',
       ...(valid ? pricingAmount('custom', amount, customBonus) : {}),
     });
   }
@@ -265,7 +267,7 @@ export default function PricingPage() {
     const membership = source === 'membership';
     const large = !membership && valid && amount >= largeAmountThresholdUsd;
     return <div className="tv-sales" data-large={large}>
-      {membership ? t.higherUsage : t.sales}
+      {membership ? t.higherUsage : t.sales.replace('{threshold}', usd(largeAmountThresholdUsd))}
       <a onClick={() => {
         if (!preview) trackUiClick('pricing', 'contact_sales', membership
           ? { signed_in: signedIn, placement: 'membership' }
@@ -278,7 +280,7 @@ export default function PricingPage() {
   return <section className="tv-pricing">
     <LazyStyle id="pricing" css={pricingCss} />
     <MembershipView
-      busy={busy}
+      busy={signedIn && pending !== undefined}
       walletFocusSeq={walletFocusSeq}
       onTabChange={next => {
         setFailure(undefined);
@@ -305,6 +307,7 @@ export default function PricingPage() {
             className="tv-refresh" loading={refreshing} disabled={busy || refreshing}
             onClick={() => {
               focusWallet();
+              setFailure(undefined);
               trackUiClick('pricing', 'refresh_balance', context);
               refresh();
             }}
@@ -373,7 +376,7 @@ export default function PricingPage() {
               <span className="tv-bonus">+{usd(bonus / 100)} {first ? t.first : t.repeat}</span>
             )}
           </div>
-          {showOffers && <div>{signedIn && bonus != null ? (t.receive + ' ') + usd(total) : t.before}</div>}
+          {showOffers && !(max != null && n > max) && <div>{signedIn && bonus != null ? (t.receive + ' ') + usd(total) : t.before}</div>}
           <div className="tv-estimates">
             {cards.map(m => <div key={m.slug} data-unit={m.unit}>
               <img src={`/model-icons/${m.icon}.svg`} alt="" />

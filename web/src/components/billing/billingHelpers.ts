@@ -3,13 +3,23 @@ import {
   buildFallbackPricingConfig,
   DEFAULT_FIRST_TOPUP_BONUS_PERCENT,
   type OpenTvPricingCmsConfig,
+  type PricingCheckoutMode,
   type RepeatBonusTier,
 } from '@shared/prism-pricing';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '../../api/transport';
 import { createTrackingEntryId } from '../../tracking/tracert';
 import { repeatPercent } from './bonus';
 import { hasRepeatOffer, type RechargeEligibility } from './eligibility';
+
+export interface PendingOperationSummary {
+  operationId: string;
+  clientOperationId?: string;
+  amountUsd?: number;
+  expectedBonusCents?: number;
+  paymentStatus?: string;
+  entitlementStatus?: string;
+}
 
 export type Wallet = RechargeEligibility & {
   workspaceId: string;
@@ -17,6 +27,8 @@ export type Wallet = RechargeEligibility & {
   balanceCents: number;
   firstRechargeMaxUsd?: number;
   bonusCents?: Record<number, number>;
+  pendingOperation?: PendingOperationSummary;
+  settledCreditOperationId?: string;
 };
 
 export interface OfferOptions {
@@ -113,11 +125,16 @@ export function createUseOffers(preview: boolean) {
 }
 
 export function createUsePricingCms(preview: boolean) {
-  return function usePricingCms(locale: string, refreshToken = 0): { config: OpenTvPricingCmsConfig; ready: boolean } {
+  return function usePricingCms(
+    locale: string,
+    refreshToken = 0,
+    enabled = true,
+  ): { config: OpenTvPricingCmsConfig; ready: boolean } {
     const [loaded, setLoaded] = useState<{ locale: string; config: OpenTvPricingCmsConfig }>();
     const [settledLocale, setSettledLocale] = useState<string>();
     const lastRefreshRef = useRef(refreshToken);
     useEffect(() => {
+      if (!enabled) return;
       const controller = new AbortController();
       const forceRefresh = refreshToken > lastRefreshRef.current;
       lastRefreshRef.current = refreshToken;
@@ -138,10 +155,59 @@ export function createUsePricingCms(preview: boolean) {
           if (!controller.signal.aborted) setSettledLocale(locale);
         });
       return () => controller.abort();
-    }, [locale, refreshToken]);
+    }, [locale, refreshToken, enabled]);
     return {
       config: loaded?.locale === locale ? loaded.config : buildFallbackPricingConfig('prod', locale),
       ready: preview || settledLocale === locale,
+    };
+  };
+}
+
+export function createUseManagedPricingCms(preview: boolean) {
+  const usePricingCms = createUsePricingCms(preview);
+  return function useManagedPricingCms(locale: string, enabled: boolean) {
+    const [version, setVersion] = useState(0);
+    const [observedMode, setObservedMode] = useState<{ baseConfig: OpenTvPricingCmsConfig; mode: PricingCheckoutMode }>();
+    const { config: rawCmsConfig, ready: cmsReady } = usePricingCms(locale, version, enabled || preview);
+    const rawCmsConfigRef = useRef(rawCmsConfig);
+    rawCmsConfigRef.current = rawCmsConfig;
+    const cmsConfig = useMemo(() => (
+      observedMode && observedMode.baseConfig === rawCmsConfig && rawCmsConfig.checkoutMode !== observedMode.mode
+        ? { ...rawCmsConfig, checkoutMode: observedMode.mode }
+        : rawCmsConfig
+    ), [rawCmsConfig, observedMode]);
+    const bumpPricingConfig = () => setVersion(v => v + 1);
+    const syncObservedCheckoutMode = (mode: PricingCheckoutMode) => {
+      const currentConfig = rawCmsConfigRef.current;
+      if (currentConfig.checkoutMode !== mode) {
+        setObservedMode({ baseConfig: currentConfig, mode });
+        setVersion(v => v + 1);
+      }
+    };
+    const lastFocusRefreshRef = useRef(0);
+    useEffect(() => {
+      if (!enabled || preview) return;
+      lastFocusRefreshRef.current = Date.now();
+      const maybeRefreshCms = () => {
+        if (document.visibilityState !== 'visible') return;
+        const now = Date.now();
+        if (now - lastFocusRefreshRef.current < 2_500) return;
+        lastFocusRefreshRef.current = now;
+        setVersion(v => v + 1);
+      };
+      window.addEventListener('focus', maybeRefreshCms);
+      document.addEventListener('visibilitychange', maybeRefreshCms);
+      return () => {
+        window.removeEventListener('focus', maybeRefreshCms);
+        document.removeEventListener('visibilitychange', maybeRefreshCms);
+      };
+    }, [enabled]);
+    return {
+      pricingConfigVersion: version,
+      cmsConfig,
+      cmsReady,
+      bumpPricingConfig,
+      syncObservedCheckoutMode,
     };
   };
 }

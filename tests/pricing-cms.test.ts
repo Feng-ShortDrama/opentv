@@ -10,9 +10,11 @@ import {
   DEFAULT_REPEAT_TIERS,
   desktopPricingResourceSchema,
   parseSharedPricingCheckoutMode,
+  parseSharedPricingRepeatTiers,
   PRISM_COROUTER_MODELS_RESOURCE_ID,
   PRISM_SHARED_PRICING_RESOURCE_ID,
 } from '../shared/prism-pricing.ts';
+import { repeatPercent } from '../web/src/components/billing/bonus.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
 test('Prism cannot lower the AMR checkout minimum or discard valid custom limits', () => {
@@ -363,4 +365,181 @@ test('parses remote checkoutMode from shared pricing resource, honors forceRefre
   remoteCheckoutMode = 'direct';
   const freshByMaxAge = await getOpenTvPricingConfig({ environment: 'prod', locale: 'en-US', maxAgeMs: 0 });
   assert.equal(freshByMaxAge.checkoutMode, 'direct');
+});
+
+test('QA #7839355041 #2: preserves last-known console checkoutMode when shared pricing returns 503 while corouterModels returns 200, and recovers on 200', async (t) => {
+  resetPricingCmsCache();
+  resetGoPricingCache();
+
+  const home = await mkdtemp(path.join(os.tmpdir(), 'tv-pricing-partial-503-'));
+  const fixture = manageOpenDesignFixture(t, home);
+  fixture.setEnvironment({
+    HOME: home,
+    USERPROFILE: home,
+    AMR_HOME: home,
+    LOCALAPPDATA: home,
+    XDG_DATA_HOME: home,
+    PATH: '/usr/bin:/bin',
+    OPENTV_VELA_BIN: path.join(home, 'no-vela'),
+    OPENTV_TELEMETRY: '0',
+    OPENTV_PRISM_ENV: 'prod',
+    OPENTV_PRISM_PRICING_RESOURCE_ID: '',
+  });
+  await writeFile(
+    path.join(home, 'config.json'),
+    JSON.stringify({ profiles: { prod: { controlKey: 'mock-key', user: { id: 'owner-1', name: 'Owner' } } } }),
+  );
+  const workspace = {
+    workspaceId: 'ws-1',
+    activeWorkspaceId: 'ws-1',
+    workspaceName: 'Studio',
+    lifecycleState: 'active',
+    permissions: { canManageBilling: true },
+    workspaceMemberId: 'member-1',
+    role: 'owner',
+    workspaceType: 'personal',
+    isDefault: true,
+  };
+
+  let sharedState: 'console' | 'error_503' | 'direct' | 'omitted' = 'console';
+  const upstreamPaths: string[] = [];
+  const nativeFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    if (url.hostname === '127.0.0.1') return nativeFetch(req);
+    if (url.pathname.includes(PRISM_SHARED_PRICING_RESOURCE_ID)) {
+      if (sharedState === 'error_503') return new Response(null, { status: 503 });
+      const topup = sharedState === 'omitted' ? {} : { checkoutMode: sharedState };
+      return Response.json(
+        envelope(PRISM_SHARED_PRICING_RESOURCE_ID, 'prod', 'en', 7, `2.0.${sharedState}`, {
+          plans: [],
+          campaign: { enabled: true, topup },
+        }),
+      );
+    }
+    if (url.pathname.includes(PRISM_COROUTER_MODELS_RESOURCE_ID)) {
+      return Response.json(
+        envelope(PRISM_COROUTER_MODELS_RESOURCE_ID, 'prod', 'en', 2, '1.2.0-models', { models: sampleModels }),
+      );
+    }
+    if (url.hostname === 'amr-api.open-design.ai') {
+      upstreamPaths.push(`${req.method} ${url.pathname}`);
+      if (url.pathname === '/api/v1/workspaces') return Response.json({ items: [workspace] });
+      if (url.pathname.endsWith('/current')) return Response.json(workspace);
+      if (url.pathname.endsWith('/billing/snapshot')) {
+        return Response.json({
+          ...workspace,
+          wallet: { balanceUsd: '10' },
+          apiWallet: { enabled: true, balanceUsd: '10' },
+          plan: { tier: 'free' },
+          permissions: { canRecharge: true },
+        });
+      }
+      if (url.pathname === '/api/v1/auth/intents' && req.method === 'POST') {
+        return Response.json({ intentId: 'console-survived-503' });
+      }
+      if (url.pathname.endsWith('/desktop-recharges') && req.method === 'POST') {
+        return Response.json({
+          operation: { operationId: '11111111-2222-4333-8444-555555555599' },
+          checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_recovered_direct',
+        });
+      }
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  const handle = await createServer({
+    port: 0,
+    host: '127.0.0.1',
+    projectsDir: path.join(home, 'projects'),
+    configPath: path.join(home, 'tv.json'),
+    templatesPath: path.join(home, 'templates.json'),
+    enableWatcher: false,
+    writeRuntimeState: false,
+  });
+  fixture.trackStudio(handle);
+  const { url } = await handle.listen(0, '127.0.0.1');
+
+  const statusRes = await nativeFetch(`${url}/api/account/status?refresh=true`);
+  const { account } = (await statusRes.json()) as { account: { accountScope: string } };
+  const rechargeHeaders = {
+    'Content-Type': 'application/json',
+    'X-OpenTV-Account-Scope': account.accountScope,
+    Origin: url,
+  };
+
+  // 1. Load console mode and verify /auth/intents routing.
+  const cfg1 = (await (await nativeFetch(`${url}/api/pricing/config?locale=en-US`)).json()) as { checkoutMode: string };
+  assert.equal(cfg1.checkoutMode, 'console');
+  const r1 = await nativeFetch(`${url}/api/billing/recharge`, {
+    method: 'POST',
+    headers: rechargeHeaders,
+    body: JSON.stringify({ workspaceId: 'ws-1', amountUsd: 20, locale: 'en-US' }),
+  });
+  assert.equal(r1.status, 200);
+  assert.deepEqual(await r1.json(), { mode: 'intent', intentId: 'console-survived-503' });
+
+  // 2. Shared pricing returns 503 while corouterModels stays 200 -> checkoutMode MUST remain console (never reset to direct).
+  sharedState = 'error_503';
+  upstreamPaths.length = 0;
+  const cfgDuring503 = (await (await nativeFetch(`${url}/api/pricing/config?locale=en-US`)).json()) as {
+    checkoutMode: string;
+    modelMicrosBySlug: Record<string, number>;
+  };
+  assert.equal(cfgDuring503.checkoutMode, 'console');
+  assert.equal(cfgDuring503.modelMicrosBySlug['nano-banana-3'], 40000);
+  // Even another locale falls back to lastKnownSharedByEnv's console mode during the outage.
+  const zhDuring503 = (await (await nativeFetch(`${url}/api/pricing/config?locale=zh-CN`)).json()) as { checkoutMode: string };
+  assert.equal(zhDuring503.checkoutMode, 'console');
+
+  const r2 = await nativeFetch(`${url}/api/billing/recharge`, {
+    method: 'POST',
+    headers: rechargeHeaders,
+    body: JSON.stringify({ workspaceId: 'ws-1', amountUsd: 20, locale: 'en-US' }),
+  });
+  assert.equal(r2.status, 200);
+  assert.deepEqual(await r2.json(), { mode: 'intent', intentId: 'console-survived-503' });
+  assert.ok(upstreamPaths.includes('POST /api/v1/auth/intents'));
+  assert.ok(upstreamPaths.every(p => !p.includes('/desktop-recharges')));
+
+  // 3. Shared pricing recovers with direct -> switches cleanly back to direct.
+  sharedState = 'direct';
+  upstreamPaths.length = 0;
+  const cfgRecovered = (await (await nativeFetch(`${url}/api/pricing/config?locale=en-US`)).json()) as { checkoutMode: string };
+  assert.equal(cfgRecovered.checkoutMode, 'direct');
+  const r3 = await nativeFetch(`${url}/api/billing/recharge`, {
+    method: 'POST',
+    headers: rechargeHeaders,
+    body: JSON.stringify({ workspaceId: 'ws-1', amountUsd: 20, locale: 'en-US' }),
+  });
+  assert.equal(r3.status, 200);
+  assert.equal(((await r3.json()) as { mode: string }).mode, 'direct');
+  assert.ok(upstreamPaths.some(p => p.includes('/desktop-recharges')));
+
+  // 4. Switch to console then recover with omitted checkoutMode -> defaults back to direct.
+  sharedState = 'console';
+  assert.equal(((await (await nativeFetch(`${url}/api/pricing/config?locale=en-US`)).json()) as { checkoutMode: string }).checkoutMode, 'console');
+  sharedState = 'omitted';
+  assert.equal(((await (await nativeFetch(`${url}/api/pricing/config?locale=en-US`)).json()) as { checkoutMode: string }).checkoutMode, 'direct');
+});
+
+test('repeat bonus tiers require integer bonusPercent and match highest minimum threshold like AMR', () => {
+  assert.equal(
+    parseSharedPricingRepeatTiers({
+      campaign: { topup: { tiers: [{ amountUsd: 200, bonusPercent: 12.5 }] } },
+    }),
+    null,
+  );
+  // Matches AMR manualRechargeTier: pick the highest minimum <= amount even if percentages are non-monotonic.
+  assert.equal(
+    repeatPercent(500, [
+      { minimum: 200, percent: 25 },
+      { minimum: 500, percent: 15 },
+    ]),
+    15,
+  );
+  assert.equal(repeatPercent(199), 0);
+  assert.equal(repeatPercent(200), 10);
+  assert.equal(repeatPercent(3000), 25);
 });

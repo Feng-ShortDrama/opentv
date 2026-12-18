@@ -2,40 +2,36 @@ import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { isTrustedStripeCheckoutUrl } from '../shared/link-billing.ts';
-import { DEFAULT_MIN_CUSTOM_USD, type PricingCheckoutMode } from '../shared/prism-pricing.ts';
+import { type PricingCheckoutMode } from '../shared/prism-pricing.ts';
 import { getOpenTvPricingConfig, resetPricingCmsCache } from './pricing-cms.ts';
-import { createPendingRechargeStore } from './pending-recharge-store.ts';
+import { createPendingRechargeStore, type PendingRechargeRecord } from './pending-recharge-store.ts';
 import { getRechargeCredentials, resolveAmrProfile, fetchOpenDesignJson } from './providers/opendesign.ts';
 import { readRechargeWallet } from './recharge-wallet.ts';
-import { httpOrigin, mediaType } from './request-guard.ts';
+import { mediaType } from './request-guard.ts';
+import {
+  createRechargeOpTracker,
+  deriveDesktopOperationId,
+  directRechargeResponseSchema,
+  hasTrustedOrigin,
+  isTerminalRechargeStatus,
+  mapCheckoutLocale,
+  readNonNegativeIntField,
+  readStringField,
+  rechargeHttpError,
+  rechargeStatusOperationSchema,
+  requireExpectedUserHeaders,
+  selectionSchema,
+  toPendingOperationSummary,
+  UUID_RE,
+  type ReconcileOutcome,
+} from './recharge-helpers.ts';
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export { deriveDesktopOperationId };
+
 const DIRECT_RECHARGE_TIMEOUT_MS = 15_000;
 const STATUS_POLL_TIMEOUT_MS = 8_000;
 const RECONCILE_TIMEOUT_MS = 5_000;
 const RECONCILE_THROTTLE_MS = 30_000;
-
-const selection = z.object({
-  workspaceId: z.string().min(1),
-  amountUsd: z.number().int().min(DEFAULT_MIN_CUSTOM_USD).max(Math.floor(Number.MAX_SAFE_INTEGER / 100)),
-  expectedBonusCents: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
-  clientOperationId: z.string().regex(UUID_RE).optional(),
-  previousOperationId: z.string().regex(UUID_RE).optional(),
-  locale: z.string().trim().min(1).max(32).optional(),
-}).strict();
-
-const directRechargeResponse = z.object({
-  operation: z.object({
-    operationId: z.string().regex(UUID_RE),
-  }),
-  checkoutUrl: z.string().min(1),
-});
-
-const rechargeStatusOperation = z.object({
-  operationId: z.string().regex(UUID_RE),
-  paymentStatus: z.string().min(1),
-  entitlementStatus: z.string().min(1).nullable().optional(),
-});
 
 type AccountReader = (refresh?: boolean) => Promise<{
   signedIn: boolean;
@@ -58,56 +54,6 @@ export interface RechargeRoutesOptions {
   reconcileThrottleMs?: number;
 }
 
-function rechargeHttpError(status: number, code: string, message: string) {
-  return Object.assign(new Error(message), { status, code });
-}
-
-function isTerminalRechargeStatus(paymentStatus: string, entitlementStatus: string): boolean {
-  return (paymentStatus === 'paid' && entitlementStatus === 'applied') ||
-    paymentStatus === 'expired' ||
-    paymentStatus === 'failed';
-}
-
-function mapCheckoutLocale(locale?: string): string | undefined {
-  const normalized = locale?.trim().toLowerCase().replaceAll('_', '-');
-  if (!normalized) return undefined;
-  if (normalized === 'zh-cn' || normalized === 'zh-hans' || normalized === 'zh') return 'zh-CN';
-  if (normalized === 'zh-tw' || normalized === 'zh-hk' || normalized === 'zh-hant') return 'zh-TW';
-  if (normalized === 'en' || normalized.startsWith('en-')) return 'en-US';
-  if (normalized === 'ja' || normalized.startsWith('ja-')) return 'ja';
-  if (normalized === 'ko' || normalized.startsWith('ko-')) return 'ko';
-  return undefined;
-}
-
-function readStringField(payload: unknown, key: string): string | undefined {
-  if (!payload || typeof payload !== 'object') return undefined;
-  const value = (payload as Record<string, unknown>)[key];
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-}
-
-function readNonNegativeIntField(payload: unknown, key: string): number | undefined {
-  if (!payload || typeof payload !== 'object') return undefined;
-  const value = (payload as Record<string, unknown>)[key];
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
-function requireExpectedUserHeaders(userId?: string): Record<string, string> {
-  const trimmed = userId?.trim();
-  if (!trimmed) {
-    throw rechargeHttpError(401, 'wallet_unavailable', 'Authenticated user identity required');
-  }
-  return { 'X-Expected-App-User-Id': trimmed };
-}
-
-function hasTrustedOrigin(originHeader: string, requestHostHeader: string | undefined, requestUrl: string): boolean {
-  const parsedOrigin = httpOrigin(originHeader.trim());
-  const parsedRequest = URL.parse(requestUrl);
-  if (!parsedOrigin || !parsedRequest) return false;
-  const rawHost = requestHostHeader?.trim() || parsedRequest.host;
-  if (!rawHost) return false;
-  return parsedOrigin === httpOrigin(`${parsedRequest.protocol}//${rawHost}`);
-}
-
 export function rechargeRoutes(
   account: AccountReader,
   credentials: CredentialsReader = getRechargeCredentials,
@@ -116,58 +62,15 @@ export function rechargeRoutes(
 ) {
   const routes = new Hono();
   const pendingStore = options?.pendingStorePath ? createPendingRechargeStore(options.pendingStorePath) : null;
-  const reconcileThrottleMs = options?.reconcileThrottleMs ?? RECONCILE_THROTTLE_MS;
-  const recentChecks = new Map<string, number>();
-  const recentClientOps = new Map<string, string>();
-  const rotatedClientOps = new Map<string, string>();
-
-  const checkKey = (workspaceId: string, operationId: string) => `${workspaceId}:${operationId.toLowerCase()}`;
-  function markRecentlyChecked(workspaceId: string, operationId: string) {
-    const now = Date.now();
-    if (recentChecks.size >= 64) {
-      for (const [key, timestamp] of recentChecks) {
-        if (now - timestamp >= reconcileThrottleMs) recentChecks.delete(key);
-      }
-      if (recentChecks.size >= 64) {
-        const oldestKey = recentChecks.keys().next().value;
-        if (oldestKey) recentChecks.delete(oldestKey);
-      }
-    }
-    recentChecks.set(checkKey(workspaceId, operationId), now);
-  }
-  function wasRecentlyChecked(workspaceId: string, operationId: string): boolean {
-    const last = recentChecks.get(checkKey(workspaceId, operationId));
-    return last !== undefined && Date.now() - last < reconcileThrottleMs;
-  }
-  function clearRecentlyChecked(workspaceId: string, operationId: string) {
-    const key = checkKey(workspaceId, operationId);
-    const clearedClientOp = recentClientOps.get(key);
-    recentChecks.delete(key);
-    recentClientOps.delete(key);
-    if (clearedClientOp) {
-      for (const [rotKey, rotVal] of rotatedClientOps) {
-        if (rotKey.startsWith(`${workspaceId}:`) && rotVal.toLowerCase() === clearedClientOp) {
-          rotatedClientOps.delete(rotKey);
-        }
-      }
-    }
-  }
-  function rememberClientOp(workspaceId: string, operationId: string, clientOperationId: string) {
-    if (recentClientOps.size >= 64) {
-      const oldestKey = recentClientOps.keys().next().value;
-      if (oldestKey) recentClientOps.delete(oldestKey);
-    }
-    recentClientOps.set(checkKey(workspaceId, operationId), clientOperationId.toLowerCase());
-  }
-  function rememberRotatedClientOp(workspaceId: string, originalClientOpId: string, nextClientOpId: string) {
-    const key = checkKey(workspaceId, originalClientOpId);
-    rotatedClientOps.delete(key);
-    if (rotatedClientOps.size >= 64) {
-      const oldestKey = rotatedClientOps.keys().next().value;
-      if (oldestKey) rotatedClientOps.delete(oldestKey);
-    }
-    rotatedClientOps.set(key, nextClientOpId);
-  }
+  const {
+    markRecentlyChecked,
+    wasRecentlyChecked,
+    clearRecentlyChecked,
+    rememberClientOp,
+    getRecentClientOp,
+    rememberRotatedClientOp,
+    getRotatedClientOp,
+  } = createRechargeOpTracker(options?.reconcileThrottleMs ?? RECONCILE_THROTTLE_MS);
 
   routes.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
@@ -242,14 +145,19 @@ export function rechargeRoutes(
     return { workspaceId, apiUrl: creds.apiUrl, token: creds.token, userId };
   }
 
-  async function reconcilePendingRecharge(session: { workspaceId: string; apiUrl: string; token: string; userId?: string }) {
-    if (!pendingStore) return;
+  async function reconcilePendingRecharge(
+    session: { workspaceId: string; apiUrl: string; token: string; userId?: string },
+    opts?: { force?: boolean },
+  ): Promise<ReconcileOutcome> {
+    if (!pendingStore) return {};
     const trimmedUserId = session.userId?.trim();
-    if (!trimmedUserId) return;
+    if (!trimmedUserId) return {};
     const pending = await pendingStore.read(session.workspaceId);
-    if (!pending) return;
-    if (wasRecentlyChecked(session.workspaceId, pending.operationId)) return;
-    if (session.apiUrl !== resolveAmrProfile().apiUrl) return;
+    if (!pending) return {};
+    if (!opts?.force && wasRecentlyChecked(session.workspaceId, pending.operationId)) {
+      return { pendingOperation: toPendingOperationSummary(pending) };
+    }
+    if (session.apiUrl !== resolveAmrProfile().apiUrl) return {};
     markRecentlyChecked(session.workspaceId, pending.operationId);
     try {
       const signal = AbortSignal.timeout(RECONCILE_TIMEOUT_MS);
@@ -261,42 +169,64 @@ export function rechargeRoutes(
       if (response.status === 404) {
         await pendingStore.clearIfMatches(session.workspaceId, pending.operationId);
         clearRecentlyChecked(session.workspaceId, pending.operationId);
-        return;
+        return {};
       }
-      if (!response.ok) return;
+      if (!response.ok) {
+        return { pendingOperation: toPendingOperationSummary(pending) };
+      }
       const rawOperation = response.data && typeof response.data === 'object' && 'operation' in response.data
         ? (response.data as { operation?: unknown }).operation
         : response.data;
-      const parsedOp = rechargeStatusOperation.safeParse(rawOperation);
-      if (
-        parsedOp.success &&
-        parsedOp.data.operationId.toLowerCase() === pending.operationId.toLowerCase() &&
-        isTerminalRechargeStatus(parsedOp.data.paymentStatus, parsedOp.data.entitlementStatus ?? 'pending')
-      ) {
-        await pendingStore.clearIfMatches(session.workspaceId, pending.operationId);
-        clearRecentlyChecked(session.workspaceId, pending.operationId);
+      const parsedOp = rechargeStatusOperationSchema.safeParse(rawOperation);
+      if (parsedOp.success && parsedOp.data.operationId.toLowerCase() === pending.operationId.toLowerCase()) {
+        const entitlementStatus = parsedOp.data.entitlementStatus ?? 'pending';
+        if (isTerminalRechargeStatus(parsedOp.data.paymentStatus, entitlementStatus)) {
+          await pendingStore.clearIfMatches(session.workspaceId, pending.operationId);
+          clearRecentlyChecked(session.workspaceId, pending.operationId);
+          if (parsedOp.data.paymentStatus === 'paid' && entitlementStatus === 'applied') {
+            return { settledCreditOperationId: pending.operationId };
+          }
+          return {};
+        }
+        return {
+          pendingOperation: toPendingOperationSummary(pending, {
+            paymentStatus: parsedOp.data.paymentStatus,
+            entitlementStatus,
+          }),
+        };
       }
+      return { pendingOperation: toPendingOperationSummary(pending) };
     } catch {
       // fail-open: startup pending-recharge reconciliation must never block balance reads.
+      return { pendingOperation: toPendingOperationSummary(pending) };
     }
   }
 
-  async function resolve(scope: string, opts?: { reconcilePending?: boolean }) {
+  async function resolve(scope: string, opts?: { reconcilePending?: boolean; forceReconcile?: boolean }) {
     const session = await resolveSession(scope);
-    if (opts?.reconcilePending) {
-      await reconcilePendingRecharge(session);
-    }
+    const reconcile = opts?.reconcilePending
+      ? await reconcilePendingRecharge(session, { force: opts.forceReconcile })
+      : {};
     const wallet = await readRechargeWallet(session.apiUrl, session.token);
     if (wallet.workspaceId !== session.workspaceId) {
       throw rechargeHttpError(409, 'workspace_changed', 'Workspace changed');
     }
     const after = await verifyCredentials(scope, session.userId);
-    return { wallet, apiUrl: session.apiUrl, token: session.token, userId: after.userId ?? session.userId };
+    return { wallet, reconcile, apiUrl: session.apiUrl, token: session.token, userId: after.userId ?? session.userId };
   }
 
   routes.get('/balance', async c => {
-    const { wallet } = await resolve(c.req.header('X-OpenTV-Account-Scope') ?? '', { reconcilePending: true });
-    return c.json(wallet);
+    const reconcileParam = c.req.query('reconcile')?.trim().toLowerCase();
+    const forceReconcile = reconcileParam === '1' || reconcileParam === 'true';
+    const { wallet, reconcile } = await resolve(c.req.header('X-OpenTV-Account-Scope') ?? '', {
+      reconcilePending: true,
+      forceReconcile,
+    });
+    return c.json({
+      ...wallet,
+      ...(reconcile.pendingOperation ? { pendingOperation: reconcile.pendingOperation } : {}),
+      ...(reconcile.settledCreditOperationId ? { settledCreditOperationId: reconcile.settledCreditOperationId } : {}),
+    });
   });
 
   routes.get('/recharge/:operationId', async c => {
@@ -334,7 +264,7 @@ export function rechargeRoutes(
     const rawOperation = response.data && typeof response.data === 'object' && 'operation' in response.data
       ? (response.data as { operation?: unknown }).operation
       : response.data;
-    const parsedOp = rechargeStatusOperation.safeParse(rawOperation);
+    const parsedOp = rechargeStatusOperationSchema.safeParse(rawOperation);
     if (!parsedOp.success || parsedOp.data.operationId.toLowerCase() !== operationId.toLowerCase()) {
       return c.json({ error: 'wallet_unavailable' }, 502);
     }
@@ -358,7 +288,7 @@ export function rechargeRoutes(
     } catch {
       return c.json({ error: 'invalid_selection' }, 400);
     }
-    const parsed = selection.safeParse(input);
+    const parsed = selectionSchema.safeParse(input);
     if (!parsed.success) return c.json({ error: 'invalid_selection' }, 400);
     const scope = c.req.header('X-OpenTV-Account-Scope') ?? '';
     const { wallet, apiUrl, token, userId } = await resolve(scope);
@@ -397,23 +327,55 @@ export function rechargeRoutes(
     const cloudHeaders = requireExpectedUserHeaders(userId);
     const wsSegment = encodeURIComponent(wallet.workspaceId);
 
+    const persistedPending = await pendingStore?.read(wallet.workspaceId) ?? null;
+    const requestedBonusCents = parsed.data.expectedBonusCents ?? 0;
     const requestedClientOpId = parsed.data.clientOperationId;
-    const effectiveClientOpId = requestedClientOpId
-      ? (rotatedClientOps.get(checkKey(wallet.workspaceId, requestedClientOpId)) ?? requestedClientOpId)
-      : randomUUID();
-    const persistedPending = !parsed.data.previousOperationId
-      ? await pendingStore?.read(wallet.workspaceId)
-      : null;
-    const isSameClientOpReplay = Boolean(
-      persistedPending &&
-      requestedClientOpId &&
-      (persistedPending.operationId.toLowerCase() === effectiveClientOpId.toLowerCase() ||
-        recentClientOps.get(checkKey(wallet.workspaceId, persistedPending.operationId)) ===
-          effectiveClientOpId.toLowerCase()),
+    const rotatedFromRequested = requestedClientOpId
+      ? getRotatedClientOp(wallet.workspaceId, requestedClientOpId)
+      : undefined;
+    const requestedEffectiveId = rotatedFromRequested ?? requestedClientOpId;
+    const samePersistedSelection = Boolean(
+      persistedPending && (
+        (persistedPending.clientOperationId && persistedPending.amountUsd !== undefined)
+          ? (persistedPending.amountUsd === parsed.data.amountUsd &&
+              (persistedPending.expectedBonusCents ?? 0) === requestedBonusCents)
+          : (requestedEffectiveId &&
+              (persistedPending.operationId.toLowerCase() === requestedEffectiveId.toLowerCase() ||
+                getRecentClientOp(wallet.workspaceId, persistedPending.operationId) ===
+                  requestedEffectiveId.toLowerCase()))
+      ),
     );
-    const prevOpId = parsed.data.previousOperationId ?? (
-      persistedPending && !isSameClientOpReplay ? persistedPending.operationId : undefined
-    );
+    const persistedClientOp = persistedPending?.clientOperationId;
+    const rotatedFromPersisted = persistedClientOp
+      ? getRotatedClientOp(wallet.workspaceId, persistedClientOp)
+      : undefined;
+    const effectiveClientOpId = samePersistedSelection && persistedClientOp
+      ? (rotatedFromPersisted ?? persistedClientOp)
+      : (requestedEffectiveId ?? randomUUID());
+    const prevOpId = persistedPending
+      ? (!samePersistedSelection ? persistedPending.operationId : undefined)
+      : parsed.data.previousOperationId;
+
+    const buildPreservedPendingRecord = (
+      targetOpId: string,
+      fallback?: { clientOperationId: string; amountUsd: number; expectedBonusCents: number },
+    ): PendingRechargeRecord => {
+      const matchingPersisted =
+        persistedPending && persistedPending.operationId.toLowerCase() === targetOpId.toLowerCase()
+          ? persistedPending
+          : null;
+      const clientOpId = matchingPersisted?.clientOperationId ?? fallback?.clientOperationId;
+      const amountUsd = matchingPersisted?.amountUsd ?? fallback?.amountUsd;
+      const expectedBonusCents = matchingPersisted?.expectedBonusCents ?? fallback?.expectedBonusCents;
+      return {
+        workspaceId: wallet.workspaceId,
+        operationId: targetOpId,
+        ...(clientOpId ? { clientOperationId: clientOpId } : {}),
+        ...(amountUsd !== undefined ? { amountUsd } : {}),
+        ...(expectedBonusCents !== undefined ? { expectedBonusCents } : {}),
+        updatedAt: Date.now(),
+      };
+    };
 
     const cancelOperation = async (targetOpId: string): Promise<{ kind: 'proceed' } | { kind: 'response'; res: Response }> => {
       const cancelSignal = AbortSignal.timeout(DIRECT_RECHARGE_TIMEOUT_MS);
@@ -440,7 +402,7 @@ export function rechargeRoutes(
             await pendingStore?.clearIfMatches(wallet.workspaceId, targetOpId);
             clearRecentlyChecked(wallet.workspaceId, targetOpId);
           } else {
-            await pendingStore?.save({ workspaceId: wallet.workspaceId, operationId: targetOpId, updatedAt: Date.now() });
+            await pendingStore?.save(buildPreservedPendingRecord(targetOpId));
             markRecentlyChecked(wallet.workspaceId, targetOpId);
           }
           return {
@@ -472,7 +434,7 @@ export function rechargeRoutes(
         }
         if (cancelError === 'checkout_payment_pending') {
           await verifyCredentials(scope, userId);
-          await pendingStore?.save({ workspaceId: wallet.workspaceId, operationId: targetOpId, updatedAt: Date.now() });
+          await pendingStore?.save(buildPreservedPendingRecord(targetOpId));
           markRecentlyChecked(wallet.workspaceId, targetOpId);
           return {
             kind: 'response',
@@ -499,7 +461,28 @@ export function rechargeRoutes(
     const mappedLocale = mapCheckoutLocale(parsed.data.locale);
     const createDirectOrder = async (
       opClientId: string,
-    ): Promise<{ kind: 'ok'; data: unknown } | { kind: 'terminal_unpaid'; operationId: string } | { kind: 'response'; res: Response }> => {
+      skipWalPrewrite = false,
+    ): Promise<
+      | { kind: 'ok'; data: unknown; derivedOpId: string }
+      | { kind: 'terminal_unpaid'; operationId: string; derivedOpId: string }
+      | { kind: 'response'; res: Response }
+    > => {
+      const derivedOpId = deriveDesktopOperationId(wallet.workspaceId, opClientId);
+      if (!skipWalPrewrite) {
+        await pendingStore?.save({
+          workspaceId: wallet.workspaceId,
+          operationId: derivedOpId,
+          clientOperationId: opClientId,
+          amountUsd: parsed.data.amountUsd,
+          expectedBonusCents: requestedBonusCents,
+          updatedAt: Date.now(),
+        });
+        rememberClientOp(wallet.workspaceId, derivedOpId, opClientId);
+      }
+      const clearPrewrittenWal = async () => {
+        await pendingStore?.clearIfMatches(wallet.workspaceId, derivedOpId);
+        clearRecentlyChecked(wallet.workspaceId, derivedOpId);
+      };
       const createSignal = AbortSignal.timeout(DIRECT_RECHARGE_TIMEOUT_MS);
       const createRes = await fetchOpenDesignJson(
         `${apiUrl}/api/v1/workspaces/${wsSegment}/billing/desktop-recharges`,
@@ -518,8 +501,9 @@ export function rechargeRoutes(
           signal: createSignal,
         },
       );
-      if (createRes.ok) return { kind: 'ok', data: createRes.data };
+      if (createRes.ok) return { kind: 'ok', data: createRes.data, derivedOpId };
       if (createRes.status === 409) {
+        await clearPrewrittenWal();
         const errorCode = readStringField(createRes.errorData, 'error');
         if (errorCode === 'offer_changed') {
           const actualBonusCents = readNonNegativeIntField(createRes.errorData, 'actualBonusCents');
@@ -539,27 +523,36 @@ export function rechargeRoutes(
       if (createRes.status === 503) {
         if (readStringField(createRes.errorData, 'error') === 'desktop_recharge_disabled') {
           resetPricingCmsCache();
+          await clearPrewrittenWal();
           throw rechargeHttpError(503, 'wallet_unavailable', 'Direct recharge disabled');
         }
         // Self-heal terminal creation failures (e.g. checkoutCreateState='failed' returning 503 with operation).
         const failedOp =
           createRes.errorData && typeof createRes.errorData === 'object' && 'operation' in createRes.errorData
-            ? rechargeStatusOperation.safeParse((createRes.errorData as { operation?: unknown }).operation)
+            ? rechargeStatusOperationSchema.safeParse((createRes.errorData as { operation?: unknown }).operation)
             : null;
         if (failedOp?.success && (failedOp.data.paymentStatus === 'failed' || failedOp.data.paymentStatus === 'expired')) {
-          return { kind: 'terminal_unpaid', operationId: failedOp.data.operationId };
+          return { kind: 'terminal_unpaid', operationId: failedOp.data.operationId, derivedOpId };
         }
       }
-      if (createRes.status === 400) return { kind: 'response', res: c.json({ error: 'invalid_selection' }, 400) };
+      if (createRes.status === 400) {
+        await clearPrewrittenWal();
+        return { kind: 'response', res: c.json({ error: 'invalid_selection' }, 400) };
+      }
+      if (createRes.status === 401 || createRes.status === 403 || createRes.status === 429) {
+        await clearPrewrittenWal();
+      }
       if (createRes.networkError) {
         throw Object.assign(new Error('Direct recharge unavailable'), { status: createSignal.aborted ? 504 : 502 });
       }
       throw Object.assign(new Error('Direct recharge unavailable'), { status: createRes.status });
     };
 
-    const finalizeDirectCheckout = async (data: unknown, opClientId: string) => {
-      const direct = directRechargeResponse.safeParse(data);
+    const finalizeDirectCheckout = async (data: unknown, opClientId: string, derivedOpId: string) => {
+      const direct = directRechargeResponseSchema.safeParse(data);
       if (!direct.success || !isTrustedStripeCheckoutUrl(direct.data.checkoutUrl)) {
+        await pendingStore?.clearIfMatches(wallet.workspaceId, derivedOpId);
+        clearRecentlyChecked(wallet.workspaceId, derivedOpId);
         return c.json({ error: 'invalid_checkout_url' }, 502);
       }
       const normalizedCheckoutUrl = new URL(direct.data.checkoutUrl).href;
@@ -567,6 +560,9 @@ export function rechargeRoutes(
       await pendingStore?.save({
         workspaceId: wallet.workspaceId,
         operationId: direct.data.operation.operationId,
+        clientOperationId: opClientId,
+        amountUsd: parsed.data.amountUsd,
+        expectedBonusCents: requestedBonusCents,
         updatedAt: Date.now(),
       });
       rememberClientOp(wallet.workspaceId, direct.data.operation.operationId, opClientId);
@@ -578,19 +574,26 @@ export function rechargeRoutes(
       });
     };
 
-    const rotateAndCreateDirectOrder = async (deadOpId: string) => {
+    const rotateAndCreateDirectOrder = async (deadOpId: string, prevDerivedOpId: string) => {
       const cancelOutcome = await cancelOperation(deadOpId);
       if (cancelOutcome.kind === 'response') return cancelOutcome.res;
+      if (prevDerivedOpId.toLowerCase() !== deadOpId.toLowerCase()) {
+        await pendingStore?.clearIfMatches(wallet.workspaceId, prevDerivedOpId);
+        clearRecentlyChecked(wallet.workspaceId, prevDerivedOpId);
+      }
       const freshClientOperationId = randomUUID();
       if (requestedClientOpId) {
         rememberRotatedClientOp(wallet.workspaceId, requestedClientOpId, freshClientOperationId);
       }
-      const retryOutcome = await createDirectOrder(freshClientOperationId);
+      if (persistedClientOp && persistedClientOp.toLowerCase() !== requestedClientOpId?.toLowerCase()) {
+        rememberRotatedClientOp(wallet.workspaceId, persistedClientOp, freshClientOperationId);
+      }
+      const retryOutcome = await createDirectOrder(freshClientOperationId, false);
       if (retryOutcome.kind === 'response') return retryOutcome.res;
       if (retryOutcome.kind === 'terminal_unpaid') {
         throw rechargeHttpError(503, 'wallet_unavailable', 'Direct recharge unavailable');
       }
-      return finalizeDirectCheckout(retryOutcome.data, freshClientOperationId);
+      return finalizeDirectCheckout(retryOutcome.data, freshClientOperationId, retryOutcome.derivedOpId);
     };
 
     if (prevOpId) {
@@ -598,10 +601,15 @@ export function rechargeRoutes(
       if (cancelOutcome.kind === 'response') return cancelOutcome.res;
     }
 
-    const createOutcome = await createDirectOrder(effectiveClientOpId);
+    const alreadyPersistedSameClientOp = Boolean(
+      samePersistedSelection &&
+      persistedClientOp &&
+      persistedClientOp.toLowerCase() === effectiveClientOpId.toLowerCase(),
+    );
+    const createOutcome = await createDirectOrder(effectiveClientOpId, alreadyPersistedSameClientOp);
     if (createOutcome.kind === 'response') return createOutcome.res;
     if (createOutcome.kind === 'terminal_unpaid') {
-      return rotateAndCreateDirectOrder(createOutcome.operationId);
+      return rotateAndCreateDirectOrder(createOutcome.operationId, createOutcome.derivedOpId);
     }
 
     // Security invariant: if checkoutUrl is present (non-nullish), strictly validate it as a Stripe URL.
@@ -610,7 +618,7 @@ export function rechargeRoutes(
         ? (createOutcome.data as { checkoutUrl?: unknown }).checkoutUrl
         : undefined;
     if (rawCheckoutUrl !== undefined && rawCheckoutUrl !== null) {
-      return finalizeDirectCheckout(createOutcome.data, effectiveClientOpId);
+      return finalizeDirectCheckout(createOutcome.data, effectiveClientOpId, createOutcome.derivedOpId);
     }
 
     // Idempotent 200 without checkoutUrl: dispatch by operation.paymentStatus instead of failing with 502.
@@ -618,8 +626,10 @@ export function rechargeRoutes(
       createOutcome.data && typeof createOutcome.data === 'object' && 'operation' in createOutcome.data
         ? (createOutcome.data as { operation?: unknown }).operation
         : undefined;
-    const parsedOp = rechargeStatusOperation.safeParse(rawOp);
+    const parsedOp = rechargeStatusOperationSchema.safeParse(rawOp);
     if (!parsedOp.success) {
+      await pendingStore?.clearIfMatches(wallet.workspaceId, createOutcome.derivedOpId);
+      clearRecentlyChecked(wallet.workspaceId, createOutcome.derivedOpId);
       return c.json({ error: 'invalid_checkout_url' }, 502);
     }
     const opId = parsedOp.data.operationId;
@@ -639,7 +649,7 @@ export function rechargeRoutes(
             const rawReconciled = reconcileRes.data && typeof reconcileRes.data === 'object' && 'operation' in reconcileRes.data
               ? (reconcileRes.data as { operation?: unknown }).operation
               : reconcileRes.data;
-            const parsedReconciled = rechargeStatusOperation.safeParse(rawReconciled);
+            const parsedReconciled = rechargeStatusOperationSchema.safeParse(rawReconciled);
             if (parsedReconciled.success && parsedReconciled.data.operationId.toLowerCase() === opId.toLowerCase()) {
               entitlementStatus = parsedReconciled.data.entitlementStatus ?? entitlementStatus;
             }
@@ -652,20 +662,32 @@ export function rechargeRoutes(
       if (isTerminalRechargeStatus('paid', entitlementStatus)) {
         await pendingStore?.clearIfMatches(wallet.workspaceId, opId);
         clearRecentlyChecked(wallet.workspaceId, opId);
+        if (createOutcome.derivedOpId.toLowerCase() !== opId.toLowerCase()) {
+          await pendingStore?.clearIfMatches(wallet.workspaceId, createOutcome.derivedOpId);
+          clearRecentlyChecked(wallet.workspaceId, createOutcome.derivedOpId);
+        }
       } else {
-        await pendingStore?.save({ workspaceId: wallet.workspaceId, operationId: opId, updatedAt: Date.now() });
+        await pendingStore?.save(buildPreservedPendingRecord(opId, {
+          clientOperationId: effectiveClientOpId,
+          amountUsd: parsed.data.amountUsd,
+          expectedBonusCents: requestedBonusCents,
+        }));
         markRecentlyChecked(wallet.workspaceId, opId);
       }
       return c.json({ mode: 'already_paid', operationId: opId, paymentStatus: 'paid', entitlementStatus });
     }
 
     if (paymentStatus === 'failed' || paymentStatus === 'expired') {
-      return rotateAndCreateDirectOrder(opId);
+      return rotateAndCreateDirectOrder(opId, createOutcome.derivedOpId);
     }
 
     if (paymentStatus === 'awaiting_payment' || paymentStatus === 'created' || paymentStatus === 'unknown') {
       await verifyCredentials(scope, userId);
-      await pendingStore?.save({ workspaceId: wallet.workspaceId, operationId: opId, updatedAt: Date.now() });
+      await pendingStore?.save(buildPreservedPendingRecord(opId, {
+        clientOperationId: effectiveClientOpId,
+        amountUsd: parsed.data.amountUsd,
+        expectedBonusCents: requestedBonusCents,
+      }));
       markRecentlyChecked(wallet.workspaceId, opId);
       return c.json({
         mode: 'already_paid',
@@ -675,6 +697,8 @@ export function rechargeRoutes(
       });
     }
 
+    await pendingStore?.clearIfMatches(wallet.workspaceId, createOutcome.derivedOpId);
+    clearRecentlyChecked(wallet.workspaceId, createOutcome.derivedOpId);
     return c.json({ error: 'invalid_checkout_url' }, 502);
   });
   return routes;

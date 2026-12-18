@@ -603,9 +603,19 @@ test('persists pending direct recharge across restart and reconciles on /balance
   const saved = JSON.parse(await readFile(pendingStorePath, 'utf8')) as { entries: Array<Record<string, unknown>> };
   assert.deepEqual(Object.keys(saved), ['entries']);
   assert.equal(saved.entries.length, 1);
-  assert.deepEqual(Object.keys(saved.entries[0]).sort(), ['operationId', 'updatedAt', 'workspaceId']);
+  assert.deepEqual(Object.keys(saved.entries[0]).sort(), [
+    'amountUsd',
+    'clientOperationId',
+    'expectedBonusCents',
+    'operationId',
+    'updatedAt',
+    'workspaceId',
+  ]);
   assert.equal(saved.entries[0].workspaceId, 'A');
   assert.equal(saved.entries[0].operationId, OP_ID_1);
+  assert.equal(saved.entries[0].clientOperationId, CLIENT_OP_1);
+  assert.equal(saved.entries[0].amountUsd, 20);
+  assert.equal(saved.entries[0].expectedBonusCents, 0);
 
   // Simulate process restart with a fresh rechargeRoutes instance; /balance reconciles BEFORE reading wallet.
   calls.length = 0;

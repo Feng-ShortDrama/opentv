@@ -297,3 +297,26 @@ test('startCheckoutPolling arms immediate 5/15/30/60s cadence while visible with
   assert.deepEqual(calls, [0, 5_000, 15_000, 30_000, 60_000]);
   assert.equal(timeouts, 1);
 });
+
+test('forwards reconcile option only on explicit reconcile refresh calls', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const win = Object.assign(new EventTarget(), {
+    setTimeout: (fn: () => void, delay: number) => Number(setTimeout(fn, delay)),
+    clearTimeout: (id?: number) => clearTimeout(id),
+  });
+  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
+  const reconcileFlags: boolean[] = [];
+  const polling = createBalancePolling({
+    window: win,
+    document: doc,
+    async refresh(_signal, opts) {
+      reconcileFlags.push(Boolean(opts?.reconcile));
+      return 1000;
+    },
+  });
+  t.after(polling.dispose);
+  await Promise.resolve();
+  await polling.refresh({ force: true });
+  await polling.refresh({ force: true, reconcile: true });
+  assert.deepEqual(reconcileFlags, [false, false, true]);
+});

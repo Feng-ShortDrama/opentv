@@ -74,6 +74,7 @@ export interface OpenTvPricingCmsConfig {
 
 export const DEFAULT_PRESETS_USD = [20, 40, 100, 200, 400] as const;
 export const DEFAULT_MIN_CUSTOM_USD = 10;
+export const MAX_CUSTOM_RECHARGE_USD = 999_999;
 export const DEFAULT_LARGE_AMOUNT_THRESHOLD_USD = 1000;
 export const DEFAULT_FIRST_TOPUP_BONUS_PERCENT = 50;
 export const DEFAULT_SALES_CONTACT_EMAIL = 'support@open-design.ai';
@@ -254,7 +255,7 @@ const sharedPricingTopupTierSchema = z.object({
   title: z.string().min(1).optional(),
   badge: z.string().min(1).optional(),
   amountUsd: z.number().int().positive(),
-  bonusPercent: z.number().positive().max(200),
+  bonusPercent: z.number().int().positive().max(200),
 });
 
 const pricingCheckoutModeSchema = z.enum(['direct', 'console']);

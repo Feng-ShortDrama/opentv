@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -418,4 +418,443 @@ test('OPEND-7747/7763/7764/7765: live mode switch, cross-workspace cancel, same-
   assert.equal(await asyncPage.$('.otv-toast[data-variant="success"]'), null);
   assert.equal(await asyncPage.evaluate(() => document.documentElement.dataset.opened), undefined);
   assert.ok(asyncPolls >= 1);
+});
+
+test('QA #7839697784: restarted app auto-resumes short-cycle polling and manual Refresh bypasses 30s sidecar throttle via ?reconcile=1', async t => {
+  const executablePath = resolveChrome();
+  const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
+  if (!executablePath || !existsSync(path.join(webDistDir, 'index.html'))) {
+    return t.skip('Requires Chrome and npm run build');
+  }
+  resetPricingCmsCache();
+  const OP_RESTART = '11111111-2222-4333-8444-555555555784';
+  const CLIENT_RESTART = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeee784';
+  const workspace = {
+    workspaceId: 'ws-r',
+    activeWorkspaceId: 'ws-r',
+    workspaceName: 'Restart Studio',
+    lifecycleState: 'active',
+    permissions: { canManageBilling: true },
+    workspaceMemberId: 'member-r',
+    role: 'owner',
+    workspaceType: 'personal',
+    isDefault: true,
+  };
+
+  for (const mode of ['auto_5s_poll', 'manual_refresh_bypass'] as const) {
+    const home = await mkdtemp(path.join(os.tmpdir(), `opentv-qa-restart-${mode}-`));
+    const runtime = manageOpenDesignFixture(t, home);
+    runtime.setEnvironment({
+      HOME: home, USERPROFILE: home, AMR_HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home,
+      PATH: '/usr/bin:/bin', OPENTV_VELA_BIN: path.join(home, 'no-vela'), OPENTV_TELEMETRY: '0',
+      OPENTV_PRISM_ENV: 'off',
+    });
+    await writeFile(
+      path.join(home, 'config.json'),
+      JSON.stringify({ profiles: { prod: { controlKey: 'mock-key', user: { id: 'owner-r', name: 'Owner' } } } }),
+    );
+    await writeFile(
+      path.join(home, 'pending-recharge.json'),
+      JSON.stringify({
+        entries: [{
+          workspaceId: 'ws-r',
+          operationId: OP_RESTART,
+          clientOperationId: CLIENT_RESTART,
+          amountUsd: 20,
+          expectedBonusCents: 0,
+          updatedAt: Date.now(),
+        }],
+      }),
+    );
+
+    let amrStatusChecks = 0;
+    let paidOnAmr = false;
+    let balanceUsd = '0.0000';
+    const nativeFetch = globalThis.fetch;
+    const fetchMock = t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const req = new Request(input, init);
+      const parsed = new URL(req.url);
+      if (parsed.hostname === '127.0.0.1') return nativeFetch(req);
+      if (parsed.hostname === 'amr-api.open-design.ai') {
+        if (parsed.pathname === '/api/v1/workspaces') return Response.json({ items: [workspace] });
+        if (parsed.pathname.endsWith('/current')) return Response.json(workspace);
+        if (parsed.pathname.endsWith('/billing/snapshot')) {
+          return Response.json({
+            ...workspace,
+            wallet: { balanceUsd },
+            apiWallet: { enabled: true, balanceUsd },
+            plan: { tier: 'free' },
+            permissions: { canRecharge: true },
+          });
+        }
+        if (parsed.pathname.endsWith(`/billing/desktop-recharges/${OP_RESTART}`) && req.method === 'GET') {
+          amrStatusChecks += 1;
+          if (paidOnAmr) {
+            balanceUsd = '20.0000';
+            return Response.json({
+              operation: { operationId: OP_RESTART, paymentStatus: 'paid', entitlementStatus: 'applied' },
+            });
+          }
+          return Response.json({
+            operation: { operationId: OP_RESTART, paymentStatus: 'awaiting_payment', entitlementStatus: 'pending' },
+          });
+        }
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const studio = await createServer({
+      projectsDir: path.join(home, 'projects'),
+      configPath: path.join(home, 'config.json'),
+      templatesPath: path.join(home, 'templates.json'),
+      enableWatcher: false,
+      writeRuntimeState: false,
+    });
+    runtime.trackStudio(studio);
+    const { url } = await studio.listen(0, '127.0.0.1');
+    const browser = await runtime.launchBrowser({ executablePath, headless: true });
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    const seenBalanceUrls: string[] = [];
+    page.on('request', req => {
+      const target = new URL(req.url());
+      if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+      if (target.pathname === '/api/pricing/go') {
+        return void req.respond({ contentType: 'application/json', body: '[]' });
+      }
+      if (target.pathname === '/api/models') {
+        return void req.respond({ contentType: 'application/json', body: JSON.stringify({ models: [] }) });
+      }
+      if (target.pathname === '/api/billing/balance') {
+        seenBalanceUrls.push(target.pathname + target.search);
+      }
+      void req.continue();
+    });
+
+    if (mode === 'auto_5s_poll') {
+      await page.evaluateOnNewDocument(() => {
+        const realDateNow = Date.now.bind(Date);
+        let virtualOffset = 0;
+        Date.now = () => realDateNow() + virtualOffset;
+        const realSetTimeout = window.setTimeout.bind(window);
+        window.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+          const ms = typeof delay === 'number' ? delay : 0;
+          if (ms >= 4_300 && ms <= 60_000) {
+            return realSetTimeout(() => {
+              virtualOffset += ms;
+              if (typeof fn === 'function') fn(...args);
+            }, 60);
+          }
+          return realSetTimeout(fn, delay, ...args);
+        }) as typeof window.setTimeout;
+      });
+    }
+
+    await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent === 'API Wallet · $0.00');
+    assert.equal(amrStatusChecks, 1);
+
+    // Order settles on AMR (no webhook, still inside the 30s sidecar throttle window).
+    paidOnAmr = true;
+
+    if (mode === 'auto_5s_poll') {
+      // Short-cycle 5s polling must settle without needing manual Refresh or waiting 5 minutes.
+      await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent === 'API Wallet · $20.00');
+      await page.waitForSelector('.otv-toast[data-variant="success"]');
+      assert.ok(amrStatusChecks >= 2);
+    } else {
+      // Clicking manual Refresh immediately inside the 30s window sends ?reconcile=1 and settles immediately.
+      await page.click('.tv-wallet .tv-refresh');
+      await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent === 'API Wallet · $20.00');
+      await page.waitForSelector('.otv-toast[data-variant="success"]');
+      assert.ok(seenBalanceUrls.includes('/api/billing/balance?reconcile=1'));
+      assert.equal(amrStatusChecks, 2);
+    }
+    fetchMock.mock.restore();
+  }
+});
+
+test('QA #7839698184, #7839698505, and bonusOverrides / custom validation UI safeguards', async t => {
+  const executablePath = resolveChrome();
+  const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
+  if (!executablePath || !existsSync(path.join(webDistDir, 'index.html'))) {
+    return t.skip('Requires Chrome and npm run build');
+  }
+  resetPricingCmsCache();
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-qa-ui-safeguards-'));
+  const runtime = manageOpenDesignFixture(t, home);
+  runtime.setEnvironment({
+    HOME: home, USERPROFILE: home, AMR_HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home,
+    PATH: '/usr/bin:/bin', OPENTV_VELA_BIN: path.join(home, 'no-vela'), OPENTV_TELEMETRY: '0',
+    OPENTV_PRISM_ENV: 'off',
+  });
+  const studio = await createServer({
+    projectsDir: path.join(home, 'projects'),
+    configPath: path.join(home, 'studio.json'),
+    templatesPath: path.join(home, 'templates.json'),
+    enableWatcher: false,
+    writeRuntimeState: false,
+  });
+  runtime.trackStudio(studio);
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await runtime.launchBrowser({ executablePath, headless: true });
+
+  // Part A: QA #7839698184 — Polling & already_paid credit toast truthfulness on 503 / 401 / 200 balance refresh.
+  const focusHelperPage = await browser.newPage();
+  for (const flow of ['polling', 'already_paid'] as const) {
+    for (const balanceOutcome of [503, 401, 200] as const) {
+      const page = await browser.newPage();
+      await page.setRequestInterception(true);
+      const OP_TOAST = '11111111-2222-4333-8444-555555555814';
+      let creditTriggered = false;
+      let balanceAfterCredit = false;
+      page.on('request', req => {
+        const target = new URL(req.url());
+        const respond = (data: unknown, status = 200) =>
+          req.respond({ status, contentType: 'application/json', body: JSON.stringify(data) });
+        if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+        if (target.pathname === '/api/pricing/go') return void respond([]);
+        if (target.pathname === '/api/models') return void respond({ models: [] });
+        if (target.pathname === '/api/pricing/config') return void respond(buildFallbackPricingConfig('off', 'en'));
+        if (target.pathname === '/api/account/status') {
+          return void respond({ account: { signedIn: true, userId: 'u-toast', workspaceId: 'A', accountScope: 'scope-toast' } });
+        }
+        if (target.pathname === '/api/billing/balance') {
+          if (balanceAfterCredit) {
+            if (balanceOutcome === 503) return void respond({ error: 'wallet_unavailable' }, 503);
+            if (balanceOutcome === 401) return void respond({ error: 'wallet_unavailable' }, 401);
+            return void respond({ workspaceId: 'A', workspaceName: 'Studio A', balanceCents: 3000, canRecharge: true });
+          }
+          return void respond({ workspaceId: 'A', workspaceName: 'Studio A', balanceCents: 1000, canRecharge: true });
+        }
+        if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+          if (flow === 'already_paid') {
+            balanceAfterCredit = true;
+            return void respond({
+              mode: 'already_paid',
+              operationId: OP_TOAST,
+              paymentStatus: 'paid',
+              entitlementStatus: 'applied',
+            });
+          }
+          return void respond({
+            mode: 'direct',
+            operationId: OP_TOAST,
+            checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_toast_poll',
+          });
+        }
+        if (target.pathname === `/api/billing/recharge/${OP_TOAST}` && req.method() === 'GET') {
+          if (creditTriggered) {
+            balanceAfterCredit = true;
+            return void respond({ operationId: OP_TOAST, paymentStatus: 'paid', entitlementStatus: 'applied' });
+          }
+          return void respond({ operationId: OP_TOAST, paymentStatus: 'awaiting_payment', entitlementStatus: 'not_started' });
+        }
+        void req.continue();
+      });
+      await page.evaluateOnNewDocument(() => {
+        Object.assign(window, { __OPENTV_DESKTOP__: {
+          platform: 'darwin',
+          openExternal: async () => ({ ok: true }),
+        } });
+      });
+
+      await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent === 'API Wallet · $10.00');
+
+      await page.click('.tv-packs article:nth-child(1) .tv-pay');
+      if (flow === 'polling') {
+        creditTriggered = true;
+        await focusHelperPage.bringToFront();
+        await page.bringToFront();
+      }
+
+      if (balanceOutcome === 200) {
+        await page.waitForSelector('.otv-toast[data-variant="success"]');
+        const text = await page.$eval('.otv-toast[data-variant="success"]', el => el.textContent ?? '');
+        assert.match(text, /Top-up credited\. Your balance has been updated\./);
+        await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent === 'API Wallet · $30.00');
+      } else {
+        await page.waitForSelector('.otv-toast[data-variant="info"]');
+        const text = await page.$eval('.otv-toast[data-variant="info"]', el => el.textContent ?? '');
+        assert.match(text, /Top-up credited/);
+        assert.doesNotMatch(text, /Your balance has been updated/);
+        assert.equal(await page.$('.otv-toast[data-variant="success"]'), null);
+        if (balanceOutcome === 503) {
+          await page.waitForFunction(() => document.querySelector('.tv-warning')?.textContent?.includes('Couldn’t refresh your balance'));
+          assert.equal(await page.$eval('.tv-wallet strong', el => el.textContent), 'API Wallet · $10.00');
+        } else {
+          await page.waitForFunction(() => document.querySelector('.tv-warning')?.textContent?.includes('Your session has expired'));
+          assert.equal(await page.$eval('.tv-wallet strong', el => el.textContent), 'API Wallet · —');
+        }
+      }
+      await page.close();
+    }
+  }
+
+  // Part B: QA #7839698505 — Clicking top-up syncs console <-> direct button text immediately with zero reload or manual refresh.
+  {
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    let remoteMode: 'console' | 'direct' = 'console';
+    let configCalls = 0;
+    page.on('request', req => {
+      const target = new URL(req.url());
+      const respond = (data: unknown, status = 200) =>
+        req.respond({ status, contentType: 'application/json', body: JSON.stringify(data) });
+      if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+      if (target.pathname === '/api/pricing/go') return void respond([]);
+      if (target.pathname === '/api/models') return void respond({ models: [] });
+      if (target.pathname === '/api/pricing/config') {
+        configCalls += 1;
+        return void respond({ ...buildFallbackPricingConfig('prod', 'en'), source: 'prism', checkoutMode: remoteMode });
+      }
+      if (target.pathname === '/api/account/status') {
+        return void respond({ account: { signedIn: true, userId: 'u-sync', workspaceId: 'A', accountScope: 'scope-sync' } });
+      }
+      if (target.pathname === '/api/billing/balance') {
+        return void respond({ workspaceId: 'A', workspaceName: 'Studio A', balanceCents: 1000, canRecharge: true });
+      }
+      if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+        if (remoteMode === 'direct') {
+          return void respond({
+            mode: 'direct',
+            operationId: '11111111-2222-4333-8444-555555555850',
+            checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_sync_direct',
+          });
+        }
+        return void respond({ mode: 'intent', intentId: 'intent-sync-console' });
+      }
+      void req.continue();
+    });
+    await page.evaluateOnNewDocument(() => {
+      Object.assign(window, { __OPENTV_DESKTOP__: {
+        platform: 'darwin',
+        openExternal: async (link: string) => {
+          document.documentElement.dataset.opened = link;
+          return { ok: true };
+        },
+      } });
+    });
+
+    await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() =>
+      document.querySelector('.tv-packs article:nth-child(1) .tv-pay')?.textContent === 'Open top-up window');
+
+    // Remote switches console -> direct while page stays open; click $20 -> Stripe opens AND button immediately flips to "Top up $20".
+    remoteMode = 'direct';
+    const beforeCalls = configCalls;
+    await page.click('.tv-packs article:nth-child(1) .tv-pay');
+    await page.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_sync_direct');
+    await page.waitForFunction(() =>
+      document.querySelector('.tv-packs article:nth-child(1) .tv-pay')?.textContent === 'Top up $20');
+    assert.ok(configCalls > beforeCalls);
+
+    // Reverse: direct -> console while page stays open; click $20 -> intent opens AND button immediately flips to "Open top-up window".
+    remoteMode = 'console';
+    await page.evaluate(() => { delete document.documentElement.dataset.opened; });
+    await page.click('.tv-packs article:nth-child(1) .tv-pay');
+    await page.waitForFunction(() => document.documentElement.dataset.opened?.includes('intentId=intent-sync-console'));
+    await page.waitForFunction(() =>
+      document.querySelector('.tv-packs article:nth-child(1) .tv-pay')?.textContent === 'Open top-up window');
+    await page.close();
+  }
+
+  // Part C: bonusOverrides survives concurrent 1-cent debit & manual Refresh + custom validation / dynamic threshold / half-dollar usd().
+  {
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    let balanceCents = 1000;
+    let firstRechargeAttempt = true;
+    const postedRecharges: Array<Record<string, unknown>> = [];
+    page.on('request', req => {
+      const target = new URL(req.url());
+      const respond = (data: unknown, status = 200) =>
+        req.respond({ status, contentType: 'application/json', body: JSON.stringify(data) });
+      if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+      if (target.pathname === '/api/pricing/go') return void respond([]);
+      if (target.pathname === '/api/models') return void respond({ models: [] });
+      if (target.pathname === '/api/pricing/config') {
+        return void respond({ ...buildFallbackPricingConfig('off', 'en'), largeAmountThresholdUsd: 2500 });
+      }
+      if (target.pathname === '/api/account/status') {
+        return void respond({ account: { signedIn: true, userId: 'u-bonus', workspaceId: 'A', accountScope: 'scope-bonus' } });
+      }
+      if (target.pathname === '/api/billing/balance') {
+        return void respond({
+          workspaceId: 'A',
+          workspaceName: 'Studio A',
+          balanceCents,
+          canRecharge: true,
+          firstTopUp: true,
+          firstRechargeMaxUsd: 300,
+          bonusCents: { 40: 1050 },
+        });
+      }
+      if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+        const body = JSON.parse(req.postData() ?? '{}') as Record<string, unknown>;
+        postedRecharges.push(body);
+        if (firstRechargeAttempt) {
+          firstRechargeAttempt = false;
+          // Simulate concurrent 1-cent debit happening right as 409 offer_changed triggers refresh!
+          balanceCents = 999;
+          return void respond({ error: 'offer_changed', actualBonusCents: 500 }, 409);
+        }
+        return void respond({
+          mode: 'direct',
+          operationId: '11111111-2222-4333-8444-555555555999',
+          checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_bonus_retry_ok',
+        });
+      }
+      void req.continue();
+    });
+    await page.evaluateOnNewDocument(() => {
+      Object.assign(window, { __OPENTV_DESKTOP__: {
+        platform: 'darwin',
+        openExternal: async (link: string) => {
+          document.documentElement.dataset.opened = link;
+          return { ok: true };
+        },
+      } });
+    });
+
+    await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+
+    // Dynamic sales threshold ($2,500), half-dollar formatting (+$10.50 / Receive $50.50), and above-cap card hides sub-caption.
+    assert.match(await page.$eval('.tv-sales', el => el.textContent ?? ''), /\$2,500/);
+    const card40Text = await page.$eval('.tv-packs article:nth-child(2)', el => el.textContent ?? '');
+    assert.match(card40Text, /\+\$10\.50/);
+    assert.match(card40Text, /Receive \$50\.50/);
+    const card400Text = await page.$eval('.tv-packs article:nth-child(5)', el => el.textContent ?? '');
+    assert.doesNotMatch(card400Text, /Before bonuses|Receive/);
+
+    // Custom input rejects leading zero ("020") and > MAX_CUSTOM_RECHARGE_USD ("1000000"), accepts "20".
+    await page.$eval('#tv-amount', el => { (el as HTMLInputElement).select(); });
+    await page.type('#tv-amount', '020');
+    assert.equal(await page.$eval('#tv-amount', el => el.getAttribute('aria-invalid')), 'true');
+    assert.equal(await page.$eval('.tv-custom .tv-pay', el => (el as HTMLButtonElement).disabled), true);
+    await page.$eval('#tv-amount', el => { (el as HTMLInputElement).select(); });
+    await page.type('#tv-amount', '1000000');
+    assert.equal(await page.$eval('#tv-amount', el => el.getAttribute('aria-invalid')), 'true');
+    assert.equal(await page.$eval('.tv-custom .tv-pay', el => (el as HTMLButtonElement).disabled), true);
+
+    // 409 offer_changed { actualBonusCents: 500 } survives concurrent 1-cent debit AND manual Refresh!
+    await page.click('.tv-packs article:nth-child(1) .tv-pay');
+    await page.waitForSelector('.tv-packs article:nth-child(1) [role="alert"]');
+    await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent === 'API Wallet · $9.99');
+    assert.match(await page.$eval('.tv-packs article:nth-child(1)', el => el.textContent ?? ''), /\+\$5 /);
+
+    // Manual Refresh clears the inline error banner AND retains the +$5 bonusOverride!
+    await page.click('.tv-wallet .tv-refresh');
+    await page.waitForSelector('.tv-packs article:nth-child(1) [role="alert"]', { hidden: true });
+    assert.match(await page.$eval('.tv-packs article:nth-child(1)', el => el.textContent ?? ''), /\+\$5 /);
+
+    // Retrying $20 sends expectedBonusCents: 500 and succeeds in 1 click.
+    await page.click('.tv-packs article:nth-child(1) .tv-pay');
+    await page.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_bonus_retry_ok');
+    assert.equal(postedRecharges[0]?.expectedBonusCents, 1000);
+    assert.equal(postedRecharges[1]?.expectedBonusCents, 500);
+    await page.close();
+  }
 });
