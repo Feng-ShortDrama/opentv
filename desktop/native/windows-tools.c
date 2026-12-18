@@ -3,6 +3,7 @@
 // delay-load hook, network download or per-Electron ABI rebuild.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <aclapi.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -15,6 +16,7 @@ typedef int (*get_bool)(napi_env, bool, napi_value *);
 typedef int (*set_property)(napi_env, napi_value, const char *, napi_value);
 typedef int (*get_args)(napi_env, void *, size_t *, napi_value *, napi_value *, void **);
 typedef int (*get_str)(napi_env, napi_value, WCHAR *, size_t, size_t *);
+static get_bool getBoolean;
 static create_str createString;
 static get_args getArgs;
 static get_str getString;
@@ -64,6 +66,56 @@ static napi_value registryVariable(napi_env env, void *info) {
     return result;
 }
 
+// Same protected DACL as the PowerShell fallback: one inheritable full
+// control grant to the process user. Never merge existing explicit ACEs.
+static bool protectDirectory(const WCHAR *path) {
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    union { TOKEN_USER user; BYTE bytes[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } owner;
+    DWORD size;
+    BOOL read = GetTokenInformation(token, TokenUser, &owner, sizeof(owner), &size);
+    CloseHandle(token);
+    if (!read) return false;
+
+    EXPLICIT_ACCESSW grant = {0};
+    grant.grfAccessPermissions = FILE_ALL_ACCESS;
+    grant.grfAccessMode = SET_ACCESS;
+    grant.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    grant.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    grant.Trustee.TrusteeType = TRUSTEE_IS_USER;
+    grant.Trustee.ptstrName = (LPWSTR)owner.user.User.Sid;
+    PACL acl = NULL;
+    if (SetEntriesInAclW(1, &grant, NULL, &acl) != ERROR_SUCCESS) return false;
+
+    // Check and update the same directory handle without following junctions.
+    HANDLE dir = CreateFileW(path, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    BY_HANDLE_FILE_INFORMATION info;
+    bool ok = dir != INVALID_HANDLE_VALUE && GetFileInformationByHandle(dir, &info) &&
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+        !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+        SetSecurityInfo(dir, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                        NULL, NULL, acl, NULL) == ERROR_SUCCESS;
+    if (dir != INVALID_HANDLE_VALUE) CloseHandle(dir);
+    LocalFree(acl);
+    return ok;
+}
+
+static napi_value restrictDirectory(napi_env env, void *info) {
+    napi_value arg, result = NULL;
+    size_t count = 1, length;
+    if (getArgs(env, info, &count, &arg, NULL, NULL) || !count ||
+        getString(env, arg, NULL, 0, &length) || !length || length >= 32768) return NULL;
+    WCHAR *path = HeapAlloc(GetProcessHeap(), 0, (length + 1) * sizeof(WCHAR));
+    if (!path) return NULL;
+    bool ok = !getString(env, arg, path, length + 1, &length) && wcslen(path) == length &&
+              protectDirectory(path);
+    HeapFree(GetProcessHeap(), 0, path);
+    getBoolean(env, ok, &result);
+    return result;
+}
+
 static bool bindJob(void) {
     // libuv's own jobs allow silent breakaway. Nest a job that doesn't, before
     // any tool starts. Only this process owns the unnamed, non-inheritable
@@ -83,7 +135,7 @@ static bool bindJob(void) {
 __declspec(dllexport) napi_value napi_register_module_v1(napi_env env, napi_value exports) {
     HMODULE host = GetModuleHandleW(NULL);
     set_property setProperty = (set_property)GetProcAddress(host, "napi_set_named_property");
-    get_bool getBoolean = (get_bool)GetProcAddress(host, "napi_get_boolean");
+    getBoolean = (get_bool)GetProcAddress(host, "napi_get_boolean");
     create_fn createFunction = (create_fn)GetProcAddress(host, "napi_create_function");
     createString = (create_str)GetProcAddress(host, "napi_create_string_utf16");
     getArgs = (get_args)GetProcAddress(host, "napi_get_cb_info");
@@ -100,5 +152,8 @@ __declspec(dllexport) napi_value napi_register_module_v1(napi_env env, napi_valu
     if (createFunction && createString && getArgs && getString &&
         !createFunction(env, "registryVariable", 16, registryVariable, NULL, &reader))
         setProperty(env, exports, "registryVariable", reader);
+    if (createFunction && getBoolean && getArgs && getString &&
+        !createFunction(env, "restrictDirectory", 17, restrictDirectory, NULL, &reader))
+        setProperty(env, exports, "restrictDirectory", reader);
     return exports;
 }

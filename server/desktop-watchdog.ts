@@ -56,13 +56,16 @@ export function monitorDesktopStalls(
   recorder: DiagnosticsRecorder,
   histogram: Pick<IntervalHistogram, 'enable' | 'disable' | 'reset' | 'max'> = monitorEventLoopDelay({ resolution: 100 }),
 ) {
+  let started = Date.now();
   histogram.enable();
   const timer = setInterval(() => {
     const durationMs = Math.round(histogram.max / 1e6);
+    const ts = new Date(started).toISOString();
+    started = Date.now();
     histogram.reset();
     if (durationMs <= 2_000) return;
     console.warn('[opentv-sidecar] event loop blocked (ms)', durationMs);
-    recorder.record({ scope: 'server_error', code: 'event_loop_stall', durationMs, errorCategory: 'timeout' });
+    recorder.record({ ts, scope: 'server_error', code: 'event_loop_stall', durationMs, errorCategory: 'timeout' });
   }, 30_000);
   timer.unref();
   return () => {

@@ -238,7 +238,7 @@
       "count": 1
     },
     "od/no-swallowed-catch": {
-      "count": 2
+      "count": 1
     }
   },
   "desktop/src/permissionGuide.ts": {
@@ -938,7 +938,7 @@
       "count": 7
     },
     "od/no-process-env": {
-      "count": 18
+      "count": 17
     },
     "od/no-swallowed-catch": {
       "count": 41
@@ -1341,7 +1341,7 @@
       "count": 58
     },
     "od/no-process-env": {
-      "count": 12
+      "count": 11
     },
     "od/no-swallowed-catch": {
       "count": 6
@@ -1562,10 +1562,10 @@
   },
   "server/tracking.ts": {
     "od/no-process-env": {
-      "count": 5
+      "count": 4
     },
     "od/no-swallowed-catch": {
-      "count": 4
+      "count": 2
     }
   },
   "server/voice-companion.ts": {
@@ -1814,7 +1814,7 @@
       "count": 12
     },
     "od/no-error-message-match": {
-      "count": 28
+      "count": 14
     },
     "od/no-locale-branch": {
       "count": 1
@@ -3923,7 +3923,7 @@
       "count": 2
     },
     "od/no-swallowed-catch": {
-      "count": 19
+      "count": 16
     },
     "unicorn/no-useless-fallback-in-spread": {
       "count": 1

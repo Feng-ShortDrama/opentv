@@ -38,6 +38,9 @@ export interface UiClickSpecEntry {
   readonly navTarget?: TrackingNavTarget;
 }
 
+// The desktop updater only needs this spec. Keep the web registries tree-shakeable.
+export const DESKTOP_UPDATE_PROMPT = { tier: 'utility' } as const;
+
 /**
  * Exposure registry (`element_viewed`).
  * Rule: only register non-default containers (modals, drawers, popovers, banners, empty/error states),
@@ -46,9 +49,7 @@ export interface UiClickSpecEntry {
  * (use `page_view` filtered by `page` as their denominator).
  */
 export const UI_VIEW_REGISTRY = {
-  desktop_update: {
-    prompt: { tier: 'utility' },
-  },
+  desktop_update: { prompt: DESKTOP_UPDATE_PROMPT },
   home_banner: {
     promo_banner: { tier: 'core' },
   },
@@ -122,9 +123,7 @@ export type UiViewElement<A extends UiViewArea> = keyof (typeof UI_VIEW_REGISTRY
  * Organized by spatial UI zone (`area`) and concise `snake_case` action (`element`).
  */
 export const UI_CLICK_REGISTRY = {
-  desktop_update: {
-    prompt: { tier: 'utility' },
-  },
+  desktop_update: { prompt: DESKTOP_UPDATE_PROMPT },
   skill_marketplace: {
     filter_category: { tier: 'core', navTarget: 'none' },
     view_detail: { tier: 'core', navTarget: 'modal' },

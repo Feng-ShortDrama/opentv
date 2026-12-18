@@ -1,3 +1,4 @@
+import { pickAndSaveAccountModel } from './account-picker.ts';
 import { standaloneApiPrefix } from '../../shared/api-prefix.ts';
 import { ApiError, pollJob } from '../../web/src/api/job-poll.ts';
 import { OPENTV_MCP_TOOL_MAP } from '../../server/mcp/tools.ts';
@@ -850,8 +851,7 @@ test('a live BYOK choice stays selected when login adds an account default', asy
   const option = '.otv-picker-popover [data-picker-model="opendesign:one"]';
   await page.waitForSelector(option);
   assert.ok(await page.$(selected), 'the refreshed default must not change the billing provider');
-  await page.click(option);
-  await page.waitForSelector('[data-testid="home-agent-picker"][data-value="opendesign:one"]');
+  await pickAndSaveAccountModel(page, option, 'opendesign:one');
 });
 
 test('signing out releases the implicit cloud default and sends with the available BYOK model', async t => {

@@ -1,5 +1,6 @@
 import { currentGeneration } from '../generation-tracking.ts';
 import type { CatalogQuery } from './catalog-query.ts';
+import { telemetryConsent } from '../../shared/telemetry-consent.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import {
   extractConfigUiPreferences,
@@ -123,7 +124,7 @@ import {
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
   getAgentLinkProfile as getOpenDesignAgentLinkProfile,
-  getAgentSessionIdentity, getOpenDesignCacheEpoch,
+  getAgentSessionIdentity, getOpenDesignCacheEpoch, localCanvasDraftScope,
   listOpenDesignModelsWithWarnings, listOpenDesignTextModels,
   logoutOpenDesign,
   startLogin as startOpenDesignLogin,
@@ -818,6 +819,8 @@ export class ProviderService {
     return config;
   }
 
+  drainWrites() { return this.writeQueue; }
+
   private async writeConfigFile(
     mutator: (current: OpenTvConfigFile, state: { unreadable: boolean }) => OpenTvConfigFile | null,
   ): Promise<OpenTvConfigFile> {
@@ -835,10 +838,7 @@ export class ProviderService {
       this.clearModelCatalogCache();
       return next;
     }));
-    this.writeQueue = run.then(
-      () => undefined,
-      () => undefined,
-    );
+    this.writeQueue = run.then(() => undefined, () => undefined);
     return run;
   }
 
@@ -939,11 +939,6 @@ export class ProviderService {
   private buildUserSettingsFromConfig(cfg: OpenTvConfigFile, unreadable: boolean): UserSettingsConfig {
     const s = cfg.settings ?? {};
     const uiPrefs = unreadable ? {} : extractConfigUiPreferences(cfg);
-    const telemetryEnabled = unreadable
-      ? false
-      : typeof s.telemetryEnabled === 'boolean'
-        ? s.telemetryEnabled
-        : true;
     return {
       defaultAgent: normalizeDefaultAgent(s.defaultAgent),
       defaultModels: {
@@ -955,7 +950,7 @@ export class ProviderService {
       permissionMode: validPermissionMode(s.permissionMode) ?? 'auto',
       followUpBehavior: s.followUpBehavior ?? 'steer',
       autoGenerateMultimodal: s.autoGenerateMultimodal ?? true,
-      telemetryEnabled,
+      ...telemetryConsent(cfg.settings, unreadable),
       defaultAspectRatio: s.defaultAspectRatio ?? '16:9',
       defaultResolution: s.defaultResolution ?? '720p',
       customAgentModels: s.customAgentModels ?? {},
@@ -980,10 +975,9 @@ export class ProviderService {
 
   async getOpenDesignScopeOptions(): Promise<GetAccountStatusOptions> {
     const cfg = await this.readConfigFile();
-    const legacyRaw =
-      cfg.settings && typeof cfg.settings === 'object' && !Array.isArray(cfg.settings)
-        ? (cfg.settings as Record<string, unknown>).openDesignWorkspaceByUser
-        : undefined;
+    const legacyRaw = cfg.settings && typeof cfg.settings === 'object' && !Array.isArray(cfg.settings)
+      ? (cfg.settings as Record<string, unknown>).openDesignWorkspaceByUser
+      : undefined;
     const map = {
       ...sanitizeWorkspaceByUserMap(legacyRaw),
       ...sanitizeWorkspaceByUserMap(cfg.openDesignWorkspaceByUser),
@@ -992,7 +986,7 @@ export class ProviderService {
   }
 
   async updateUserSettings(
-    patch: Partial<UserSettingsConfig>,
+    patch: Partial<UserSettingsConfig> & { usageOnly?: boolean },
     options: { uiPreferenceSource?: UiPreferenceWriteSource } = {},
   ): Promise<UserSettingsConfig> {
     const uiPreferenceSource = options.uiPreferenceSource ?? 'explicit';
@@ -1004,7 +998,7 @@ export class ProviderService {
     }
     const hasNonUiPatchFields = [
       patch.defaultAgent, patch.defaultModels, patch.permissionMode, patch.followUpBehavior,
-      patch.autoGenerateMultimodal, patch.telemetryEnabled, patch.defaultAspectRatio,
+      patch.autoGenerateMultimodal, patch.telemetryEnabled, patch.diagnosticsEnabled, patch.defaultAspectRatio,
       patch.defaultResolution, patch.customAgentModels,
     ].some(value => value !== undefined);
     let nextSettings: UserSettingsConfig | undefined;
@@ -1030,25 +1024,17 @@ export class ProviderService {
           return null;
         }
       }
-      const nextSources = unreadable
-        ? {}
-        : { ...sanitizeUiPreferenceSources(cfg.uiPreferenceSources, prevUiPrefs) };
+      const nextSources = unreadable ? {} : { ...sanitizeUiPreferenceSources(cfg.uiPreferenceSources, prevUiPrefs) };
       const nextUiPrefs: PersistedUiPreferences = { ...prevUiPrefs };
       for (const key of UI_PREFERENCE_KEYS) {
         const incoming = patchUiPrefs[key];
         if (incoming === undefined) continue;
-        if (uiPreferenceSource === 'migrated' && prevUiPrefs[key] !== undefined) {
-          continue;
-        }
+        if (uiPreferenceSource === 'migrated' && prevUiPrefs[key] !== undefined) continue;
         (nextUiPrefs as Record<string, unknown>)[key] = incoming;
         nextSources[key] = uiPreferenceSource;
       }
 
-      const fallbackTelemetryEnabled = unreadable
-        ? false
-        : typeof prev.telemetryEnabled === 'boolean'
-          ? prev.telemetryEnabled
-          : true;
+      const prior = telemetryConsent(cfg.settings, unreadable);
       const merged: UserSettingsConfig = {
         defaultAgent: normalizeDefaultAgent(patch.defaultAgent ?? prev.defaultAgent),
         defaultModels: {
@@ -1063,8 +1049,13 @@ export class ProviderService {
           patch.autoGenerateMultimodal !== undefined
             ? patch.autoGenerateMultimodal
             : (prev.autoGenerateMultimodal ?? true),
-        telemetryEnabled:
-          patch.telemetryEnabled !== undefined ? patch.telemetryEnabled : fallbackTelemetryEnabled,
+        ...telemetryConsent({
+          telemetryEnabled: patch.telemetryEnabled === undefined ? prior.telemetryEnabled : patch.telemetryEnabled,
+          // A legacy client can still revoke both channels in a single PATCH.
+          diagnosticsEnabled: patch.diagnosticsEnabled === undefined
+            ? prior.diagnosticsEnabled && (patch.telemetryEnabled !== false || patch.usageOnly === true)
+            : patch.diagnosticsEnabled,
+        }),
         defaultAspectRatio: patch.defaultAspectRatio ?? prev.defaultAspectRatio ?? '16:9',
         defaultResolution: patch.defaultResolution ?? prev.defaultResolution ?? '720p',
         customAgentModels:
@@ -1078,9 +1069,15 @@ export class ProviderService {
       nextSettings = merged;
       const cleanedSources = sanitizeUiPreferenceSources(nextSources, nextUiPrefs);
       const nextConfig: OpenTvConfigFile = { ...cfg, settings: merged };
+      // Let idle CLI/MCP processes detect an intervening opt-out even after a new grant.
+      if (prior.telemetryEnabled && !merged.telemetryEnabled) {
+        nextConfig.telemetryRevocation = (Number.isSafeInteger(cfg.telemetryRevocation) ? Number(cfg.telemetryRevocation) : 0) + 1;
+      }
       if (patchUiPrefs.locale && uiPreferenceSource === 'explicit') delete nextConfig.desktopLocaleDefault;
       if (Object.keys(cleanedSources).length > 0) nextConfig.uiPreferenceSources = cleanedSources;
       else delete nextConfig.uiPreferenceSources;
+      if (cfg.settings?.telemetryEnabled !== true || cfg.settings.diagnosticsEnabled !== true ||
+          !merged.telemetryEnabled || !merged.diagnosticsEnabled) delete nextConfig.nativeCrashReportsEnabled;
       return nextConfig;
     });
     return nextSettings ?? this.getUserSettings();
@@ -1199,10 +1196,11 @@ export class ProviderService {
       this.clearModelCatalogCache();
     }
     this.lastAccountCacheKey = nextKey;
-    return {
-      ...status,
-      mode,
-    };
+    return { ...status, mode };
+  }
+
+  async getCanvasDraftScope() {
+    return localCanvasDraftScope(await this.getOpenDesignScopeOptions());
   }
 
   async getAgentSessionIdentity() {

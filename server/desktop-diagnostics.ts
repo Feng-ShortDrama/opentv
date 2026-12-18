@@ -7,12 +7,18 @@ function send(message: unknown, done = () => {}) {
   try { process.send(message, done); } catch { done(); }
 }
 
+export function desktopPolicy(config: import('../shared/runtime-config.ts').RuntimeConfig) {
+  send({ type: 'opentv:runtime-config', config });
+}
+
 export function desktopConsentChanged() {
   send('opentv:consent-changed');
 }
 
 export function desktopFailure(event: DiagnosticEvent) {
-  send({ type: 'diagnostic', scope: event.scope, category: event.errorCategory, status: event.status });
+  const stallMs = event.scope === 'server_error' && event.code === 'event_loop_stall' ? event.durationMs : undefined;
+  const stallSince = stallMs === undefined ? undefined : Date.parse(event.ts);
+  send({ type: 'diagnostic', scope: event.scope, category: event.errorCategory, status: event.status, stallMs, stallSince });
 }
 
 export function desktopFault(reason: typeof sidecarFaults[number], error: unknown) {

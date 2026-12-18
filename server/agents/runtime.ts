@@ -114,11 +114,7 @@ import {
   type ProviderAdapterCallbacks,
 } from './adapters.ts';
 import {
-  agentInvocation,
-  discoverLocalAgents,
-  getBuiltinAgentDef,
-  resolveAgentIdAlias,
-  resolveDiscoveredAgentBinary,
+  agentInvocation, discoverLocalAgents, getBuiltinAgentDef, resolveAgentIdAlias, resolveDiscoveredAgentBinary,
 } from './discovery.ts';
 import { AgentSettingsConflict, compactDecisions, resolveTurnDecisions } from './turn-decisions.ts';
 import { canvasWrites, computeStructuralCanvasRevision, TurnGuard } from './turn-guard.ts';
@@ -205,6 +201,7 @@ function conversationKey(session: AgentSession): string {
 }
 
 export interface AgentRuntimeDeps {
+  autoDetect?: () => boolean;
   projectStore: ProjectStore;
   providers?: ProviderService;
   executor?: WorkflowExecutor;
@@ -1312,6 +1309,7 @@ export function buildAcpMcpServers(options: BuildAcpMcpServersOptions): AcpMcpSe
 type DeletedNode = { canvasId: string; node: CanvasNode; edges: CanvasEdge[] };
 
 export class AgentRuntime {
+  private readonly autoDetect: () => boolean;
   readonly projectStore: ProjectStore;
   readonly providers: ProviderService;
   readonly templateStore: TemplateStore;
@@ -1360,6 +1358,7 @@ export class AgentRuntime {
   }
 
   constructor(deps: AgentRuntimeDeps) {
+    this.autoDetect = deps.autoDetect ?? (() => true);
     this.projectStore = deps.projectStore;
     this.providers = deps.providers ?? getProviderService();
     this.templateStore = deps.templateStore ?? new TemplateStore();
@@ -3987,7 +3986,9 @@ ${choiceHint}
     localImagePaths: string[] = [],
   ): Promise<void> {
     const canonicalAgentId = resolveAgentIdAlias(session.agentId);
-    const bin = await resolveDiscoveredAgentBinary(canonicalAgentId);
+    const bin = await resolveDiscoveredAgentBinary(canonicalAgentId, this.autoDetect);
+    const selectedAgent = async () => (await discoverLocalAgents(this.autoDetect() ? {} : { only: canonicalAgentId }))
+      .find(agent => agent.id === canonicalAgentId);
     if (!bin) {
       throw new Error(`未检测到本地 CLI "${canonicalAgentId}"，请确认已安装并在 PATH 中，或切换为 ${BRAND.displayName} 原生智能体。`);
     }
@@ -4045,7 +4046,7 @@ ${choiceHint}
     // Hermes' one-shot interface works without an ACP server. DSH reads the
     // selected model from a Cordis patch, not the prompt's context header.
     if (canonicalAgentId === 'hermes' || canonicalAgentId === 'dsh') {
-      const agentInfo = (await discoverLocalAgents()).find(a => a.id === canonicalAgentId);
+      const agentInfo = await selectedAgent();
       if (switchedModel) {
         await callbacks.onModelResolved?.(switchedModel);
       } else if (effectiveNonDefaultModel && agentInfo?.models.length &&
@@ -4253,8 +4254,7 @@ ${choiceHint}
       return;
     }
 
-    const localAgents = await discoverLocalAgents().catch(() => []);
-    const customInfo = localAgents.find((a) => a.id === canonicalAgentId);
+    const customInfo = await selectedAgent().catch(() => undefined);
     await runCliFallbackAdapter({
       agentDef,
       bin,

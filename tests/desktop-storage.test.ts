@@ -146,7 +146,7 @@ test('log cleanup reclaims only logger archives while all live streams append du
   for (const stream of streams) first.log(stream, 'info', 'first');
   const logger = new DesktopLogger(logs, 'info');
   for (const stream of streams) logger.log(stream, 'info', 'current');
-  for (const name of ['sidecar.1.log', 'sidecar.2.log', 'custom.previous.log', 'sidecar.3.log']) {
+  for (const name of [...streams.map(stream => stream + '.1.log'), 'sidecar.2.log', 'custom.previous.log', 'sidecar.3.log']) {
     await writeFile(path.join(logs, name), 'abc');
   }
   const active = streams.map(stream => stream + '.log');

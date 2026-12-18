@@ -7,7 +7,7 @@ import { desktopTargetRoute, findActivation, parseLink, parseOpenTargetArgs, typ
 import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { mainFrameGuard, isUiUrl, secureWindow } from './window-security.ts';
-import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, powerSaveBlocker, shell, type MessageBoxOptions } from 'electron';
+import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, powerSaveBlocker, shell } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { flushCompileCache } from 'node:module';
 import os from 'node:os';
@@ -17,9 +17,10 @@ import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './prelo
 import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl } from '../../shared/external-urls.ts';
 import type { UpdateChannel } from './updatePolicy.ts';
+import type { createDesktopUpdates } from './updates.ts';
+import { createShutdown, updateErrorCategory } from './shutdown.ts';
 import { prepareInstallUnlessRelaunching, stopThenRelaunch, type PendingRelaunch } from './relaunch.ts';
-import { createDesktopUpdates, createShutdown, updateErrorCategory } from './updates.ts';
-import { ownsUpdateProtocol, toastRequest, updateProtocolFor, updateReadiness } from './updateActivation.ts';
+import { toastRequest, updateReadiness } from './updateActivation.ts';
 import { createDesktopTracker } from './desktopTracking.ts';
 import { createSessionHealth } from './sessionHealth.ts';
 import { splashUrl, startupTiming } from './startup.ts';
@@ -107,7 +108,7 @@ const env = process.env;
 const projectsDir = env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
 const updateCache = app.isPackaged && updateCacheRoot(os.homedir(), platform, updateChannel, env);
 const storage = initializeStorage({
-  updates: updateCache ? { root: updateCache, canClean: () => updates.canCleanCache(), reserve: () => updates.reserveCache() } : undefined,
+  updates: updateCache ? { root: updateCache, canClean: () => updates?.canCleanCache() ?? false, reserve: () => updates!.reserveCache() } : undefined,
   home: os.homedir(), temp: os.tmpdir(), profile, logs,
   projects: path.resolve(appRoot, projectsDir),
   cache: path.resolve(appRoot, env.OPENTV_TEMPLATE_CACHE_DIR?.trim() || path.join(os.homedir(), '.opentv', 'cache'),
@@ -162,6 +163,10 @@ const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
       });
     };
     child.on('message', start);
+  },
+  onRuntimeConfig(config) {
+    if (config.killSwitches?.openSkydive === false) guideModule?.stopVoiceWindows();
+    updates?.applyRuntimeConfig(config);
   },
   proxyOptions: { ready: app.whenReady() },
   resolveProxy: url => session.defaultSession.resolveProxy(url),
@@ -251,9 +256,9 @@ async function drainActivations(): Promise<void> {
     draining = false;
   }
 }
-const health = tracker && createSessionHealth(tracker, profile, app.getVersion(), isCandidate ? 'candidate' : 'stable', undefined, diagnostics.incidentId, warmProfile);
+const health = tracker && createSessionHealth(
+  tracker, profile, app.getVersion(), isCandidate ? 'candidate' : 'stable', { sessionId: tracker.processSessionId, warm: warmProfile, incidentId: diagnostics.incidentId });
 app.on('quit', () => health?.end());
-// Launch health and performance are independent of lazy update tracking.
 const performanceTracker = !candidate && updateChannel === 'stable' ? tracker : undefined;
 let updateTracking: ReturnType<typeof createUpdateTracking> | undefined;
 let loadingTracking: Promise<void> | undefined;
@@ -293,7 +298,7 @@ shutdown = createShutdown(
   },
   reason => {
     const t = strings();
-    const detail = reason === 'move' ? updates.installMessages![currentLocale()].detail : reason === 'withdrawn' ? t.withdrawn : reason === 'offline' ? t.offline :
+    const detail = reason === 'move' ? updates!.installMessages![currentLocale()].detail : reason === 'withdrawn' ? t.withdrawn : reason === 'offline' ? t.offline :
       reason === 'failed' ? t.verificationFailed : t.installFailed;
     dialog.showErrorBox(BRAND.displayName, detail);
   },
@@ -351,11 +356,37 @@ function dispatchMenuAction(action: DesktopMenuAction): void {
   }
 }
 
-let updates: ReturnType<typeof createDesktopUpdates>;
 let updateStatus: UpdateStatus = null;
+type Updates = ReturnType<typeof createDesktopUpdates>;
+let updates: Updates | undefined;
+let loadingUpdates: Promise<Updates | undefined> | undefined;
+let windowLoaded = false;
+let stopUpdates: (() => void) | undefined;
+
+function loadUpdates() {
+  return loadingUpdates ??= import('./updates.ts').then(({ createDesktopUpdates }) => {
+    if (shutdown.active || startupFailed) return;
+    const instance = createUpdates(createDesktopUpdates);
+    // The sidecar may publish or replace its cache before the window or this chunk is ready.
+    if (sidecar.runtimeConfig) instance.applyRuntimeConfig(sidecar.runtimeConfig);
+    updates = instance;
+    return instance;
+  }).catch(() => {
+    loadingUpdates = undefined;
+    diagnostics.logger.log('updater', 'warn', 'updater_load_failed');
+    return undefined;
+  });
+}
+
+function startUpdates(instance: Updates) {
+  if (!windowLoaded || stopUpdates || shutdown.active) return;
+  stopUpdates = instance.start(powerMonitor);
+  app.on('will-quit', stopUpdates);
+}
+
 function sendUpdateStatus() {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('opentv:update-checking', updates.manual);
+    mainWindow.webContents.send('opentv:update-checking', updates?.manual ?? false);
     mainWindow.webContents.send('opentv:update-status', updateStatus);
   }
 }
@@ -367,7 +398,7 @@ let updateBanner: UpdateBanner | undefined;
 let loadingBanner: Promise<void> | undefined;
 function syncUpdateBanner() {
   const staged = updates?.staged;
-  const ready = staged && (!updates.mandatory || staged.target === fallbackVersion) ? staged.target : undefined;
+  const ready = staged && (!updates?.mandatory || staged.target === fallbackVersion) ? staged.target : undefined;
   if (updateBanner || !ready) return updateBanner?.sync(ready);
   loadingBanner ??= import('./updateBanner.ts').then(({ createUpdateBanner }) => {
     updateBanner = createUpdateBanner({
@@ -384,12 +415,23 @@ function syncUpdateBanner() {
 
 function checkForUpdates() {
   if (shutdown.active) return;
-  if (updates.manual) return updates.check('manual');
-  const check = updates.check('manual');
+  if (!updates) return loadUpdates().then(instance => {
+    if (shutdown.active) return;
+    if (!instance) return dialog.showErrorBox(BRAND.displayName, strings().checkFailed);
+    startUpdates(instance);
+    return manualCheck(instance);
+  });
+  return manualCheck(updates);
+}
+
+function manualCheck(instance: Updates) {
+  if (instance.manual) return instance.check('manual');
+  const check = instance.check('manual');
   sendUpdateStatus();
   return check.finally(sendUpdateStatus);
 }
 
+const voiceEnabled = () => sidecar.runtimeConfig?.killSwitches?.openSkydive !== false;
 function registerIpc(): void {
   const { fromMain, recheck } = mainFrameGuard(() => mainWindow, () => sidecarAppUrl);
   function handle<Args extends unknown[]>(channel: string, run: (win: BrowserWindow, ...args: Args) => unknown) {
@@ -405,7 +447,7 @@ function registerIpc(): void {
     return import('./saveMedia.ts').then(m => m.saveMedia(win, source, title, session, diagnostics.logger))
       .catch(() => false);
   });
-
+  handle('opentv:tracking-context', () => tracker?.getDesktopTrackingContext());
   ipcMain.handle('opentv:canvas-drafts', draftHandler(() => mainWindow,
     async () => (await import('./canvasDraftIpc.ts')).createDraftHandler(profile, API_ENV, app)));
   handle('opentv:storage', async (win, command: StorageCommand, group: StorageGroup) => {
@@ -428,7 +470,7 @@ function registerIpc(): void {
     if (!updateBanner || typeof version !== 'string' || shutdown.active) return;
     if (action === 'shown') return updateBanner.shown(version);
     if (action === 'later') return updateBanner.later(version);
-    const staged = updates.staged;
+    const staged = updates?.staged;
     if (action === 'restart' && staged?.target === version &&
         updateBanner.restart(version, source === 'settings' ? 'settings' : 'banner')) {
       // The shared path saves the canvas and refuses to stop running jobs.
@@ -487,22 +529,21 @@ function registerIpc(): void {
     if (strings() !== menuStrings) installMenu();
   });
 
-  // Permission guide IPC is validated and served by the lazily loaded guide module; main-only channels stay restricted.
   const guideAllowed = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent, name: string) =>
-    fromMain(event) || !['get-native-permissions', 'capture-window', 'cursor-overlay'].includes(name) && guideModule?.isPermissionGuideSender(event.sender);
+    voiceEnabled() && (fromMain(event) || !['get-native-permissions', 'capture-window', 'cursor-overlay'].includes(name) && guideModule?.isPermissionGuideSender(event));
   const guideHost: PermissionIpcHost = {
     mainWindow: () => mainWindow,
     fromMain,
-    preloadPath: path.join(srcDir, 'preload.cjs'),
+    preloadPath: path.join(srcDir, 'permission-guide-preload.cjs'),
     iconPath: resolveDesktopIconPath,
     focusMain: win => focusMainWindow(win, false),
   };
   for (const name of ['get-native-permissions', 'open-permission-guide', 'close-permission-guide', 'relaunch-app', 'capture-window', 'cursor-overlay']) {
-    ipcMain.handle('opentv:' + name, (event, ...args) => guideAllowed(event, name) ? loadPermissionGuide().then<unknown>(mod => name !== 'relaunch-app'
+    ipcMain.handle('opentv:' + name, (event, ...args) => guideAllowed(event, name) ? loadPermissionGuide().then<unknown>(mod => !guideAllowed(event, name) ? undefined : name !== 'relaunch-app'
       ? mod.handlePermissionIpc(guideHost, name, event, args) : (mod.closePermissionGuideWindow(), requestRelaunch(mainWindow))) : undefined);
   }
   ipcMain.on?.('opentv:start-app-drag', event => {
-    if (guideAllowed(event, 'start-app-drag')) void loadPermissionGuide().then(mod => mod.handlePermissionIpc(guideHost, 'start-app-drag', event, []));
+    if (guideAllowed(event, 'start-app-drag')) void loadPermissionGuide().then(mod => voiceEnabled() && mod.handlePermissionIpc(guideHost, 'start-app-drag', event, []));
   });
 
   handle(
@@ -521,7 +562,7 @@ function registerIpc(): void {
         try {
           mainWindow.setBackgroundColor(bg);
         } catch {
-          // Ignore on unsupported Electron platforms.
+          // fail-open: the window background is cosmetic on unsupported Electron platforms.
         }
         if (platform === 'win32') {
           try {
@@ -580,7 +621,7 @@ function installMenu(): void {
             ...(readyVersion ? [{
               label: t.restartToInstall(readyVersion),
               click: () => {
-                const staged = updates.staged;
+                const staged = updates?.staged;
                 if (staged?.target === readyVersion) void restartAndInstall(staged.updater, readyVersion);
               },
             }] : []),
@@ -696,10 +737,11 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   timing.mark('window_shown');
   secureWindow(win, () => sidecarAppUrl, session.defaultSession, url => shell.openExternal(url), {
     apiToken: () => sidecar.apiToken,
+    enabled: voiceEnabled,
     onPermissionRequest: (permission, callback) =>
-      void loadPermissionGuide().then(mod => mod.answerMediaPermission(permission, callback), () => callback(false)),
+      void loadPermissionGuide().then(mod => voiceEnabled() ? mod.answerMediaPermission(permission, callback) : callback(false), () => callback(false)),
     onDisplayMediaRequest: (_request, callback) =>
-      void loadPermissionGuide().then(mod => mod.pickDisplaySource(callback), () => callback({})),
+      void loadPermissionGuide().then(mod => voiceEnabled() ? mod.pickDisplaySource(callback) : callback({}), () => callback({})),
   });
   mainWindow = win;
   reopenRequested = false;
@@ -828,14 +870,13 @@ function focusMainWindow(win: BrowserWindow, external = true): void {
   applyFocus();
 }
 
-// Retain the Electron object too, so GC cannot detach live banner events.
-let windowsUpdateToast: { notification: Notification; uri?: string; restart: () => void } | undefined;
+let updatePrompts: ReturnType<typeof import('./updatePrompts.ts').createUpdatePrompts> | undefined;
 
 app.on('second-instance', (_event, argv, cwd, data) => {
   const args = argv.slice(1);
   const request = platform === 'win32' ? toastRequest(args, data) : undefined;
   if (request) {
-    if (request.updateToast && request.updateToast === windowsUpdateToast?.uri) windowsUpdateToast.restart();
+    if (request.updateToast) updatePrompts?.activate(request.updateToast);
     return;
   }
   const target = parseOpenTargetArgs(args);
@@ -853,12 +894,12 @@ app.on('window-all-closed', () => {
   } else if (updates?.staged && !shutdown.active && !startupFailed) {
     const target = updates.staged.target;
     void updateReadiness(sidecar).then(async state => {
-      if (state !== 'idle' || shutdown.active || mainWindow || opening || draining || pending.length || updates.staged?.target !== target) return;
+      if (state !== 'idle' || shutdown.active || mainWindow || opening || draining || pending.length || updates?.staged?.target !== target) return;
       reopenRequested = false;
       const result = await shutdown.quit(async () => await updateReadiness(sidecar) === 'idle' &&
         !reopenRequested && !mainWindow && !opening && !draining && !pending.length);
       if (!shutdown.active && (reopenRequested || pending.length)) void openMainWindow();
-      if (result === 'withdrawn' && !shutdown.active && !updates.staged) void updates.check('scheduled').catch(() => diagnostics.logger.log('updater', 'warn', 'check_failed'));
+      if (result === 'withdrawn' && !shutdown.active && !updates?.staged) void updates?.check('scheduled').catch(() => diagnostics.logger.log('updater', 'warn', 'check_failed'));
     });
   }
 });
@@ -895,10 +936,10 @@ app.on('before-quit', event => {
 });
 
 const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, version) => {
-  if (shutdown.active || updates.staged?.target !== version) return;
+  if (shutdown.active || updates?.staged?.target !== version) return;
   reopenRequested = false;
   if (await updateReadiness(sidecar) !== 'idle') {
-    if (!updates.mandatory) dialog.showErrorBox(BRAND.displayName, strings().waitForTasks);
+    if (!updates?.mandatory) dialog.showErrorBox(BRAND.displayName, strings().waitForTasks);
     return;
   }
   const win = mainWindow;
@@ -918,43 +959,26 @@ const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, ver
   if (!shutdown.active && pending.length) void drainActivations();
 };
 
-function createUpdates() {
-  // The macOS application menu remains available after closing the last window.
-  function show(options: MessageBoxOptions) {
-    options.title = BRAND.displayName;
-    return mainWindow && !mainWindow.isDestroyed()
-      ? dialog.showMessageBox(mainWindow, options)
-      : dialog.showMessageBox(options);
-  }
-
-  let loadingDialogs: Promise<ReturnType<typeof import('./updateDialogs.ts').createUpdateDialogs>> | undefined;
-  async function dialogs(version?: string, current = false) {
-    if (shutdown.active) return;
-    loadingDialogs ??= import('./updateDialogs.ts').then(({ createUpdateDialogs }) => createUpdateDialogs({
-      show, currentLocale, stopping: () => shutdown.active, readiness: () => updateReadiness(sidecar),
-      messages: () => updates.installMessages,
-    }));
+function createUpdates(create: typeof createDesktopUpdates) {
+  async function prompts() {
+    if (updatePrompts) return updatePrompts;
     try {
-      const loaded = await loadingDialogs;
+      const { createUpdatePrompts } = await import('./updatePrompts.ts');
       if (shutdown.active) return;
       if (fallbackVersion) {
         fallbackVersion = undefined;
         syncUpdateBanner();
       }
-      return loaded;
-    } catch {
-      loadingDialogs = undefined;
+      return updatePrompts ??= createUpdatePrompts({
+        window: () => mainWindow, sidecar, locale: currentLocale, strings, shutdown, updates: updates!, isolated,
+      });
+    } catch (error) {
       diagnostics.logger.log('updater', 'warn', 'update_dialog_unavailable');
-      if (shutdown.active) return;
-      if (version) {
-        fallbackVersion = version;
-        syncUpdateBanner();
-      }
-      dialog.showErrorBox(BRAND.displayName, version ? strings().required(version) : current ? strings().upToDate : strings().checkFailed);
+      throw error;
     }
   }
 
-  return createDesktopUpdates({
+  return create({
     initialize: initializeUpdates,
     logger: diagnostics.logger.updater,
     macLocation: async () => (await import('./macInstall.ts')).macInstallEligibility(process.execPath, () => (app as typeof app & { isInApplicationsFolder(): boolean }).isInApplicationsFolder()),
@@ -974,37 +998,38 @@ function createUpdates() {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('opentv:update-status', value);
     },
     invalidated() {
-      windowsUpdateToast = undefined;
+      updatePrompts?.invalidate();
       if (menuUpdateVersion) {
         menuUpdateVersion = undefined;
         installMenu();
       }
     },
-    async required(...args) {
-      const loaded = await dialogs(args[0]);
-      if (!shutdown.active) return loaded ? loaded.required(...args) : 'wait';
+    async required(version, ready, url, options) {
+      if (shutdown.active) return;
+      const reminder = options?.reminder;
+      return prompts().then(ui => ui?.required(version, ready, url, options), () => {
+        if (shutdown.active) return;
+        if (reminder ? updates?.minimum === reminder.minimum : updates?.mandatory) {
+          if (!reminder) {
+            fallbackVersion = version;
+            syncUpdateBanner();
+          }
+          dialog.showErrorBox(BRAND.displayName, strings().required(version));
+        }
+        return 'wait' as const;
+      });
     },
-    async notify(notice) { return (await dialogs(undefined, notice === 'current'))?.notify(notice); },
+    async notify(notice) {
+      if (shutdown.active) return;
+      return prompts().then(ui => ui?.notify(notice), () => {
+        if (!shutdown.active) dialog.showErrorBox(BRAND.displayName, notice === 'current' ? strings().upToDate : strings().checkFailed);
+      });
+    },
     userData: app.getPath('userData'),
     openExternal: url => shell.openExternal(url),
-    async promptRelease(version, shown) {
-      if (shutdown.active || (!updates.manual && (!mainWindow || mainWindow.isDestroyed()))) return;
-      const t = strings();
-      const dialog = show({
-        type: 'info',
-        message: t.available(version),
-        detail: t.manual,
-        buttons: t.downloadButtons,
-        defaultId: 1,
-        cancelId: 1,
-      });
-      shown();
-      const { response } = await dialog;
-      if (response === 0) return 'open';
-      return response === 2 ? 'skip' : 'later';
-    },
+    promptRelease: async (...args) => (await prompts())?.promptRelease(...args),
     nativeMacUpdater: autoUpdater,
-    async showReady(version, restart, shown, failed) {
+    async showReady(version, ...args) {
       if (shutdown.active) return;
       // On macOS isSupported() can be true even when the user hasn't granted
       // permission. Keep a passive command available even with no window open.
@@ -1012,58 +1037,9 @@ function createUpdates() {
         menuUpdateVersion = version;
         installMenu();
       }
-      if (!Notification.isSupported()) return;
-      const t = strings();
-      const notification = new Notification({
-        title: t.ready(version),
-        body: t.automatic,
-        silent: true,
-        ...(platform === 'darwin' ? { actions: [{ type: 'button' as const, text: t.restart }] } : {}),
-      });
-      let activate = restart;
-      if (platform === 'win32') {
-        // Use Windows protocol activation for both the banner and its retained
-        // card. Electron generates a fresh UUID for each Notification. Only
-        // this running instance can match it to the current staged update.
-        const updateProtocol = updateProtocolFor(isolated);
-        const useProtocol = await ownsUpdateProtocol(app, process.execPath, updateProtocol);
-        if (shutdown.active || updates.staged?.target !== version) return;
-        const launch = useProtocol ? `${updateProtocol}://restart/${notification.id}` : `type=click&tag=${notification.id}`;
-        activate = () => {
-          if (windowsUpdateToast?.notification === notification &&
-              !shutdown.active && updates.staged?.target === version) restart();
-        };
-        windowsUpdateToast = { notification, uri: useProtocol ? launch : undefined, restart: activate };
-        const xml = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-        notification.toastXml = `<toast activationType="${useProtocol ? 'protocol' : 'foreground'}" launch="${xml(launch)}">` +
-          `<visual><binding template="ToastGeneric"><text>${xml(notification.title)}</text>` +
-          `<text>${xml(notification.body)}</text></binding></visual><audio silent="true"/></toast>`;
-        // Keep Electron's COM path for installs without our protocol handler.
-        Notification.handleActivation(details => {
-          if (details.type === 'click' && details.arguments === launch) activate();
-        });
-      }
-      notification.once('show', shown);
-      notification.once('failed', (_event, error) => failed(error));
-      notification.once('click', activate);
-      notification.once('action', activate);
-      notification.show();
+      return (await prompts())?.showReady(version, ...args);
     },
-    async confirmRestart(version, shown) {
-      if (shutdown.active) return;
-      const t = strings();
-      const dialog = show({
-        type: 'info',
-        message: t.confirm(version),
-        detail: t.later,
-        buttons: t.restartButtons,
-        defaultId: 1,
-        cancelId: 1,
-      });
-      shown();
-      const result = await dialog;
-      if (!shutdown.active) return result.response === 0;
-    },
+    confirmRestart: async (...args) => (await prompts())?.confirmRestart(...args),
     restartAndInstall,
   });
 }
@@ -1084,7 +1060,6 @@ void app.whenReady().then(async () => {
     relaunch = await import('./updateRelaunch.ts');
     relaunchRoute = relaunch.consume(profile, app.getVersion(), isolated, pending, Boolean(pendingOpenTarget));
   }
-  updates = createUpdates();
   diagnostics.ready();
   registerIpc();
   installMenu();
@@ -1107,8 +1082,10 @@ void app.whenReady().then(async () => {
   app.on('browser-window-focus', refresh);
   powerMonitor.on('resume', refresh);
   const proxyTimer = setInterval(() => sidecar.refreshProxy(), 60_000).unref();
-  const stopUpdates = updates.start(powerMonitor);
-  app.on('will-quit', () => { clearInterval(proxyTimer); stopUpdates(); });
+  app.on('will-quit', () => clearInterval(proxyTimer));
+  windowLoaded = true;
+  const instance = await loadUpdates();
+  if (instance) startUpdates(instance);
 }).catch(failStartup);
 
 // A renderer crash can also reject loadURL, or arrive after it resolves but

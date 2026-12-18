@@ -1,3 +1,4 @@
+import saveAs from './save-as.json' with { type: 'json' };
 import { BRAND } from '../../shared/brand.ts';
 import type { UiLocale } from '../../shared/ui-preferences.ts';
 
@@ -17,6 +18,7 @@ const { displayName } = BRAND;
 
 export const nativeStrings = {
   'en-US': {
+    saveAs: saveAs['en-US'],
     starting: 'Starting…',
     serviceUnavailable: 'Local service unavailable',
     workspaceUnavailable: 'Workspace unavailable',
@@ -28,10 +30,6 @@ export const nativeStrings = {
     startFailed: `Unable to start ${displayName}`,
     openLogs: 'Open Logs Folder',
     incidentId: 'Incident ID',
-    includeDumps: 'Include raw crash dumps?',
-    dumpWarning: 'Memory may contain credentials and project content. Share dumps only with support in private.',
-    redactedOnly: 'Redacted only',
-    withDumps: 'Include dumps',
     saveDiagnosticsFailed: 'Unable to save diagnostics.',
     openLogsFailed: 'Unable to open the logs folder.',
     actionFailed: 'Action failed. Please try again.',
@@ -115,6 +113,7 @@ export const nativeStrings = {
     restartButtons: ['Restart now', 'Later'],
   },
   'zh-CN': {
+    saveAs: saveAs['zh-CN'],
     starting: '正在启动…',
     serviceUnavailable: '本地服务无法连接',
     workspaceUnavailable: '无法显示工作区',
@@ -126,10 +125,6 @@ export const nativeStrings = {
     startFailed: `无法启动 ${displayName}`,
     openLogs: '打开日志文件夹',
     incidentId: '诊断编号',
-    includeDumps: '是否包含原始崩溃转储？',
-    dumpWarning: '转储可能含账号凭据和项目内容。仅通过私密渠道发送给支持人员。',
-    redactedOnly: '仅脱敏信息',
-    withDumps: '包含转储',
     saveDiagnosticsFailed: '无法保存诊断包。',
     openLogsFailed: '无法打开日志文件夹。',
     actionFailed: '操作失败，请重试。',
@@ -213,6 +208,7 @@ export const nativeStrings = {
     restartButtons: ['立即重启', '稍后'],
   },
   'ja-JP': {
+    saveAs: saveAs['ja-JP'],
     starting: '起動中…',
     serviceUnavailable: 'ローカルサービスに接続できません',
     workspaceUnavailable: 'ワークスペースを表示できません',
@@ -224,10 +220,6 @@ export const nativeStrings = {
     startFailed: `${displayName} を起動できません`,
     openLogs: 'ログフォルダを開く',
     incidentId: 'インシデント ID',
-    includeDumps: '未加工のクラッシュダンプを含めますか？',
-    dumpWarning: 'ダンプに認証情報やプロジェクトの内容が含まれる可能性があります。サポート担当者にのみ非公開で共有してください。',
-    redactedOnly: 'マスキング済みの情報のみ',
-    withDumps: 'ダンプを含める',
     saveDiagnosticsFailed: '診断情報を保存できません。',
     openLogsFailed: 'ログフォルダを開けません。',
     actionFailed: '操作に失敗しました。もう一度お試しください。',
@@ -311,6 +303,7 @@ export const nativeStrings = {
     restartButtons: ['今すぐ再起動', '後で'],
   },
   'ko-KR': {
+    saveAs: saveAs['ko-KR'],
     starting: '시작 중…',
     serviceUnavailable: '로컬 서비스에 연결할 수 없습니다',
     workspaceUnavailable: '작업 공간을 표시할 수 없습니다',
@@ -322,10 +315,6 @@ export const nativeStrings = {
     startFailed: `${displayName}를 시작할 수 없습니다`,
     openLogs: '로그 폴더 열기',
     incidentId: '인시던트 ID',
-    includeDumps: '원본 크래시 덤프를 포함하시겠습니까?',
-    dumpWarning: '덤프에 인증 정보와 프로젝트 내용이 포함될 수 있습니다. 지원팀에만 비공개로 공유하세요.',
-    redactedOnly: '민감한 정보를 제거한 데이터만',
-    withDumps: '덤프 포함',
     saveDiagnosticsFailed: '진단 정보를 저장할 수 없습니다.',
     openLogsFailed: '로그 폴더를 열 수 없습니다.',
     actionFailed: '작업에 실패했습니다. 다시 시도하세요.',

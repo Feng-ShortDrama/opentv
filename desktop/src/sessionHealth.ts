@@ -26,14 +26,13 @@ export type Session = {
 export function createSessionHealth(
   tracker: Pick<OpenTvTracker, 'capture' | 'isActive' | 'flush'>,
   userData: string, version: string, channel: Channel,
-  elapsed = () => Math.round(process.uptime() * 1000),
-  incidentId?: string,
-  warm = false,
+  { elapsed = () => Math.round(process.uptime() * 1000), sessionId = randomUUID(), warm = false, incidentId }:
+    { elapsed?: () => number; sessionId?: string; warm?: boolean; incidentId?: string } = {},
 ) {
   const marker = path.join(userData, 'desktop-session.json');
   const start = Date.now() - elapsed();
   const current: Session = {
-    sessionId: randomUUID(), incidentId, startedAt: start, current_version: desktopVersion(version) ?? 'unknown',
+    sessionId, incidentId, startedAt: start, current_version: desktopVersion(version) ?? 'unknown',
     release_channel: channel, arch: process.arch, state: 'electron', startup_type: warm ? 'warm' : 'cold',
   };
   let active = tracker.isActive();
@@ -79,7 +78,7 @@ export function createSessionHealth(
         ...((session.startup_type === 'warm' || session.startup_type === 'cold') && { startup_type: session.startup_type }),
       }),
       ...facts,
-    }, { surface: 'desktop', sessionId: session.sessionId });
+    }, { surface: 'desktop', sessionId: session.sessionId, sessionArch: session.arch });
   }
 
   async function consumePrevious() {

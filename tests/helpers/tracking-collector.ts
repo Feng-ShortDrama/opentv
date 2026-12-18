@@ -17,10 +17,12 @@ interface MockCollectorBatch {
       device_id?: string | null;
     };
     context?: {
+      custom?: Record<string, unknown>;
+      device?: Record<string, unknown>;
       environment?: string;
       app_version?: string;
       sdk?: { name?: string; version?: string };
-      page?: { path?: string; url?: string };
+      page?: { path?: string; url?: string; locale?: string };
       attribution?: Record<string, unknown>;
     };
     properties?: Record<string, unknown>;

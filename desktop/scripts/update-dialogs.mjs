@@ -13,7 +13,7 @@ export function testUpdateDialogs({ readyFixture, requiredOffer, tick }) {
     const f = await readyFixture(t, 'win32', 'silent', {
       readiness: ['idle'], responses: ['escape', 'escape'],
       onImport(id) {
-        if (id === './updateDialogs.ts' && ++attempts === 1) throw new Error('Missing dialog chunk');
+        if (id === './updatePrompts.ts' && ++attempts === 1) throw new Error('Missing dialog chunk');
       },
     });
     f.result.resolve(requiredOffer);
@@ -39,7 +39,7 @@ export function testUpdateDialogs({ readyFixture, requiredOffer, tick }) {
   test('manual dialog load failure gives a native notice without rejecting the check', async t => {
     const f = await readyFixture(t, 'darwin', 'silent', {
       onImport(id) {
-        if (id === './updateDialogs.ts') throw new Error('Missing dialog chunk');
+        if (id === './updatePrompts.ts') throw new Error('Missing dialog chunk');
       },
     });
     f.result.resolve(null);
@@ -58,7 +58,7 @@ export function testUpdateDialogs({ readyFixture, requiredOffer, tick }) {
       stopping,
       onUpdateOptions(value) { options = value; },
       onImport(id) {
-        if (id === './updateDialogs.ts') {
+        if (id === './updatePrompts.ts') {
           attempts++;
           f.window.emit('closed');
           f.app.quit();

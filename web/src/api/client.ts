@@ -60,9 +60,9 @@ import type {
 } from '@shared/agent-models';
 import {
   detectClientSurface,
-  getTrackingAttributionHeaders,
+  getTrackingRequestHeaders,
   shouldCollectNow,
-  isBrowserDntEnabled,
+  shouldSuppressServerTracking,
 } from '../tracking/tracert';
 import { recordClientDiagnosticError, type ClientDiagnosticsPayload } from '../diagnostics/clientDiagnostics';
 
@@ -269,15 +269,15 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const surface = detectClientSurface();
-  const dnt = isBrowserDntEnabled();
-  const utmHeaders = dnt ? {} : getTrackingAttributionHeaders();
+  const suppressTracking = shouldSuppressServerTracking();
+  const trackingHeaders = suppressTracking ? {} : getTrackingRequestHeaders();
   const res = await apiFetch(path, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
       ...(surface === 'desktop' ? { 'X-OpenTV-Surface': 'desktop' } : {}),
-      ...(dnt ? { 'X-OpenTV-DNT': '1' } : {}),
-      ...utmHeaders,
+      ...(suppressTracking ? { 'X-OpenTV-DNT': '1' } : {}),
+      ...trackingHeaders,
       ...(init?.headers ?? {}),
     },
   });
@@ -342,6 +342,8 @@ async function readAccount(data: unknown, recheck = true): Promise<AccountStatus
   return { ...account, billing: { balanceUsd: balance.availableUsd, source: 'profile' } };
 }
 
+const draftScopeHeaders = { 'X-OpenTV-Draft-Scope': '1' };
+
 export const api = {
   async getHealth(): Promise<HealthResponse> {
     return request<HealthResponse>('/health');
@@ -360,29 +362,24 @@ export const api = {
     description?: string;
     rootDir?: string;
     initialPrompt?: string; draftId?: string;
-  }): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
+  }, includeDraftScope = false): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument; draftScope?: string }> {
     const { draftId, ...projectInput } = input;
-    const data = await request<Record<string, unknown>>('/projects', {
-      method: 'POST',
+    const data = await request<{ project?: ProjectMetadata; canvas?: CanvasDocument; draftScope?: string }>('/projects', {
+      method: 'POST', headers: includeDraftScope ? draftScopeHeaders : undefined,
       body: JSON.stringify({ ...projectInput, draftId: draftId && shouldCollectNow() ? draftId : undefined }),
     });
-    return { project: unwrap<ProjectMetadata>(data, 'project'), canvas: data.canvas as CanvasDocument | undefined };
+    return { project: unwrap<ProjectMetadata>(data, 'project'), canvas: data.canvas, draftScope: data.draftScope };
   },
 
-  async getProject(projectId: string): Promise<{
-    project: ProjectMetadata;
-    canvases?: CanvasDocument[];
-    activeCanvas?: CanvasDocument;
-  }> {
-    const data = await request<Record<string, unknown>>(`/projects/${encodeURIComponent(projectId)}`);
-    if ('project' in data) {
-      return {
-        project: data.project as ProjectMetadata,
-        canvases: data.canvases as CanvasDocument[] | undefined,
-        activeCanvas: data.activeCanvas as CanvasDocument | undefined,
-      };
-    }
-    return { project: data as unknown as ProjectMetadata };
+  async getProject(projectId: string, includeDraftScope = false) {
+    const data = await request<{
+      project: ProjectMetadata;
+      canvases?: CanvasDocument[];
+      activeCanvas?: CanvasDocument;
+      draftScope?: string;
+    } | ProjectMetadata>(`/projects/${encodeURIComponent(projectId)}`,
+      includeDraftScope ? { headers: draftScopeHeaders, cache: 'no-store' } : undefined);
+    return 'project' in data ? data : { project: data };
   },
 
   async updateProject(
@@ -988,7 +985,7 @@ export const api = {
   ): Promise<UserSettingsConfig> {
     const data = await request<unknown>('/settings', {
       method: 'PATCH',
-      body: JSON.stringify(patch),
+      body: JSON.stringify(patch.telemetryEnabled === undefined ? patch : { ...patch, usageOnly: true }),
       ...(options?.keepalive ? { keepalive: true } : {}),
       ...(options?.uiPreferenceSource
         ? { headers: { 'X-OpenTV-Settings-Source': options.uiPreferenceSource } }

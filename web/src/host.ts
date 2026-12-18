@@ -1,5 +1,6 @@
 import { BRAND } from '../../shared/brand.ts';
 import { storageGroups, type StorageAction, type StorageGroup } from '../../shared/storage-contract.ts';
+import { isAutomatedUserAgent } from '../../shared/tracking-guards.ts';
 import { parseUpdateReady } from './components/updates/updateReadyState.ts';
 import { parseUpdateStatus } from '../../shared/update-status.ts';
 import type {
@@ -44,6 +45,7 @@ interface Preload {
   selectFolder?: SelectFolder;
   saveMedia?: (source: string, title: string) => Promise<string | null | false>;
   getAppInfo?: () => Promise<unknown>;
+  getTrackingContext?: () => Promise<unknown>;
   openLogsDir?: () => Promise<void>;
   exportDiagnostics?: (client?: unknown) => Promise<void>;
   rendererError?: (reason: unknown, fault: unknown) => Promise<void>;
@@ -79,6 +81,11 @@ export function desktopCanvasDrafts() {
   return typeof window !== 'undefined' ? (window as HostWindow).__OPENTV_DESKTOP__?.canvasDrafts : undefined;
 }
 
+export function isAutomatedBrowserAgent(): boolean {
+  if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) return false;
+  return typeof navigator !== 'undefined' && isAutomatedUserAgent(navigator.userAgent);
+}
+
 // Local extensions. The platform's chrome@1 does not define desktop IPC methods.
 export const mediaSave = 'opentv.mediaSave@1';
 export const folder = 'opentv.folder@1';
@@ -92,6 +99,7 @@ export const apiEnvironment = 'opentv.apiEnvironment@1';
 export const diagnostics = 'opentv.diagnostics@1';
 export const appUpdates = 'opentv.updates@1';
 export const storage = 'opentv.storage@1';
+export const trackingContext = 'opentv.trackingContext@1';
 export const appInfo = 'opentv.appInfo@1';
 export const windowControls = 'opentv.window@1';
 export const titleBar = 'opentv.titleBar@1';
@@ -215,6 +223,10 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       ],
     });
   }
+  const getTrackingContext = desktop?.getTrackingContext;
+  if (typeof getTrackingContext === 'function') providers.push({
+    id: trackingContext, methods: { get: async () => hostOk(await getTrackingContext()) },
+  });
   if (typeof getAppInfo === 'function') providers.push({ id: appInfo, methods: { getAppInfo: async () => hostOk(await getAppInfo()) } });
   if (typeof setLocale === 'function') {
     providers.push({

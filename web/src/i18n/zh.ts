@@ -1,4 +1,5 @@
 import { mcpZh } from './mcp-session.ts';
+import { zhTelemetry } from './telemetry.ts';
 import { zhAgentToolTitles } from './agent-tool-titles.ts';
 import { credentialsZh } from './credentials.ts';
 import { zhEditorSave } from './editor-save.ts';
@@ -11,8 +12,7 @@ export const zh = {
   exportTask: zhExportTask, editorSave: zhEditorSave, stageActors: zhStageActors,
   editorCaptions: { applyAll: '应用到全部字幕', burnHint: '合成 MP4 时将字幕烧录到画面并生成 .srt 字幕文件' },
   agentStatus: {
-    step: '逐步确认', auto: '自动放行', change: '点击切换确认策略',
-    unread: (count: number) => `${count} 条未读`,
+    step: '逐步确认', auto: '自动放行', change: '点击切换确认策略', unread: (count: number) => `${count} 条未读`,
   },
   desktopControls: { projects: '已打开的项目', model: '模型名称', script: '建模脚本' },
   transcriptionUnavailable: '语音识别不可用。请设置 OPENTV_VOICE_WHISPER_URL 后重启，或使用文字输入。',
@@ -796,5 +796,5 @@ export const zh = {
       VIDEO_FAILED: '镜头视频生成失败',
     },
   },
-  voiceCompanion: voiceCompanionZh, openskydive: openskydiveZh,
+  voiceCompanion: voiceCompanionZh, openskydive: openskydiveZh, telemetry: zhTelemetry,
 } as const;

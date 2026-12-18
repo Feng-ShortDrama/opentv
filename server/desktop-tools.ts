@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { installWindowsDirectoryAcl } from './providers/private-config.ts';
 import { buildExternalAgentEnv } from './agents/environment.ts';
 import { runCommand } from './child-processes.ts';
 import { localPath, onToolLookup } from './executables.ts';
@@ -18,13 +19,15 @@ type RegistryReader = (() => string | undefined) & { variable?: (name: string) =
 function loadWindowsTools(): RegistryReader | undefined {
   const binding: { exports: {
     jobBound?: boolean;
+    restrictDirectory?: (directory: string) => boolean;
     registryPath?: () => string | undefined;
     registryVariable?: (name: string) => string | undefined;
   } } = { exports: {} };
   const dir = import.meta.url.endsWith('.ts') ? path.join(REPO_ROOT, 'desktop', '.stage') : REPO_ROOT;
   process.dlopen(binding, path.join(dir, 'desktop-tools.dll'));
   if (binding.exports.jobBound !== true) console.warn('[opentv-sidecar] Windows job unavailable');
-  const { registryPath, registryVariable } = binding.exports;
+  const { registryPath, registryVariable, restrictDirectory } = binding.exports;
+  if (restrictDirectory) installWindowsDirectoryAcl(restrictDirectory);
   return registryPath && Object.assign(registryPath, { variable: registryVariable });
 }
 

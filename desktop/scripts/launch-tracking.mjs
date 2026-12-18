@@ -297,7 +297,7 @@ export function testLaunchTracking(desktopFixture) {
       capture: (event, facts, ctx) => events.push({ event, ...facts, session: ctx.sessionId }),
     };
     let ms = 10;
-    const start = () => createSessionHealth(tracker, dir, '0.1.4', 'stable', () => ms, undefined, true);
+    const start = () => createSessionHealth(tracker, dir, '0.1.4', 'stable', { elapsed: () => ms, warm: true });
     const first = start();
     first.electronReady();
     first.sidecarReady();

@@ -4,9 +4,10 @@ import { PortalContainer } from '../../productRoot';
 
 export const ModalTitle = Dialog.Title;
 
-export function ModalDialog({ children, onDismiss, testId, className, style, busy }: {
+export function ModalDialog({ children, onDismiss, onSettingsShortcut, testId, className, style, busy }: {
   children: ReactNode;
   onDismiss: () => void;
+  onSettingsShortcut?: () => void;
   testId?: string;
   className?: string;
   style?: CSSProperties;
@@ -26,7 +27,15 @@ export function ModalDialog({ children, onDismiss, testId, className, style, bus
             style={style}
             aria-modal="true"
             finalFocus
-            onKeyDown={event => { if (event.key !== 'Escape' || event.nativeEvent.isComposing) event.stopPropagation(); }}
+            onKeyDown={event => {
+              if (event.key === 'Escape' && !event.nativeEvent.isComposing) return;
+              event.stopPropagation();
+              if (busy || event.defaultPrevented || event.nativeEvent.isComposing) return;
+              if (onSettingsShortcut && (event.ctrlKey || event.metaKey) && event.key === ',') {
+                event.preventDefault();
+                onSettingsShortcut();
+              }
+            }}
           >
             {children}
           </Dialog.Popup>

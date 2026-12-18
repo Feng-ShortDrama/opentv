@@ -940,3 +940,25 @@ test('an unconfigured streaming service never opens a socket or a microphone', m
   assert.deepEqual(await page.evaluate(() => [Boolean(document.body.dataset.socket), window.speech.microphones]), [false, 0]);
   assert.deepEqual(errors, []);
 });
+
+test('stopping the microphone releases a browser grant that resolves after stop', {
+  skip: !resolveChromeBinary(), timeout: 60_000,
+}, async t => {
+  const { page } = await openCompanion(t);
+  await page.evaluate(() => {
+    const pending = Promise.withResolvers<MediaStream>();
+    const stream = document.createElement('canvas').captureStream();
+    navigator.mediaDevices.getUserMedia = () => pending.promise;
+    Object.assign(window, { grantMic: () => pending.resolve(stream), micTrack: stream.getTracks()[0] });
+    window.setPlatform('MacIntel');
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', altKey: true, bubbles: true }));
+  });
+  await page.waitForSelector('.otv-sk-circle-btn.is-stop');
+  await page.click('.otv-sk-circle-btn.is-stop');
+  await page.waitForSelector('.otv-sk-circle-btn.is-stop', { hidden: true });
+  assert.equal(await page.evaluate(async () => {
+    Reflect.get(window, 'grantMic')();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    return Reflect.get(window, 'micTrack').readyState;
+  }), 'ended');
+});

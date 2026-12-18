@@ -17,6 +17,8 @@ export async function checkSidecarBudget(entry, root = tmpdir()) {
       cwd: home, execArgv: [],
       env: {
         HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot, PATH: '',
+        // Exercise the supervised desktop path, including the Windows native helpers.
+        OPENTV_PARENT_PID: String(process.pid),
         TMPDIR: home, TMP: home, TEMP: home, PORT: String(port), CI: 'true',
         OPENTV_TELEMETRY: '0', OPENTV_DESKTOP_APP: '1', OPENTV_PROJECTS_DIR: join(home, 'projects'),
       },

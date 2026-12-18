@@ -73,6 +73,20 @@ test('main keeps native and shared brand constants without shipping packaging me
     [CURRENT_MAC_HELPER, ...LEGACY_MAC_HELPERS, 'Electron Helper'], BRAND.legacy.storagePrefixes, BRAND.legacy.storagePrefixes]);
 });
 
+test('desktop update prompts exclude the web registries and memory sampling stays outside startup', async () => {
+  const { outputFiles } = await build({
+    entryPoints: ['updateTracking', 'memory-sampler'].map(name => path.resolve(import.meta.dirname, '../src/' + name + '.ts')),
+    platform: 'node', format: 'esm', bundle: true, splitting: true, write: false, outdir: 'out',
+  });
+  const chunk = outputFiles.find(file => file.text.includes('desktop_memory_sample'));
+  assert.ok(chunk);
+  const startup = outputFiles.filter(file => file !== chunk).map(file => file.text).join('\n');
+  assert.doesNotMatch(startup, /UI_CLICK_REGISTRY|UI_VIEW_REGISTRY|renderer_rss_bytes/);
+  assert.match(startup, /import\(.*memory-sample-/);
+  assert.match(startup, /element_clicked/);
+  assert.match(startup, /element_viewed/);
+});
+
 test('main smoke checks the first app call and evaluates the whole split entry', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-main-'));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
@@ -129,6 +143,24 @@ test('builder keeps the NSIS install identity and expands the renamed artifacts'
     for (const ext of ['dmg', 'zip']) {
       assert.equal(mac.expandArtifactNamePattern({}, ext, Arch[arch]), prefix + '-mac-' + arch + '.' + ext);
     }
+  }
+});
+
+test('Windows toast registration and NSIS use the same channel-specific Start Menu name', async () => {
+  // check-media requires native builds. Exercise the Windows config on every host.
+  const channel = require('./channel.cjs');
+  for (const [api, feed, name] of [
+    ['prod', 'stable', BRAND.displayName],
+    ['prod', 'test', BRAND.candidateDisplayName],
+    ['test', 'none', BRAND.candidateDisplayName],
+  ]) {
+    const config = channel({ platform: 'win32', env: { OPENTV_API_ENV: api, OPENTV_UPDATE_CHANNEL: feed } });
+    const builder = new Packager({ projectDir: path.resolve(import.meta.dirname, '..'), config });
+    await builder.validateConfig();
+    const win = new WinPackager(builder);
+    assert.equal(win.appInfo.productName, name);
+    assert.equal(builder.config.nsis.shortcutName, name);
+    assert.equal(win.appInfo.productFilename, BRAND.internal.winExecutableName);
   }
 });
 
@@ -856,14 +888,21 @@ test('missing activation probes cannot authorize a protocol or infer idle status
 });
 
 test('Windows sidecar job reaps detached descendants even when the owner is hard-killed', {
-  skip: process.platform !== 'win32', timeout: 30_000,
+  skip: process.platform !== 'win32',
 }, async t => {
-  const { once } = await import('node:events');
-  const { spawn } = await import('node:child_process');
   const { buildWindowsTools } = await import('./windows-tools.mjs');
   const root = await mkdtemp(path.join(os.tmpdir(), 'sidecar tools '));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  // Finish cold MinGW compilation and import checks before starting the
+  // process budget. A build error still fails the parent test.
   buildWindowsTools(root);
+  await t.test('bind, spawn and reap the detached process tree', { timeout: 30_000 },
+    childTest => verifySidecarJob(childTest, root));
+});
+
+async function verifySidecarJob(t, root) {
+  const { once } = await import('node:events');
+  const { spawn } = await import('node:child_process');
   const grandchild = 'console.log(process.pid); setTimeout(() => {}, 15000)';
   const wrapper = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}],
     { detached: true, windowsHide: true, stdio: 'inherit' }); setTimeout(() => {}, 15000)`;
@@ -888,7 +927,7 @@ test('Windows sidecar job reaps detached descendants even when the owner is hard
   child.kill('SIGKILL');
   await Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(Error('grandchild survived')), 5000).unref())]);
   assert.throws(() => process.kill(pid, 0));
-});
+}
 
 test('desktop tools reject MinGW runtime dependencies and unreadable import tables', async () => {
   const { checkWindowsImports } = await import('./windows-tools.mjs');
@@ -947,4 +986,43 @@ static LSTATUS readFixture(HKEY hive, LPCWSTR key, LPCWSTR value, DWORD flags, L
     cwd: root, env: { SystemRoot: process.env.SystemRoot, PATH: '' }, windowsHide: true, encoding: 'utf8',
   });
   assert.equal(result.status, 0, result.stderr);
+});
+
+test('the Windows sidecar replaces explicit directory grants and rejects reparse points', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const { buildWindowsTools } = await import('./windows-tools.mjs');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'native ACL '));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  buildWindowsTools(root);
+  const dir = path.join(root, 'private & 目录');
+  await mkdir(dir);
+  await symlink(dir, path.join(root, 'link'), 'junction');
+  const grant = spawnSync('icacls.exe', [dir, '/grant', '*S-1-1-0:(OI)(CI)R'], { encoding: 'utf8' });
+  assert.equal(grant.status, 0, grant.stderr);
+
+  // Binding a job is process-wide. Keep it out of the test runner.
+  const result = spawnSync(process.execPath, ['-e', `
+    const assert = require('node:assert/strict');
+    const binding = { exports: {} };
+    process.dlopen(binding, process.argv[1]);
+    const { restrictDirectory } = binding.exports;
+    assert.equal(restrictDirectory(process.argv[1]), false);
+    assert.equal(restrictDirectory(process.argv[2]), false);
+    assert.equal(restrictDirectory(process.argv[3] + String.fromCharCode(0) + 'extra'), false);
+    assert.equal(restrictDirectory(process.argv[3]), true);
+  `, path.join(root, 'desktop-tools.dll'), path.join(root, 'link'), path.toNamespacedPath(dir)],
+  { cwd: root, windowsHide: true, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const check = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $acl = [System.IO.Directory]::GetAccessControl($env:PRIVATE_DIR)
+    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or
+        $rules[0].IdentityReference.Value -ne $sid.Value -or $rules[0].IsInherited -or
+        $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl' -or
+        [int]$rules[0].InheritanceFlags -ne 3) { throw 'Expected a private inheritable grant' }
+  `], { env: { ...process.env, PRIVATE_DIR: dir }, encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr);
 });

@@ -90,6 +90,7 @@ export function registerIpcContracts(desktopFixture) {
       isDesktop: true, platform: 'linux', arch: 'x64', appVersion: '0.1.0', isPackaged: true,
       electronVersion: '', chromeVersion: '', nodeVersion: '', projectsDir,
     }],
+    ['getTrackingContext', 'tracking-context', []],
     ['canvasDrafts', 'canvas-drafts', [{ action: 'list', scope: 'local' }], { keys: [] }],
     ['selectFolder', 'select-folder', [], null],
     ['saveMedia', 'save-media', ['https://example.org/video.mp4', 'Video'], false],
@@ -144,8 +145,10 @@ export function registerIpcContracts(desktopFixture) {
       electron.shell.openPath = async () => '';
       electron.screen = { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }) };
       electron.BrowserWindow = class extends EventEmitter {
-        webContents = { executeJavaScript: async () => true };
-        loadURL() {}
+        webContents = Object.assign(new EventEmitter(), {
+        mainFrame: { url: '' }, setWindowOpenHandler() {}, executeJavaScript: async () => true,
+      });
+        loadURL(url) { this.webContents.mainFrame.url = url; }
         showInactive() {}
         isDestroyed() { return false; }
         close() { this.emit('closed'); }

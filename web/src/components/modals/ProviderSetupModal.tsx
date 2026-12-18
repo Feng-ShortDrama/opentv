@@ -359,7 +359,13 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         : 'Sign in to run creative models right away without managing keys.';
 
   return (
-    <ModalDialog onDismiss={dismissWithTracking} className="otv-modal otv-setup-modal" testId="provider-setup-modal" busy={resuming}>
+    <ModalDialog
+      onDismiss={dismissWithTracking}
+      onSettingsShortcut={openSettings}
+      className="otv-modal otv-setup-modal"
+      testId="provider-setup-modal"
+      busy={resuming}
+    >
         <div className="otv-modal-header otv-setup-header">
           <div className="otv-setup-header-text">
             <ModalTitle id="provider-setup-title" className="otv-modal-title otv-setup-title">

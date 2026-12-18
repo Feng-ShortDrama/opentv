@@ -11,7 +11,7 @@ export function testShutdownHealth(desktopFixture) {
     let loads = 0;
     const f = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', {
       loadModule(id) {
-        if (id === './desktopArchive.ts' && ++loads === 1) throw new Error('missing archive chunk');
+        if (id === './diagnostic-archive.ts' && ++loads === 1) throw new Error('missing archive chunk');
       },
     });
     f.electron.dialog.showSaveDialog = async () => ({ canceled: true });

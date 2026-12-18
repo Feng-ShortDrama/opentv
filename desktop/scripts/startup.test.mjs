@@ -13,6 +13,7 @@ import { test } from 'node:test';
 import { createServer } from '../../tests/fixtures/server.ts';
 import { cacheDirectory, pruneOldCaches } from '../src/compile-cache.ts';
 import { isFuseMount } from '../src/prewarm.ts';
+import { startMemorySampler } from '../src/memory-sampler.ts';
 import { readSidecarRss } from '../src/sidecar-network.ts';
 import { waitForSidecar } from '../src/sidecar-ipc.ts';
 import { createDesktopUpdates } from '../src/updates.ts';
@@ -68,6 +69,107 @@ test('reads only a numeric sidecar RSS response and releases the listener', asyn
   assert.equal(await sample, 321);
   assert.deepEqual(child.eventNames(), []);
   assert.equal(await readSidecarRss(null), undefined);
+});
+
+function memoryClock(t, draw) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const random = t.mock.method(Math, 'random', () => draw);
+  const tick = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  return { tick, random };
+}
+
+test('memory sampling draws once at startup and skips the chunk and RSS for the other 95%', async t => {
+  const { tick, random } = memoryClock(t, 0.05);
+  const load = t.mock.fn(() => import('../src/memory-sample.ts'));
+  const read = t.mock.fn(async () => 123);
+  const capture = t.mock.fn();
+  const stop = startMemorySampler({ isActive: () => true, capture }, () => [], read, load);
+  t.after(stop);
+  assert.equal(random.mock.callCount(), 1);
+  random.mock.mockImplementation(() => 0);
+  await tick(30_000);
+  await tick(60_000);
+  assert.equal(load.mock.callCount(), 0);
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(capture.mock.callCount(), 0);
+  assert.equal(random.mock.callCount(), 1);
+});
+
+test('memory sampling keeps the 5% draw and spaces reports by a minute even after slow RSS', async t => {
+  const chunk = await import('../src/memory-sample.ts');
+  const { tick, random } = memoryClock(t, 0.04999);
+  const pending = Promise.withResolvers();
+  const read = t.mock.fn(() => pending.promise);
+  const capture = t.mock.fn();
+  const stop = startMemorySampler({ isActive: () => true, capture }, () => [], read, async () => chunk);
+  t.after(stop);
+  assert.equal(random.mock.callCount(), 1);
+  random.mock.mockImplementation(() => 0.99);
+  await tick(30_000);
+  assert.equal(read.mock.callCount(), 1);
+  await tick(59_000);
+  pending.resolve(123);
+  await tick(0);
+  assert.equal(capture.mock.callCount(), 1);
+  await tick(59_999);
+  assert.equal(capture.mock.callCount(), 1);
+  await tick(1);
+  assert.equal(capture.mock.callCount(), 2);
+  assert.equal(random.mock.callCount(), 1);
+});
+
+test('memory sampling skips disabled telemetry and discards RSS on consent withdrawal', async t => {
+  const chunk = await import('../src/memory-sample.ts');
+  const { tick } = memoryClock(t, 0);
+  let active = false;
+  const pending = Promise.withResolvers();
+  const load = t.mock.fn(async () => chunk);
+  const read = t.mock.fn(() => pending.promise);
+  const capture = t.mock.fn();
+  const stop = startMemorySampler({ isActive: () => active, capture }, () => [], read, load);
+  t.after(stop);
+  await tick(30_000);
+  assert.equal(load.mock.callCount(), 0);
+  active = true;
+  await tick(60_000);
+  assert.equal(read.mock.callCount(), 1);
+  active = false;
+  pending.resolve(123);
+  await tick(0);
+  await tick(60_000);
+  assert.equal(load.mock.callCount(), 1);
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(capture.mock.callCount(), 0);
+});
+
+test('memory sampling loads on demand, retries a failed import and cancels a pending sample', async t => {
+  const { tick } = memoryClock(t, 0);
+  let active = false, loads = 0, requests = 0, captures = 0;
+  const tracker = { isActive: () => active, capture() { captures++; } };
+  const pending = Promise.withResolvers();
+  const stop = startMemorySampler(tracker, () => [], async () => ++requests, async () => {
+    if (++loads === 1) throw new Error('missing memory chunk');
+    if (loads === 2) await pending.promise;
+    return import('../src/memory-sample.ts');
+  });
+  await tick(30_000);
+  assert.equal(loads, 0);
+  active = true;
+  await tick(60_000);
+  assert.equal(loads, 1);
+  assert.equal(requests, 0);
+  await tick(60_000);
+  assert.equal(loads, 2);
+  stop();
+  pending.resolve();
+  await import('../src/memory-sample.ts');
+  await tick(60_000);
+  assert.equal(loads, 2);
+  assert.equal(requests, 0);
+  assert.equal(captures, 0);
 });
 
 test('AppImage warming respects nested and escaped mount points and skips drifting caches', async t => {
