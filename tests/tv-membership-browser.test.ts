@@ -135,6 +135,10 @@ test('Membership compares effective unit prices separately from regular output a
   assert.match(await page.$eval('.tm-prices', el => el.textContent ?? ''), /Nano Banana 3.*\$0\.0168\/张/);
   assert.equal(await page.$('.tv-packs'), null);
   assert.equal(await page.$('.tm-banner table'), null);
+  const salesHref = () => page.$eval('.tv-sales a', a => a.getAttribute('href'));
+  const membershipContact = await salesHref();
+  assert.match(membershipContact ?? '', /^mailto:.+\?subject=OpenTV%20team%20purchase$/);
+  assert.match(await page.$eval('.tm-grid + .tv-sales', el => el.textContent ?? ''), /需要更高用量？.*联系我们/);
   const output = () => page.$$eval('.tm-output td', cells => cells.map(c => c.textContent));
   const normal = await output();
   const outputHeader = () => page.$eval('.tm-output thead th', el => el.textContent);
@@ -185,10 +189,13 @@ test('Membership compares effective unit prices separately from regular output a
     '$0.3616/秒', '$0.2893/秒', '$0.2324/秒',
   ]);
   assert.equal(await headline(), '低至 $0.035/秒 · 最高省 85.7%');
+  assert.equal(await salesHref(), membershipContact);
   assert.equal(await outputHeader(), '月付 · 每月多模态额度 · 常规价');
   assert.deepEqual(await output(), normal);
   await page.locator('.tm-switch [role="tab"]:last-of-type').click();
   await page.waitForSelector('.tv-packs');
+  assert.equal(await salesHref(), membershipContact);
+  assert.equal(await page.$$('.tv-sales').then(links => links.length), 1);
   await page.waitForSelector('.otv-announcement-copy');
   assert.equal(await page.$('.tm-grid'), null);
   assert.equal(await page.$('.tm-banner'), null);
@@ -217,6 +224,7 @@ test('Membership compares effective unit prices separately from regular output a
     await page.waitForSelector('div.tm-active');
     assert.match(await page.$eval('div.tm-active', el => el.textContent ?? ''), /Ultra 400.*年付.*生效中.*2029/);
     assert.equal(await page.$('.tm-grid a'), null);
+    assert.equal(await salesHref(), membershipContact);
   };
   await checkSubscription();
   hasGrant = false;

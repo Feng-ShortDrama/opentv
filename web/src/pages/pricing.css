@@ -169,6 +169,7 @@
 .tm-active summary { font-weight: 600; cursor: pointer; }
 .tm-active div { padding-top: var(--od-space-8); font-size: var(--od-text-md); }
 .tm-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--od-space-14); margin: var(--od-space-16) 0 var(--od-space-24); }
+.tv-membership .tv-sales { justify-content: center; padding: 0; margin: var(--od-space-16) 0 var(--od-space-24); }
 .tm-grid article {
   --tm-ink: var(--otv-text-1); --tm-tint: var(--od-border-subtle);
   padding: var(--od-space-16); border-radius: var(--od-radius-xl);

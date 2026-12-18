@@ -200,9 +200,23 @@ export default function PricingPage() {
     media.unshift({ name: launchClip.name, slug: launchClip.slug, unit: 'video', provider: 'ByteDance',
       icon: `/model-icons/${launchClip.icon}.svg`, cost: launchClip.cost + ' / ' + t.clip, label: launchClip.hint });
   }
+  function salesContact(source: 'membership' | 'topup') {
+    const membership = source === 'membership';
+    const large = !membership && valid && amount >= largeAmountThresholdUsd;
+    return <div className="tv-sales" data-large={large}>
+      {membership ? t.higherUsage : t.sales}
+      <a onClick={() => {
+        if (!preview) trackUiClick('pricing', 'contact_sales', membership
+          ? { signed_in: signedIn, placement: 'membership' }
+          : { ...context, large_amount: large });
+      }} target="_blank" rel="noopener noreferrer" href={`mailto:${cmsConfig.salesContactEmail}?subject=OpenTV%20team%20purchase`}>
+        {membership ? t.contactUs : t.contact} ↗
+      </a>
+    </div>;
+  }
   return <section className="tv-pricing">
     <LazyStyle id="pricing" css={pricingCss} />
-    <MembershipView busy={busy}>
+    <MembershipView busy={busy} contact={salesContact('membership')}>
     <div className="tv-title">
       <div className="tv-title-heading">
         <h1>{t.title}</h1>
@@ -308,14 +322,7 @@ export default function PricingPage() {
         {pending === 'custom' ? opening : valid ? topUpLabel(amount) : t.pay}</Button>
       {feedback('custom')}
     </form>
-    <div className="tv-sales" data-large={valid && amount >= largeAmountThresholdUsd}>
-      {t.sales}
-      <a onClick={() => {
-        if (!preview) trackUiClick('pricing', 'contact_sales', {
-          ...context, large_amount: valid && amount >= largeAmountThresholdUsd,
-        });
-      }} target="_blank" rel="noopener noreferrer" href={`mailto:${cmsConfig.salesContactEmail}?subject=OpenTV%20team%20purchase`}>{t.contact} ↗</a>
-    </div>
+    {salesContact('topup')}
     <h2>{t.rates}</h2>
     <Tabs variant="pill" size="sm" className="tv-categories otv-od-tabs-scroll"
       value={category} onValueChange={value => {

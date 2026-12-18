@@ -28,7 +28,7 @@ function Switch({ items, label, value, change }: {
   </Tabs>;
 }
 
-function Plans({ view, period }: { view: View; period: Interval }) {
+function Plans({ view, period, contact }: { view: View; period: Interval; contact: ReactNode }) {
   const { data, current, campaign, grants, text: t, date, now } = view;
   useLayoutEffect(() => {
     useViewingMembership.setState(true);
@@ -47,7 +47,7 @@ function Plans({ view, period }: { view: View; period: Interval }) {
   ].filter(Boolean).join(' · ')}</div>;
   const manage = paid && <AttributedOutboundLink targetKind="billing_plan" hookId="pricing_modal_upgrade"
     area="pricing_modal" element="open_upgrade" variant="plain">{t.access} ↗</AttributedOutboundLink>;
-  if (!data?.config) return <div className="tv-membership">{summary}{manage}</div>;
+  if (!data?.config) return <div className="tv-membership">{summary}{manage}{contact}</div>;
   const { config } = data;
   const perks = visiblePlanPerks(config.planPerks, now);
   const liveOffers = data.offers.filter(p => !p.expiresAt || Date.parse(p.expiresAt) > now);
@@ -178,12 +178,13 @@ function Plans({ view, period }: { view: View; period: Interval }) {
         </article>;
       })}
     </div>
+    {contact}
     <ModelComparison plans={plans} config={config} quotes={quotes} period={period} text={t} />
     {manage}
   </div>;
 }
 
-export function MembershipView({ children, busy }: { children: ReactNode; busy: boolean }) {
+export function MembershipView({ children, busy, contact }: { children: ReactNode; busy: boolean; contact: ReactNode }) {
   const view = useMembership();
   const { data, campaign, text: t } = view;
   const [chosenPeriod, setPeriod] = useState<Interval>();
@@ -201,6 +202,6 @@ export function MembershipView({ children, busy }: { children: ReactNode; busy: 
           change={next => setPeriod(next === 'month' ? 'month' : 'year')} />
       </div>}
     </div>
-    {selected === 'plans' ? <Plans view={view} period={period} /> : children}
+    {selected === 'plans' ? <Plans view={view} period={period} contact={contact} /> : children}
   </>;
 }
