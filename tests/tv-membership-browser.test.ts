@@ -52,15 +52,17 @@ test('Membership compares effective unit prices separately from regular output a
         { resolution: '4K', officialPerSecondUsd: 1.084752 },
         { resolution: '480p', officialPerSecondUsd: 0.1 },
         { resolution: '1080p', officialPerSecondUsd: 0.647352 },
+        { resolution: '720p', officialPerSecondUsd: 0.123456, verified: false },
         { resolution: '720p', officialPerSecondUsd: 0.264384 },
         { resolution: '720p', officialPerSecondUsd: 0.264384 },
       ].map(q => ({
-        referenceSeconds: 4, ...q, model: grant.model, campaignId: grant.campaignId, verified: true,
+        referenceSeconds: 4, ...q, model: grant.model, campaignId: grant.campaignId, verified: q.verified ?? true,
         expiresAt: new Date(Date.now() + 600000).toISOString(), memberPerSecondUsd: q.officialPerSecondUsd / 2,
         specification: 'referenceSeconds' in q && !q.referenceSeconds
           ? '16:9 · 24 fps' : '参考视频 4 秒 · 生成 5 秒 · 16:9 · 24 fps', durationSeconds: 5,
       })),
       mediaBenefits: member && hasGrant ? [
+        { ...grant, kind: 'unknown', endsBefore: new Date(Date.now() + 600000).toISOString() },
         { ...grant, model: grant.model + '-other', kind: 'unlimited', concurrency: 1,
           endsBefore: new Date(Date.now() + 180 * 86400000).toISOString() },
         { ...grant, model: grant.model + '-other', kind: 'discount', discountPercent: 50,

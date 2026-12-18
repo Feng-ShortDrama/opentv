@@ -28,13 +28,18 @@ const catalog = z.object({
     monthlyPaygCredits: z.string().regex(/^\d+$/).optional(),
   })),
 });
+// A new grant type or an unverified quote must not hide valid sibling rows.
+function validatedRows<T extends z.ZodType>(schema: T) {
+  return z.array(schema.optional().catch(undefined))
+    .transform(rows => rows.filter(row => row !== undefined)).optional().catch(undefined);
+}
 const snapshot = z.object({
   workspaceId: z.string(), plan: z.object({
     tier: z.string(), interval: z.string().nullish(), status: z.string().nullish(), currentPeriodEnd: timestamp.nullish(),
   }).optional(),
   walletBreakdown: z.array(z.object({ kind: z.string(), amountUsd: usd })).optional().catch(undefined),
-  mediaBenefits: z.array(mediaGrant).optional().catch(undefined),
-  mediaQuotes: z.array(comparisonQuote).optional().catch(undefined),
+  mediaBenefits: validatedRows(mediaGrant),
+  mediaQuotes: validatedRows(comparisonQuote),
 });
 const modelDiscounts = z.object({
   workspaceId: z.string(),
