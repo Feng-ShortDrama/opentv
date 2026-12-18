@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { canvasFixture, loadUi } from './helpers/agent-context-fixture.ts';
 import { createServer } from './fixtures/server.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { browserTestConfig, resolveChromeBinary } from './helpers/browser.ts';
@@ -89,18 +90,22 @@ async function editableProject(t: TestContext, signedIn = false) {
   const { url } = await server.listen(0, '127.0.0.1');
   const endpoint = url + '/api/projects/' + project.id + '/canvases/' + canvas.id;
   const selector = '.react-flow__node[data-id="' + node.id + '"]';
-  async function open(fail: boolean, expected = selector) {
+  async function open(fail: boolean, expected = selector, deferHomeUntil?: Promise<void>) {
     const page = await browser.newPage();
     page.setDefaultTimeout(12_000);
     await page.setRequestInterception(true);
     page.on('request', request => {
-      if (new URL(request.url()).origin !== url || (fail && request.method() === 'PUT' && request.url() === endpoint)) {
+      const { origin, pathname } = new URL(request.url());
+      if (origin !== url || (fail && request.method() === 'PUT' && request.url() === endpoint)) {
         return request.abort();
+      }
+      if (deferHomeUntil && pathname.startsWith('/assets/HomeShell-') && pathname.endsWith('.js')) {
+        return deferHomeUntil.then(() => request.continue());
       }
       return request.continue();
     });
     await page.goto(url + '/?projectId=' + project.id + '&canvasId=' + canvas.id, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector(expected);
+    await page.waitForSelector(expected, { visible: true });
     return page;
   }
   async function deleteOffline() {
@@ -321,10 +326,37 @@ test('a stalled local identity read leaves the canvas visible and protected', as
   const { server, open, selector, gate } = fixture;
   const pending = Promise.withResolvers<string>();
   t.after(() => pending.resolve('local'));
-  server.providers.getCanvasDraftScope = () => pending.promise;
-  const page = await open(false);
+  // Mount the lazy home shell after openProject has started, while the local identity read is pending.
+  const started = Promise.withResolvers<void>();
+  server.providers.getCanvasDraftScope = () => {
+    started.resolve();
+    return pending.promise;
+  };
+  const page = await open(false, selector, started.promise);
   assert.ok(await page.$eval(selector, el => Boolean(el.closest('[inert]'))));
   pending.resolve('local');
   gate.resolve();
   await page.waitForSelector('.otv-workspace:not([inert])');
+});
+
+test('only a real change of home tab supersedes a pending deep link', async t => {
+  const { store, api } = await loadUi(t);
+  const project = { id: 'p', activeCanvasId: 'a' };
+  const result = { project, activeCanvas: canvasFixture() };
+  store.setState({ refreshProjectAssets: async () => {}, loadSessions: async () => {}, refreshCanvasMediaHealth: async () => {} });
+  const { openProject, syncHomeRoute } = store.getState();
+  const read = Promise.withResolvers<typeof result>();
+  api.getProject = () => read.promise;
+  const opening = openProject(project.id);
+  syncHomeRoute('home');
+  read.resolve(result);
+  assert.equal((await opening).ok, true);
+  assert.equal(store.getState().activeProjectId, project.id);
+
+  syncHomeRoute('home');
+  const next = openProject(project.id);
+  syncHomeRoute('projects');
+  assert.equal((await next).stale, true);
+  assert.equal(store.getState().activeProjectId, null);
+  assert.equal(store.getState().homeTab, 'projects');
 });
