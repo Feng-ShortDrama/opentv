@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -334,7 +335,7 @@ function sanitizeClientSnapshot(raw: unknown): ClientDiagnosticsSnapshot | undef
 export function diagnosticsDownloadFilename(now = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
-  return `opendesign-tv-diagnostics-${stamp}.zip`;
+  return `${BRAND.slug}-diagnostics-${stamp}.zip`;
 }
 
 // The desktop sidecar receives app.getVersion() from Electron. Keep the

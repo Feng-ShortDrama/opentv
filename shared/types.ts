@@ -1,3 +1,7 @@
+import type { AssetRef } from './asset-types.ts';
+import type { EditorSubtitleItem, SubtitleStyleKind } from './editor-subtitle.ts';
+export type { EditorSubtitleItem, SubtitleStyleKind } from './editor-subtitle.ts';
+import type { TelemetryPreferences } from './telemetry-consent.ts';
 import type {
   AgentApproval,
   AgentChoiceCard,
@@ -11,8 +15,7 @@ import type {
   AgentPermissionMode,
   AgentSessionState,
   AgentToolEvent,
-  AgentTurnActivity,
-  AgentTurnFeedback,
+  AgentTurnActivity, AgentTurnFeedback,
   AgentUsage,
 } from './agent-types.ts';
 import type { LinkBilling } from './link-billing.ts';
@@ -46,32 +49,7 @@ export type CostTier = 'budget-10x' | 'standard' | 'flagship';
 
 export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9' | '2.39:1';
 
-export type AssetKind = 'image' | 'video' | 'audio' | 'script' | 'model3d' | 'other';
-
-export type AssetCategory =
-  | 'character'
-  | 'scene'
-  | 'item'
-  | 'image'
-  | 'video'
-  | 'final'
-  | 'audio'
-  | 'script'
-  | 'model3d'
-  | 'other';
-
-export type AssetRole =
-  | 'first_frame'
-  | 'end_frame'
-  | 'reference'
-  | 'character'
-  | 'scene'
-  | 'clip'
-  | 'final'
-  | 'voiceover'
-  | 'bgm'
-  | 'sfx'
-  | 'output';
+export * from './asset-types.ts';
 
 export interface CanvasRef {
   agentSourceCanvasId?: string;
@@ -98,7 +76,7 @@ export interface VideoOrder {
   jobId?: string;
   /** Server-only receipt. Always rebuild the authenticated request from the current account. */
   taskUrl?: string;
-  waitTimedOut?: boolean;
+  waitTimedOut?: boolean | 'needs_reconciliation';
   taskId: string;
   workspaceId?: string;
   accountHash: string;
@@ -211,25 +189,6 @@ export interface MissingArchiveAsset {
   nodeId: string;
   nodeLabel: string;
   relativePath: string;
-}
-
-export interface AssetRef {
-  id: string;
-  relativePath: string;
-  /** Older canvases may reference files owned by another project. */
-  sourceProjectId?: string;
-  /** External URL or a derived local file URL in API responses. */
-  url?: string;
-  kind: AssetKind;
-  category?: AssetCategory;
-  role?: AssetRole;
-  mimeType?: string;
-  name: string;
-  width?: number;
-  height?: number;
-  durationSec?: number;
-  sizeBytes?: number;
-  createdAt: string;
 }
 
 export interface Stage3DCameraPin {
@@ -377,19 +336,13 @@ export interface EditorTimelineClip {
   thumbnailUrl?: string;
 }
 
-export interface EditorSubtitleItem {
-  id: string;
-  startSec: number;
-  endSec: number;
-  text: string;
-}
-
 export interface EditorTimelineState {
   aspectRatio: '16:9' | '9:16' | '1:1' | '4:3';
   fps: number;
   resolution: '720p' | '1080p';
   clips: EditorTimelineClip[];
   subtitles: EditorSubtitleItem[];
+  defaultSubtitleStyle?: SubtitleStyleKind;
   burnSubtitles?: boolean;
   keepClipAudio?: boolean;
   lastRenderedAssetPath?: string;
@@ -639,7 +592,7 @@ export type ProviderKind =
   | 'local-agent';
 
 export interface ProviderConfig {
-  credentialError?: 'KEYCHAIN_UNAVAILABLE';
+  credentialError?: 'KEYCHAIN_UNAVAILABLE' | 'API_KEY_UNREADABLE';
   id: string;
   kind: ProviderKind;
   name: string;
@@ -761,7 +714,7 @@ export interface ModelCatalogWarning {
   providerId: string;
   modality?: ModelModality;
   recheckAccount?: boolean;
-  code: 'KEYCHAIN_UNAVAILABLE' | 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed' | 'provider_catalog_failed';
+  code: 'KEYCHAIN_UNAVAILABLE' | 'API_KEY_UNREADABLE' | 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed' | 'provider_catalog_failed';
   message: string;
 }
 
@@ -829,6 +782,8 @@ export interface AccountStatus {
   checkedAt: string;
 }
 
+export type LocalAgentProbeState = 'unchecked' | 'ready' | 'auth_required' | 'failed';
+
 export interface LocalAgentInfo {
   id: string;
   label: string;
@@ -836,6 +791,7 @@ export interface LocalAgentInfo {
   installed: boolean;
   version?: string;
   auth?: 'ready' | 'missing' | 'unknown';
+  probeState?: LocalAgentProbeState;
   models: string[];
   modelItems?: AgentModelOption[];
   supportsMcp: boolean;
@@ -856,7 +812,7 @@ export interface LocalAgentInfo {
   icon?: string;
 }
 
-export interface UserSettingsConfig {
+export interface UserSettingsConfig extends TelemetryPreferences {
   defaultAgent?: {
     agentId: string;
     modelId?: string;
@@ -871,7 +827,6 @@ export interface UserSettingsConfig {
   followUpBehavior?: 'steer' | 'queue';
   permissionMode?: AgentPermissionMode;
   autoGenerateMultimodal?: boolean;
-  telemetryEnabled?: boolean;
   defaultAspectRatio?: AspectRatio;
   defaultResolution?: '720p' | '1080p';
   customAgentModels?: Record<string, string[]>;
@@ -1024,6 +979,7 @@ export interface AgentSession {
   lastTurnDurationMs?: number;
   lastTurnUsage?: AgentUsage;
   lastTurnId?: string;
+  readTurnId?: string;
   error?: string;
   errorCode?: AgentErrorCode;
   billing?: LinkBilling;

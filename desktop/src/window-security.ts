@@ -12,6 +12,21 @@ export function isUiUrl(raw: string, uiUrl: string | null | undefined) {
   }
 }
 
+export function mainFrameGuard(current: () => BrowserWindow | null, origin: () => string | null) {
+  const fromMain = ({ sender, senderFrame: frame }: Pick<Electron.IpcMainInvokeEvent, 'sender' | 'senderFrame'>) => {
+    const win = current();
+    return win && !win.isDestroyed() && sender === win.webContents && frame &&
+      frame === win.webContents.mainFrame && isUiUrl(frame.url, origin()) ? win : undefined;
+  };
+  // Capture the original frame before asynchronous work or native confirmation dialogs.
+  const recheck = (win: BrowserWindow) => {
+    const sender = win.webContents;
+    const senderFrame = sender.mainFrame;
+    return () => fromMain({ sender, senderFrame }) === win;
+  };
+  return { fromMain, recheck };
+}
+
 export function allowPopupTarget(raw: string, origin: string) {
   if (!isAllowedWebExternalUrl(raw)) return false;
   const url = new URL(raw);
@@ -29,7 +44,16 @@ export function guardNavigation(win: BrowserWindow, currentUrl: () => string | u
   win.webContents.on('will-redirect', guard);
 }
 
+export function sidecarHeaders(headers: Record<string, string>, url: string, origin: string | null, token?: string) {
+  // Chromium can carry custom headers across redirects.
+  for (const key of Object.keys(headers)) if (key.toLowerCase() === 'x-opentv-token') delete headers[key];
+  if (token && isUiUrl(url, origin) && new URL(url).pathname.startsWith('/api/')) headers['X-OpenTV-Token'] = token;
+  return headers;
+}
+
 export interface SecureWindowMediaOptions {
+  apiToken?: () => string | undefined;
+  enabled?: () => boolean;
   onPermissionRequest?: (
     permission: 'media' | 'display-capture',
     callback: (granted: boolean) => void,
@@ -58,14 +82,14 @@ export function secureWindow(
   mediaOptions?: SecureWindowMediaOptions,
 ) {
   const contents = win.webContents;
-  const allowMedia = Boolean(mediaOptions);
+  const allowMedia = () => !!mediaOptions && mediaOptions.enabled?.() !== false;
   const isMediaPermission = (permission: string): permission is 'media' | 'display-capture' =>
     permission === 'media' || permission === 'display-capture';
   const permitted = (permission: string, details: { mediaType?: string; mediaTypes?: string[] }, request: boolean) =>
     permission === 'clipboard-sanitized-write' ||
     permission === 'fullscreen' ||
-    (allowMedia && permission === 'display-capture') ||
-    (allowMedia && permission === 'media' && isAudioOnly(details, request));
+    (allowMedia() && permission === 'display-capture') ||
+    (allowMedia() && permission === 'media' && isAudioOnly(details, request));
   // Display capture has no sender in its handler; accept only the trusted
   // window's own top-level frame, never a subframe, another window or a frame
   // that cannot be identified.
@@ -76,6 +100,10 @@ export function secureWindow(
     return typeof url === 'string' && isUiUrl(url, currentUrl());
   };
   for (const session of new Set([defaultSession, contents.session])) {
+    if (mediaOptions?.apiToken) session.webRequest.onBeforeSendHeaders((details, done) => {
+      const token = details.webContentsId === contents.id ? mediaOptions.apiToken?.() : undefined;
+      done({ requestHeaders: sidecarHeaders(details.requestHeaders, details.url, currentUrl(), token) });
+    });
     session.setDevicePermissionHandler(() => false);
     session.setPermissionCheckHandler((sender, permission, requestingOrigin, details) =>
       sender === contents && details.isMainFrame && permitted(permission, details, false) &&
@@ -84,7 +112,7 @@ export function secureWindow(
       const allowed = sender === contents && permitted(permission, details as { mediaTypes?: string[] }, true) &&
         details.isMainFrame && isUiUrl(details.requestingUrl, currentUrl());
       if (allowed && mediaOptions?.onPermissionRequest && isMediaPermission(permission)) {
-        mediaOptions.onPermissionRequest(permission, callback);
+        mediaOptions.onPermissionRequest(permission, granted => callback(Boolean(granted && allowMedia())));
         return;
       }
       callback(allowed);
@@ -99,12 +127,12 @@ export function secureWindow(
         ) => void;
       };
       sesWithDisplay.setDisplayMediaRequestHandler?.((request, callback) => {
-        if (!isTrustedMainFrame(request?.frame)) {
+        if (!allowMedia() || !isTrustedMainFrame(request?.frame)) {
           callback({});
           return;
         }
         mediaOptions.onDisplayMediaRequest!(request, (streams) => {
-          callback(streams as never);
+          callback((allowMedia() ? streams : {}) as never);
         });
       });
     }
@@ -112,7 +140,12 @@ export function secureWindow(
   contents.on('will-attach-webview', event => event.preventDefault());
   contents.setWindowOpenHandler(({ url }) => {
     const uiUrl = currentUrl();
-    if (uiUrl && allowPopupTarget(url, uiUrl)) void openExternal(url).catch(() => undefined);
+    if (uiUrl && allowPopupTarget(url, uiUrl)) {
+      if (isUiUrl(url, uiUrl) && mediaOptions?.apiToken) {
+        const token = mediaOptions.apiToken();
+        if (token) contents.downloadURL(url, { headers: { 'X-OpenTV-Token': token } });
+      } else void openExternal(url).catch(() => undefined);
+    }
     return { action: 'deny' };
   });
 }

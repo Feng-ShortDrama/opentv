@@ -1,6 +1,7 @@
 // Native macOS permission status, real .app bundle drag-and-drop (webContents.startDrag),
 // and always-on-top floating System Settings drag guide window (Freefall-style onboarding).
 
+import { BRAND } from '../../shared/brand.ts';
 import { app, BrowserWindow, desktopCapturer, nativeImage, screen, shell, systemPreferences } from 'electron';
 import type {
   BrowserWindow as ElectronBrowserWindow,
@@ -13,8 +14,11 @@ import type {
   WebContents,
 } from 'electron';
 import { execFile } from 'node:child_process';
+import type { CursorOverlayPayload } from './cursorOverlay.ts';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import permissionGuideStrings from './permissionGuideCopy.json' with { type: 'json' };
 
 export interface PermissionGuideElectronApi {
   BrowserWindow: new (options?: BrowserWindowConstructorOptions) => ElectronBrowserWindow;
@@ -38,12 +42,15 @@ export interface NativePermissionStatus {
 }
 
 let guideWindow: ElectronBrowserWindow | null = null;
+let guideGeneration = 0;
+let voiceGeneration = 0;
+let closeOverlay: (() => void) | undefined;
 let pollTimer: NodeJS.Timeout | null = null;
 let autoCloseTimer: NodeJS.Timeout | null = null;
 let activePane: PermissionPane = 'accessibility';
 let alreadyGrantedAtOpen = { accessibility: false, screen: false };
 
-// Walk up from process.execPath to locate the running .app bundle (e.g. /Applications/OpenDesign TV.app).
+// Walk up from process.execPath to locate the running .app bundle.
 export function resolveMacAppBundlePath(): string | null {
   if (process.platform !== 'darwin') return null;
   let cur = process.execPath;
@@ -53,8 +60,14 @@ export function resolveMacAppBundlePath(): string | null {
     if (parent === cur) break;
     cur = parent;
   }
-  const fallback = '/Applications/OpenDesign TV.app';
-  return existsSync(fallback) ? fallback : null;
+  const current = BRAND.internal.macBundleBaseName + '.app';
+  for (const bundle of new Set([current, ...BRAND.legacy.macBundleNames])) {
+    for (const root of ['/Applications', path.join(app.getPath('home'), 'Applications')]) {
+      const fallback = path.join(root, bundle);
+      if (existsSync(fallback)) return fallback;
+    }
+  }
+  return null;
 }
 
 export function readNativeMacPermissions(
@@ -127,57 +140,37 @@ export async function openMacPrivacySettings(
       execFile('open', ['-a', 'System Settings', url], { timeout: 3000 }, () => resolve());
     });
   } catch {
-    await shell.openExternal(url).catch(() => undefined);
+    await shell.openExternal(url).catch(() => { /* fail-open: System Settings fallback is best-effort */ });
   }
 }
 
-function buildGuideHtml(iconDataUrl: string, initialPane: PermissionPane, locale?: string): string {
-  const isZh = !locale || locale.toLowerCase().startsWith('zh');
-  const copy = isZh
-    ? {
-        lang: 'zh-CN',
-        title: '拖拽图标完成系统授权',
-        closeTitle: '关闭',
-        tabAx: '辅助功能',
-        tabSc: '屏幕录制',
-        dragTitle: '按住直接拖进系统设置列表',
-        arrow: '按住左侧图标 →',
-        hintHtml: '直接拖到<strong>系统设置</strong>的权限列表里，勾开开关即可生效。',
-        relaunch: '重启生效',
-        backToApp: '返回客户端',
-        stBoth: '权限已开启 ✓ · 正在返回客户端',
-        stAxDone: '辅助功能已开启 ✓',
-        stAxReturning: '辅助功能已开启 ✓ · 正在返回客户端',
-        stScDone: '屏幕录制已开启 ✓',
-        stScReturning: '屏幕录制已开启 ✓ · 正在返回客户端',
-        stScWait: '勾选录屏开关后，点「重启生效」即可',
-        stDefault: '拖进列表并打开开关后会自动识别并返回',
-        stStaleHint: '未识别？请选中列表旧项点左下角「−」删掉后再拖',
-      }
-    : {
-        lang: 'en',
-        title: 'Drag icon to grant permission',
-        closeTitle: 'Close',
-        tabAx: 'Accessibility',
-        tabSc: 'Screen Recording',
-        dragTitle: 'Drag directly into System Settings list',
-        arrow: 'Drag icon →',
-        hintHtml: 'Drop into the <strong>System Settings</strong> list and toggle it on.',
-        relaunch: 'Restart',
-        backToApp: 'Back to App',
-        stBoth: 'Permissions granted ✓ · Returning...',
-        stAxDone: 'Accessibility granted ✓',
-        stAxReturning: 'Accessibility granted ✓ · Returning...',
-        stScDone: 'Screen Recording granted ✓',
-        stScReturning: 'Screen Recording granted ✓ · Returning...',
-        stScWait: 'Toggle it on, then click Restart to apply',
-        stDefault: 'Drop into the list and toggle on — auto-returns',
-        stStaleHint: 'Not detected? Select old entry, click “−”, then drag again',
-      };
-  return `<!DOCTYPE html>
+export type GuideLocale = 'zh-CN' | 'en-US' | 'ja-JP' | 'ko-KR';
+
+// The renderer passes its UI locale. Keep the old defaults (missing -> Chinese,
+// any other text -> English copy) but never echo the raw value into the page.
+export function normalizeGuideLocale(raw: unknown): GuideLocale {
+  if (typeof raw !== 'string' || !raw.trim()) return 'zh-CN';
+  const base = raw.trim().toLowerCase().split(/[-_]/)[0];
+  return base === 'zh' ? 'zh-CN' : base === 'ja' ? 'ja-JP' : base === 'ko' ? 'ko-KR' : 'en-US';
+}
+
+const normalizePane = (pane: unknown): PermissionPane => (pane === 'screen' ? 'screen' : 'accessibility');
+
+// JSON for an inline <script>: no '<' can close the element and no line
+// separator can end a string literal.
+const scriptJson = (value: unknown) => JSON.stringify(value)
+  .replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+
+function buildGuideHtml(iconDataUrl: string, rawPane: PermissionPane, rawLocale?: unknown): string {
+  const initialPane = normalizePane(rawPane);
+  const locale = normalizeGuideLocale(rawLocale);
+  const isZh = locale === 'zh-CN';
+  const copy = permissionGuideStrings[isZh ? 'zh-CN' : 'en-US'];
+  const html = `<!DOCTYPE html>
 <html lang="${copy.lang}">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="__GUIDE_CSP__" />
 <style>
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
   html, body {
@@ -285,8 +278,8 @@ function buildGuideHtml(iconDataUrl: string, initialPane: PermissionPane, locale
     </div>
     <div class="stage">
       <div class="drag-tile" id="dragTile" draggable="true" title="${copy.dragTitle}">
-        <img src="${iconDataUrl}" alt="OpenDesign TV" />
-        <span class="drag-name">OpenDesign TV</span>
+        <img src="${iconDataUrl}" alt="${BRAND.displayName}" />
+        <span class="drag-name">${BRAND.displayName}</span>
       </div>
       <div class="hint">
         <span class="arrow">${copy.arrow}</span>
@@ -302,9 +295,9 @@ function buildGuideHtml(iconDataUrl: string, initialPane: PermissionPane, locale
     </div>
   </div>
   <script>
-    const bridge = window.__OPENTV_DESKTOP__;
-    const currentLocale = ${JSON.stringify(locale || 'zh-CN')};
-    const COPY = ${JSON.stringify({
+    const bridge = window.__OPENTV_PERMISSION_GUIDE__;
+    const currentLocale = ${scriptJson(locale)};
+    const COPY = ${scriptJson({
       stBoth: copy.stBoth,
       stAxDone: copy.stAxDone,
       stAxReturning: copy.stAxReturning,
@@ -314,7 +307,7 @@ function buildGuideHtml(iconDataUrl: string, initialPane: PermissionPane, locale
       stDefault: copy.stDefault,
       stStaleHint: copy.stStaleHint,
     })};
-    let currentPane = '${initialPane}';
+    let currentPane = ${scriptJson(initialPane)};
     let staleHintActive = false;
     let staleTimer = null;
     let hasStatus = false;
@@ -400,13 +393,48 @@ function buildGuideHtml(iconDataUrl: string, initialPane: PermissionPane, locale
   </script>
 </body>
 </html>`;
+  // Pin the only inline script by hash; the page may load nothing but its
+  // inline styles and the data: app icon.
+  const script = html.slice(html.indexOf('<script>') + '<script>'.length, html.indexOf('</script>'));
+  const csp = [
+    "default-src 'none'",
+    `script-src 'sha256-${createHash('sha256').update(script).digest('base64')}'`,
+    "style-src 'unsafe-inline'",
+    'img-src data:',
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join('; ');
+  return html.replace('__GUIDE_CSP__', () => csp);
 }
 
-export function isPermissionGuideSender(sender: unknown): boolean {
-  return Boolean(guideWindow && !guideWindow.isDestroyed() && sender === guideWindow.webContents);
+// Only the guide's own top-level frame, still on the generated data: document.
+// Subframes, a navigated page or an unidentifiable frame are rejected.
+export function isPermissionGuideSender(event: PermissionIpcEvent): boolean {
+  const win = guideWindow;
+  if (!win || win.isDestroyed() || event.sender !== win.webContents) return false;
+  const frame = event.senderFrame;
+  return Boolean(frame && frame === win.webContents.mainFrame && frame.url.startsWith('data:text/html'));
+}
+
+// The guide only ever shows its generated page: no navigation, popups or webviews.
+function lockGuideContents(contents: WebContents): void {
+  const block = (event: { preventDefault(): void }) => event.preventDefault();
+  contents.on('will-navigate', block);
+  contents.on('will-redirect', block);
+  contents.on('will-frame-navigate', block);
+  contents.on('will-attach-webview', block);
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+}
+
+export function stopVoiceWindows(): void {
+  voiceGeneration++;
+  closeOverlay?.();
+  closePermissionGuideWindow();
 }
 
 export function closePermissionGuideWindow(): void {
+  // A policy close can arrive while System Settings is opening, before a window exists.
+  guideGeneration++;
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
@@ -426,15 +454,16 @@ export async function openPermissionGuideWindow(options: {
   preloadPath: string;
   electronApi: PermissionGuideElectronApi;
   iconPath?: string;
-  locale?: string;
+  locale?: unknown;
   onBothGranted?: () => void;
   openSettings?: (pane: PermissionPane) => Promise<void>;
   pollIntervalMs?: number;
   autoCloseDelayMs?: number;
 }): Promise<NativePermissionStatus> {
   const { BrowserWindow, screen, shell, systemPreferences } = options.electronApi;
+  const pane = normalizePane(options.pane);
   const before = readNativeMacPermissions(systemPreferences);
-  activePane = options.pane;
+  activePane = pane;
   alreadyGrantedAtOpen = {
     accessibility: before.accessibility,
     screen: before.screenCapture,
@@ -446,19 +475,21 @@ export async function openPermissionGuideWindow(options: {
 
   // Register the exact currently running signed binary with macOS TCC so stale entries
   // from earlier/different builds do not silently shadow a drag-and-drop grant.
-  if (process.platform === 'darwin' && options.pane === 'accessibility' && !before.accessibility) {
+  if (process.platform === 'darwin' && pane === 'accessibility' && !before.accessibility) {
     try {
       systemPreferences.isTrustedAccessibilityClient(true);
     } catch {
-      // Ignore on unsupported OS states.
+      // fail-open: the TCC prompt is best effort; the guide still opens Settings.
     }
   }
 
-  await (options.openSettings ? options.openSettings(options.pane) : openMacPrivacySettings(options.pane, shell));
+  const generation = guideGeneration;
+  await (options.openSettings ? options.openSettings(pane) : openMacPrivacySettings(pane, shell));
+  if (generation !== guideGeneration) return before;
 
   if (guideWindow && !guideWindow.isDestroyed()) {
     void guideWindow.webContents
-      .executeJavaScript(`window.__SET_GUIDE_PANE__ && window.__SET_GUIDE_PANE__(${JSON.stringify(options.pane)}); true;`)
+      .executeJavaScript(`window.__SET_GUIDE_PANE__ && window.__SET_GUIDE_PANE__(${JSON.stringify(pane)}); true;`)
       .catch(() => undefined);
     guideWindow.showInactive();
     guideWindow.moveTop?.();
@@ -497,19 +528,27 @@ export async function openPermissionGuideWindow(options: {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webviewTag: false,
     },
   });
+  lockGuideContents(win.webContents);
 
   try {
     win.setAlwaysOnTop(true, 'floating');
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    // CRITICAL on macOS: keep the app in Foreground mode so opening the floating
+    // permission guide never hides the Dock icon or drops the main window behind other apps.
+    win.setVisibleOnAllWorkspaces(true, {
+      visibleOnFullScreen: true,
+      skipTransformProcessType: true,
+    });
   } catch {
-    // Ignore on unsupported OS states.
+    // fail-open: floating-window flags are cosmetic on unsupported OS states.
   }
 
   guideWindow = win;
-  const html = buildGuideHtml(iconDataUrl, options.pane, options.locale);
+  const html = buildGuideHtml(iconDataUrl, pane, options.locale);
   await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+  if (win !== guideWindow || win.isDestroyed()) return before;
   win.showInactive();
 
   const pollIntervalMs = options.pollIntervalMs ?? 800;
@@ -523,8 +562,10 @@ export async function openPermissionGuideWindow(options: {
       (activePane === 'screen' && st.screenCapture && !alreadyGrantedAtOpen.screen);
     const allGranted = st.accessibility && st.screenCapture;
     const returning = allGranted || newlyGrantedActive;
+    // Booleans only: the page needs no paths or other native details.
+    const view = { accessibility: st.accessibility, screenCapture: st.screenCapture, returning };
     void guideWindow.webContents
-      .executeJavaScript(`window.__UPDATE_GUIDE_STATUS__ && window.__UPDATE_GUIDE_STATUS__(${JSON.stringify({ ...st, returning })}); true;`)
+      .executeJavaScript(`window.__UPDATE_GUIDE_STATUS__ && window.__UPDATE_GUIDE_STATUS__(${JSON.stringify(view)}); true;`)
       .catch(() => undefined);
     if (returning && !autoCloseTimer) {
       autoCloseTimer = setTimeout(() => {
@@ -564,17 +605,82 @@ export interface PermissionIpcHost {
 
 export type PermissionIpcEvent = Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>;
 
+export async function captureWindowJpeg(win: ElectronBrowserWindow | null): Promise<string | null> {
+  if (!win || win.isDestroyed()) return null;
+  try {
+    let img = await win.webContents.capturePage();
+    if (!img || img.isEmpty()) return null;
+    const size = img.getSize();
+    if (size.width > 1280) {
+      img = img.resize({ width: 1280, quality: 'good' });
+    }
+    const buf = img.toJPEG(82);
+    if (!buf || buf.length === 0) return null;
+    return `data:image/jpeg;base64,${buf.toString('base64')}`;
+  } catch {
+    // fail-open: capturePage may fail if window is hidden or closing; caller falls back gracefully.
+    return null;
+  }
+}
+
+function sanitizeCursorOverlayPayload(raw: unknown): CursorOverlayPayload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const action = obj.action;
+  if (action !== 'move' && action !== 'click' && action !== 'guide' && action !== 'hide') return null;
+  const payload: CursorOverlayPayload = { action };
+  if (obj.space === 'viewport' || obj.space === 'screen') payload.space = obj.space;
+  if (typeof obj.x === 'number' && Number.isFinite(obj.x)) payload.x = obj.x;
+  if (typeof obj.y === 'number' && Number.isFinite(obj.y)) payload.y = obj.y;
+  if (typeof obj.label === 'string') payload.label = obj.label.slice(0, 80);
+  if (obj.mode === 'drive' || obj.mode === 'guide' || obj.mode === 'dry-run') payload.mode = obj.mode;
+  if (typeof obj.autoHideMs === 'number' && Number.isFinite(obj.autoHideMs) && obj.autoHideMs >= 0) {
+    payload.autoHideMs = Math.min(obj.autoHideMs, 30_000);
+  }
+  if (obj.rect && typeof obj.rect === 'object') {
+    const r = obj.rect as Record<string, unknown>;
+    if (
+      typeof r.x === 'number' && Number.isFinite(r.x) &&
+      typeof r.y === 'number' && Number.isFinite(r.y) &&
+      typeof r.width === 'number' && Number.isFinite(r.width) && r.width > 0 &&
+      typeof r.height === 'number' && Number.isFinite(r.height) && r.height > 0
+    ) {
+      payload.rect = { x: r.x, y: r.y, width: r.width, height: r.height };
+    }
+  }
+  return payload;
+}
+
+const MAIN_ONLY_PERMISSION_CHANNELS = new Set(['get-native-permissions', 'capture-window', 'cursor-overlay']);
+
 // Native permission status, the floating System Settings guide and the .app
 // drag. Only the verified app main frame may call these; the guide window may
-// call everything except the status read, as before.
-export function handlePermissionIpc(host: PermissionIpcHost, channel: string, event: PermissionIpcEvent, args: unknown[]) {
-  if (!host.fromMain(event) && (channel === 'get-native-permissions' || !isPermissionGuideSender(event.sender))) return;
+// call everything except the status read, capture and cursor overlay.
+export function handlePermissionIpc(
+  host: PermissionIpcHost,
+  channel: string,
+  event: PermissionIpcEvent,
+  args: unknown[],
+): unknown {
+  if (!host.fromMain(event) && (MAIN_ONLY_PERMISSION_CHANNELS.has(channel) || !isPermissionGuideSender(event))) return;
+  const generation = voiceGeneration;
   switch (channel) {
     case 'get-native-permissions':
       return readNativeMacPermissions(systemPreferences);
+    case 'capture-window':
+      return captureWindowJpeg(host.mainWindow()).then(frame => generation === voiceGeneration ? frame : null);
+    case 'cursor-overlay': {
+      const payload = sanitizeCursorOverlayPayload(args[0]);
+      if (!payload) return;
+      return import('./cursorOverlay.ts').then(mod => {
+        if (generation !== voiceGeneration) return;
+        closeOverlay = mod.closeCursorOverlayWindow;
+        return mod.updateSystemCursorOverlay(payload, host.mainWindow());
+      });
+    }
     case 'open-permission-guide': {
       const [pane, locale] = args as [PermissionPane | undefined, string | undefined];
-      return openPermissionGuideWindow({
+      const opened = openPermissionGuideWindow({
         pane: pane === 'screen' ? 'screen' : 'accessibility',
         locale,
         preloadPath: host.preloadPath,
@@ -585,6 +691,8 @@ export function handlePermissionIpc(host: PermissionIpcHost, channel: string, ev
           if (main && !main.isDestroyed()) host.focusMain(main);
         },
       });
+      // Only the app window reads native status; the guide just switches panes.
+      return host.fromMain(event) ? opened : opened.then(() => undefined);
     }
     case 'close-permission-guide': {
       const [returnToApp] = args as [boolean | undefined];
@@ -616,7 +724,8 @@ export function answerMediaPermission(permission: 'media' | 'display-capture', c
 
 export function pickDisplaySource(callback: (streams: { video?: unknown }) => void) {
   desktopCapturer.getSources({ types: ['window', 'screen'] }).then(sources => {
-    const chosen = sources.find(s => /OpenDesign TV|OpenTV/i.test(s.name)) || sources[0];
+    const names = [BRAND.displayName, ...BRAND.legacy.displayNames];
+    const chosen = sources.find(s => names.some(name => s.name.toLowerCase().includes(name.toLowerCase()))) || sources[0];
     callback(chosen ? { video: chosen } : {});
   }, () => callback({}));
 }

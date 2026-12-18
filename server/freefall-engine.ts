@@ -1,19 +1,17 @@
+import { BRAND } from '../shared/brand.ts';
 // Freefall-aligned streaming vision planner engine:
-// 1. Pluggable vision model registry reusing OpenDesign TV's ProviderService (OpenDesign Cloud + BYOK)
+// 1. Pluggable vision model registry reusing the app's ProviderService (OpenDesign Cloud + BYOK)
 //    plus built-in zero-Ollama MLX-VLM (Qwen2.5-VL-7B) and optional Ollama / AMR fallback
 // 2. <1ms zero-model Instant Command grammar (inspired by freefall/instant.py)
 // 3. Plain-text one-command-per-line LineParser (inspired by freefall/commands.py)
 // 4. Accessibility/DOM element table formatting (inspired by freefall/elements.py)
 // 5. Code-enforced Guide mode sandbox + Safety Gate risk assessment (inspired by freefall/safety/gate.py)
 
+import { loopbackFetch } from './loopback-fetch.ts';
+import { currentJobSignal } from './child-processes.ts';
 import type { ProviderService } from './providers/store.ts';
 import type { ChatMessage } from './providers/atlascloud.ts';
-import {
-  BUILTIN_LOCAL_VLM_CHAT_URL,
-  BUILTIN_LOCAL_VLM_MODEL_ID,
-  ensureLocalVlmReady,
-  getLocalVlmStatus,
-} from './local-models.ts';
+import { localVisionSession, BUILTIN_LOCAL_VLM_MODEL_ID, ensureLocalVlmReady, getLocalVlmStatus } from './local-models.ts';
 
 export type FreefallMode = 'drive' | 'guide' | 'dry-run';
 
@@ -206,7 +204,7 @@ export async function listAvailableVisionModels(
   const isZh = isZhLocale(locale);
   const options: FreefallModelOption[] = [];
 
-  // 1. Reuse OpenDesign TV's own ProviderService (OpenDesign Cloud Account + configured BYOK providers).
+  // 1. Reuse the app's own ProviderService (OpenDesign Cloud Account + configured BYOK providers).
   if (providers) {
     try {
       const [providerList, accountStatus, textModels] = await Promise.all([
@@ -331,7 +329,7 @@ export async function listAvailableVisionModels(
     }
   }
 
-  // 2. Built-in zero-Ollama local MLX-VLM (Qwen2.5-VL-7B-Instruct 4-bit on 127.0.0.1:8086).
+  // 2. Built-in zero-Ollama local MLX-VLM (Qwen2.5-VL-7B-Instruct 4-bit).
   const localVlm = await getLocalVlmStatus().catch(() => ({
     installed: false,
     running: false,
@@ -776,7 +774,7 @@ export function buildFreefallSystemPrompt(
   const isZh = isZhLocale(locale);
   const langName = isZh ? 'Chinese' : 'English';
   if (mode === 'guide') {
-    return `You are OpenSkydive in Guide mode for OpenDesign TV: a helpful visual guide who NEVER clicks or mutates anything. You explain in ${langName} and draw annotations on screen; the user acts themselves.
+    return `You are OpenSkydive in Guide mode for ${BRAND.displayName}: a helpful visual guide who NEVER clicks or mutates anything. You explain in ${langName} and draw annotations on screen; the user acts themselves.
 
 Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
 Coordinates are on a 0-1000 grid over the screenshot (0 0 top-left, 1000 1000 bottom-right).
@@ -803,7 +801,7 @@ Rules:
     ? `point "Clear English visual description" X Y   (hand off one mouse click to local Dexter-1-0.8B pointer model; X Y is 0-1000 approximate center hint)\n`
     : '';
 
-  return `You are OpenSkydive, a real-time computer-use agent operating OpenDesign TV by emitting short plain-text command lines. Each line executes the instant its newline arrives, while you keep writing.
+  return `You are OpenSkydive, a real-time computer-use agent operating ${BRAND.displayName} by emitting short plain-text command lines. Each line executes the instant its newline arrives, while you keep writing.
 
 Reply with command lines ONLY: one command per line, no JSON, no prose, no numbering, no markdown, no code fences.
 Coordinates are on a 0-1000 grid over the attached screenshot (0 0 top-left, 1000 1000 bottom-right).
@@ -860,7 +858,6 @@ type ResolvedTarget =
     }
   | {
       kind: 'builtin-local';
-      url: string;
       model: string;
     }
   | {
@@ -872,7 +869,7 @@ type ResolvedTarget =
     }
   | { error: string };
 
-// Resolve model spec to either OpenDesign TV's ProviderService, built-in zero-Ollama MLX-VLM, Ollama, or AMR.
+// Resolve model spec to either the app's ProviderService, built-in zero-Ollama MLX-VLM, Ollama, or AMR.
 function resolveModelTarget(
   modelSpec: string,
   amrEndpoint: string,
@@ -899,7 +896,6 @@ function resolveModelTarget(
   if (spec.startsWith('builtin-local:')) {
     return {
       kind: 'builtin-local',
-      url: BUILTIN_LOCAL_VLM_CHAT_URL,
       model: 'qwen2.5-vl-7b-4bit',
     };
   }
@@ -947,23 +943,15 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
   const streamAbort = new AbortController();
   let closed = false;
 
-  const abortFromInput = () => {
-    closed = true;
-    if (!streamAbort.signal.aborted) streamAbort.abort();
-  };
-  if (input.signal) {
-    if (input.signal.aborted) {
-      abortFromInput();
-    } else {
-      input.signal.addEventListener('abort', abortFromInput, { once: true });
-    }
-  }
+  const job = currentJobSignal();
+  const signal = job && input.signal ? AbortSignal.any([job, input.signal]) : job ?? input.signal;
+  let abortFromInput: () => void;
 
   return new ReadableStream<Uint8Array>({
     cancel() {
       closed = true;
       if (!streamAbort.signal.aborted) streamAbort.abort();
-      input.signal?.removeEventListener('abort', abortFromInput);
+      signal?.removeEventListener('abort', abortFromInput);
     },
     async start(controller) {
       const t0 = performance.now();
@@ -978,7 +966,7 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
         }
       };
       const safeClose = () => {
-        input.signal?.removeEventListener('abort', abortFromInput);
+        signal?.removeEventListener('abort', abortFromInput);
         if (closed) return;
         closed = true;
         try {
@@ -988,10 +976,12 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
         }
       };
 
-      if (streamAbort.signal.aborted) {
+      abortFromInput = () => {
+        streamAbort.abort();
         safeClose();
-        return;
-      }
+      };
+      if (signal?.aborted) return abortFromInput();
+      signal?.addEventListener('abort', abortFromInput, { once: true });
 
       // 1. Freefall Instant Commands (<1ms, zero model call) on Round 1.
       if (input.round === 1) {
@@ -1074,24 +1064,19 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
         }
       };
 
-      // Path A: Reuse OpenDesign TV's own ProviderService (OpenDesign Cloud Account + all configured BYOK providers).
+      // Path A: Reuse the app's own ProviderService (OpenDesign Cloud Account + all configured BYOK providers).
       if (target.kind === 'provider' && input.providers) {
         emit({ type: 'meta', source: 'provider', model: input.modelSpec, mode: input.mode });
         try {
-          await input.providers.generateText({
-            providerId: target.providerId,
-            model: target.modelId,
-            requireExactProvider: true,
-            messages: multimodalMessages as unknown as ChatMessage[],
-            temperature: 0.1,
-            maxTokens: 420,
-            stream: true,
-            onDelta: (delta) => {
-              if (delta) feedDelta(delta);
-            },
+          let sawDelta = false;
+          const genRes = await input.providers.generateText({
+            providerId: target.providerId, model: target.modelId, requireExactProvider: true,
+            messages: multimodalMessages as unknown as ChatMessage[], temperature: 0.1, maxTokens: 420, stream: true,
+            onDelta: (delta) => { if (delta) { sawDelta = true; feedDelta(delta); } },
             signal: AbortSignal.any([streamAbort.signal, AbortSignal.timeout(30_000)]),
           });
           if (!streamAbort.signal.aborted) {
+            if (!sawDelta && genRes?.content) feedDelta(genRes.content);
             if (lineBuf.trim()) flushLine(lineBuf);
             if (!sawDone) {
               const shouldContinue = input.mode === 'drive' && emittedCount > 0;
@@ -1110,7 +1095,7 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
         return;
       }
 
-      // Path B: Built-in zero-Ollama MLX-VLM (auto-starts local 127.0.0.1:8086 server if weights are downloaded).
+      // Path B: Built-in zero-Ollama MLX-VLM (auto-starts local server if weights are downloaded).
       let httpUrl: string;
       let httpModel: string;
       let httpHeaders: Record<string, string>;
@@ -1123,15 +1108,16 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
           safeClose();
           return;
         }
-        if (!ready.ok) {
+        const session = localVisionSession();
+        if (!ready.ok || !session) {
           emit({ type: 'error', message: ready.error || '内置本地视觉模型未就绪' });
           emit({ type: 'done', done: true });
           safeClose();
           return;
         }
-        httpUrl = target.url;
+        httpUrl = session.origin + '/v1/chat/completions';
         httpModel = target.model;
-        httpHeaders = { 'Content-Type': 'application/json' };
+        httpHeaders = { ...session.headers, 'Content-Type': 'application/json' };
       } else if (target.kind === 'http') {
         httpUrl = target.url;
         httpModel = target.model;
@@ -1157,7 +1143,7 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
       }
 
       try {
-        const upstream = await fetch(httpUrl, {
+        const upstream = await (target.kind === 'builtin-local' ? loopbackFetch : fetch)(httpUrl, { redirect: 'error',
           method: 'POST',
           headers: httpHeaders,
           body: JSON.stringify(bodyPayload),

@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -7,7 +8,7 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { discoverLocalAgents } from '../server/agents/discovery.ts';
+import { discoverLocalAgents, inspectLocalAgent } from '../server/agents/discovery.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { fetchAtlasCloudModels } from '../server/providers/atlascloud.ts';
@@ -28,8 +29,7 @@ import {
 } from '../server/providers/opendesign.ts';
 import { loadLocalEnvOnce, ProviderService } from '../server/providers/store.ts';
 import {
-  computeEstimatedCostUsd,
-  findCuratedModel,
+  computeEstimatedCostUsd, findCuratedModel,
   estimateModelGenerationCostUsd,
   quoteModelGenerationCostUsd,
   resolveModelAlias,
@@ -1623,6 +1623,8 @@ if (process.argv[2] === '--help') {
 `, { mode: 0o700 });
     process.env.AGY_BIN = bin;
     await discoverLocalAgents();
+    assert.equal(existsSync(marker), false, 'passive discovery must not spawn agy');
+    void inspectLocalAgent('agy');
   });
   assert.equal(process.env.HOME, originalHome);
   assert.equal(await readFile(marker, 'utf8'), fixtureHome);
@@ -1820,9 +1822,9 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   await page.waitForSelector('.otv-user-popover', { visible: true });
   await page.keyboard.press('Escape');
   await page.waitForSelector('.otv-user-popover', { hidden: true });
-  await page.click('[data-testid="nav-usage"]');
+  assert.equal(await page.$('[data-testid="nav-usage"]'), null);
+  await page.goto(`${url}/usage`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="usage-view"]');
-
   // 3. Canvas Header: Row 1 account pill shows `$42.58` (NOT unlabeled `$0.0000`) and Popover shows workspace `nexu`, cloud balance & local project spend.
   await page.goto(`${url}/projects/${created.project.id}/canvas/${created.project.activeCanvasId}`, {
     waitUntil: 'domcontentloaded',
@@ -2135,8 +2137,8 @@ test('OPEND-7139: usage keeps both labels pending until sign-out is confirmed', 
 
   unavailable = false;
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(sel => /OpenDesign TV 开源社区版|OpenDesign TV Open Source/.test(
-    document.querySelector(sel)?.textContent ?? ''), {}, headline);
+  await page.waitForFunction((sel, name) => ['开源社区版', 'Open Source'].some(label =>
+    document.querySelector(sel)?.textContent?.includes(`${name} ${label}`)), {}, headline, BRAND.displayName);
   assert.match(await page.$eval(tier, el => el.textContent ?? ''), /开源本地版|Local Studio/);
 });
 

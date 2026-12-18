@@ -4,10 +4,12 @@
 # designated requirement (identifier + certificate) instead of a volatile ad-hoc CDHash.
 set -euo pipefail
 
-APP_PATH="${1:?Usage: local-sign.sh /path/to/OpenDesign TV.app /path/to/entitlements.plist}"
-ENTITLEMENTS="${2:?Usage: local-sign.sh /path/to/OpenDesign TV.app /path/to/entitlements.plist}"
+BRAND_JSON="$(cd "$(dirname "$0")/../../shared" && pwd)/brand.json"
+BUNDLE="$(node -p 'require(process.argv[1]).internal.macBundleBaseName' "$BRAND_JSON")"
+APP_PATH="${1:?Usage: local-sign.sh /path/to/$BUNDLE.app /path/to/entitlements.plist}"
+ENTITLEMENTS="${2:?Usage: local-sign.sh /path/to/$BUNDLE.app /path/to/entitlements.plist}"
 
-NAME="OpenDesign TV Local Signing"
+NAME="OpenDesign TV Local Signing" # brand-compat: TCC grants depend on the original certificate.
 KC="$HOME/Library/Keychains/opentv-local-signing.keychain-db"
 SUPPORT="$HOME/Library/Application Support/OpenTV"
 PASSFILE="$SUPPORT/local-signing.pass"
@@ -17,12 +19,17 @@ find_sha1() {
 }
 
 SHA1=""
-if [[ -f "$KC" && -f "$PASSFILE" ]]; then
+if [[ -e "$KC" ]]; then
+  if [[ ! -f "$PASSFILE" ]]; then
+    echo "Local signing keychain password is missing. Restore it to preserve TCC permissions." >&2
+    exit 1
+  fi
   security unlock-keychain -p "$(cat "$PASSFILE")" "$KC"
-  SHA1="$(find_sha1 || true)"
-fi
-
-if [[ -z "$SHA1" ]]; then
+  if ! SHA1="$(find_sha1)" || [[ -z "$SHA1" ]]; then
+    echo "Cannot find the local signing identity. Refusing to replace the existing keychain." >&2
+    exit 1
+  fi
+else
   WORK="$(mktemp -d)"
   trap 'rm -rf "$WORK"' EXIT
   cat > "$WORK/cs.cnf" <<EOF
@@ -48,7 +55,6 @@ EOF
   mkdir -p "$SUPPORT"
   ( umask 077; openssl rand -hex 24 > "$PASSFILE" )
   KCPASS="$(cat "$PASSFILE")"
-  rm -f "$KC"
   security create-keychain -p "$KCPASS" "$KC"
   security set-keychain-settings "$KC"
   security unlock-keychain -p "$KCPASS" "$KC"

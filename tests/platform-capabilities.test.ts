@@ -714,3 +714,66 @@ test('OPEND-7238: checkout checks stop on fulfillment, scope change, supersessio
   assert.equal(state().accountStatus.billing.balanceUsd, 13);
   assert.equal(timers.length, 0);
 });
+
+test('standalone distinguishes automatic, user and hidden catalog refreshes', async t => {
+  const { store } = await storeFixture(t);
+  const modes: Array<string | null> = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    modes.push(new Headers(init.headers).get('X-OpenTV-Catalog-Retry'));
+    return Response.json({ models: [byok] });
+  });
+  const { refreshModels } = store.useAppStore.getState();
+  await refreshModels({ refresh: true });
+  await refreshModels({ refresh: true, manual: true });
+  Object.defineProperty(document, 'hidden', { value: true });
+  await refreshModels({ refresh: true });
+  assert.deepEqual(modes, ['automatic', 'manual', 'background']);
+});
+
+test('late account bootstrap cannot restore telemetry after a local opt-out', async t => {
+  const { vite, store, apiUrl } = await storeFixture(t);
+  const tracking = await vite.ssrLoadModule('/src/tracking/tracert.ts');
+  const textContent = JSON.stringify({
+    enabled: true, tracert: { spmA: 99, environment: 'test', endpoint: 'http://127.0.0.1:9/events' },
+  });
+  Object.assign(document, { getElementById: () => ({ textContent }) });
+  tracking.registerTrackingLoader(async () => { throw new Error('SDK disabled in this fixture'); });
+  const pending = Promise.withResolvers<void>();
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith(apiUrl('/account/status'))) {
+      await pending.promise;
+      return Response.json({ account: signedOut });
+    }
+    if (url === apiUrl('/settings')) return Response.json({ settings: { telemetryEnabled: init.method !== 'PATCH' } });
+    return Response.json({ providers: [], projects: [], agents: [], tasks: [], templates: [], models: [] });
+  });
+  const state = store.useAppStore.getState;
+  const complete = state().bootstrap();
+  await state().bootstrap('local');
+  assert.equal(state().userSettings.telemetryEnabled, true);
+  assert.ok(await state().updateUserSettings({ telemetryEnabled: false }));
+  assert.equal(state().userSettings.telemetryEnabled, false);
+  pending.resolve();
+  await complete;
+  assert.equal(tracking.getTrackingRuntimeStatus().configured, true);
+  assert.equal(tracking.getTrackingRuntimeStatus().active, false);
+});
+
+test('cold CLI sessions retain their own model when automatic discovery is disabled', async t => {
+  const { store, useAgentTextModels } = await storeFixture(t);
+  t.mock.method(React, 'useSyncExternalStore', (_subscribe: unknown, read: () => unknown) => read());
+  store.useAppStore.setState({
+    runtimeConfig: { ...store.useAppStore.getState().runtimeConfig, killSwitches: { localAgentsAutoDetect: false } },
+    localAgents: [], userSettings: { defaultAgent: { agentId: 'codex', modelId: 'saved' } },
+  });
+  function model(agentId: string, selected?: string) {
+    function Probe() {
+      return useAgentTextModels(agentId, selected, undefined, 'session').selectedModelId;
+    }
+    return renderToStaticMarkup(React.createElement(Probe));
+  }
+  assert.equal(model('claude', 'bound-claude'), 'bound-claude');
+  assert.equal(model('codex', 'bound-codex'), 'bound-codex');
+  assert.equal(model('codex', 'default'), 'saved');
+  assert.equal(model('claude'), '');
+});

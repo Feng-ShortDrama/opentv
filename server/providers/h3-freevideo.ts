@@ -52,7 +52,8 @@ export async function launchFreeVideo(
   ]);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => inherited.has(key.toLowerCase())));
   if (mirror) env.HF_ENDPOINT = 'https://hf-mirror.com';
-  const child = spawnManaged(file, [], { cwd: dir, stdio: 'ignore', env });
+  // Users must complete Install & launch in the FreeVideo GUI.
+  const child = spawnManaged(file, [], { cwd: dir, stdio: 'ignore', env, windowsHide: false });
   await once(child, 'spawn');
   return child;
 }
