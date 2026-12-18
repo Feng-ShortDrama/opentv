@@ -599,7 +599,8 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     });
     await delay(400);
     await writeFile(cfg, JSON.stringify({ providers: [{ id: 'other', apiKey: 'preserved' }] }));
-    await rm(cfg + '.lock', { recursive: true });
+    // The registrar is actively probing this directory. A Windows handle can block rmdir.
+    await rm(cfg + '.lock', { recursive: true, maxRetries: 5 });
     await registration;
     const { providers } = JSON.parse(await readFile(cfg, 'utf8'));
     assert.equal(providers[0].apiKey, 'preserved');
