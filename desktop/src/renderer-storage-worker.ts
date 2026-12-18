@@ -1,11 +1,11 @@
 import { once } from 'node:events';
 import { parentPort, workerData } from 'node:worker_threads';
 import { createReadStream } from 'node:fs';
-import { readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 
-// Electron has no API to list localStorage origins. On the first upgrade only,
+// Electron has no API to list localStorage origins. On a first upgrade or after a downgrade,
 // look for loopback port hints in Chromium's Local Storage keys. Never open
 // the live LevelDB as a database or copy user data from its (possibly stale) files.
 // Chromium itself will read the current entries for each candidate below.
@@ -58,6 +58,27 @@ async function request(port: string, script?: string, flush = false) {
   return reply;
 }
 
+const homeDraft = 'od.opentv.v1.homeDraft';
+
+// 0.1.3 never touched renderer-port. Its version-specific compile cache is
+// recreated on downgrade (old versions are pruned after a successful launch).
+// Use it only to gate discovery. Require a subsequent Chromium write too.
+async function downgradedDraft(profile: string, marker: string, active: string) {
+  const legacy = String(DEFAULT_OPENTV_PORT);
+  if (active === legacy) return;
+  // fail-open: an absent or inaccessible cache cannot establish a downgrade.
+  const cache = await stat(path.join(profile, 'compile-cache', '0.1.3')).catch(() => undefined);
+  if (!cache?.isDirectory()) return;
+  const journal = (await stat(marker)).mtimeMs;
+  if (cache.mtimeMs <= journal) return;
+  const ports = await legacyPorts(profile, DEFAULT_OPENTV_PORT);
+  // Chromium stores microseconds since the Windows epoch. An origin timestamp
+  // cannot resolve per-key conflicts or prove a deleted account slot is new.
+  const written = ports.get(legacy) ?? 0;
+  if (written <= (journal + 11644473600000) * 1000 || written <= (ports.get(active) ?? 0)) return;
+  return request(legacy, `localStorage.getItem("${homeDraft}")`);
+}
+
 async function migrate({ profile, port: target, hadStorage, preferred }: Input) {
   const marker = path.join(profile, 'renderer-port');
   const record = await readFile(marker, 'utf8').catch(error => {
@@ -82,13 +103,15 @@ async function migrate({ profile, port: target, hadStorage, preferred }: Input) 
     await save('v2:' + active);
   };
   if (known && pending.length && pending.every(port => valid(port) && port !== old)) await retire(old, pending);
-  if (old === target) return;
+  const draft = v2 && known && !pending.length && target !== String(DEFAULT_OPENTV_PORT)
+    ? await downgradedDraft(profile, marker, old) : undefined;
+  if (old === target && !draft) return;
   // Avoid another renderer on the cold path, including a first-ever custom port.
   if (!record && !hadStorage) return save('v2:' + target);
 
   const ports = known ? new Map([[old, 0]]) : await legacyPorts(profile, preferred);
   ports.delete(target);
-  if (!ports.size) return save('v2:' + target);
+  if (!ports.size && !draft) return save('v2:' + target);
   const read = (port: string): Promise<[string, string][]> => request(port, 'Object.entries(localStorage)');
   const values = new Map<string, string>(known ? [] : await read(target));
   const selectedTime = new Map<string, number>();
@@ -109,6 +132,17 @@ async function migrate({ profile, port: target, hadStorage, preferred }: Input) 
     }
     if (!conflict) sources.push(port);
   }
+  // The signed-out composer stores an empty string on clear. Fill a gap only
+  // after the active keys have been applied. Never retire the downgrade origin:
+  // it may still hold preferences or scoped drafts that cannot be safely merged.
+  const restore = draft && !values.has(homeDraft) ? `
+    if (localStorage.getItem("${homeDraft}") === null) {
+      try { localStorage.setItem("${homeDraft}", ${JSON.stringify(draft)}); }
+      catch (error) {
+        // Optional recovery must not block startup if the two origins exceed quota.
+        if (error.name !== 'QuotaExceededError') throw error;
+      }
+    }` : '';
   // On first upgrade, keep existing target preferences and fill gaps only.
   // After that, the last active port always wins conflicts. In v2,
   // preserve keys from ports that could not be fully migrated.
@@ -120,6 +154,7 @@ async function migrate({ profile, port: target, hadStorage, preferred }: Input) 
     for (const [key, value] of values) {
       if (${known} || localStorage.getItem(key) === null) localStorage.setItem(key, value);
     }
+    ${restore}
     if (${known && !v2}) for (const key of Object.keys(localStorage)) {
       if (!values.has(key)) localStorage.removeItem(key);
     }
