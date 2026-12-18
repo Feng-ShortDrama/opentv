@@ -8,6 +8,7 @@ import type { CanvasDocument, CanvasNodeData, ModelDescriptor, WorkflowJob } fro
 import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import { api, ApiError, JobCancelledError } from '../api/client';
 import { selectTextModels } from '../platform/models';
+import { currentActionId, withAction } from '../tracking/control';
 import { trackUiClick } from '../tracking/tracert';
 import type { WorkflowErrors } from './runPreflight';
 import { canvasKey, linkBilling, type AppState } from './useAppStore';
@@ -32,6 +33,7 @@ export async function runNode(
   /** The user chose one new order while this unconfirmed order still exists. */
   supersedeOrderId?: string,
 ): Promise<void> {
+  const actionId = currentActionId();
   const {
     store,
     signal,
@@ -236,7 +238,7 @@ export async function runNode(
     false,
   );
   try {
-    const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, expectedVideoSpecs, ...confirmations);
+    const res = await withAction(actionId, () => api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, expectedVideoSpecs, ...confirmations));
     if (res.canvas) {
       applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       const result = res.canvas.nodes.find(node => node.id === nodeId);
@@ -326,6 +328,7 @@ export async function runWorkflow(
   ctx: WorkflowActionContext,
   target: WorkflowScope,
 ): Promise<void> {
+  const actionId = currentActionId();
   const {
     store,
     signal,
@@ -511,7 +514,7 @@ export async function runWorkflow(
     });
   };
   try {
-    const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : []));
+    const res = await withAction(actionId, () => api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : [])));
     if (res.canvas) {
       applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       if (res.job?.status === 'completed' && get().activeProjectId === activeProjectId &&

@@ -1,3 +1,5 @@
+import { captureInitialLanding, type RawLandingSnapshot } from './landing.ts';
+import { clickAttribution, currentActionId, observeControls } from './control.ts';
 import { API_ENV } from '../../../shared/api-environment.ts';
 import { getHost, trackingContext } from '../host.ts';
 import { apiFetch, apiUrl } from '../api/transport.ts';
@@ -91,28 +93,7 @@ export function registerTrackingLoader(loader: TrackingLoader): void {
   loadTracking = loader;
 }
 
-interface RawLandingSnapshot {
-  readonly search: string;
-  readonly hostname: string;
-  readonly referrer: string;
-  readonly capturedAt: string;
-}
-
 const MAX_BOOT_QUEUE = 50;
-
-function captureInitialLanding(): RawLandingSnapshot | null {
-  try {
-    if (typeof window === 'undefined') return null;
-    return {
-      search: window.location?.search ?? '',
-      hostname: window.location?.hostname ?? '',
-      referrer: typeof document !== 'undefined' ? (document.referrer ?? '') : '',
-      capturedAt: new Date().toISOString(),
-    };
-  } catch {
-    return null;
-  }
-}
 
 const EMPTY_UTM_SNAPSHOT: UtmAttributionSnapshot = Object.freeze({
   firstTouch: null,
@@ -597,6 +578,10 @@ async function ensureLensInitialized(
 
 export async function initWebTracking(input: InitWebTrackingInput): Promise<void> {
   if (mounted || !loadTracking) return;
+  observeControls(shouldCollectNow, generateTrackingUuid, (control, id) => {
+    const page = currentTrackingPage(), work_id = resolveTrackingWorkIdFromPath(window.location?.pathname);
+    return () => trackUiClick('control', 'activate', { control_id: control, action_id: id, page, work_id });
+  });
   const wasDisabled = consentEnabled === false;
   consentEnabled = Boolean(input.telemetryEnabled);
   if (input.locale) currentLocale = input.locale;
@@ -697,6 +682,7 @@ export function trackEvent(
   const cleaned = sanitizeTrackingProperties({
     product: OPENTV_PRODUCT,
     surface,
+    ...(event === 'element_clicked' ? clickAttribution() : {}),
     ...normalizedProps,
   });
 
@@ -808,7 +794,8 @@ export function getTrackingAttributionHeaders(): Record<string, string> {
 export function getTrackingRequestHeaders(): Record<string, string> {
   if (mounted || !loadTracking || !shouldCollectNow()) return {};
   const deviceId = getUnifiedDeviceId();
-  return { ...(deviceId ? { [TRACERT_ANON_HEADER]: deviceId } : {}), ...buildUtmSnapshotHeaders(syncInboundUtmAttribution()) };
+  const actionId = currentActionId();
+  return { ...(actionId ? { 'X-OpenTV-Action-Id': actionId } : {}), ...(deviceId ? { [TRACERT_ANON_HEADER]: deviceId } : {}), ...buildUtmSnapshotHeaders(syncInboundUtmAttribution()) };
 }
 
 export function getCurrentUtmSnapshot(): UtmAttributionSnapshot {

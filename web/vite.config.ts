@@ -3,6 +3,7 @@ import { testEndpointDefine } from '../shared/test-endpoints.ts';
 import { withApiEnvironment } from '../shared/api-environment.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { instrumentControls } from '../scripts/control-catalog.ts';
 import react from '@vitejs/plugin-react';
 import { defineConfig, normalizePath } from 'vite';
 import { storagePrefix } from './src/store/preferences.ts';
@@ -23,6 +24,15 @@ export default defineConfig({
   define: { ...testEndpointDefine(buildEnv), ...brandViteDefine(buildEnv) },
   base: '/',
   plugins: [
+    {
+      name: 'opentv:control-ids',
+      enforce: 'pre',
+      transform(code, id) {
+        const file = normalizePath(path.relative(rootDir, id));
+        if (!file.startsWith('src/') || !file.endsWith('.tsx')) return;
+        return { code: instrumentControls(code, 'web/' + file).code, map: null };
+      },
+    },
     react(),
     {
       name: 'opentv:brand',

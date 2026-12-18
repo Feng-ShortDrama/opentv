@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { pricingAmount, pricingContext } from '../web/src/tracking/pricing.ts';
 import { assertTurnMetrics, startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
-import { assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
+import { checkFilterClick, assertProjectAction, assertMcpFacts, assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
 import { checkBrowserIdentity } from './helpers/tracking-identity.ts';
 import { launchBrowser } from './helpers/browser.ts';
 import { reportHome } from '../desktop/src/firstFrame.ts';
@@ -2464,12 +2464,15 @@ exec sleep 30`);
         10_000,
       );
       await page.waitForSelector('[data-testid="projects-new-btn"]:enabled', { timeout: 10_000 });
+      await checkFilterClick(page, collector.events);
       await page.click('[data-testid="projects-new-btn"]');
+      await waitForCondition(() => collector.events.some(e => e.properties?.trigger === 'projects_new_btn'), 10_000);
       await waitForCondition(() => collector.events.some((e) => e.event === 'work_created'), 10_000);
       await handle.tracker.flush(3000);
 
       const correlatedWork = collector.events.find((e) => e.event === 'work_created');
       assert.ok(correlatedWork);
+      assertProjectAction(collector.events, correlatedWork);
       assert.equal(
         correlatedWork.identity?.session_id,
         browserPageView.identity?.session_id,
@@ -3051,13 +3054,7 @@ exec sleep 30`);
       const mcpWork = collector.events.find((e) => e.event === 'work_created' && e.properties?.caller === 'external_mcp');
       const mcpGen = collector.events.find((e) => e.event === 'generation_finished' && e.properties?.caller === 'external_mcp');
       const mcpExport = collector.events.find((e) => e.event === 'export_finished' && e.properties?.caller === 'external_mcp');
-      assert.equal(mcpWork?.properties?.work_id, mcpProjectId);
-      assert.equal(mcpWork?.properties?.surface, 'external_mcp');
-      assert.equal(mcpGen?.properties?.work_id, project.id);
-      assert.equal(mcpGen?.properties?.run_scope, 'single_node');
-      assert.equal(mcpExport?.properties?.work_id, mcpProjectId);
-      assert.equal(mcpExport?.properties?.format, 'zip');
-      assertExportPairs(collector.events, 1, mcpProjectId);
+      assertMcpFacts(collector.events, mcpWork, mcpGen, mcpExport, project.id, mcpProjectId);
 
       // 6. Agent turn feedback emits feedback_submitted with action rate -> update and strips private note text
       collector.reset();

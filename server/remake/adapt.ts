@@ -1,3 +1,5 @@
+import { trackRemakeText } from './text-tracking.ts';
+import { extractJsonObject } from './adapt-text.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -92,24 +94,6 @@ function formatClock(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function extractJsonObject(raw: string): Record<string, unknown> {
-  const cleaned = raw
-    .trim()
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-  try {
-    return JSON.parse(cleaned) as Record<string, unknown>;
-  } catch {
-    const start = cleaned.indexOf('{');
-    const end = cleaned.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      return JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
-    }
-    throw new RemakeError(502, 'ADAPT_PARSE_FAILED', 'AI returned malformed JSON. Please retry.');
-  }
-}
-
 async function callLinkLlmJson(
   providers: ProviderService, messages: OpenDesignChatMessage[],
   models: string[],
@@ -119,18 +103,20 @@ async function callLinkLlmJson(
   let lastError: unknown;
   for (const model of models) {
     try {
-      const res = await providers.generateAdaptationText({
-        model,
-        messages,
-        temperature: 0.45,
-        signal: AbortSignal.timeout(timeout ?? (model === READER ? 210_000 : 145_000)),
-        maxTokens,
+      return await trackRemakeText('opendesign:' + model, async () => {
+        const res = await providers.generateAdaptationText({
+          model,
+          messages,
+          temperature: 0.45,
+          signal: AbortSignal.timeout(timeout ?? (model === READER ? 210_000 : 145_000)),
+          maxTokens,
+        });
+        if (res.finishReason === 'length') throw new Error('模型输出未完成，请重试。');
+        if (!res.content?.trim()) {
+          throw new Error(`Empty response from ${model}`);
+        }
+        return { data: extractJsonObject(res.content), modelUsed: `opendesign:${model}` };
       });
-      if (res.finishReason === 'length') throw new Error('模型输出未完成，请重试。');
-      if (!res.content?.trim()) {
-        throw new Error(`Empty response from ${model}`);
-      }
-      return { data: extractJsonObject(res.content), modelUsed: `opendesign:${model}` };
     } catch (error) {
       lastError = error;
     }

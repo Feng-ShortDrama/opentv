@@ -1,4 +1,5 @@
 import { GenerationTrace } from '../generation-tracking.ts';
+import { trackRemakeText } from './text-tracking.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -791,17 +792,16 @@ export class RemakeService {
       }
     });
   }
-
   private async generateBeats(r: RecordV2, shots: { index: number; durationSec: number }[], story: object) {
     const [model] = await this.models('text');
     if (!model) return null;
-    const result = await this.providers.generateText({
+    const result = await trackRemakeText(model.id, () => this.providers.generateText({
       model: model.id, temperature: 0.4, maxTokens: 8192, responseFormat: { type: 'json_object' },
       messages: [
         { role: 'system', content: 'Write a coherent short drama in the language of the premise. For a continuation, pick up the prior ending, preserve the cast and close on a new cliffhanger. Return JSON {"shots":[{"index":0,"beatSummary":"...","dialogue":"...","visualPrompt":"...","cameraMood":"..."}]}. Match every supplied index exactly once. Keep speech short enough for its duration. Use empty dialogue for silence.' },
         { role: 'user', content: JSON.stringify({ ...story, direction: r.customTweak, shots }) },
       ],
-    }).catch(() => { throw new RemakeError(502, 'REWRITE_FAILED', 'The story provider failed. Retry the rewrite.'); });
+    }), r.projectId).catch(() => { throw new RemakeError(502, 'REWRITE_FAILED', 'The story provider failed. Retry the rewrite.'); });
     let beats: RemakeStoryBeat[];
     try { beats = parseBeats(result.content, shots); }
     catch { throw new RemakeError(502, 'INVALID_STORY', 'The generated story did not match the shot list. Retry the rewrite.'); }

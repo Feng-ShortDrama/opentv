@@ -115,20 +115,27 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `desktop_update_install_finished` | 业务事实 | Electron 主进程 | 安装报错或下次启动确认目标版本 | [更新流程](../desktop/src/updates.ts)、[更新埋点](../desktop/src/updateTracking.ts) | 已确认的安装结果 |
 | `account_sign_in_result` | 业务事实 | Node 服务端 | `POST /api/account/login` 或 MCP `opentv_account_login` 启动的 OpenDesign (`vela`) 登录到达终态 | [`server/index.ts`](../server/index.ts)、[`server/mcp/account.ts`](../server/mcp/account.ts) | 账号登录转化率、各触点 `hook_id` 归因与失败分布 |
 | `work_created` | 业务事实 | Node 服务端 / MCP | 项目创建（空白 / 首页 Prompt / 模板 / 目录关联 / ZIP 导入）成功，含 UI 与外部 MCP | [`server/index.ts`](../server/index.ts)、[`server/mcp/tools.ts`](../server/mcp/tools.ts) | 发起创作数、入口来源分布、模板复用率 |
-| `generation_started` | 业务事实 | Node 服务端 / MCP | 节点进入执行、Sculta 构建/渲染或 Remake/Retake 开始生成 | [生成埋点](../server/generation-tracking.ts) | 生成尝试采样和转化分母 |
+| `generation_started` | 业务事实 | Node 服务端 / MCP | 节点进入执行、Sculta 构建/渲染或 Remake/Retake 开始生成 | [生成埋点](../server/generation-tracking.ts) | 生成尝试和转化分母 |
 | `generation_finished` | 业务事实 | Node 服务端 / MCP | 任意画布节点执行到达终态（统一收口在 `WorkflowExecutor.runNode`，覆盖单节点、整图批量子节点、Agent 与 MCP，零双计） | [`server/workflows/executor.ts`](../server/workflows/executor.ts) | 节点生成成功率、模型/渠道分布、重试率与成本 |
 | `workflow_run_finished` | 业务事实 | Node 服务端 / MCP | 画布工作流批量执行到达终态（统一收口在 `WorkflowExecutor.runWorkflow`，含节点完成/失败/取消明细计数） | [`server/workflows/executor.ts`](../server/workflows/executor.ts) | 端到端批量出片成功率、中断率与耗时 |
-| `export_started` | 业务事实 | Node 服务端 / MCP | ZIP 打包或成片拼接进入执行 | 同下 | 导出尝试采样和转化分母 |
+| `export_started` | 业务事实 | Node 服务端 / MCP | ZIP 打包或成片拼接进入执行 | 同下 | 导出尝试和转化分母 |
 | `export_finished` | 业务事实 | Node 服务端 / MCP | FFmpeg 成片拼接（`video_stitch`）或项目归档导出（`project_zip`）到达终态，覆盖 UI、Agent 与 MCP | [`server/index.ts`](../server/index.ts)、[`server/agents/runtime.ts`](../server/agents/runtime.ts)、[`server/mcp/tools.ts`](../server/mcp/tools.ts) | 成片导出成功率与交付转化 |
 | `turn_finished` | 业务事实 | Node 服务端 | Agent 实际执行的一轮任务结束时上报一次（`success` / `failure` / `cancelled`），含工具与卡片诊断字段 | [`server/agents/runtime.ts`](../server/agents/runtime.ts) | Agent 对话成功率、模型分布、改画布率与取消率 |
 | `feedback_submitted` | 业务事实 | Node 服务端 | 用户在 Agent 轮次底部提交或修改点赞/点踩反馈 | [`server/index.ts`](../server/index.ts)（`POST .../agent/sessions/:sid/feedback`） | AI 助手满意度与负面归因标签分布 |
-| `tool_call_finished` | 业务事实 | Node 服务端 / Stdio MCP | 真实 MCP 协议（HTTP / Stdio）工具调用返回（内嵌进程内 Pi 调用跳过，避免双计） | [`server/mcp/tools.ts`](../server/mcp/tools.ts)（`callOpenTvMcpTool`） | MCP 工具调用分布、成功率与外部生态渗透 |
+| `tool_call_finished` | 业务事实 | Node / MCP | 已分发的 HTTP、stdio、进程内工具调用返回或抛错 | [MCP](../server/mcp/tools.ts)、[Agent](../server/agents/tool-tracking.ts) | 按入口及工具统计调用和结果 |
+| `skill_resource_read` | 业务事实 | MCP | 成功读取启用的 Skill 主文件 | [资源读取](../server/mcp/tool-tracking.ts) | 按客户端和公开 Skill 统计读取 |
 
 ---
 
 ## 4. 公参与私参字典
 
 ### 4.1 公共属性、统一关联键与可扩展规范（UI 注册表 SSOT）
+
+独立 Web 和桌面渲染器在允许统计时捕获可信控件点击。同步业务点击优先，缺少时下一任务补 `control.activate`。按 `element_clicked` 中非空的 `action_id` 去重统计这类操作。异步业务回调、程序触发或快捷键可能没有此键。平台挂载版由宿主管理。
+
+在对应版本仓库根目录运行 `node --experimental-strip-types scripts/control-catalog.ts` 导出 `control_id` 映射。一个源码位置可能渲染多个实例，未透传标记的控件记 `unmapped`。编号由静态源码生成，跨版本可能改变。不上报显示文本、输入值或源文件路径。
+
+同次点击分发的请求和显式传递操作 ID 的异步流程使用 `X-OpenTV-Action-Id`。服务端仅接受 UUID。没有上游 ID 时工具或轮次可独立生成 ID，不能反推发生过点击。此键仅用于统计关联，不用于身份验证。
 
 > **未来扩展总原则（永不膨胀）**：未来新增任意页面、弹窗、抽屉或按钮，**严禁新建页面/按钮专属事件名**，全部收敛至 `page_view`（自动）、`element_viewed`（按需容器/卡点曝光）、`element_clicked`（全量按钮点击）3 个界面事件，并在唯一编译态事实源 [`shared/tracking-registry.ts`](../shared/tracking-registry.ts) 注册 `(area, element)` 与分级标签 `ui_tier`——未注册的埋点会在 `npm run typecheck` 编译期直接阻断。
 >
@@ -207,6 +214,10 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `sidebar` | `brand_logo` / `nav_item` / `open_pricing` / `open_account_menu` / `switch_theme` / `switch_locale` / `open_settings` / `open_shortcuts` / `open_feedback` / `open_help` | `navigation` / `core` / `utility` | `option_value`（导航项/主题/语言）、`nav_target`、`hook_id` | 首页左侧栏全部导航、社区入口、会员/账户菜单与右下角帮助 |
 | `home_banner` | `open_pricing` / `dismiss` | `core` / `utility` | `hook_id: 'home_banner_pricing'` | 顶部 1/10 价模型推广横幅点击与关闭 |
 | `project_tab_bar` | `back_home` / `switch_project_tab` / `close_project_tab` / `open_project_switcher` / `open_feedback` / `open_github` | `navigation` / `core` / `utility` | `work_id`、`trigger`（`tab \| project_switcher \| host_select`） | 顶部全局项目标签栏回首页、切/关项目标签、项目下拉、问题反馈与 GitHub Star |
+| `control` | `activate` | `utility` | `control_id`、`action_id` | 未同步触发业务点击的控件 |
+| `remake` | `select_mode`、`select_duration` | `core` | `option_value` | 选择模式、秒数 |
+| `remake` | `start_job` | `core` | 改编生产页的 `option_value` 取 full、preview、retry_all、retry_shot、stitch | 整片、预览、重试、拼接 |
+| `remake` | `cancel_job`、`revise_shot`、`review_frame` | `core` | `work_id`、首帧选择的 `option_value` | 取消、修改、审核 |
 | `skill_marketplace` | `filter_category` | `core` | `category`（`'all'` 或分类组 ID） | 技能广场切换分类筛选 |
 | `skill_marketplace` | `view_detail` | `core` | `skill_id`（自定义本地导入统一脱敏为 `'custom'`）、`category`、`origin`（`'official' \| 'hosted' \| 'custom'`） | 打开技能详情弹窗 |
 | `skill_marketplace` | `install_skill` | `core` | `skill_id`（官方 ID、`'all'` 或 `'custom'`）、`host`、`scope`（`'single' \| 'all'`） | 安装单个或同步全部技能到本机 Agent 目录 |
@@ -282,7 +293,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
   - `source`: `'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip' | 'remake' | 'adapt'`（必填；含项目模板、画布模板 `/canvases/from-template`、翻拍 Remake 与短剧改编 Adapt）
   - `caller`: `'ui' | 'agent' | 'external_mcp'`（必填）
   - `project_kind`: `string`（可选）；`template_id`: `string`（可选，官方原值 / 自建 `'custom'`）；`aspect_ratio`: `string`（可选）
-- **生成和导出的采样与节流**。每个服务端或 MCP 跟踪实例对 `generation_started` 和 `export_started` 分别计数。每个 60 秒窗口前 60 次全报，之后每 10 次取 1 次，每类最多 120 条。拒绝采集的请求不计入窗口。终态沿用全量口径，每次执行只记录首个终态。计算开始到完成的转化率时，按执行 ID 关联已采样的开始事件和对应终态。费用汇总使用全部终态。
+- **生成和导出**。授权范围内，`generation_started` 和 `export_started` 取消按分钟抽样。用 `generation_id`、`export_id` 分别关联各自的开始和首个终态。按版本分组，旧版本的开始仍可能被抽样。崩溃、断网、拒绝统计等会导致缺失。短剧改编文本模型尝试使用 `node_type=remake_text`，失败后切换模型单独计次。
 - **`generation_started` / `generation_finished`**（`WorkflowExecutor.runNode`、Sculta 3D 构建/渲染及 Remake/Retake）
   - `generation_id` 为单次执行 UUID。开始和终态均带执行 ID、节点类型、调用方、运行范围及可用关联键。工作流每个实际执行的节点单独计一次。命中缓存、仅取回已下单视频、启动前入参校验拒绝不另计。舞台预设实际构建 Sculta 模型时计一次，单改灯光、机位或复用现有模型不计。启动后的规格或版本冲突计失败。供应商预检异常沿用已有失败计数。
   - `work_id`: 项目 ID；`chat_id` / `turn_id`: 仅 Agent 触发时附带
@@ -324,8 +335,10 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 - **`tool_call_finished`**
   - `work_id` 优先取绑定项目，其次取工具参数或创建结果，按项目规则匿名化。仅默认使用当前项目的 3D 工具继承会话选择。`chat_id` 和 `turn_id` 只读 Studio TurnGuard。无对应上下文时三者各自取 `none`，不参与关联。
   - `client_app` 取 HTTP 会话或 stdio 连接初始化的 `clientInfo.name`。仅允许 `claude-code | claude-desktop | claude | codex | cursor | opencode | antigravity | workbuddy | windsurf | vscode | trae | kiro | dsh | hermes`，含 `codex-mcp-client`、`claude-ai`、`Visual Studio Code` 别名。未知名称记 `other`，缺省记 `none`。无效工具名记 `unknown`。
-  - `tool_name`: `opentv_*` MCP 工具名；`transport`: `'http' | 'stdio'`；`duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure'`；`error_category`: 仅失败时上报。
-  - Studio 托管 CLI Agent 通过 `POST /mcp?turn=...` 调用时复用发起轮次 `surface`；进程内 Pi Agent 调用通过 `skipToolCallTracking` 跳过，不与 `turn_finished` 混计。
+  - `tool_name` 使用注册的 MCP 或内置工具名，未知工具记 `unknown`。`transport` 取 `http`、`stdio`、`in_process`。`duration_ms` 为整数毫秒，`outcome` 为 `success` 或 `failure`，仅失败时有错误分类。
+  - 外部调用按 `caller=external_mcp` 筛选。Studio 托管 CLI 也可用 HTTP，按 `caller=agent` 区分。进程内 Pi 和内置工具记录 `in_process`、`opentv-native`。客户端名称来自握手，不能据此确定机器部署方式。
+  - `tool_call_id` 对应一次调用，关联工具触发的生成、导出等记录。一个操作可有多个调用，一次调用也可产生多个生成任务。按各自 ID 去重，避免连接明细后重复累计。轮次汇总 `turn_finished` 不能与调用次数相加。
+  - `mounted_skill_ids` 表示随内部轮次挂载的技能，`skill_resource_read.skill_id` 表示通过 MCP 读到的资源。自定义技能统一记 `custom`。两者均不证明模型遵循了指令，外部应用自己读本地文件不可见。
 
 #### Agent 与 MCP 连接结果
 

@@ -1,3 +1,4 @@
+import { withRemakeRequest } from '../remake/text-tracking.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
 import { spawn } from 'node:child_process';
@@ -83,7 +84,8 @@ import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from '../provider
 import { runLocalH3Doctor } from '../providers/local-video.ts';
 import { createWorkflowProviderAdapter, getProviderService, ProviderService } from '../providers/store.ts';
 import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
-import { normalizeTrackingHostId } from '../../shared/tracking-config.ts';
+import { mcpClientApp, instrumentTool, reportSkillRead } from './tool-tracking.ts';
+export { mcpClientApp };
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { accountHint, accountResult, accountSummary, needsLogin } from './account.ts';
@@ -135,16 +137,6 @@ export function mcpServerInfo() {
 export const OPENTV_MCP_INSTRUCTIONS =
   `${BRAND.displayName} Headless MCP server for local-first AI short dramas, motion comics, reference-drama adaptation, and infinite-canvas video workflows. Call opentv_doctor to inspect local readiness, read opentv://skills/director for canvas orchestration or opentv://skills/drama-adaptation when breaking down a reference video/URL for adaptation, use opentv_adapt_analyze / opentv_adapt_list_sources / opentv_adapt_get_source / opentv_adapt_draft_script / opentv_adapt_build_workflow for reusable 1-to-N short-drama adaptation shared with the /remake UI, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.`;
 
-export function mcpClientApp(name: unknown): string {
-  if (typeof name !== 'string' || !name.trim()) return 'none';
-  switch (name.trim().toLowerCase()) {
-    case 'codex-mcp-client': return 'codex';
-    case 'claude-ai': return 'claude';
-    case 'visual studio code': return 'vscode';
-    default: return normalizeTrackingHostId(name);
-  }
-}
-
 export interface McpSessionState {
   currentProjectId?: string;
   currentCanvasId?: string;
@@ -174,9 +166,8 @@ export interface McpDeps {
   turn?: TurnGuard;
   tracker?: OpenTvTracker;
   clientApp?: string;
-  transport?: 'http' | 'stdio';
+  transport?: 'http' | 'stdio' | 'in_process';
   trackingContext?: RequestTrackingContext;
-  skipToolCallTracking?: boolean;
   locale?: string;
 }
 
@@ -3595,6 +3586,7 @@ export async function readMcpResourceByUri(
     if (matched) {
       if (!matched.enabled) return null;
       const { bytes } = await store.readSkillFileBytes(matched.id, 'SKILL.md');
+      reportSkillRead(matched, deps);
       return {
         uri: matched.resourceUri,
         mimeType: 'text/markdown',
@@ -3667,9 +3659,9 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
   const startedAt = Date.now();
   const transport = deps.transport ?? 'stdio';
   const tool = deps.turn && name === readTurnResult.name ? readTurnResult : OPENTV_MCP_TOOL_MAP.get(name);
+  deps = instrumentTool(deps, tool?.name ?? 'unknown');
   let workId = deps.turn?.binding.projectId ?? deps.projectScope?.id;
   const report = (outcome: 'success' | 'failure', error?: unknown) => {
-    if (deps.skipToolCallTracking) return;
     deps.tracker?.trackToolCallFinished({
       toolName: tool?.name ?? 'unknown', transport, clientApp: deps.clientApp,
       workId, chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
@@ -3707,19 +3699,23 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
       if (project.canvases.length !== 1) throw new Error('Specify canvasId before changing a project with multiple canvases.');
       parsed.canvasId = project.canvases[0].id;
     }
-    const run = () => tool.handler(turn ? {
+    const execute = () => tool.handler(turn ? {
       ...parsed, projectId: turn.binding.projectId, canvasId: turn.binding.canvasId,
       expectedRevision: turn.binding.revision,
     } : parsed, deps);
+    const run = name.startsWith('opentv_adapt_')
+      ? () => withRemakeRequest(deps.tracker, deps.trackingContext, execute)
+      : execute;
     const output = turn
       ? await turn.invoke(deps.projectStore, name.slice('opentv_'.length), parsed, run, id => deps.executor.getJob(id))
       : await run();
     const result = turn && tool !== readTurnResult ? turn.progress.onToolResult(name, output, randomUUID()) : output;
     const project = output.project as { id?: string } | undefined;
     workId ??= project?.id;
+    const text = JSON.stringify(result, null, 2);
     report('success');
     return {
-      content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+      content: [{ type: 'text', text }],
       structuredContent: result,
     };
   } catch (error) {
@@ -3826,7 +3822,7 @@ export function createOpenTvMcpServer(deps: McpDeps, beforeTool?: () => Promise<
       mimeType: 'text/markdown',
     },
     async (uri) => {
-      const resolved = await readMcpResourceByUri(uri.toString(), { ...deps, skillStore });
+      const resolved = await readMcpResourceByUri(uri.toString(), { ...deps, skillStore, clientApp: mcpClientApp(server.server.getClientVersion()?.name) });
       if (!resolved) {
         throw new Error(`Resource not found or disabled: ${uri.toString()}`);
       }

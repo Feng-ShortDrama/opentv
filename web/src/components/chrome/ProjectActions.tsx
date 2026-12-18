@@ -1,3 +1,4 @@
+import { currentActionId, withAction } from '../../tracking/control';
 import { getHost, menu, projectShortcuts } from '../../host';
 import { projectShortcut } from '../../utils/projectShortcuts';
 import { createContext, useContext, useEffect, useEffectEvent, useState, type ReactNode } from 'react';
@@ -23,15 +24,16 @@ function useProjectActionState() {
   };
 
   const handleQuickNew = async () => {
+    const actionId = currentActionId();
     if (busy || !await confirmCanvasLeave()) return;
     setCreating(true);
     try {
       const num = projects.length + 1;
-      const created = await createProject({
+      const created = await withAction(actionId, () => createProject({
         name: locale === 'zh-CN' ? `新建项目 ${num}` : `Project ${num}`,
         kind: 'short-drama',
         aspectRatio: '9:16',
-      });
+      }));
       const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
       void navigate(buildWorkspacePath(created.id, 'canvas', cid));
     } catch (err) {

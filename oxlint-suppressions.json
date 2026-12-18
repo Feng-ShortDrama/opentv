@@ -3923,7 +3923,7 @@
       "count": 2
     },
     "od/no-swallowed-catch": {
-      "count": 16
+      "count": 15
     },
     "unicorn/no-useless-fallback-in-spread": {
       "count": 1

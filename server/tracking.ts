@@ -222,6 +222,7 @@ export function extractRequestTrackingContext(
 ): RequestTrackingContext {
   const sessionId = sanitizeHeaderId(req.headers.get(TRACERT_SESSION_HEADER));
   const anonymousId = sanitizeHeaderId(req.headers.get(TRACERT_ANON_HEADER));
+  const actionId = req.headers.get('x-opentv-action-id');
   const rawSurface = req.headers.get('x-opentv-surface')?.trim().toLowerCase();
   const surface: TrackingSurface =
     rawSurface === 'desktop' || rawSurface === 'web' || rawSurface === 'external_mcp'
@@ -250,6 +251,7 @@ export function extractRequestTrackingContext(
       : undefined;
   return {
     fromRequest: true,
+    ...(actionId && TRACKING_UUID_RE.test(actionId) ? { actionId } : {}),
     ...(sessionId ? { sessionId } : {}),
     ...(anonymousId ? { anonymousId } : {}),
     surface,
@@ -584,6 +586,15 @@ export class OpenTvTrackingClient {
         product: OPENTV_PRODUCT,
         surface: ctx?.surface ?? defaultSurface,
         ...utmProps,
+        ...(ctx?.actionId ? { action_id: ctx.actionId } : {}),
+        ...(ctx?.mountedSkillIds?.length ? { mounted_skill_ids: ctx.mountedSkillIds } : {}),
+        ...(ctx?.tool ? {
+          tool_call_id: ctx.tool.id,
+          tool_name: ctx.tool.name,
+          transport: ctx.tool.transport,
+          client_app: ctx.tool.app,
+          caller: ctx.tool.caller,
+        } : {}),
         ...properties,
         build_channel: this.buildChannel,
         is_packaged: this.buildChannel !== 'source',
@@ -635,29 +646,8 @@ export class OpenTvTrackingClient {
   }
 }
 
-// Bound bursts without sampling the pre-existing terminal cost and outcome events.
-// Keep counters per tracker and event, never per user, project or execution ID.
-function createStartSampler() {
-  let resetAt = 0;
-  let attempts = 0;
-  let sent = 0;
-  return (now: number) => {
-    if (now >= resetAt) {
-      resetAt = now + 60_000;
-      attempts = 0;
-      sent = 0;
-    }
-    if (sent >= 120) return false;
-    attempts++;
-    if (attempts > 60 && attempts % 10 !== 0) return false;
-    sent++;
-    return true;
-  };
-}
-
 // Keep the event builders, HTTP request guards, and validation tables out of the desktop startup bundle.
 export class OpenTvTracker extends OpenTvTrackingClient {
-  private readonly starts = { generation_started: createStartSampler(), export_started: createStartSampler() };
 
   getDeviceIdReadOnly(): string | null {
     if (!this.isActive()) return null;
@@ -680,7 +670,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
 
   override capture(event: string, properties?: Record<string, unknown>, ctx?: Parameters<OpenTvTrackingClient['capture']>[2]): void {
     if (event === 'generation_started' || event === 'export_started') {
-      if (ctx?.dnt || !this.isActive() || !this.starts[event](performance.now())) return;
+      if (ctx?.dnt || !this.isActive()) return;
     }
     super.capture(event, properties, ctx);
   }
@@ -869,6 +859,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
         ...(workId ? { work_id: workId } : {}),
         ...(input.chatId ? { chat_id: input.chatId } : {}),
         ...(input.turnId ? { turn_id: input.turnId } : {}),
+        ...(input.mountedSkillIds?.length ? { mounted_skill_ids: input.mountedSkillIds } : {}),
         execution_turn_id: input.executionTurnId ?? input.turnId,
         agent_id: input.agentId || 'opentv-native',
         ...(input.ttftMs !== undefined ? { ttft_ms: input.ttftMs } : {}),
@@ -948,7 +939,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
       },
       {
         ...input.ctx,
-        surface: input.ctx?.surface ?? 'external_mcp',
+        surface: input.ctx?.surface ?? (input.transport === 'in_process' ? 'server' : 'external_mcp'),
       },
     );
   }

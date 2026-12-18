@@ -123,6 +123,7 @@ export type UiViewElement<A extends UiViewArea> = keyof (typeof UI_VIEW_REGISTRY
  * Organized by spatial UI zone (`area`) and concise `snake_case` action (`element`).
  */
 export const UI_CLICK_REGISTRY = {
+  control: { activate: { tier: 'utility', navTarget: 'none' } },
   desktop_update: { prompt: DESKTOP_UPDATE_PROMPT },
   skill_marketplace: {
     filter_category: { tier: 'core', navTarget: 'none' },
@@ -290,6 +291,11 @@ export const UI_CLICK_REGISTRY = {
     insert_asset: { tier: 'core', navTarget: 'none' },
   },
   remake: {
+    select_mode: { tier: 'core', navTarget: 'none' },
+    select_duration: { tier: 'core', navTarget: 'none' },
+    cancel_job: { tier: 'core', navTarget: 'none' },
+    revise_shot: { tier: 'core', navTarget: 'none' },
+    review_frame: { tier: 'core', navTarget: 'none' },
     create_session: { tier: 'core', navTarget: 'none' },
     generate_cast: { tier: 'core', navTarget: 'none' },
     start_job: { tier: 'core', navTarget: 'none' },

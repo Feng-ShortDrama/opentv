@@ -1,3 +1,6 @@
+import { instrumentTool } from '../server/mcp/tool-tracking.ts';
+import { withRemakeRequest, trackRemakeText } from '../server/remake/text-tracking.ts';
+import { nodeAttempts } from './helpers/generation-events.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -43,6 +46,15 @@ async function nativeTurnFixture(t: TestContext) {
     await request.authorizeText!({ providerId, baseUrl, apiKey });
     return { content: 'ok', modelId: 'bare-model' };
   });
+  const nativeSession = await agentRuntime.createSession(project.id, { modelId: 'bare-model', mode: 'plan' });
+  await agentRuntime.executeNativeTool(nativeSession, 'get_project_snapshot', {});
+  await tracker.flush();
+  const calls = collector.events.filter(e => e.event === 'tool_call_finished');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].properties?.tool_name, 'get_project_snapshot');
+  assert.equal(calls[0].properties?.transport, 'in_process');
+  assert.equal(calls[0].properties?.caller, 'agent');
+  assert.ok(calls[0].properties?.tool_call_id);
   return async (id: string) => {
     providerId = id;
     const session = await agentRuntime.createSession(project.id, { modelId: 'bare-model', mode: 'plan' });
@@ -99,12 +111,28 @@ it('attributes MCP clients per handshake and links only trusted Studio turns and
     await rpc('tools/call', { name: 'opentv_open_project', arguments: { projectId: privateId, chatId: 'FORGED' } }, session);
   }
   const deps = createDefaultMcpDeps({ projectsRoot, configPath, tracker: handle.tracker, transport: 'stdio' });
+  const scopes = ['opentv_adapt_analyze', 'opentv_adapt_draft_script'].map(name => instrumentTool(deps, name).trackingContext!);
+  await Promise.all(scopes.map((ctx, i) => withRemakeRequest(handle.tracker, ctx, async () => {
+    await Promise.resolve();
+    if (i) await assert.rejects(trackRemakeText('opendesign:test', async () => { throw new Error('failed'); }));
+    await trackRemakeText('opendesign:test', async () => true);
+  })));
+  await handle.tracker.flush();
+  const attempts = await nodeAttempts(collector.events, 'remake_text', 3);
+  assert.notEqual(scopes[0].actionId, scopes[1].actionId);
+  for (const [i, ctx] of scopes.entries()) {
+    const rows = attempts.filter(e => e.properties?.action_id === ctx.actionId);
+    assert.equal(rows.length, i + 1);
+    assert.ok(rows.every(e => e.properties?.tool_call_id === ctx.tool?.id && e.properties?.tool_name === ctx.tool?.name));
+  }
+
   const server = createOpenTvMcpServer(deps);
   const client = new Client({ name: 'codex-mcp-client', version: '1' });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(a);
   await client.connect(b);
   await client.callTool({ name: 'opentv_list_projects', arguments: {} });
+  await client.readResource({ uri: 'opentv://skills/director' });
   await client.close();
   await server.close();
   await callOpenTvMcpTool('opentv_invalid', {}, {
@@ -119,6 +147,11 @@ it('attributes MCP clients per handshake and links only trusted Studio turns and
     assert.equal(call.chat_id, 'none');
     assert.equal(call.turn_id, 'none');
   }
+  const read = collector.events.find(e => e.event === 'skill_resource_read');
+  assert.equal(read?.properties?.skill_id, 'opentv-director');
+  assert.equal(read?.properties?.client_app, 'codex');
+  assert.ok(calls.every(c => c.tool_call_id));
+  assert.equal(new Set(calls.map(c => c.tool_call_id)).size, calls.length);
   assert.equal(calls[3].transport, 'stdio');
   assert.equal(calls[3].work_id, 'none');
   assert.deepEqual([calls[4].work_id, calls[4].chat_id, calls[4].turn_id], ['proj-aabbccdd', 'chat-1', 'turn-1']);

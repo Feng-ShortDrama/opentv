@@ -1,3 +1,4 @@
+import { currentActionId, withAction } from '../tracking/control';
 import type { StoreApi } from 'zustand';
 import { defaultAgentId, selectCliModels } from '@shared/agent-selection';
 import { resolveLegacyCanvasId, sessionBelongsToCanvas, summarizeAgentSession } from '@shared/agent-utils';
@@ -223,6 +224,7 @@ export async function sendMessage(
   expected: AgentSession | undefined, pending: PendingSelection | undefined, draft: Draft,
   delivery: 'turn' | 'message', options: SendOptions, saving: Promise<string | undefined>,
 ) {
+  const actionId = currentActionId();
   const { store, bumpSessionLoadSeq, staleSessionResponse, blockingAgentSessions, refreshRemoteCanvas } = context;
   const { getState: get, setState: set } = store;
   // A picker PATCH and submit can share one click tick. Only the actual
@@ -311,9 +313,10 @@ export async function sendMessage(
       ...payload, expectedRevision: target.revision,
       ...(get().standalone && get().accountStatus?.accountScope ? { expectedAccountScope: get().accountStatus?.accountScope } : {}),
     };
-    const res = delivery === 'turn'
-      ? await api.startAgentTurn(projectId, sessionId, body)
-      : await api.sendAgentMessage(projectId, sessionId, body, body.stagePrompt ? options.onSetupAccepted : undefined);
+    const targetSession = sessionId;
+    const res = await withAction(actionId, () => delivery === 'turn'
+      ? api.startAgentTurn(projectId, targetSession, body)
+      : api.sendAgentMessage(projectId, targetSession, body, body.stagePrompt ? options.onSetupAccepted : undefined));
     if (context.signal.aborted) return false;
     if (res.session) {
       const session = res.session;

@@ -19,6 +19,15 @@ export interface SaveInstallationAttributionOptions {
 }
 
 export interface RequestTrackingContext {
+  readonly actionId?: string;
+  readonly mountedSkillIds?: readonly string[];
+  readonly tool?: {
+    readonly id: string;
+    readonly name: string;
+    readonly app: string;
+    readonly transport: ToolCallFinished['transport'];
+    readonly caller: 'agent' | 'external_mcp';
+  };
   readonly fromRequest?: boolean;
   readonly sessionArch?: string;
   readonly sessionId?: string | null; // null means an unattributed replay, undefined uses this process.
@@ -58,6 +67,7 @@ export interface OpenTvTrackerOptions {
 }
 
 export interface TurnFinished {
+  mountedSkillIds?: readonly string[];
   ttftMs?: number;
   executionTurnId?: string;
   workId?: string;
@@ -86,7 +96,7 @@ export interface ToolCallFinished {
   chatId?: string;
   turnId?: string;
   toolName: string;
-  transport: 'http' | 'stdio';
+  transport: 'http' | 'stdio' | 'in_process';
   durationMs: number;
   outcome: 'success' | 'failure';
   error?: unknown;

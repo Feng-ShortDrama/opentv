@@ -1,3 +1,6 @@
+import { pendingProductionNodes } from './pending-production';
+import { trackUiClick } from '../../tracking/tracert';
+import { currentActionId, withAction } from '../../tracking/control';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { InlineVideo } from '@/components/common/InlineVideo';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
@@ -427,40 +430,10 @@ export function AdaptProductionStage({
   const revision = !pendingRevision?.filmAssetId || pendingRevision.filmAssetId === film?.assetId
     ? pendingRevision : undefined;
 
-  const collectPendingNodeIds = (limitShots?: number): string[] => {
-    const ids: string[] = [];
-    const targetShots = typeof limitShots === 'number' ? shotCards.slice(0, limitShots) : shotCards;
-    const neededPrepIds = new Set<string>();
+  const collectPendingNodeIds = (limit?: number) =>
+    pendingProductionNodes(workflow, shotCards, prepNodes, editorNode, stats.editorDone, limit);
 
-    if (typeof limitShots === 'number') {
-      const charIndexById = new Map(workflow.characters.map((c, idx) => [c.id, `adapt-char-${idx + 1}`]));
-      const sceneIndexById = new Map(workflow.scenes.map((s, idx) => [s.id, `adapt-scene-${idx + 1}`]));
-      for (const item of targetShots) {
-        const sceneNodeId = sceneIndexById.get(item.shot.sceneId);
-        if (sceneNodeId) neededPrepIds.add(sceneNodeId);
-        for (const cid of item.shot.characterIds) {
-          const charNodeId = charIndexById.get(cid);
-          if (charNodeId) neededPrepIds.add(charNodeId);
-        }
-      }
-    }
-
-    for (const node of prepNodes) {
-      if (typeof limitShots === 'number' && !neededPrepIds.has(node.id)) continue;
-      if (!isNodeDone(node)) ids.push(node.id);
-    }
-    for (const item of targetShots) {
-      if (item.imgNode && !isNodeDone(item.imgNode)) ids.push(item.imgNode.id);
-      if (item.vidNode && !isNodeDone(item.vidNode)) ids.push(item.vidNode.id);
-      if (item.ttsNode && !isNodeDone(item.ttsNode)) ids.push(item.ttsNode.id);
-    }
-    if (typeof limitShots !== 'number' && editorNode && !stats.editorDone) {
-      ids.push(editorNode.id);
-    }
-    return ids;
-  };
-
-  const runBatch = async (mode: 'preview' | 'full' | 'retry', nodeIds: string[]) => {
+  const runBatch = async (mode: 'preview' | 'full' | 'retry', nodeIds: string[], actionId = currentActionId()) => {
     if (nodeIds.length === 0) {
       setStageError(null);
       return;
@@ -473,8 +446,9 @@ export function AdaptProductionStage({
     setRunningMode(mode);
     try {
       if (!canvas?.revision) throw new Error('请等待画布加载完成。');
+      const revisionId = canvas.revision;
       const accountScope = await resolveScope();
-      const res = await api.runWorkflow(workflow.projectId, workflow.canvasId, { nodeIds }, canvas.revision, accountScope);
+      const res = await withAction(actionId, () => api.runWorkflow(workflow.projectId, workflow.canvasId, { nodeIds }, revisionId, accountScope));
       if (mountedRef.current && res.canvas) setCanvas(res.canvas);
       await refreshCanvas();
     } catch (err) {
@@ -518,6 +492,8 @@ export function AdaptProductionStage({
   };
 
   const handleRunFull = async () => {
+    const actionId = currentActionId();
+    trackUiClick('remake', 'start_job', { option_value: 'full', work_id: workflow.projectId });
     if (busy) return;
     const state = await refreshCanvas();
     if (state?.hasActiveJob || state?.canvas.nodes.some((n) => n.data.status === 'running')) return;
@@ -526,38 +502,43 @@ export function AdaptProductionStage({
     if (blockedShot) return showBlockedShot();
     const ids = collectPendingNodeIds();
     if (ids.length === 0 && editorNode) {
-      await handleStitchOnly();
+      await handleStitchOnly(actionId);
       return;
     }
-    await runBatch('full', ids);
+    await runBatch('full', ids, actionId);
   };
 
   const handleRunPreview = async () => {
+    const actionId = currentActionId();
+    trackUiClick('remake', 'start_job', { option_value: 'preview', work_id: workflow.projectId });
     if (busy) return;
     const state = await refreshCanvas();
     if (state?.hasActiveJob || state?.canvas.nodes.some((n) => n.data.status === 'running')) return;
     if (blockedShot && blockedShot.num <= 2) return showBlockedShot();
     const ids = collectPendingNodeIds(Math.min(2, shotCards.length));
     if (ids.length === 0) return;
-    await runBatch('preview', ids);
+    await runBatch('preview', ids, actionId);
   };
 
   const handleRetryAllFailed = async () => {
+    const actionId = currentActionId();
+    trackUiClick('remake', 'start_job', { option_value: 'retry_all', work_id: workflow.projectId });
     if (busy) return;
     if (blockedShot) return showBlockedShot();
     const failedIds = stats.failedNodes.map((n) => n.id);
     if (failedIds.length === 0) return;
-    await runBatch('retry', failedIds);
+    await runBatch('retry', failedIds, actionId);
   };
 
-  const handleStitchOnly = async () => {
+  const handleStitchOnly = async (actionId = currentActionId()) => {
     if (!editorNode) return;
     setStageError(null);
     setRunningMode('stitch');
     try {
       if (!canvas?.revision) throw new Error('请等待画布加载完成。');
+      const revisionId = canvas.revision;
       const accountScope = await resolveScope();
-      const res = await api.runNode(workflow.projectId, workflow.canvasId, editorNode.id, undefined, canvas.revision, accountScope);
+      const res = await withAction(actionId, () => api.runNode(workflow.projectId, workflow.canvasId, editorNode.id, undefined, revisionId, accountScope));
       if (mountedRef.current && res.canvas) setCanvas(res.canvas);
       else await refreshCanvas();
     } catch (err) {
@@ -572,6 +553,7 @@ export function AdaptProductionStage({
   const handleRunSingleNode = async (
     nodeId: string, overrides?: Record<string, unknown>, verified?: { scope: string; revision: string }, confirmedVideoOrderId?: string,
   ) => {
+    const actionId = currentActionId();
     if (autoRisk && nodeMap.get(nodeId)?.type === 'video' && !overrides?.model) return setStageError(t.editedPortraitAuto);
     setStageError(null);
     setBusyNodeId(nodeId);
@@ -605,7 +587,7 @@ export function AdaptProductionStage({
         expectedRevision = saved.revision;
         if (mountedRef.current) setCanvas(saved);
       }
-      const res = await api.runNode(workflow.projectId, workflow.canvasId, nodeId, overrides, expectedRevision, accountScope, undefined, undefined, confirmedVideoOrderId);
+      const res = await withAction(actionId, () => api.runNode(workflow.projectId, workflow.canvasId, nodeId, overrides, expectedRevision, accountScope, undefined, undefined, confirmedVideoOrderId));
       if (mountedRef.current && res.canvas) setCanvas(res.canvas);
       else await refreshCanvas();
     } catch (err) {
@@ -630,13 +612,15 @@ export function AdaptProductionStage({
   };
 
   const chooseFrame = (number: number, choice: FrameChoice, correction?: string) => {
+    trackUiClick('remake', 'review_frame', { option_value: choice, work_id: workflow.projectId });
     if (!canvas || cancelling) return;
     if (!busy) return runFrame(number, choice, canvas, correction);
     const scope = displayedAccount?.accountScope;
     const snapshot = frameSnapshot(canvas, number);
     if (!scope || !batchId || !snapshot) return;
+    const actionId = currentActionId();
     setFrameQueue(prev => prev.some(item => item.number === number) ? prev :
-      [...prev, { number, choice, correction, batchId, snapshot, scope }]);
+      [...prev, { number, choice, correction, batchId, snapshot, scope, actionId }]);
   };
 
   // Only this open production page owns the queue. Never run a second writer
@@ -656,7 +640,7 @@ export function AdaptProductionStage({
         pushToast('第 ' + entry.number + ' 镜未提交。' + reason, 'warning');
         return;
       }
-      runFrame(entry.number, entry.choice, latest, entry.correction, scope);
+      withAction(entry.actionId, () => runFrame(entry.number, entry.choice, latest, entry.correction, scope));
     } catch (error) {
       if (signal.aborted) return;
       setFrameQueue([]);
@@ -672,6 +656,7 @@ export function AdaptProductionStage({
   }, [nextFrame, isGenerating, cancelling, savingSettings, workflow.projectId, workflow.canvasId]);
 
   const handleCancelActive = async () => {
+    trackUiClick('remake', 'cancel_job', { work_id: workflow.projectId });
     setFrameQueue([]);
     if (!isGenerating) return;
     setCancelling(true);
@@ -863,7 +848,10 @@ export function AdaptProductionStage({
                     variant="secondary"
                     size="lg"
                     icon={<Film size={13} aria-hidden="true" />}
-                    onClick={handleStitchOnly}
+                    onClick={() => {
+                      trackUiClick('remake', 'start_job', { option_value: 'stitch', work_id: workflow.projectId });
+                      void handleStitchOnly();
+                    }}
                   >
                     把已拍好的 {stats.vidDone} 镜先合成预览
                   </Button>
@@ -1273,7 +1261,10 @@ export function AdaptProductionStage({
                     {!original && !checkingOrder && adjustable && !reviewingShot && (errNode ? errNode === vidNode : vidUrl) && (
                       <Button type="button" variant="secondary" size="sm"
                         disabled={busy || revision?.generating} icon={<Wand2 size={12} aria-hidden="true" />}
-                        onClick={() => setRevision({ number: num, note: '' })}>导演调整这一镜</Button>
+                        onClick={() => {
+                          trackUiClick('remake', 'revise_shot', { work_id: workflow.projectId });
+                          setRevision({ number: num, note: '' });
+                        }}>导演调整这一镜</Button>
                     )}
                     {checkingOrder ? null : switched && vidNode ? (
                       <ShotOrderChoice number={num} order={switched.order} busy={busy} onCheck={() => retrieveOriginal(switched.id)}
@@ -1322,6 +1313,7 @@ export function AdaptProductionStage({
                           icon={<RefreshCw size={12} aria-hidden="true" />}
                           disabled={busy}
                           onClick={() => {
+                            trackUiClick('remake', 'start_job', { option_value: 'retry_shot', work_id: workflow.projectId });
                             if (imgNode && errNode.id === imgNode.id) {
                               const ids = [
                                 imgNode.id,

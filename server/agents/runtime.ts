@@ -1,3 +1,5 @@
+import { reportNativeTool, type TurnReporter } from './tool-tracking.ts';
+import { publicSkillTrackingId } from '../../shared/skill-catalog.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { codexBearer, registerTurn, turnEnvironment, turnHeaders } from '../local-auth.ts';
 import { buildExternalAgentEnv } from './environment.ts';
@@ -121,7 +123,7 @@ import { canvasWrites, computeStructuralCanvasRevision, TurnGuard } from './turn
 import { nativeModelSummary, portraitChecks, summarizeNode } from './model-context.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
-import { resolveTrackingBillingRoute, type TrackingBillingRoute } from '../../shared/tracking-config.ts';
+import { resolveTrackingBillingRoute } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 
 function parseAgentModelTracking(rawModelId?: string) {
@@ -214,28 +216,6 @@ export interface AgentRuntimeDeps {
 
 export class StaleAgentSelectionError extends Error {}
 export class AgentTurnNotSavedError extends Error {}
-
-type TurnReporter = (result: {
-  executionTurnId: string;
-  ttftMs?: number;
-  workId: string;
-  chatId: string;
-  turnId: string;
-  agentId: string;
-  mode: AgentExecutionMode;
-  modelId?: string;
-  modelProvider?: string;
-  billingRoute?: TrackingBillingRoute;
-  toolCallCount: number;
-  toolFailureCount: number;
-  attachmentCount: number;
-  isWorkModified: boolean;
-  hadChoiceCard: boolean;
-  hadApprovalCard: boolean;
-  durationMs: number;
-  outcome: 'success' | 'failure' | 'cancelled';
-  error?: unknown;
-}) => void;
 
 interface QueuedTurnTelemetry {
   onTurnFinished?: TurnReporter;
@@ -2435,15 +2415,23 @@ ${choiceHint}
     onDetails?: (out: NativeToolOutput) => void,
     piOverwriteApproved?: boolean,
   ): Promise<unknown> {
+    const tracking = guard?.trackingContext;
+    const started = performance.now();
+    const toolName = [...NATIVE_AGENT_TOOLS, READ_TOOL_RESULT].find(t => t.function.name === name)?.function.name ?? 'unknown';
+    const ctx: RequestTrackingContext = {
+      ...tracking,
+      actionId: tracking?.actionId ?? randomUUID(),
+      tool: { id: randomUUID(), name: toolName, transport: 'in_process', app: NATIVE_AGENT_ID, caller: 'agent' },
+    };
     const run = async () => {
       const projectDir = await this.resolveProjectDir(session.projectId);
-      const out = await this.executeNativeToolInternal(session, name, rawArgs, projectDir, guard, piOverwriteApproved);
+      const out = await this.executeNativeToolInternal(session, name, rawArgs, projectDir, ctx, guard, piOverwriteApproved);
       onDetails?.(out);
       return out.result;
     };
-    return guard
-      ? guard.invoke(this.projectStore, name, rawArgs, run, id => this.executor?.getJob(id))
-      : run();
+    return reportNativeTool(this.tracker, ctx, session.projectId, guard, toolName, started, () =>
+      guard && name === READ_TOOL_RESULT.function.name ? Promise.resolve(guard.progress.readPage(rawArgs)) :
+      guard ? guard.invoke(this.projectStore, name, rawArgs, run, id => this.executor?.getJob(id)) : run());
   }
 
   private async executeNativeToolInternal(
@@ -2451,6 +2439,7 @@ ${choiceHint}
     name: string,
     args: Record<string, unknown>,
     projectDir: string,
+    toolContext: RequestTrackingContext,
     guard?: TurnGuard,
     piOverwriteApproved?: boolean,
   ): Promise<NativeToolOutput> {
@@ -2758,7 +2747,7 @@ ${choiceHint}
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
           conversationKey: conversationKey(session),
           tracking: {
-            ctx: guard?.trackingContext,
+            ctx: toolContext,
             caller: 'agent',
             chatId: guard?.chatId ?? session.id,
             turnId: guard?.turnId,
@@ -2789,7 +2778,7 @@ ${choiceHint}
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
           conversationKey: conversationKey(session),
           tracking: {
-            ctx: guard?.trackingContext,
+            ctx: toolContext,
             caller: 'agent',
             chatId: guard?.chatId ?? session.id,
             turnId: guard?.turnId,
@@ -2847,7 +2836,7 @@ ${choiceHint}
         const outputPath = path.join(root, 'assets', 'videos', filename);
         await mkdir(path.dirname(outputPath), { recursive: true });
         const finishExport = this.tracker?.startExport({
-          workId: projectId, exportKind: 'video_stitch', caller: 'agent', ctx: guard?.trackingContext,
+          workId: projectId, exportKind: 'video_stitch', caller: 'agent', ctx: toolContext,
         });
         try {
           await ffmpegMedia.stitchClips({
@@ -3292,7 +3281,7 @@ ${choiceHint}
         const outName = `final-${randomUUID()}.mp4`;
         const outAbs = path.join(root, 'assets', 'videos', outName);
         const finishExport = this.tracker?.startExport({
-          workId: projectId, exportKind: 'video_stitch', caller: 'agent', ctx: guard?.trackingContext,
+          workId: projectId, exportKind: 'video_stitch', caller: 'agent', ctx: toolContext,
         });
         let stitched, saved;
         try {
@@ -3836,9 +3825,7 @@ ${choiceHint}
             abortSignal.throwIfAborted();
             let details: NativeToolOutput | undefined;
             const execute = () => this.executeNativeTool(session, normName, parsedArgs, guard, out => { details = out; });
-            toolResult = normName === READ_TOOL_RESULT.function.name
-              ? guard.progress.readPage(parsedArgs)
-              : await (charge ? activeCharge.run(charge, execute) : execute());
+            toolResult = await (charge ? activeCharge.run(charge, execute) : execute());
             executedValidTool = true;
             if (toolResult && typeof toolResult === 'object' && 'error' in toolResult && toolResult.error) {
               ok = false;
@@ -4888,6 +4875,7 @@ ${choiceHint}
     this.activeRuns.set(runKey(projectId, sessionId), runEntry);
 
     const queuedTelemetry = queueId ? this.takeQueuedReport(session, queueId) : undefined;
+    const attribution = queuedTelemetry ? queuedTelemetry.trackingContext : input.trackingContext;
     const turnPromise = this.executeTurn(
       session,
       input,
@@ -4900,7 +4888,11 @@ ${choiceHint}
       abortController,
       pi,
       queuedTelemetry ? queuedTelemetry.onTurnFinished : input.onTurnFinished,
-      queuedTelemetry ? queuedTelemetry.trackingContext : input.trackingContext,
+      {
+        ...attribution,
+        actionId: attribution?.actionId ?? randomUUID(),
+        mountedSkillIds: [...new Set(mountedSkills.skills.map(publicSkillTrackingId))],
+      },
     );
     runEntry.promise = turnPromise;
 
@@ -5257,7 +5249,8 @@ ${choiceHint}
             projectStore: this.projectStore, providers: this.providers, templateStore: this.templateStore, skillStore: this.skillStore,
             tracker: this.tracker,
             trackingContext: turnTrackingContext,
-            skipToolCallTracking: true,
+            transport: 'in_process',
+            clientApp: 'opentv-native',
             executor: this.executor ?? new WorkflowExecutor(this.projectStore, createWorkflowProviderAdapter(this.providers), {}, this.tracker),
           },
           context: {
@@ -5415,6 +5408,7 @@ ${choiceHint}
           chatId: sessionId,
           turnId: lastAssistantMessage?.id ?? messageId,
           executionTurnId: messageId,
+          mountedSkillIds: turnTrackingContext?.mountedSkillIds,
           agentId: agentId === NATIVE_AGENT_ID ? agentId : getBuiltinAgentDef(agentId)?.id ?? 'custom',
           mode: mode === 'plan' || mode === 'canvas-only' ? mode : 'auto',
           modelId: parsedModel.modelId,

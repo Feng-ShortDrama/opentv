@@ -1,3 +1,4 @@
+import { currentActionId, withAction } from '../../tracking/control';
 import {
   useEffect,
   useId,
@@ -1280,7 +1281,6 @@ export function AdaptStudio() {
     editSource({ sourceTab: tab });
     setDropActive(false);
   };
-
   const handleAnalyze = async ({ force = false }: { force?: boolean } = {}) => {
     if (!canAnalyze) return;
     setAnalyzing(true);
@@ -1383,8 +1383,9 @@ export function AdaptStudio() {
     try {
       trackUiClick('remake', 'draft_script', { aspect_ratio: aspectRatio });
       // Every script is a new adaptation, so the one open now is saved first and left as it is.
+      const actionId = currentActionId();
       await flushPendingSave();
-      const result = await remakeApi.draftAdaptScript({
+      const result = await withAction(actionId, () => remakeApi.draftAdaptScript({
         analysisId: analysis.id,
         videoModel: scriptVideo.id,
         videoModelMode: scriptModelId ? 'fixed' : 'auto',
@@ -1394,7 +1395,7 @@ export function AdaptStudio() {
         targetStyle: liveAction ? LIVE_ACTION_STYLE : selectedSug?.visualStyle,
         shotCount,
         aspectRatio,
-      });
+      }));
       adoptDraft(result);
       setActiveRunId(result.runId ?? null);
       setWorkflow(null);
@@ -1574,7 +1575,6 @@ export function AdaptStudio() {
       setBuilding(false);
     }
   };
-
   const handleBuildWorkflow = async () => {
     if (!analysis || !draft || building) return;
     trackUiClick('remake', 'build_workflow', {

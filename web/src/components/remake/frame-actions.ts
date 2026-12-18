@@ -2,6 +2,7 @@ import type { CanvasDocument, WorkflowJob } from '../../../../shared/types.ts';
 
 export type FrameChoice = 'redraw' | 'keep';
 export interface QueuedFrame {
+  actionId?: string;
   number: number;
   choice: FrameChoice;
   correction?: string;

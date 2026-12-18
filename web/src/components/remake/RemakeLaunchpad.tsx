@@ -749,7 +749,7 @@ export function RemakeLaunchpad({ onCreated, onOpenSession }: RemakeLaunchpadPro
                       className="rmk-chip"
                       aria-pressed={clipLimitSec === opt.sec}
                       disabled={busy}
-                      onClick={() => setClipLimitSec(opt.sec)}
+                      onClick={() => { trackUiClick('remake', 'select_duration', { option_value: String(opt.sec) }); setClipLimitSec(opt.sec); }}
                       data-testid={`remake-clip-${opt.sec}`}
                     >
                       {opt.label}
@@ -828,7 +828,7 @@ export function RemakeLaunchpad({ onCreated, onOpenSession }: RemakeLaunchpadPro
                 aria-checked={mode === 'swap_actor'}
                 className="rmk-mode"
                 disabled={busy}
-                onClick={() => setMode('swap_actor')}
+                onClick={() => { trackUiClick('remake', 'select_mode', { option_value: 'swap_actor' }); setMode('swap_actor'); }}
                 data-testid="remake-mode-swap"
               >
                 <span className="rmk-radio" aria-hidden="true">
@@ -848,7 +848,7 @@ export function RemakeLaunchpad({ onCreated, onOpenSession }: RemakeLaunchpadPro
                 aria-checked={mode === 'rewrite_story'}
                 className="rmk-mode"
                 disabled={busy}
-                onClick={() => setMode('rewrite_story')}
+                onClick={() => { trackUiClick('remake', 'select_mode', { option_value: 'rewrite_story' }); setMode('rewrite_story'); }}
                 data-testid="remake-mode-rewrite"
               >
                 <span className="rmk-radio" aria-hidden="true">

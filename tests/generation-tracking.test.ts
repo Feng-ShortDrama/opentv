@@ -358,12 +358,10 @@ for (const type of ['generation', 'export']) {
   });
 }
 
-test('generation and export starts sample bursts separately without dropping terminal facts', t => {
+test('generation and export starts preserve bursts and honor consent', t => {
   const tracker = new OpenTvTracker({ spmA: null });
   const capture = t.mock.method(OpenTvTrackingClient.prototype, 'capture', () => {});
   const active = t.mock.method(tracker, 'isActive', () => false);
-  let now = 100;
-  t.mock.method(performance, 'now', () => now);
   const start = () => new GenerationTrace(tracker, { nodeType: 'video' });
   start();
   active.mock.mockImplementation(() => true);
@@ -372,15 +370,14 @@ test('generation and export starts sample bursts separately without dropping ter
   for (let i = 0; i < 60; i++) start();
   assert.equal(capture.mock.callCount(), 60);
   start().finish({ outcome: 'failure' });
-  assert.equal(capture.mock.callCount(), 61);
+  assert.equal(capture.mock.callCount(), 62);
   assert.equal(capture.mock.calls.at(-1)?.arguments[0], 'generation_finished');
   for (let i = 62; i <= 70; i++) start();
-  assert.equal(capture.mock.callCount(), 62);
+  assert.equal(capture.mock.callCount(), 71);
   for (let i = 0; i < 700; i++) tracker.startExport({ exportKind: 'project_zip' });
-  assert.equal(capture.mock.calls.filter(c => c.arguments[0] === 'export_started').length, 120);
+  assert.equal(capture.mock.calls.filter(c => c.arguments[0] === 'export_started').length, 700);
   tracker.startExport({ exportKind: 'project_zip' })({ outcome: 'success' });
   assert.equal(capture.mock.calls.at(-1)?.arguments[0], 'export_finished');
-  now += 60_000;
   start();
   tracker.startExport({ exportKind: 'project_zip' });
   assert.deepEqual(capture.mock.calls.slice(-2).map(c => c.arguments[0]), ['generation_started', 'export_started']);

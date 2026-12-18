@@ -368,7 +368,7 @@ export async function createServer(
       const attribution = extractRequestTrackingContext(request);
       if (!tracker.isActive() || attribution.dnt) return { trackingContext: attribution };
       const userId = (options.tracking?.getUserId ?? getCachedAccountUserId)() ?? null;
-      const ctx = { ...attribution, userId };
+      const ctx = { ...attribution, actionId: attribution.actionId ?? randomUUID(), userId };
       return {
         trackingContext: ctx,
         onTurnFinished: result => tracker.trackTurnFinished({ ...result, ctx }),

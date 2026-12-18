@@ -1,3 +1,4 @@
+import { withRemakeRequest } from './text-tracking.ts';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
@@ -306,6 +307,8 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
     }
     return next();
   });
+  api.use('*', (c, next) => c.req.method === 'GET' ? next() :
+    withRemakeRequest(opts.tracker, extractRequestTrackingContext(c.req.raw), next));
   api.use('*', bodyLimit({
     maxSize: MAX_UPLOAD_BYTES,
     onError: c => c.json({ error: 'The upload limit is 500 MB.', code: 'MEDIA_TOO_LARGE' }, 413),
