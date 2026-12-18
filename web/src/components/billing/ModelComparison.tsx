@@ -7,6 +7,8 @@ import {
 } from '@shared/tv-membership';
 import type { useMembership } from './useMembership';
 
+const clipSeconds = 5;
+
 type Plan = MembershipConfig['plans'][number] & {
   offer?: PlanOption;
   terms: NonNullable<MembershipConfig['campaign']>['terms'];
@@ -37,7 +39,8 @@ export function ModelComparison({ plans, config, quotes, period, text: t }: {
     const reference = config.models.find(m => m.id === row.model)?.referenceExample;
     const sample = reference && row.otherSpecs?.find(spec => specLabel(spec.specification) === '720p');
     const rate = sample?.microsPerUnit ?? row.microsPerUnit;
-    return { ...row, ...sample, values: plans.map(p => outputCount(p.offer?.mediaUsd, rate)) };
+    const cost = row.unit === 'second' ? rate * clipSeconds : rate;
+    return { ...row, ...sample, values: plans.map(p => outputCount(p.offer?.mediaUsd, cost)) };
   });
   const prices: Row[] = [];
   // The launch table compares one video-reference sample per resolution. The
@@ -78,6 +81,7 @@ export function ModelComparison({ plans, config, quotes, period, text: t }: {
   function table(rows: Row[], pricing: boolean) {
     if (!rows.length) return null;
     const title = pricing ? t.prices : t.capacity;
+    const billing = period === 'year' ? t.yearly : t.monthly;
     return <section className={pricing ? 'tm-table tm-prices' : 'tm-table tm-output'}>
       <header>
         <h2>{title}</h2>
@@ -88,16 +92,20 @@ export function ModelComparison({ plans, config, quotes, period, text: t }: {
       </header>
       <div className="tm-output-scroll"><table aria-label={title}>
         <thead><tr>
-          <th>{pricing ? (period === 'year' ? t.firstYear : t.firstMonth) + ' · ' + t.useAll : t.budget}</th>
+          <th>{pricing ? (period === 'year' ? t.firstYear : t.firstMonth) + ' · ' + t.useAll : billing + ' · ' + t.budget}</th>
           {plans.map(p => <th key={p.tier} scope="col">{p.name}
             {!pricing && <b>{p.offer?.mediaUsd ? '$' + p.offer.mediaUsd.toLocaleString() : '—'}</b>}
           </th>)}
         </tr></thead>
         {(['second', 'image'] as const).map(unit => {
           const group = rows.filter(row => row.unit === unit);
-          const suffix = pricing ? (unit === 'second' ? t.second : t.perImage) : (unit === 'second' ? t.secs : t.imgs);
+          const video = unit === 'second';
+          const label = video ? (pricing ? t.video : t.videoClips(clipSeconds)) : t.image;
+          const format = (value: number) => pricing
+            ? '$' + value.toFixed(4) + (video ? t.second : t.perImage)
+            : video ? t.clips(value) : value.toLocaleString() + t.imgs;
           return group.length > 0 && <tbody key={unit}>
-            <tr><th colSpan={plans.length + 1} scope="rowgroup">{unit === 'second' ? t.video : t.image}</th></tr>
+            <tr><th colSpan={plans.length + 1} scope="rowgroup">{label}</th></tr>
             {group.map(({ name, specification, promo, values, details }) =>
               <tr key={JSON.stringify([name, specification, promo?.specification])} data-promo={promo ? true : undefined}>
                 <th scope="row">{name} <small>{specLabel(specification)}</small>
@@ -107,7 +115,7 @@ export function ModelComparison({ plans, config, quotes, period, text: t }: {
                   </Button>}
                 </th>
                 {values.map((value, i) => <td key={plans[i].tier}>
-                  {value == null ? '—' : (pricing ? '$' + value.toFixed(4) : value.toLocaleString()) + suffix}
+                  {value == null ? '—' : format(value)}
                 </td>)}
               </tr>)}
           </tbody>;

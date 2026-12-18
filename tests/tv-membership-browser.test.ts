@@ -135,7 +135,16 @@ test('Membership compares effective unit prices separately from regular output a
   assert.equal(await page.$('.tm-banner table'), null);
   const output = () => page.$$eval('.tm-output td', cells => cells.map(c => c.textContent));
   const normal = await output();
-  assert.deepEqual(normal.slice(0, 3), ['453 秒', '1,134 秒', '2,647 秒']);
+  const outputHeader = () => page.$eval('.tm-output thead th', el => el.textContent);
+  assert.equal(await outputHeader(), '年付 · 每月多模态额度 · 常规价');
+  assert.equal(await page.$eval('.tm-output th[scope=rowgroup]', el => el.textContent), '视频 · 每条 5 秒');
+  assert.deepEqual(normal.slice(0, 15), [
+    '90 条', '226 条', '529 条',
+    '173 条', '434 条', '1,012 条',
+    '300 条', '750 条', '1,750 条',
+    '290 条', '727 条', '1,696 条',
+    '431 条', '1,079 条', '2,517 条',
+  ]);
   assert.match(await page.$eval('.tm-output th[scope=row]', el => el.textContent ?? ''), /Seedance 2\.6 720p/);
   assert.match(await page.$eval('.tm-output .tv-info', el => el.getAttribute('data-icon-tooltip') ?? ''), /参考视频 4 秒 · 生成 5 秒/);
   assert.doesNotMatch(await page.$eval('.tv-membership', e => e.textContent ?? ''), /有参|无视频输入|中等质量 · 生图/);
@@ -146,7 +155,6 @@ test('Membership compares effective unit prices separately from regular output a
   assert.deepEqual((await specs('.tm-prices')).slice(3), common);
   assert.deepEqual(normal.slice(-3), ['3,428 张', '8,571 张', '20,000 张']);
   assert.equal(normal[18], '8,255 张');
-  assert.equal(normal[3], '868 秒');
   await page.click('.tm-prices header button');
   assert.match(await page.$eval('.tm-prices', el => el.textContent ?? ''), /HappyWan.*1080p.*\$0\.0825\/秒/);
   assert.deepEqual((await specs('.tm-prices')).slice(-4), ['1K', '2K', '1K', '2K']);
@@ -175,6 +183,7 @@ test('Membership compares effective unit prices separately from regular output a
     '$0.3616/秒', '$0.2893/秒', '$0.2324/秒',
   ]);
   assert.equal(await headline(), '低至 $0.035/秒 · 最高省 85.7%');
+  assert.equal(await outputHeader(), '月付 · 每月多模态额度 · 常规价');
   assert.deepEqual(await output(), normal);
   await page.locator('.tm-switch [role="tab"]:last-of-type').click();
   await page.waitForSelector('.tv-packs');
