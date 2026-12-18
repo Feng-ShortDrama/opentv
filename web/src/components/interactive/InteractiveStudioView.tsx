@@ -1,5 +1,7 @@
 import { getInteractiveShareCopy } from '@/i18n/interactive-share';
 import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
+import { isCloud } from '@/api/cloud';
+import { useI18n } from '@/store/useI18n';
 import { use, useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { Button } from 'open-design-ui/button';
@@ -77,7 +79,9 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
   const { studio, locale, isZh: zh } = getInteractiveStudioCopy(useAppStore(state => state.locale));
   const shareCopy = getInteractiveShareCopy(locale);
   const activeCanvasId = useAppStore(state => state.activeCanvasId);
-  const standalone = useAppStore(state => state.standalone);
+  const standalone = useAppStore(state => state.standalone) && !isCloud();
+  const { cloud } = useI18n();
+  const [release, setRelease] = useState('');
   const projectAssets = useAppStore(state => state.projectAssets[projectId]);
   const refreshProjectAssets = useAppStore(state => state.refreshProjectAssets);
   const openCanvas = useAppStore(state => state.openCanvas);
@@ -643,6 +647,10 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
                   </DropdownItem>
                 </DropdownContent>
               </Dropdown>
+            </>}
+            {isCloud() && <>
+              <Button size="sm" disabled={busy} onClick={() => void run(async () => setRelease(await interactiveApi.release(story.id)))}>{cloud.publish}</Button>
+              {release && <a href={release} target="_blank" rel="noreferrer">{release}</a>}
             </>}
             {standalone ? (
               <Button size="sm" variant="primary" icon={<RiShareForwardLine size={14} />} disabled={busy} data-testid="studio-share"

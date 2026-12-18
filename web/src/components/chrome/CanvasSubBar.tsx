@@ -1,3 +1,4 @@
+import { isCloud } from '@/api/cloud';
 import { ExportJobActions, exportStage } from '../common/ExportJobActions';
 import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
 import { BRAND } from '@shared/brand';
@@ -1116,8 +1117,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
                 {t.modals.exportTitle}
               </DropdownItem>
             )}
-            <DropdownItem
-              icon={<RiArchiveStackLine size={14} aria-hidden="true" />}
+            {!isCloud() && <DropdownItem icon={<RiArchiveStackLine size={14} aria-hidden="true" />}
               data-testid="more-menu-models"
               onClick={() => {
                 setMoreMenuOpen(false);
@@ -1129,7 +1129,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
               }}
             >
               {t.settings.modelManager}
-            </DropdownItem>
+            </DropdownItem>}
           </DropdownContent>
         </Dropdown>
       </div>

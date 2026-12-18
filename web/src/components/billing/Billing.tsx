@@ -11,6 +11,7 @@ import {
 } from '@shared/prism-pricing';
 import { apiFetch } from '../../api/transport';
 import { external, getHost } from '../../host';
+import { isCloud } from '@/api/cloud';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { createBalancePolling } from './balancePolling';
 import { pricingText } from '../../i18n/pricing';
@@ -26,7 +27,7 @@ export const preview = import.meta.env.DEV && import.meta.env.MODE === 'pricing'
 declare const __OPENTV_MOUNTED__: boolean;
 const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 export function canOpenPricingPage(standalone: boolean, hostChrome = false) {
-  return !mounted && standalone && !hostChrome && !isHostChromeMode();
+  return !isCloud() && !mounted && standalone && !hostChrome && !isHostChromeMode();
 }
 export const usd = (value: number) => '$' + value.toLocaleString('en-US', { maximumFractionDigits: 2 });
 type Wallet = RechargeEligibility & {

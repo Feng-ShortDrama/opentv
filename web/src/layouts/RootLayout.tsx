@@ -1,3 +1,7 @@
+import { useSyncExternalStore } from 'react';
+import { cloudScope, subscribeWorkspace, isCloud } from '../api/cloud';
+import { CloudGate } from './CloudGate';
+import { CloudStudio } from './CloudStudio';
 import { PortalContainer } from '../productRoot';
 import { Suspense, lazy, use, useCallback, useEffect, useRef, useState } from 'react';
 import { createTrackingEntryId, trackUiClick } from '../tracking/tracert';
@@ -55,6 +59,12 @@ const HOST_HOME_VIEWS = new Set<HomeTab>([
 ]);
 
 export function RootLayout() {
+  const scope = useSyncExternalStore(subscribeWorkspace, cloudScope);
+  return scope ? <CloudGate key={scope.generation}><StudioLayout /></CloudGate> : <StudioLayout />;
+}
+
+function StudioLayout() {
+  const cloud = isCloud();
   useDocumentMeta();
   useCanvasLeaveGuard();
   const location = useLocation();
@@ -118,8 +128,8 @@ export function RootLayout() {
 
   const hosted = Boolean(use(PortalContainer));
   const voiceEnabled = useAppStore(s => s.runtimeConfig.killSwitches?.openSkydive !== false);
-  useRuntimeConfig(hosted);
-  const hostChrome = !hosted && isHostChromeMode();
+  useRuntimeConfig(hosted || cloud);
+  const hostChrome = !cloud && !hosted && isHostChromeMode();
 
   useEffect(() => abortJobRequests, []);
   const openOrCreateDefaultCanvas = useCallback(async (targetProjectId?: string, targetCanvasId?: string) => {
@@ -157,7 +167,7 @@ export function RootLayout() {
 
   // The remake studio polls its own workflow, including on background tabs.
   const pauseWhenHidden = !hosted && !hostChrome && pathToHomeTab(location.pathname) === 'remake';
-  useEffect(() => subscribeEvents((evt) => {
+  useEffect(() => cloud ? undefined : subscribeEvents((evt) => {
       handleAppEvent(evt);
       if (evt.type === 'studio:open') {
         const targetView =
@@ -170,7 +180,7 @@ export function RootLayout() {
           void navigate(homeTabToPath(targetView as HomeTab));
         }
       }
-    }, activeProjectId, { pauseWhenHidden }), [handleAppEvent, activeProjectId, openOrCreateDefaultCanvas, navigate, openSettings, pauseWhenHidden]);
+    }, activeProjectId, { pauseWhenHidden }), [cloud, handleAppEvent, activeProjectId, openOrCreateDefaultCanvas, navigate, openSettings, pauseWhenHidden]);
 
   useEffect(() => {
     registerAppNavigate(navigate);
@@ -258,7 +268,7 @@ export function RootLayout() {
         }
       }
     };
-    if (!hosted) window.addEventListener('message', onHostMessage);
+    if (!hosted && !cloud) window.addEventListener('message', onHostMessage);
     return () => {
       disposed = true;
       window.removeEventListener('message', onHostMessage);
@@ -386,14 +396,14 @@ export function RootLayout() {
     <div
       className="otv-app"
       onDragEnter={(e) => {
-        if (e.defaultPrevented) return;
+        if (cloud || e.defaultPrevented) return;
         if (!isZipFileDrag(e.dataTransfer)) return;
         e.preventDefault();
         bundleDragDepthRef.current += 1;
         setIsBundleDragOver(true);
       }}
       onDragOver={(e) => {
-        if (e.defaultPrevented) return;
+        if (cloud || e.defaultPrevented) return;
         if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
         e.preventDefault();
         if (isZipFileDrag(e.dataTransfer)) {
@@ -414,7 +424,7 @@ export function RootLayout() {
       onDrop={(e) => {
         bundleDragDepthRef.current = 0;
         setIsBundleDragOver(false);
-        if (e.defaultPrevented) return;
+        if (cloud || e.defaultPrevented) return;
         const files = Array.from(e.dataTransfer?.files ?? []);
         if (files.length === 1 && isZipArchiveFile(files[0].name)) {
           e.preventDefault();
@@ -451,7 +461,7 @@ export function RootLayout() {
       )}
       <ProjectActionsProvider>
         <BillingProvider>
-          {!hostChrome && <ProjectTabBar />}
+          {!cloud && !hostChrome && <ProjectTabBar />}
 
           {sessionExpired && (
             <div
@@ -517,7 +527,7 @@ export function RootLayout() {
             resetKey={location.pathname}
             onGoHome={() => void navigate('/')}
           >
-            <Outlet />
+            {cloud ? <CloudStudio /> : <Outlet />}
           </LazyBoundary>
         </BillingProvider>
       </ProjectActionsProvider>
@@ -532,14 +542,14 @@ export function RootLayout() {
           onConfirm={() => confirmation.finish(true)} onCancel={() => confirmation.finish(false)}
         />
       )}
-      {!mountedBuild && !hosted && <CanvasDraftRecovery />}
-      {!mountedBuild && !hosted && <LoginNotice />}
-      {!hosted && updateReady && (!updateReady.dismissed || updateReady.exhausted) && (
+      {!cloud && !mountedBuild && !hosted && <CanvasDraftRecovery />}
+      {!cloud && !mountedBuild && !hosted && <LoginNotice />}
+      {!cloud && !hosted && updateReady && (!updateReady.dismissed || updateReady.exhausted) && (
         <Suspense fallback={null}>
           <LazyUpdateReadyNotice key={updateReady.version} update={updateReady} />
         </Suspense>
       )}
-      {!hosted && voiceEnabled && <VoiceEntry />}
+      {!cloud && !hosted && voiceEnabled && <VoiceEntry />}
 
       {(draftNotice || toasts.length > 0) && (
         <div

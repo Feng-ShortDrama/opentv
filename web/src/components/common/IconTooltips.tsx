@@ -25,6 +25,7 @@ export function IconTooltips() {
   useEffect(() => {
     const tip = ref.current!;
     let active: HTMLElement | null = null;
+    let focusRect: DOMRect | undefined;
     let nativeTitle: string | null = null;
     let timer: number | undefined;
     const observer = new ResizeObserver(() => {
@@ -40,6 +41,7 @@ export function IconTooltips() {
         else active.title = nativeTitle;
       }
       active = null;
+      focusRect = undefined;
     }
 
     function show(control: HTMLElement, delay: number) {
@@ -48,6 +50,7 @@ export function IconTooltips() {
       const label = control.dataset.overflowTooltip || control.dataset.iconTooltip || control.getAttribute('aria-description') || control.title || control.getAttribute('aria-label');
       if (!label) return;
       active = control;
+      if (delay === 0) focusRect = control.getBoundingClientRect();
       nativeTitle = control.getAttribute('title');
       // An empty title suppresses both native and inherited browser tooltips.
       control.title = '';
@@ -91,7 +94,15 @@ export function IconTooltips() {
     }, options);
     document.addEventListener('pointerdown', hide, options);
     document.addEventListener('click', hide, options);
-    document.addEventListener('scroll', hide, options);
+    document.addEventListener('scroll', () => {
+      // A route's scroll reset can arrive after Tab has focused the next
+      // control. Keep its keyboard hint if the anchor hasn't moved.
+      if (active && focusRect) {
+        const rect = active.getBoundingClientRect();
+        if (rect.x === focusRect.x && rect.y === focusRect.y) return;
+      }
+      hide();
+    }, options);
     window.addEventListener('resize', hide, options);
     window.addEventListener('blur', hide, options);
     return () => { events.abort(); hide(); };

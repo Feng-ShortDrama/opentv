@@ -1,3 +1,4 @@
+import { isCloud } from '@/api/cloud';
 import { PortalContainer } from '../../productRoot';
 import { use, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import RiKanbanView from 'open-design-ui/icons/kanban-view';
@@ -83,7 +84,7 @@ function SidebarUsage({ balance }: { balance?: number }) {
 
 export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean } = {}) {
   const portalContainer = use(PortalContainer);
-  const hostChrome = hostChromeProp ?? (!portalContainer && isHostChromeMode());
+  const hostChrome = isCloud() || (hostChromeProp ?? (!portalContainer && isHostChromeMode()));
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const location = useLocation();
@@ -486,7 +487,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         style={hostChrome ? { padding: 'var(--od-space-16) var(--od-space-20)' } : undefined}
       >
         <div className="otv-home-container">
-          {hostChrome && matchedTab === 'home' && (
+          {!isCloud() && hostChrome && matchedTab === 'home' && (
             <div style={{ alignSelf: 'flex-end' }}>
               <CommunityChat header />
             </div>

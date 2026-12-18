@@ -19,7 +19,10 @@ import type {
   RemakeShotPatch,
   RemakeShotState,
 } from '@shared/remake-types';
-import { ApiError } from './client';
+import { ApiError, apiRequest, uploadBlobDirect } from './client';
+import { cloudSignal, isCloud } from './cloud';
+import { pollCloudResult } from './cloudJobs';
+import { apiFetch } from './transport';
 import { detectClientSurface, getTrackingRequestHeaders, shouldSuppressServerTracking } from '../tracking/tracert';
 
 export interface CreateRemakeSessionInput {
@@ -224,7 +227,8 @@ function remakeTrackingHeaders(): Record<string, string> {
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const signal = cloudSignal();
+  const res = await apiFetch(url, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData || !init?.body ? {} : { 'Content-Type': 'application/json' }),
@@ -233,6 +237,8 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     },
   });
   const parsed = parseBody(await res.text());
+  signal?.throwIfAborted();
+  if (res.status === 202 && signal) return pollCloudResult<T>(apiRequest, parsed as { jobId: string }, signal);
   if (!res.ok) throw toApiError(res.status, parsed);
   return parsed as T;
 }
@@ -537,6 +543,11 @@ export const remakeApi = {
     input: AnalyzeReferenceRequest,
     options?: CreateRemakeSessionOptions,
   ): Promise<AnalyzeReferenceResult> {
+    if (input.videoFile && isCloud()) {
+      const { videoFile, fileHash: _hash, ...fields } = input;
+      const { blobSha256 } = await uploadBlobDirect(videoFile);
+      return postJson('/remake/adapt/analyze', { ...fields, blobSha256 });
+    }
     if (input.videoFile) {
       const form = new FormData();
       form.append('video', input.videoFile);
@@ -585,6 +596,10 @@ export const remakeApi = {
   },
 
   async uploadAdaptCastImage(analysisId: string, file: File): Promise<{ photoUrl: string }> {
+    if (isCloud()) {
+      const { blobSha256 } = await uploadBlobDirect(file);
+      return postJson(`/remake/adapt/${encodeURIComponent(analysisId)}/upload-cast`, { blobSha256 });
+    }
     const form = new FormData();
     form.append('file', file);
     return uploadForm<{ photoUrl: string }>(

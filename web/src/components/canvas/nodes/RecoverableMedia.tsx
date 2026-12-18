@@ -3,6 +3,7 @@ import { Button } from 'open-design-ui/button';
 import { isExternalAssetUrl, localAssetLocation } from '@shared/asset-urls';
 import type { AssetRef, CanvasNodeData } from '@shared/types';
 import { ThumbnailFallback } from '@/components/common/MediaThumbnail';
+import { isCloud } from '@/api/cloud';
 import { api } from '@/api/client';
 import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
 import { useAppStore } from '@/store/useAppStore';
@@ -52,6 +53,7 @@ export function RecoverableMedia({ projectId, canvasId, asset, previewKey, onRea
   const refreshHealth = useAppStore(s => s.refreshCanvasMediaHealth);
   const refreshAssets = useAppStore(s => s.refreshProjectAssets);
   const [state, setState] = useState<State>('loading');
+  const refreshed = useRef('');
   const [candidate, setCandidate] = useState<File>();
   const [unverified, setUnverified] = useState(false);
   const preview = useRef<HTMLDivElement>(null);
@@ -97,6 +99,18 @@ export function RecoverableMedia({ projectId, canvasId, asset, previewKey, onRea
   }
 
   async function check(retry: boolean, file?: File) {
+    if (isCloud()) {
+      if (!retry && refreshed.current === asset.id) return setState('failed');
+      refreshed.current = asset.id;
+      try {
+        await api.renewMedia(location.sourceProjectId ?? projectId, location.relativePath);
+        setState('loading');
+        retryPreview();
+      } catch {
+        setState('failed');
+      }
+      return;
+    }
     if (!local) {
       setState(retry ? 'loading' : 'failed');
       return;

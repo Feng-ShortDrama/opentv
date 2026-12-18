@@ -1,7 +1,14 @@
 import type { CreateSessionInput, UpdateAgentSessionPatch } from '@shared/agent-session-utils';
+import type { McpConfigResponse, McpCheckResponse, McpSetupResponse, McpUninstallResponse, McpSyncResponse } from './mcpTypes';
+export type * from './mcpTypes';
 import type { StitchOptions } from './stitch-options';
 import { BRAND } from '../../../shared/brand.ts';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
+import { quoteBatch, workflowJob, type JobRow } from './cloudJobs';
+import { cloudSignal, isCloud } from './cloud';
+import { canvasBase } from '../store/canvasBase';
+import { canvasDocument, createdProject, projectDocument, writeCloudCanvas, type CanvasRow } from './cloudCanvas';
+import { assetItem, cloudAssetId, signAssets, signedUrl, signCanvases, upload, type AssetRow } from './cloudAssets';
 import { apiFetch, apiUrl } from './transport';
 import { ApiError, pollJob } from './job-poll';
 export { ApiError, JobCancelledError } from './job-poll';
@@ -103,171 +110,12 @@ export interface HealthResponse {
   ffprobeAvailable?: boolean;
 }
 
-export type McpHostConnectionStatus =
-  | 'connected'
-  | 'outdated'
-  | 'not_installed'
-  | 'external_conflict'
-  | 'handoff_ready';
-
-export interface McpHostStatusSummary {
-  host: string;
-  status: McpHostConnectionStatus;
-  transport?: 'stdio' | 'http';
-  configFile?: string;
-  configExists: boolean;
-  skillsDirectory?: string;
-  installedSkills: string[];
-  availableSkills: string[];
-  skillsUpToDate: boolean;
-  launcherUpToDate: boolean;
-  autoConnected?: boolean;
-  dismissed?: boolean;
-  updatedAt?: string;
-  reason?: string;
-}
-
-export interface McpClientNativePlugin {
-  pathHint: string;
-  startCommand: string;
-  configText: string;
-}
-
-export interface McpClientConfig {
-  id: string;
-  hostId?: string;
-  name: string;
-  format: 'json' | 'toml' | 'yaml';
-  configText: string;
-  stdioConfigText?: string;
-  httpConfigText?: string;
-  pathHint?: string;
-  setupCommand?: string;
-  stdioSetupCommand?: string;
-  httpSetupCommand?: string;
-  deeplinkUrl?: string;
-  stdioDeeplinkUrl?: string;
-  httpDeeplinkUrl?: string;
-  pluginInstallCommand?: string;
-  supportsOneClickSetup?: boolean;
-  nativePlugin?: McpClientNativePlugin;
-  connection?: McpHostStatusSummary;
-}
-
-export type McpToolCategory = 'project' | 'canvas' | 'asset' | 'execution' | 'export';
-
-export interface McpToolCatalogItem {
-  name: string;
-  title?: string;
-  description?: string;
-  category?: McpToolCategory;
-  readOnly?: boolean;
-  destructive?: boolean;
-  params?: string[];
-}
-
-export interface McpResourceCatalogItem {
-  uri: string;
-  name: string;
-  title?: string;
-  description?: string;
-  mimeType?: string;
-}
-
-export interface McpConfigResponse {
-  endpoint: string;
-  stdioCommand: string;
-  managedLauncherPath?: string;
-  recommendedTimeoutSec?: number;
-  translocated?: boolean;
-  appVersion?: string;
-  availableSkills?: string[];
-  lastSyncedAt?: string;
-  lastAutoConnectAt?: string;
-  autoConnectedHosts?: string[];
-  failedHosts?: string[];
-  newHosts?: string[];
-  dismissedHosts?: string[];
-  hostStatuses?: Record<string, McpHostStatusSummary>;
-  clients: McpClientConfig[];
-  tools?: McpToolCatalogItem[];
-  resources?: McpResourceCatalogItem[];
-}
-
-export interface McpProbeResult {
-  ok: boolean;
-  transport: 'stdio' | 'http';
-  target: string;
-  serverName?: string;
-  serverVersion?: string;
-  protocolVersion?: string;
-  toolCount?: number;
-  resourceCount?: number;
-  projectCount?: number;
-  latencyMs: number;
-  code?: string;
-  error?: string;
-}
-
-export interface McpCheckResponse {
-  ok: boolean;
-  endpoint: string;
-  http: McpProbeResult | null;
-  stdio: McpProbeResult | null;
-  checkedAt: string;
-}
-
-export interface McpSetupResponse {
-  setup: {
-    ok: boolean;
-    host: string;
-    adapter: string;
-    transport: 'stdio' | 'http';
-    dryRun: boolean;
-    serverName: string;
-    launcherPath: string;
-    endpoint: string;
-    configFile?: string;
-    skillsDirectory?: string;
-    installedSkills: string[];
-    registrationMode: string;
-    notes: string[];
-  };
-  verification: McpProbeResult | null;
-}
-
-export interface McpUninstallResponse {
-  ok: boolean;
-  uninstall: {
-    ok: boolean;
-    host: string;
-    configFile?: string;
-    removedConfig: boolean;
-    removedSkills: string[];
-    keptSharedSkills: boolean;
-    removedLauncher: boolean;
-  };
-}
-
-export interface McpSyncResponse {
-  ok: boolean;
-  sync: {
-    synced: boolean;
-    skippedTranslocated?: boolean;
-    reason?: string;
-    launcherUpdated: boolean;
-    updatedHosts: string[];
-    failedHosts?: string[];
-    updatedSkills: string[];
-    skippedSkills: string[];
-  };
-}
-
 export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   return request<T>(path, init);
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const scope = cloudSignal();
   const surface = detectClientSurface();
   const suppressTracking = shouldSuppressServerTracking();
   const trackingHeaders = suppressTracking ? {} : getTrackingRequestHeaders();
@@ -283,6 +131,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   const text = await res.text();
+  scope?.throwIfAborted();
   let parsed: unknown = undefined;
   if (text) {
     try {
@@ -344,7 +193,38 @@ async function readAccount(data: unknown, recheck = true): Promise<AccountStatus
 
 const draftScopeHeaders = { 'X-OpenTV-Draft-Scope': '1' };
 
+export function uploadBlobDirect(file: Blob, projectId?: string) {
+  return upload(request, file, projectId);
+}
+
+async function cloudDocs(projectId: string, rows: CanvasRow[]) {
+  const signal = cloudSignal();
+  const docs = rows.map(row => canvasDocument(projectId, row));
+  await signCanvases(request, docs);
+  signal?.throwIfAborted();
+  return docs;
+}
+
+export interface CloudCredential {
+  credentialId: string;
+  canWrite: boolean;
+  expiresAt: string;
+  revokedAt?: string;
+}
+
+function credentialsPath(project: string) {
+  return '/projects/' + encodeURIComponent(project) + '/mcp-tokens';
+}
+
 export const api = {
+  listCredentials: (project: string) => request<{ credentials: CloudCredential[] }>(credentialsPath(project)),
+  createCredential: (project: string, canWrite: boolean) => request<CloudCredential & { token: string }>(
+    credentialsPath(project), { method: 'POST', body: JSON.stringify({ canWrite }) }),
+  revokeCredential: (project: string, id: string) => request<void>(
+    credentialsPath(project) + '/' + encodeURIComponent(id), { method: 'DELETE' }),
+  quoteBatch: quoteBatch.bind(null, request),
+  cloudFeatures: () => request<typeof import('@shared/cloud-features').cloudFeatures>('/features'),
+  renewMedia: (projectId: string, id: string) => signAssets(request, projectId, [id], true),
   async getHealth(): Promise<HealthResponse> {
     return request<HealthResponse>('/health');
   },
@@ -352,7 +232,8 @@ export const api = {
   async listProjects(onWarning?: (message: string) => void): Promise<ProjectMetadata[]> {
     const data = await request<{ warnings?: string[] }>('/projects');
     data.warnings?.forEach((message) => onWarning?.(message));
-    return unwrap<ProjectMetadata[]>(data, 'projects');
+    const rows = unwrap<ProjectMetadata[]>(data, 'projects');
+    return isCloud() ? rows.map(row => projectDocument(row)) : rows;
   },
 
   async createProject(input: {
@@ -363,6 +244,9 @@ export const api = {
     rootDir?: string;
     initialPrompt?: string; draftId?: string;
   }, includeDraftScope = false): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument; draftScope?: string }> {
+    if (isCloud()) {
+      return createdProject(await request('/projects', { method: 'POST', body: JSON.stringify({ name: input.name }) }));
+    }
     const { draftId, ...projectInput } = input;
     const data = await request<{ project?: ProjectMetadata; canvas?: CanvasDocument; draftScope?: string }>('/projects', {
       method: 'POST', headers: includeDraftScope ? draftScopeHeaders : undefined,
@@ -379,6 +263,11 @@ export const api = {
       draftScope?: string;
     } | ProjectMetadata>(`/projects/${encodeURIComponent(projectId)}`,
       includeDraftScope ? { headers: draftScopeHeaders, cache: 'no-store' } : undefined);
+    if (isCloud()) {
+      const canvases = await api.listCanvases(projectId);
+      const project = projectDocument('project' in data ? data.project : data, canvases);
+      return { project, canvases, activeCanvas: canvases[0], draftScope: undefined };
+    }
     return 'project' in data ? data : { project: data };
   },
 
@@ -390,6 +279,7 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
+    if (isCloud()) return (await api.getProject(projectId)).project;
     return unwrap<ProjectMetadata>(data, 'project');
   },
 
@@ -444,14 +334,16 @@ export const api = {
 
   async listCanvases(projectId: string): Promise<CanvasDocument[]> {
     const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/canvases`);
+    if (isCloud()) return cloudDocs(projectId, unwrap<CanvasRow[]>(data, 'canvases'));
     return unwrap<CanvasDocument[]>(data, 'canvases');
   },
 
   async createCanvas(projectId: string, name?: string): Promise<CanvasDocument> {
     const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/canvases`, {
       method: 'POST',
-      body: JSON.stringify({ name }),
+      body: JSON.stringify(isCloud() ? { graph: { name, nodes: [], edges: [] } } : { name }),
     });
+    if (isCloud()) return canvasDocument(projectId, data as CanvasRow);
     return unwrap<CanvasDocument>(data, 'canvas');
   },
 
@@ -460,6 +352,7 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`,
       { signal },
     );
+    if (isCloud()) return (await cloudDocs(projectId, [data as CanvasRow]))[0];
     return unwrap<CanvasDocument>(data, 'canvas');
   },
 
@@ -483,6 +376,10 @@ export const api = {
   },
 
   async renameCanvas(projectId: string, canvasId: string, name: string, expectedRevision: string): Promise<CanvasDocument> {
+    if (isCloud()) {
+      const base = await api.getCanvas(projectId, canvasId);
+      return writeCloudCanvas(request, { ...base, name, revision: expectedRevision }, base);
+    }
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`,
       { method: 'PUT', signal: AbortSignal.timeout(6000), body: JSON.stringify({ name, expectedRevision }) },
@@ -491,6 +388,7 @@ export const api = {
   },
 
   async saveCanvas(projectId: string, canvas: CanvasDocument, clientSaveId?: string): Promise<CanvasDocument> {
+    if (isCloud()) return writeCloudCanvas(request, canvas, canvasBase(canvas));
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.id)}`,
       {
@@ -511,6 +409,19 @@ export const api = {
   async listAssets(projectId?: string, kind?: AssetItem['kind']): Promise<AssetItem[]> {
     const url = projectId ? `/projects/${encodeURIComponent(projectId)}/assets` : '/assets';
     const data = await request<unknown>(kind ? `${url}?kind=${kind}` : url);
+    if (isCloud()) {
+      const rows = unwrap<AssetRow[]>(data, 'assets');
+      const signal = cloudSignal();
+      const groups = new Map<string, string[]>();
+      for (const row of rows) {
+        const ids = groups.get(row.projectId) ?? [];
+        ids.push(row.assetId);
+        groups.set(row.projectId, ids);
+      }
+      await Promise.allSettled([...groups].map(([project, ids]) => signAssets(request, project, ids)));
+      signal?.throwIfAborted();
+      return rows.map(row => assetItem(row));
+    }
     return unwrap<AssetItem[]>(data, 'assets');
   },
 
@@ -519,6 +430,12 @@ export const api = {
     file: File,
     opts?: { category?: AssetRef['category']; role?: AssetRef['role']; transcodeToMp4?: boolean },
   ): Promise<AssetItem & { transcodeFailed?: boolean }> {
+    if (isCloud()) {
+      const { asset } = await uploadBlobDirect(file, projectId);
+      if (!asset) throw new Error('Missing uploaded asset');
+      await signAssets(request, projectId, [asset.assetId]);
+      return { ...assetItem(asset, file), category: opts?.category, role: opts?.role };
+    }
     const form = new FormData();
     form.append('file', file);
     if (opts?.category) form.append('category', opts.category);
@@ -532,6 +449,13 @@ export const api = {
   },
 
   async copyAsset(projectId: string, sourceProjectId: string, relativePath: string): Promise<AssetItem> {
+    if (isCloud()) {
+      const { assetId } = await request<{ assetId: string }>(`/projects/${encodeURIComponent(projectId)}/assets/copy`, {
+        method: 'POST', body: JSON.stringify({ sourceProjectId, assetId: relativePath }),
+      });
+      await signAssets(request, projectId, [assetId]);
+      return assetItem({ projectId, assetId });
+    }
     const data = await requestJob<unknown>(`/projects/${encodeURIComponent(projectId)}/assets/copy`, {
       method: 'POST',
       body: JSON.stringify({ sourceProjectId, relativePath }),
@@ -559,11 +483,18 @@ export const api = {
   },
 
   getAssetFileUrl(projectId: string | null | undefined, asset: Parameters<typeof buildAssetUrl>[1]) {
+    if (isCloud()) {
+      const ref = typeof asset === 'string' ? { relativePath: asset } : asset;
+      const owner = ref.sourceProjectId || projectId;
+      if (owner && ref.relativePath && !/^(https?:|data:|blob:)/.test(ref.relativePath)) {
+        return signedUrl(owner, ref.relativePath);
+      }
+    }
     return buildAssetUrl(projectId, asset, apiUrl());
   },
 
   async assetFileExists(projectId: string, relativePath: string, signal?: AbortSignal): Promise<boolean> {
-    const url = buildAssetUrl(projectId, { relativePath }, apiUrl());
+    const url = buildAssetUrl(projectId, { relativePath: isCloud() ? cloudAssetId(relativePath) : relativePath }, apiUrl());
     if (!url) return false;
     const response = await apiFetch(url, { method: 'HEAD', cache: 'no-store', signal });
     if (response.status === 403 || response.status === 404) return false;
@@ -638,6 +569,10 @@ export const api = {
   },
 
   async listJobs(projectId: string): Promise<WorkflowJob[]> {
+    if (isCloud()) {
+      const rows = await request<JobRow[]>(`/generation/jobs?projectId=${encodeURIComponent(projectId)}`, { cache: 'no-store' });
+      return rows.map(workflowJob);
+    }
     const data = await request<unknown>(`/jobs?projectId=${encodeURIComponent(projectId)}`, { cache: 'no-store' });
     return unwrap<WorkflowJob[]>(data, 'jobs');
   },
@@ -649,6 +584,10 @@ export const api = {
   },
 
   async cancelJob(jobId: string, projectId: string): Promise<{ ok?: boolean; job?: WorkflowJob }> {
+    if (isCloud()) {
+      const row = await request<JobRow>('/generation/jobs/' + encodeURIComponent(jobId) + '/cancel', { method: 'POST' });
+      return { job: workflowJob(row), ok: true };
+    }
     return request(`/jobs/${encodeURIComponent(jobId)}/cancel?projectId=${encodeURIComponent(projectId)}`, {
       method: 'POST',
       body: JSON.stringify({}),
@@ -724,7 +663,7 @@ export const api = {
     if (opts?.refresh) params.set('refresh', '1');
     const qs = params.toString();
     const data = await request<unknown>(
-      qs ? `/templates?${qs}` : '/templates',
+      (isCloud() ? '/projects' : '') + (qs ? `/templates?${qs}` : '/templates'),
       opts?.refresh ? { cache: 'no-store' } : undefined,
     );
     const templates = unwrap<WorkflowTemplate[]>(data, 'templates');
@@ -768,6 +707,9 @@ export const api = {
     templateId: string;
     name?: string;
   }): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
+    if (isCloud()) return createdProject(await request('/projects/from-template', {
+      method: 'POST', body: JSON.stringify(input),
+    }));
     const data = await requestJob<Record<string, unknown>>('/projects/from-template', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -781,6 +723,12 @@ export const api = {
     projectId: string,
     input: { templateId: string; name?: string },
   ): Promise<CanvasDocument> {
+    if (isCloud()) {
+      const { canvas } = await request<{ canvas: CanvasRow }>(`/projects/${encodeURIComponent(projectId)}/canvases/from-template`, {
+        method: 'POST', body: JSON.stringify(input),
+      });
+      return canvasDocument(projectId, canvas);
+    }
     const data = await requestJob<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/from-template`,
       {

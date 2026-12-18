@@ -10,6 +10,8 @@ import type {
   StoryCanvasSyncRequest, StoryCanvasSyncResult, StoryMediaSnapshot, StoryNodeGenerateRequest,
   StoryNodeGenerateResult, StoryVideoRenderResult, ValidationReport,
 } from '@shared/interactive-types';
+import { api } from './client';
+import { cloudSignal, isCloud } from './cloud';
 import { apiFetch, apiUrl } from './transport';
 
 export type StoryMutationResponse = { story: InteractiveStoryDocument; validation: ValidationReport };
@@ -35,6 +37,7 @@ export class InteractiveExportBlockedError extends Error {
 }
 
 export function storyMediaUrl(projectId: string, path?: string, url?: string) {
+  if (isCloud()) return api.getAssetFileUrl(projectId, { relativePath: path || '', url });
   return buildAssetUrl(projectId, { relativePath: path || '', url }, apiUrl());
 }
 
@@ -64,7 +67,10 @@ async function request(path: string, method: string, body?: unknown, signal?: Ab
 }
 
 async function json<Result>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<Result> {
-  return (await request(path, method, body, signal)).json();
+  const scope = cloudSignal();
+  const data = await (await request(path, method, body, signal)).json();
+  scope?.throwIfAborted();
+  return data;
 }
 
 function exportSummary(header: string | null): InteractiveExportSummary | null {
@@ -132,6 +138,12 @@ export function syncNodeFromCanvas(projectId: string, storyId: string, req: Stor
 }
 
 export const interactiveApi = {
+  async release(storyId: string) {
+    const { url } = await json<{ url: string }>('/interactive/' + encodeURIComponent(storyId) + '/releases', 'POST', {});
+    const preview = new URL(url);
+    if (preview.protocol !== 'https:' || preview.hostname === window.location.hostname) throw new Error('Invalid preview origin');
+    return preview.href;
+  },
   generateNodeMedia,
   batchGenerateMedia,
   linkNodeToCanvas,

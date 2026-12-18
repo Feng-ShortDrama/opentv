@@ -1,3 +1,4 @@
+import { cloudNodeBusy, isCloud } from '@/api/cloud';
 import { mediaLimitMessage, sanitizeUserErrorMessage } from '@shared/media-limit';
 import { displayNodeLabel } from '@/utils/nodeVisuals';
 import { animateSpinner } from '@/utils/animateSpinner';
@@ -175,9 +176,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       }),
     [activeCanvas, nodeSnapshot, locale, activeEntities, canvasMediaHealth],
   );
-  const runDisabledReason = !modelAvailability.ready
-    ? modelAvailability.reason
-    : mediaIssue?.message;
+  const busy = useAppStore(s => cloudNodeBusy(s.jobs, s.activeProjectId, s.activeCanvasId, id));
+  const runDisabledReason = busy ? t.cloud.running : !modelAvailability.ready ? modelAvailability.reason : mediaIssue?.message;
 
   const portMode = canvasPortMode(nodeSnapshot);
   const inputPorts = useMemo(
@@ -569,7 +569,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     <span>{isZh ? '重新登录' : 'Sign in again'}</span>
                   </Button>
                 )}
-                {data.errorCode !== 'auth_expired' && (
+                {!isCloud() && data.errorCode !== 'auth_expired' && (
                   <Button
                     type="button"
                     variant="secondary"

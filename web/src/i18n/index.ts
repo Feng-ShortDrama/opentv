@@ -1,3 +1,4 @@
+import { cloudEn, cloudZh } from './cloud.ts';
 import { jaStageActors, koStageActors } from './stage3d.ts';
 import { en as enBase } from './en.ts';
 import { zh as zhBase } from './zh.ts';
@@ -6,8 +7,8 @@ import { openskydiveJa, voiceCompanionKo, voiceCompanionJa, openskydiveKo } from
 import type { Locale } from './locale.ts';
 export type { Locale } from './locale.ts';
 
-const en = { ...enBase, canvasDraft: enCanvasDraft };
-const zh = { ...zhBase, canvasDraft: zhCanvasDraft };
+const en = { ...enBase, cloud: cloudEn, canvasDraft: enCanvasDraft };
+const zh = { ...zhBase, cloud: cloudZh, canvasDraft: zhCanvasDraft };
 export type TranslationDict = typeof zh;
 
 const jaNavigation = {

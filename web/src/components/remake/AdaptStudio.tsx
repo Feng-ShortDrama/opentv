@@ -53,6 +53,8 @@ import {
 } from '@shared/adapt-timing';
 import type { AdaptProductionSettings } from '@shared/types';
 import { buildAdaptStoryboardPath } from '../../router/paths';
+import { cloudEnabled, cloudScope, isCloud } from '@/api/cloud';
+import { sha256Hex } from './referenceFile';
 import { useI18n } from '../../store/useI18n';
 import { extractFirstUrl, storyLimits, validateVideo } from './adapt-input';
 import { agentDraftScope, homeDraftKey, useAppStore } from '../../store/useAppStore';
@@ -92,7 +94,6 @@ const POSTER_STILLS = [
 ];
 
 const ACTIVE_SESSION_KEY = 'opentv_adapt_active_id';
-const HASH_MAX_BYTES = 150 * 1024 * 1024;
 const LOOKUP_DEBOUNCE_MS = 450;
 
 const reviewReason = {
@@ -137,17 +138,12 @@ function readBootTarget(): BootTarget | null {
     const params = new URL(window.location.href).searchParams;
     const fromUrl = params.get('session') || params.get('adapt');
     if (fromUrl) return { id: fromUrl, runId: params.get('run'), fromUrl: true };
+    if (isCloud()) return null;
     const stored = localStorage.getItem(ACTIVE_SESSION_KEY);
     return stored ? { id: stored, runId: null, fromUrl: false } : null;
   } catch {
     return null;
   }
-}
-
-async function sha256Hex(file: File): Promise<string | null> {
-  if (file.size > HASH_MAX_BYTES || !globalThis.crypto?.subtle) return null;
-  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function formatRelativeTime(iso: string, locale: string): string {
@@ -831,7 +827,7 @@ function BreakdownPanel({ label, children }: { label: string; children: React.Re
 
 export function AdaptStudio() {
   const navigate = useNavigate();
-  const { app, home, remake: { studio: t } } = useI18n();
+  const { app, home, cloud, remake: { studio: t } } = useI18n();
   const locale = useAppStore(s => s.locale);
   const isZh = locale === 'zh-CN';
   const steps = [t.breakdown, t.cast, t.shoot];
@@ -851,7 +847,7 @@ export function AdaptStudio() {
 
   const account = useAppStore(s => s.accountStatus);
   const storage = useAppStore(s => s.preferences);
-  const draftStore = sourceDraftStore(storage, agentDraftScope(account), Boolean(homeDraftKey(account)));
+  const draftStore = sourceDraftStore(storage, cloudScope()?.generation.toString() ?? agentDraftScope(account), !isCloud() && Boolean(homeDraftKey(account)));
   const sourceDraft = useStore(draftStore);
   const { sourceTab, storyTitle, storyText, videoUrl, sampleId } = sourceDraft;
   const [confirmClear, setConfirmClear] = useState<typeof sourceDraft | null>(null);
@@ -949,8 +945,8 @@ export function AdaptStudio() {
 
   const syncSessionUrl = (id: string | null, runId: string | null) => {
     try {
-      if (id) localStorage.setItem(ACTIVE_SESSION_KEY, id);
-      else localStorage.removeItem(ACTIVE_SESSION_KEY);
+      if (!isCloud() && id) localStorage.setItem(ACTIVE_SESSION_KEY, id);
+      else if (!isCloud()) localStorage.removeItem(ACTIVE_SESSION_KEY);
       const url = new URL(window.location.href);
       url.searchParams.delete('adapt');
       if (id) url.searchParams.set('session', id);
@@ -1146,7 +1142,11 @@ export function AdaptStudio() {
     return () => window.clearTimeout(timer);
   }, [draft]);
 
-  const link = useMemo(() => extractFirstUrl(videoUrl), [videoUrl]);
+  const scrape = cloudEnabled('YtDlpScrape');
+  const link = useMemo(() => {
+    const value = extractFirstUrl(videoUrl);
+    return scrape || (value && /^https?:.*\.(mp4|mov|webm)$/i.test(value.split(/[?#]/)[0])) ? value : null;
+  }, [videoUrl, scrape]);
   const lookupTarget = useMemo(() => {
     if (sourceTab === 'link') {
       return link ? { key: `link:${link}`, body: { videoUrl: link } } : null;
@@ -1661,7 +1661,7 @@ export function AdaptStudio() {
     setSelectedVideoId(video?.id ?? null);
     setVideoHash(null);
     const request = ++hashRequestRef.current;
-    if (video) void sha256Hex(video.file).then(hash => {
+    if (video && !isCloud()) void sha256Hex(video.file).then(hash => {
       if (request === hashRequestRef.current) setVideoHash(hash);
     }).catch(() => {});
   };
@@ -1825,7 +1825,7 @@ export function AdaptStudio() {
                       if (reuseMatch) void reuseSource();
                       else void handleAnalyze();
                     }}
-                    placeholder={t.urlHint}
+                    placeholder={scrape ? t.urlHint : cloud.direct}
                     aria-label={t.kind.url}
                     aria-invalid={invalidLink}
                     aria-describedby={reuseMatch ? undefined : 'adp-source-status'}

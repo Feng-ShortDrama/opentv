@@ -1,3 +1,4 @@
+import { cloudScope, isCloud, subscribeWorkspace } from '../api/cloud';
 import { createConfirmationRequest, type ConfirmationState } from './appConfirmation';
 import { BRAND } from '../../../shared/brand.ts';
 import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
@@ -124,65 +125,8 @@ import type { WorkflowActionContext } from './workflowActions';
 
 export type { ThemeMode };
 export type { HomeTab, ViewMode };
-export type SettingsSection =
-  | 'account'
-  | 'usage'
-  | 'providers'
-  | 'local-h3'
-  | 'openskydive'
-  | 'defaults'
-  | 'local'
-  | 'mcp'
-  | 'general'
-  | 'appearance'
-  | 'privacy'
-  | 'help'
-  | 'about';
-
-export function normalizeSettingsSection(section?: string): SettingsSection {
-  switch (section) {
-    case 'account':
-      return 'account';
-    case 'usage':
-    case 'subscription':
-      return 'usage';
-    case 'providers':
-    case 'models':
-      return 'providers';
-    case 'local-h3':
-    case 'h3':
-      return 'local-h3';
-    case 'openskydive':
-    case 'opendive':
-    case 'voice':
-      return 'openskydive';
-    case 'defaults':
-    case 'default-models':
-      return 'defaults';
-    case 'local':
-    case 'agents':
-      return 'local';
-    case 'mcp':
-    case 'plugins':
-      return 'mcp';
-    case 'general':
-    case 'canvas':
-    case 'notifications':
-      return 'general';
-    case 'appearance':
-      return 'appearance';
-    case 'privacy':
-    case 'computer':
-      return 'privacy';
-    case 'help':
-    case 'feedback':
-      return 'help';
-    case 'about':
-      return 'about';
-    default:
-      return 'general';
-  }
-}
+import { normalizeSettingsSection, type SettingsSection } from './settingsSection';
+export { normalizeSettingsSection, type SettingsSection };
 
 export interface CanvasHistorySnapshot {
   fields?: Pick<CanvasDocument, 'name' | 'viewport' | 'consistencyLock'>;
@@ -1141,8 +1085,8 @@ interface StoreHost {
 
 // Project bundles include drafts, even when there is no rendered media to stitch.
 export const canOpenExport = (state: AppState) => Boolean(state.getActiveCanvas()?.nodes.length);
-export const showPricing = (state: AppState) => state.standalone
-  ? state.runtimeConfig.featureFlags.pricingPageEnabled : state.billing.available;
+export const showPricing = (state: AppState) => !isCloud() && (state.standalone
+  ? state.runtimeConfig.featureFlags.pricingPageEnabled : state.billing.available);
 export const showAccountAction = (state: AppState) => state.accountStatus?.signedIn ? state.canLogout : state.canLogin;
 export const planLabel = (state: AppState) =>
   state.standalone ? state.accountStatus?.plan ?? state.accountStatus?.billing?.planTier
@@ -1216,9 +1160,18 @@ export function setCapabilities(next: Capabilities) {
 }
 
 export function initializeStore(preferences: Preferences, host?: StoreHost) {
-  const lifetime = new AbortController();
+  let lifetime = new AbortController();
   const saves = host ? createCanvasSaves() : standaloneSaves;
-  const store = createAppStore(preferences, lifetime.signal, saves, host);
+  let store = createAppStore(preferences, lifetime.signal, saves, host);
+  const unsubscribeWorkspace = subscribeWorkspace(() => {
+    const { locale, theme } = store.getState();
+    lifetime.abort();
+    saves.resetWorkspace();
+    lifetime = new AbortController();
+    store = createAppStore(preferences, lifetime.signal, saves, host);
+    store.setState({ locale, theme });
+    activeStore = store;
+  });
   activeStore = store;
   applyThemeToDom(store.getState().theme, host?.root);
   return {
@@ -1232,6 +1185,7 @@ export function initializeStore(preferences: Preferences, host?: StoreHost) {
       applyThemeToDom(theme, host?.root);
     },
     dispose() {
+      unsubscribeWorkspace();
       lifetime.abort();
       if (activeStore === store) activeStore = undefined;
       return saves.dispose();
@@ -1330,6 +1284,7 @@ function createAppStore(
     if (hasUnsavedChanges(key)) return deferRefresh(projectId, canvasId, canvas.revision);
     const current = store.getState().canvases[key];
     if (current && canvas.updatedAt < current.updatedAt) return;
+    if (isCloud() && current?.revision && canvas.revision && BigInt(canvas.revision) < BigInt(current.revision)) return;
     rememberCanvasBase(undefined, canvas);
     store.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
     const active = store.getState();
@@ -1565,7 +1520,7 @@ function createAppStore(
 
   // Mounted builds delegate UI preferences to the host shell and omit local config persistence.
   const uiPrefsSync =
-    mountedBuild
+    mountedBuild || isCloud()
       ? undefined
       : host
         ? undefined
@@ -1790,7 +1745,7 @@ function createAppStore(
   drawerPinned: uiPrefsSync ? uiPrefsSync.initial.drawerPinned : readStoredDrawerPinned(preferences),
   drawerExpanded: false,
   viewMode: 'canvas',
-  agentDock: 'sidebar',
+  agentDock: isCloud() ? 'closed' : 'sidebar',
   canvasToolMode: 'select',
   canvasInputMode: uiPrefsSync ? uiPrefsSync.initial.canvasInputMode : readStoredCanvasInputMode(preferences),
   canvasScrollbarMode: uiPrefsSync ? uiPrefsSync.initial.canvasScrollbarMode : readStoredCanvasScrollbarMode(preferences),
@@ -1823,6 +1778,26 @@ function createAppStore(
           set({ projectsLoaded: true });
         });
 
+      if (isCloud()) {
+        if (host) {
+          void capabilities.session.getAccount().then(result => {
+            if (!signal.aborted && result.ok) set({ accountStatus: toAccountStatus(result.data) });
+          });
+        } else {
+          // The features request has already verified the OIDC cookie and membership.
+          set({ accountStatus: { mode: 'opendesign', signedIn: true, connectorInstalled: false,
+            workspaceId: cloudScope()?.id, checkedAt: new Date().toISOString() }, canLogin: false, canLogout: false });
+        }
+        void get().refreshModels();
+        void api.listTemplates({ locale: get().locale }).then(templates => set({ templates }))
+          .catch(async () => {
+            const { getTranslations } = await import('../i18n');
+            if (!signal.aborted) get().pushToast(getTranslations(get().locale).cloud.failed, 'error');
+          });
+        await projectsPromise;
+        set({ bootstrapped: true });
+        return;
+      }
       const accountAtStart = ++accountRequest;
       const billingAtStart = billingVersion;
       const settingsVersion = permissionVersion;
@@ -2061,6 +2036,7 @@ function createAppStore(
       });
       void get().refreshCanvasMediaHealth(projectId, targetCanvasId);
 
+      if (isCloud()) get().handleAppEvent({ type: 'connected', timestamp: new Date().toISOString() });
       void get().refreshProjectAssets(projectId);
       void get().loadSessions(projectId, targetCanvasId);
       return { ok: true, project, canvasId: targetCanvasId };
@@ -2161,7 +2137,7 @@ function createAppStore(
     // here leaves the old URL (and active tab) pointing at the previous project.
     const loadingSessions = get().loadSessions(project.id, targetCanvasId);
 
-    if (input.launchAgent && (input.initialPrompt?.trim() || uploadedAttachments.length > 0)) {
+    if (!isCloud() && input.launchAgent && (input.initialPrompt?.trim() || uploadedAttachments.length > 0)) {
       await loadingSessions;
       lifetime.signal.throwIfAborted();
       set({ agentDock: 'sidebar' });
@@ -2296,7 +2272,7 @@ function createAppStore(
         };
       });
       void get().refreshCanvasMediaHealth(projectId, canvasId);
-      void api.updateProject(projectId, { activeCanvasId: canvasId }).catch(() => {});
+      if (!isCloud()) void api.updateProject(projectId, { activeCanvasId: canvasId }).catch(() => {});
       void get().loadSessions(projectId, canvasId);
       return { ok: true, canvas };
     } catch (err) {
@@ -3669,7 +3645,7 @@ function createAppStore(
   },
 
   refreshCanvasMediaHealth: async (projectId, canvasId, canvasOverride) => {
-    if (signal.aborted) return {};
+    if (isCloud() || signal.aborted) return {};
     const key = canvasKey(projectId, canvasId);
     const targetCanvas = canvasOverride ?? get().canvases[key];
     const { seq, health } = await probeCanvasMediaHealth(
@@ -3778,6 +3754,12 @@ function createAppStore(
   },
 
   refreshModels: async (opts) => {
+    if (isCloud() && !host) {
+      const models = initialModels.filter(m => m.providerKind !== 'local-video' && m.providerKind !== 'local-agent')
+        .map(m => ({ ...m, providerKind: 'opendesign-account' as const, providerId: 'opendesign' }));
+      set({ models, modelsLoaded: true, modelsStatus: 'ready', modelDefaults: modelDefaults(models, {}) });
+      return true;
+    }
     const request = ++modelRequest;
     if (!capabilities.models) return false;
     if (!get().modelsLoaded || get().modelsStatus === 'error') {
@@ -3802,6 +3784,7 @@ function createAppStore(
     }
     const query = opts?.q?.trim().toLowerCase();
     const models = catalogModels(catalog).filter((m) =>
+      (!isCloud() || m.providerKind === 'opendesign-account') &&
       (!opts?.providerId || m.providerId === opts.providerId) &&
       (!query || [m.id, m.name, m.displayName, ...m.categories, ...(m.aliases ?? []), m.description]
         .some((label) => label?.toLowerCase().includes(query))));
@@ -3821,6 +3804,7 @@ function createAppStore(
   },
 
   refreshAccount: async (refresh, opts) => {
+    if (isCloud() && !host) return get().accountStatus;
     if (pendingAccountChange) await pendingAccountChange.catch(() => null);
     if (signal.aborted) return null;
     const version = ++accountRequest;
@@ -3868,6 +3852,7 @@ function createAppStore(
   },
   clearSessionExpired: () => set({ sessionExpired: false }),
   syncAccountOnReturn: async (fromOtherTab) => {
+    if (isCloud()) return;
     // The shell owns account changes. Only a checkout return needs a host refresh.
     if (!get().standalone && (fromOtherTab || !pendingCheckout)) return;
     if (fromOtherTab) {
@@ -4145,6 +4130,7 @@ function createAppStore(
   },
 
   loadAgentTasks: async () => {
+    if (isCloud()) return;
     const lifetime = accountLifetime;
     const before = get().agentTasks;
     try {
@@ -4185,6 +4171,7 @@ function createAppStore(
   },
 
   openSettings: (section) => {
+    if (isCloud()) return;
     // SettingsPage commits route state only once navigation succeeds.
     navigateApp(buildSettingsPath(normalizeSettingsSection(section ?? get().settingsSection)));
   },
@@ -4217,6 +4204,7 @@ function createAppStore(
   },
 
   loadSessions: async (projectId, canvasId) => {
+    if (isCloud()) return;
     const lifetime = accountLifetime;
     const targetCanvasId = canvasId?.trim() || undefined;
     const beforeTasks = get().agentTasks;
@@ -4742,6 +4730,7 @@ function createAppStore(
     if (!viaLink) navigateApp(homeTabToPath('pricing'));
   },
   openModal: (kind, section, hookId) => {
+    if (isCloud() && ['link-folder', 'pricing', 'provider-setup', 'settings'].includes(kind)) return;
     if (kind === 'settings') {
       get().openSettings(section ?? 'providers');
     } else if (kind === 'pricing') {
@@ -4820,6 +4809,7 @@ function createAppStore(
       if (!state.activeProjectId) return;
       void state.loadSessions(state.activeProjectId);
       const projectId = state.activeProjectId;
+      if (isCloud() && state.activeCanvasId) refreshRemoteCanvas(projectId, state.activeCanvasId);
       const previous = new Set(state.jobs.filter(job => job.projectId === projectId));
       void api.listJobs(projectId).then(jobs => {
         if (get().activeProjectId !== projectId) return;
@@ -4881,7 +4871,7 @@ function createAppStore(
       const job = event.payload.job as WorkflowJob;
       updateJob(job);
       if (job.status === 'completed' || job.status === 'error' || job.status === 'waiting') {
-        if (job.status === 'completed' && get().accountStatus?.signedIn) {
+        if (!isCloud() && job.status === 'completed' && get().accountStatus?.signedIn) {
           scheduleCloudBalanceRefresh(() => {
             void get().refreshAccount(true, { skipModels: true });
           });

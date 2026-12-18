@@ -1,3 +1,4 @@
+import { cloudNodeBusy, isCloud } from '@/api/cloud';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
@@ -1048,7 +1049,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const isZh = locale === 'zh-CN';
   const qCopy = queueCopy[locale];
   const allPresets = useMemo(() => [...userPresets, ...OFFICIAL_MATERIAL_PRESETS], [userPresets]);
-  const isActive = node.data.status === 'running';
+  const isActive = node.data.status === 'running' || cloudNodeBusy(jobs, activeProjectId, activeCanvasId, node.id);
   const isQueued = node.data.status === 'queued';
   const isRunning = isActive || isQueued;
   const queuedJob = useMemo(
@@ -1634,8 +1635,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   };
 
   const [pickerUpgradeEntryId, setPickerUpgradeEntryId] = useState<string>(() => createTrackingEntryId());
-  const showModelPickerUpgrade =
-    openPop?.kind === 'models' &&
+  const showModelPickerUpgrade = !isCloud() && openPop?.kind === 'models' &&
     !hasConfiguredByokProvider(providers) &&
     Boolean(accountStatus?.signedIn) &&
     modelTab !== 'text' &&
@@ -3461,7 +3461,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   {isZh ? '换一个可用模型' : 'Switch to an available model'}
                 </Button>
               )}
-              {nodeModelCheck.canSwitchWorkspace && (
+              {!isCloud() && <>{nodeModelCheck.canSwitchWorkspace && (
                 <Button
                   type="button"
                   variant="outline"
@@ -3479,7 +3479,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 onClick={() => openSettings('providers')}
               >
                 {isZh ? '配置自带 Key' : 'Configure your own API key'}
-              </Button>
+              </Button></>}
             </div>
           </div>
         )}
@@ -4170,7 +4170,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   className="otv-dock-run-btn"
                   data-testid="dock-run-btn"
                   data-unavailable={isRunBlocked ? 'true' : undefined}
-                  disabled={isRunBlocked}
+                  disabled={isRunBlocked || isActive}
                   loading={isActive}
                   icon={
                     isActive

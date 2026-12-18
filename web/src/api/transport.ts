@@ -4,6 +4,7 @@ import { shellFetch, type ShellSdk } from '@opendesignai/shell-sdk';
 import { hostedApiPrefix, standaloneApiPrefix } from '../../../shared/api-prefix.ts';
 import { localStartupRead, waitForProxyOrAbort } from '../../../shared/desktop-startup.ts';
 import { abortJobRequests } from './job-poll.ts';
+import { isCloud, scopedRequest, switchWorkspace } from './cloud.ts';
 
 interface ApiMount {
   manifest: { name: string };
@@ -43,6 +44,9 @@ export function mountApi({ manifest, sdk, account }: ApiMount): () => void {
     send: sdk.fetch ?? shellFetch, session: sdk.session,
     requests: new AbortController(), paused: needsLogin(account), streams: new Set(),
   };
+  let workspace = account?.workspace?.id;
+  let user = account?.user?.id;
+  if (workspace) switchWorkspace(workspace);
   const off = sdk.session.on('accountChanged', (next) => {
     if (mounted !== host) return;
     const previous = host.requests;
@@ -51,6 +55,12 @@ export function mountApi({ manifest, sdk, account }: ApiMount): () => void {
     // Also stop polling between HTTP requests, before the next account can issue a read.
     abortJobRequests();
     previous.abort();
+    const id = next.workspace?.id;
+    if ((isCloud() || id) && (workspace !== id || user !== next.user?.id)) {
+      workspace = id;
+      user = next.user?.id;
+      switchWorkspace(id ?? '');
+    }
     host.streams.forEach(listener => listener('reset'));
   });
   mounted = host;
@@ -62,11 +72,12 @@ export function mountApi({ manifest, sdk, account }: ApiMount): () => void {
     host.requests.abort();
     host.streams.forEach(listener => listener('dispose'));
     host.streams.clear();
+    if (isCloud()) switchWorkspace();
   };
 }
 
 export function apiUrl(path = ''): string {
-  const prefix = mounted === undefined ? standaloneApiPrefix : hostedApiPrefix;
+  const prefix = mounted === undefined && !isCloud() ? standaloneApiPrefix : hostedApiPrefix;
   for (const base of [hostedApiPrefix, standaloneApiPrefix]) {
     if (path.startsWith(base) && /^[/?#]?$/.test(path.charAt(base.length))) {
       path = path.slice(base.length);
@@ -99,6 +110,15 @@ let waitForProxy = !mountedBuild && typeof document !== 'undefined' && document.
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const host = mounted;
   const url = apiUrl(path);
+  if (isCloud()) {
+    init = scopedRequest(init);
+    init.signal?.throwIfAborted();
+    if (host === undefined) {
+      const response = await standaloneFetch(url, { ...init, credentials: 'same-origin', redirect: 'error' });
+      init.signal?.throwIfAborted();
+      return response;
+    }
+  }
   if (host === undefined) {
     // Pending background reads could otherwise occupy every Chromium HTTP/1
     // connection before the project, its JS chunks or the orb can load.
@@ -132,6 +152,19 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
   }
   return response;
+}
+
+// Presigned PUTs are the only cross-origin writes. Never forward shell headers or cookies.
+export async function putPart(url: string, body: Blob, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (new URL(url).protocol !== 'https:') throw new Error('Invalid upload URL');
+  const response = await standaloneFetch(url, {
+    method: 'PUT', body, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal,
+  });
+  signal.throwIfAborted();
+  const etag = response.headers.get('etag');
+  if (!response.ok || !etag) throw new Error('Part upload failed');
+  return etag;
 }
 
 export function watchApiSession(listener: SessionListener): (() => void) | null {

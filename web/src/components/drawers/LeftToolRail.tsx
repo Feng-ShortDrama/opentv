@@ -1,3 +1,4 @@
+import { cloudEnabled, isCloud } from '@/api/cloud';
 import React from 'react';
 import RiAddBoxLine from 'open-design-ui/icons/add-box-line';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
@@ -102,7 +103,7 @@ export const LeftToolRail: React.FC = () => {
               </React.Fragment>
             );
           })}
-          <Button
+          {cloudEnabled('Sculta3D') && <Button
             type="button"
             variant="plain"
             className="otv-rail-btn"
@@ -117,11 +118,11 @@ export const LeftToolRail: React.FC = () => {
           >
             <RiBox3Line size={17} aria-hidden="true" />
             <span>{isZh ? '3D 场景' : '3D'}</span>
-          </Button>
+          </Button>}
         </div>
 
         <div className="otv-rail-group otv-rail-group-bottom">
-          <IconButton
+          {!isCloud() && <IconButton
             type="button"
             variant="ghost"
             size="xs"
@@ -133,7 +134,7 @@ export const LeftToolRail: React.FC = () => {
               openModal('settings', 'general');
             }}
             data-testid="rail-settings-btn"
-          />
+          />}
           <IconButton
             type="button"
             variant="ghost"

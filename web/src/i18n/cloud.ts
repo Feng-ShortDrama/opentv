@@ -1,0 +1,28 @@
+export const cloudEn = {
+  running: 'Generation in progress', studio: 'TV Studio', workspace: 'Workspace ID', unavailable: 'Could not open this workspace.',
+  idea: 'Start with a sentence', blank: 'Blank canvas', canvas: 'Infinite canvas', storyboard: 'Storyboard',
+  branches: 'Interactive branches', prompt: 'Describe the scene you want to create', send: 'Add to canvas',
+  saved: 'Added the idea to your canvas. The director is unavailable.',
+  conflict: 'The canvas changed elsewhere. Refresh and merge your edits? Your draft is kept and your changes take priority. Cancel to leave the draft unsaved.',
+  quote: (cost: string, cap: string) => `Generation estimate • ${cost} credits\nRetake limit • ${cap} credits\nConfirm to start this batch.`,
+  changed: 'The draft or quote changed. Review your canvas and request a new quote.',
+  selection: 'Choose one node or the whole canvas for a cloud quote.',
+  failed: 'The operation failed. Please try again.',
+  token: 'Create token', revoke: 'Revoke', write: 'Allow changes', read: 'Read only',
+  secret: 'Copy this token now. It will only be shown once.', publish: 'Publish isolated preview',
+  direct: 'Direct MP4, MOV or WebM link', templates: 'Template library',
+};
+export const cloudZh = {
+  running: '正在生成', studio: 'TV 工作室', workspace: '工作区 ID', unavailable: '无法打开此工作区。',
+  idea: '一句话拍剧', blank: '空白无限画布', canvas: '无限画布', storyboard: '分镜故事板',
+  branches: '互动剧分支', prompt: '描述你想拍摄的画面', send: '添加到画布',
+  saved: '创意已添加到画布，导演服务暂不可用。',
+  conflict: '画布已在其他位置更新。要刷新并合并你的编辑吗？将保留草稿，冲突字段以你的修改为准。取消后草稿仍未保存。',
+  quote: (cost: string, cap: string) => `生成报价 · ${cost} 点\n重拍上限 · ${cap} 点\n确认后将开始本批次生成。`,
+  changed: '草稿或报价已变化，请检查画布并重新获取报价。',
+  selection: '云端报价支持单个节点或整张画布，请重新选择。',
+  failed: '操作失败，请重试。',
+  token: '创建令牌', revoke: '吊销', write: '允许写入', read: '只读',
+  secret: '令牌仅显示一次，请立即复制。', publish: '发布独立预览链接',
+  direct: 'MP4、MOV 或 WebM 视频直链', templates: '模板库',
+};

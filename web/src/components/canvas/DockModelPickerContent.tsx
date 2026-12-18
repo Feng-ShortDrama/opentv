@@ -1,3 +1,4 @@
+import { isCloud } from '@/api/cloud';
 import React, { useState } from 'react';
 import { useMembership } from '../billing/useMembership';
 import { benefitLabel } from '../billing/MembershipView';
@@ -238,7 +239,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
     );
   };
 
-  const showLocalAgentGroup = modelTab === 'text' && localAgentModels.length > 0;
+  const showLocalAgentGroup = !isCloud() && modelTab === 'text' && localAgentModels.length > 0;
   const showModeCompatibilityGroups =
     modelTab === 'video' && Boolean(activeModeLabel) && incompatibleModels.length > 0;
   const hasAnyModels =
@@ -278,7 +279,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
         </div>
       </div>
 
-      {canLogin && !hasConfiguredByokProvider(providers) && !accountStatus?.signedIn && (
+      {!isCloud() && canLogin && !hasConfiguredByokProvider(providers) && !accountStatus?.signedIn && (
         <div
           className="otv-model-banner otv-model-banner-signin"
           data-testid="model-picker-signin-banner"
@@ -298,7 +299,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
         </div>
       )}
 
-      {!hasConfiguredByokProvider(providers) &&
+      {!isCloud() && !hasConfiguredByokProvider(providers) &&
         accountStatus?.signedIn &&
         modelTab !== 'text' &&
         pricing &&
@@ -389,7 +390,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
         )}
       </div>
 
-      {modelTab === 'text' && localAgentModels.length === 0 && !modelSearch.trim() && onOpenLocalAgentsSettings && (
+      {!isCloud() && modelTab === 'text' && localAgentModels.length === 0 && !modelSearch.trim() && onOpenLocalAgentsSettings && (
         <div className="otv-model-local-footer">
           <Button
             type="button"
@@ -404,7 +405,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
         </div>
       )}
 
-      {modelTab === 'video' &&
+      {!isCloud() && modelTab === 'video' &&
         !filteredModels.some((m) => m.providerId === 'local-minimax-h3') &&
         !incompatibleModels.some((entry) => entry.model.providerId === 'local-minimax-h3') && (
         <div className="otv-model-local-footer">

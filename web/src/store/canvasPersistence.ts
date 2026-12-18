@@ -1,3 +1,4 @@
+import { cloudSignal, isCloud } from '../api/cloud';
 import type { StoreApi } from 'zustand';
 import type { CanvasDocument } from '@shared/types';
 import { api } from '../api/client';
@@ -125,7 +126,7 @@ export function canvasPersistence({
       const scope = !mounted && !hosted && (accountStatus || bootstrapped ? draftScope(accountStatus) : startupDraftScope);
       const root = scope && get().projects.find(project => project.id === activeProjectId)?.rootDir;
       let retireDraft: ReturnType<typeof persist>;
-      if (!mounted && !hosted) {
+      if (!mounted && !hosted && !isCloud()) {
         try {
           if (scope && root && doc.projectId === activeProjectId && doc.id === activeCanvasId) {
             retireDraft = persist(doc, [scope, root, activeProjectId, activeCanvasId, draftWriter()]);
@@ -136,6 +137,7 @@ export function canvasPersistence({
           warnDraft();
         }
       }
+      const workspace = cloudSignal();
       queued.set(key, doc);
       canvasSaves.enqueue(key, async () => {
         // Start the PUT synchronously so a subsequent edit cannot retarget
@@ -165,7 +167,9 @@ export function canvasPersistence({
             response = { error };
           }
         }
+        workspace?.throwIfAborted();
         const { finishCanvasWrite } = await import('./writeCanvas');
+        workspace?.throwIfAborted();
         await finishCanvasWrite({
           activeProjectId, get, set, key, clientSaveId, unacknowledged, rebase, originals, queued, acknowledge,
         }, sent, response);

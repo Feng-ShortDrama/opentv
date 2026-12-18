@@ -12,6 +12,8 @@ type Save = {
   failures: number;
 };
 
+export class SavePaused extends Error {}
+
 const backoff = [1000, 2000, 4000];
 
 export function createCanvasSaves() {
@@ -31,14 +33,16 @@ export function createCanvasSaves() {
       const write = save.write;
       try {
         await write();
-      } catch {
+      } catch (error) {
+        if (pending.get(key) !== save) return;
         if (write !== save.write) continue;
         save.inFlight = undefined;
         const delay = backoff[save.failures++];
-        if (delay !== undefined) schedule(key, save, delay);
+        if (!(error instanceof SavePaused) && delay !== undefined) schedule(key, save, delay);
         notify();
         return;
       }
+      if (pending.get(key) !== save) return;
       if (write !== save.write) continue;
       save.finished?.();
       if (!mounted) save.retireDraft?.();
@@ -150,6 +154,11 @@ export function createCanvasSaves() {
 
   return {
     enqueue, flush, flushAll, canLeave, beforeUnload, flushForNativeLeave, nativePageHide,
+    resetWorkspace() {
+      for (const save of pending.values()) clearTimeout(save.timer);
+      pending.clear();
+      notify();
+    },
     async dispose() {
       // The shell awaits unmount. Drain the final edits before disconnecting
       // the transport, and never let a retry reach a later mount.

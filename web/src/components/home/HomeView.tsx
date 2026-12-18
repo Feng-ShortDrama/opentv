@@ -1,3 +1,5 @@
+import { isCloud } from '@/api/cloud';
+import { CloudHomeModes } from './CloudHomeModes';
 import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArrowUpLine from 'open-design-ui/icons/arrow-up-line';
@@ -62,9 +64,7 @@ import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 import { HomeExamples } from './HomeExamples';
 import { RecentProjects } from './RecentProjects';
 
-interface StagedLocalFile extends ComposerAttachmentItem {
-  file: File;
-}
+type StagedLocalFile = ComposerAttachmentItem & { file: File };
 
 function canonicalAgentId(raw?: string): string {
   if (!raw || raw === 'builtin' || raw === 'native') return 'opentv-native';
@@ -819,7 +819,7 @@ export function HomeView() {
         {projects.length > 0 && <RecentProjects projects={projects} />}
       </section>
 
-      <section className="otv-home-agent-band" aria-label={t.home.composerAgentBadge}>
+      {isCloud() ? <CloudHomeModes /> : <section className="otv-home-agent-band" aria-label={t.home.composerAgentBadge}>
         <div className="otv-home-agent-inner">
           <div
             ref={composerCardRef}
@@ -1392,7 +1392,7 @@ export function HomeView() {
 
           <HomeExamples prompt={prompt} inputRef={composerInputRef} example={example} busy={busy} />
         </div>
-      </section>
+      </section>}
 
       <FeaturedTemplateWall
         busy={busy}

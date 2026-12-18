@@ -1,3 +1,4 @@
+import { isCloud } from '@/api/cloud';
 import {
   use,
   useCallback,
@@ -490,7 +491,7 @@ export function WorkspaceLayout() {
     );
   }
 
-  const hostChrome = !use(PortalContainer) && isHostChromeMode();
+  const hostChrome = (!use(PortalContainer) && isHostChromeMode()) || isCloud();
   const showAgentLauncher = !hostChrome && agentDock === 'closed';
   const showDockedAgent = !hostChrome && agentDock === 'sidebar';
   const rawActiveWidth = dragAgentWidth ?? savedAgentWidth;

@@ -1,6 +1,9 @@
 import type { StoreApi } from 'zustand';
 import type { CanvasDocument } from '@shared/types';
 import type { AppState } from './useAppStore';
+import { cloudSignal } from '../api/cloud';
+import { getTranslations } from '../i18n';
+import { SavePaused } from './canvasSaves';
 import { api, ApiError } from '../api/client';
 
 interface WriteContext {
@@ -28,6 +31,7 @@ export async function finishCanvasWrite({
       attempts.push(sent);
     }
   }
+  const workspace = cloudSignal();
   let saved: CanvasDocument;
   if (response && 'saved' in response) {
     saved = response.saved;
@@ -37,11 +41,18 @@ export async function finishCanvasWrite({
       recordFailure(error);
       if (!(error instanceof ApiError) || error.status !== 409 || !sent.revision) throw error;
     }
+    if (workspace) {
+      const state = get();
+      if (!await state.requestConfirmation(getTranslations(state.locale).cloud.conflict)) throw new SavePaused();
+      workspace.throwIfAborted();
+    }
     // Read disk before another PUT would evict evidence of a lost ACK.
     const { rebaseConflict } = await import('./reconcileCanvas');
     const { confirmAmbiguousSave } = await import('./discardCanvas');
+    workspace?.throwIfAborted();
     const merged = await rebaseConflict({ get, set, key, unacknowledged, rebase, originals, queued }, sent, confirmAmbiguousSave, api.getCanvas);
     if (!merged) return;
+    workspace?.throwIfAborted();
     sent = merged;
     unacknowledged.set(key, []);
     try {

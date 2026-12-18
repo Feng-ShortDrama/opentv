@@ -6,6 +6,7 @@ import { mediaLimitMessage } from '@shared/media-limit';
 import type { RunConfirmation } from '@shared/run-review';
 import type { CanvasDocument, CanvasNodeData, ModelDescriptor, WorkflowJob } from '@shared/types';
 import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
+import { isCloud } from '../api/cloud';
 import { api, ApiError, JobCancelledError } from '../api/client';
 import { selectTextModels } from '../platform/models';
 import { trackUiClick } from '../tracking/tracert';
@@ -25,6 +26,55 @@ export interface WorkflowActionContext {
   workspaceFailure: (code: string | undefined, message: string) => string | undefined;
 }
 
+const requestingQuote = new WeakSet<WorkflowActionContext>();
+
+async function runCloud(ctx: WorkflowActionContext, scope: WorkflowScope, overrides?: Record<string, unknown>) {
+  const get = ctx.store.getState;
+  const state = get();
+  const copy = getTranslations(state.locale).cloud;
+  const canvas = state.getActiveCanvas();
+  if (!canvas || ctx.signal.aborted || requestingQuote.has(ctx)) return;
+  if ('nodeIds' in scope && scope.nodeIds.length !== 1) {
+    state.pushToast(copy.selection, 'warning');
+    return;
+  }
+  const nodeId = 'nodeIds' in scope ? scope.nodeIds[0] : undefined;
+  if ('nodeIds' in scope && (!nodeId || !canvas.nodes.some(n => n.id === nodeId))) return;
+  const { projectId, id: canvasId } = canvas;
+  const active = () => get().jobs.some(j => j.projectId === projectId && j.canvasId === canvasId &&
+    (!nodeId || j.nodeId === nodeId) && !j.finishedAt);
+  if (active()) return;
+  requestingQuote.add(ctx);
+  try {
+    if (nodeId && overrides && Object.keys(overrides).length) {
+      const { applyNodeOverrides } = await import('./runPreflight');
+      if (!ctx.stillOnCanvas(canvas)) return;
+      const node = canvas.nodes.find(n => n.id === nodeId)!;
+      state.updateNode(nodeId, applyNodeOverrides(node, overrides).data);
+    }
+    const expectedRevision = await ctx.prepareCanvas(projectId, canvasId, 'run');
+    if (!expectedRevision || ctx.signal.aborted) return;
+    const current = get().getActiveCanvas();
+    const batch = { canvasId, expectedRevision, batchId: crypto.randomUUID(), nodeId };
+    const run = await api.quoteBatch(projectId, batch, ctx.signal, async card => {
+      if (!ctx.stillOnCanvas(current) || active()) return false;
+      if (!await state.requestConfirmation(copy.quote(card.baselineCost, card.retakeCap))) return false;
+      if (!ctx.stillOnCanvas(current) || active() || ctx.hasUnsavedChanges()) {
+        state.pushToast(copy.changed, 'warning');
+        return false;
+      }
+      return true;
+    });
+    if (run && !ctx.signal.aborted) {
+      for (const job of await api.listJobs(projectId)) ctx.updateJob(job);
+    }
+  } catch (error) {
+    if (!ctx.signal.aborted) state.pushToast(error instanceof ApiError && error.status === 409 ? copy.changed : copy.failed, 'error');
+  } finally {
+    requestingQuote.delete(ctx);
+  }
+}
+
 export async function runNode(
   ctx: WorkflowActionContext,
   nodeId: string,
@@ -32,6 +82,7 @@ export async function runNode(
   /** The user chose one new order while this unconfirmed order still exists. */
   supersedeOrderId?: string,
 ): Promise<void> {
+  if (isCloud()) return runCloud(ctx, { nodeIds: [nodeId] }, overrides);
   const {
     store,
     signal,
@@ -326,6 +377,7 @@ export async function runWorkflow(
   ctx: WorkflowActionContext,
   target: WorkflowScope,
 ): Promise<void> {
+  if (isCloud()) return runCloud(ctx, target);
   const {
     store,
     signal,
@@ -638,7 +690,7 @@ export async function cancelJob(
   const set = store.setState;
   try {
     const job = get().jobs.find(j => j.id === jobId);
-    if (!job) return;
+    if (!job || job.cancellable === false) return;
     const wasQueued = job.status === 'queued';
     const res = await api.cancelJob(jobId, job.projectId);
     if (res.job) {

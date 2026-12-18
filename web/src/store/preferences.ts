@@ -87,3 +87,7 @@ export function localPreferences(storage?: Pick<Storage, 'getItem' | 'setItem' |
     },
   };
 }
+
+export function tabStorage() {
+  return window.sessionStorage;
+}

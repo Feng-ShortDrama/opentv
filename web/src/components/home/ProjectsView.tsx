@@ -1,3 +1,4 @@
+import { isCloud } from '@/api/cloud';
 import { useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
@@ -112,6 +113,7 @@ export function ProjectsView() {
         <h1 className="otv-page-title">{t.home.allProjects}</h1>
 
         <div className="otv-project-header-actions">
+          {!isCloud() && <>
           <Button
             type="button"
             variant="secondary"
@@ -151,6 +153,7 @@ export function ProjectsView() {
               await handleImportZipFile(f);
             }}
           />
+          </>}
           <Button
             type="button"
             variant="primary"

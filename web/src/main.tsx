@@ -1,3 +1,4 @@
+import { isCloud, standaloneWorkspace, switchWorkspace } from './api/cloud';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import 'open-design-ui/fonts.css';
@@ -10,12 +11,13 @@ import './components/billing/billing.css';
 import { App } from './App';
 import { ConnectionStatus, useServiceOffline } from './components/chrome/ConnectionStatus';
 import { initializeStore, useAppStore } from './store/useAppStore';
-import { localPreferences } from './store/preferences';
+import { localPreferences, tabStorage } from './store/preferences';
 import { installVitePreloadErrorHandler } from './utils/lazyWithRetry';
 import { installGlobalClientDiagnostics } from './diagnostics/clientDiagnostics';
 
 installVitePreloadErrorHandler();
-installGlobalClientDiagnostics();
+switchWorkspace(standaloneWorkspace(new URL(window.location.href), tabStorage()));
+if (!isCloud()) installGlobalClientDiagnostics();
 initializeStore(localPreferences());
 window.addEventListener('opentv:service-offline', () => {
   useServiceOffline.setState(true);
@@ -30,6 +32,6 @@ window.addEventListener('opentv:service-recovered', () => {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
-    <ConnectionStatus />
+    {!isCloud() && <ConnectionStatus />}
   </StrictMode>,
 );
