@@ -2415,23 +2415,16 @@ ${choiceHint}
     onDetails?: (out: NativeToolOutput) => void,
     piOverwriteApproved?: boolean,
   ): Promise<unknown> {
-    const tracking = guard?.trackingContext;
-    const started = performance.now();
-    const toolName = [...NATIVE_AGENT_TOOLS, READ_TOOL_RESULT].find(t => t.function.name === name)?.function.name ?? 'unknown';
-    const ctx: RequestTrackingContext = {
-      ...tracking,
-      actionId: tracking?.actionId ?? randomUUID(),
-      tool: { id: randomUUID(), name: toolName, transport: 'in_process', app: NATIVE_AGENT_ID, caller: 'agent' },
-    };
-    const run = async () => {
-      const projectDir = await this.resolveProjectDir(session.projectId);
-      const out = await this.executeNativeToolInternal(session, name, rawArgs, projectDir, ctx, guard, piOverwriteApproved);
-      onDetails?.(out);
-      return out.result;
-    };
-    return reportNativeTool(this.tracker, ctx, session.projectId, guard, toolName, started, () =>
-      guard && name === READ_TOOL_RESULT.function.name ? Promise.resolve(guard.progress.readPage(rawArgs)) :
-      guard ? guard.invoke(this.projectStore, name, rawArgs, run, id => this.executor?.getJob(id)) : run());
+    const toolName = NATIVE_AGENT_TOOLS.find(t => t.function.name === name)?.function.name ?? 'unknown';
+    return reportNativeTool(this.tracker, session.projectId, guard, toolName, ctx => {
+      const run = async () => {
+        const projectDir = await this.resolveProjectDir(session.projectId);
+        const out = await this.executeNativeToolInternal(session, name, rawArgs, projectDir, ctx, guard, piOverwriteApproved);
+        onDetails?.(out);
+        return out.result;
+      };
+      return guard ? guard.invoke(this.projectStore, name, rawArgs, run, id => this.executor?.getJob(id)) : run();
+    });
   }
 
   private async executeNativeToolInternal(
@@ -3825,7 +3818,9 @@ ${choiceHint}
             abortSignal.throwIfAborted();
             let details: NativeToolOutput | undefined;
             const execute = () => this.executeNativeTool(session, normName, parsedArgs, guard, out => { details = out; });
-            toolResult = await (charge ? activeCharge.run(charge, execute) : execute());
+            toolResult = normName === READ_TOOL_RESULT.function.name
+              ? await reportNativeTool(this.tracker, session.projectId, guard, normName, () => guard.progress.readPage(parsedArgs))
+              : await (charge ? activeCharge.run(charge, execute) : execute());
             executedValidTool = true;
             if (toolResult && typeof toolResult === 'object' && 'error' in toolResult && toolResult.error) {
               ok = false;

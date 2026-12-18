@@ -8,6 +8,8 @@ import { TurnProgress } from '../server/agents/turn-progress.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import type { ChatMessage, ChatToolCall } from '../server/providers/atlascloud.ts';
 import { loadLocalEnvOnce, ProviderService, type TextGenerationRequest } from '../server/providers/store.ts';
+import { OpenTvTracker } from '../server/tracking.ts';
+import { startMockCollector } from './helpers/tracking-collector.ts';
 
 // Exercise the fallback loop directly. Pi is covered with a loopback provider in pi-embedded.
 process.env.OPENTV_PI_AGENT = '0';
@@ -26,11 +28,20 @@ function call(id: string, name: string, args = '{}'): ChatToolCall {
 
 test('native requests keep complete tool groups, expose errors and retrieve long results without re-running tools', async t => {
   const home = await mkdtemp(path.join(tmpdir(), 'opentv-progress-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  const collector = await startMockCollector();
+  const tracker = new OpenTvTracker({
+    configFilePath: path.join(home, 'config.json'), spmA: 99, endpoint: collector.url,
+    environment: 'test', forceAllowInTests: true,
+  });
+  t.after(async () => {
+    await tracker.shutdown();
+    await collector.close();
+    await rm(home, { recursive: true, force: true });
+  });
   loadLocalEnvOnce(home);
   const projectStore = new ProjectStore(home);
   const providers = new ProviderService(path.join(home, 'config.json'));
-  const runtime = new AgentRuntime({ projectStore, providers });
+  const runtime = new AgentRuntime({ projectStore, providers, tracker });
   const { project } = await projectStore.createProject({ name: 'Review', kind: 'comic-drama', aspectRatio: '16:9' });
   const session = await runtime.createSession(project.id, { agentId: 'opentv-native', modelId: 'test' });
   approveSimulatedActions(runtime, project.id, session.id);
@@ -63,6 +74,15 @@ test('native requests keep complete tool groups, expose errors and retrieve long
   assert.equal(result.readMore.callId, 'c');
   assert.match(requests[3].at(-1)!.content!, /original ending/);
   assert.doesNotMatch(JSON.stringify(requests), /task_reminder/);
+  await tracker.flush();
+  // Only the cached page read is real here. The two native tool executions are mocked.
+  const calls = collector.events.filter(event => event.event === 'tool_call_finished');
+  assert.equal(calls.length, 1);
+  assert.partialDeepStrictEqual(calls[0].properties, {
+    tool_name: 'read_tool_result', tool_purpose: 'status_read', caller: 'agent', outcome: 'success',
+  });
+  assert.ok(calls[0].properties?.tool_call_id);
+  assert.doesNotMatch(JSON.stringify(collector.events), /original ending/);
 });
 
 const turn = [
