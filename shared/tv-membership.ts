@@ -46,7 +46,8 @@ export const membershipConfig = z.object({
 });
 export interface PlanPerks {
   startsAt: string;
-  endsBefore: string;
+  // Rolling public campaigns are removed by disabling them in the shared catalog.
+  endsBefore?: string;
   plans: Array<{
     tier: string;
     unlimited: Array<{ model: string; name: string; spec?: string; month: number; year: number }>;
@@ -66,7 +67,7 @@ export type MediaGrant = z.infer<typeof mediaGrant>;
 // Optional verified price comparison. A model's catalog/list price alone is insufficient.
 export const comparisonQuote = z.object({
   model: id, campaignId: id, verified: z.literal(true), expiresAt: time,
-  referenceSeconds: z.number().positive().optional(),
+  referenceSeconds: z.number().nonnegative().optional(),
   resolution: id, specification: z.string().min(1).max(256),
   officialPerSecondUsd: z.number().positive(), memberPerSecondUsd: z.number().positive(),
   durationSeconds: z.number().int().positive(),
@@ -84,11 +85,23 @@ export interface PlanOption {
 export interface MembershipData {
   config: MembershipConfig | null;
   workspaceId?: string;
-  current?: { tier: string; interval: Interval | null; availableUsd?: number; periodEnd?: string };
+  current?: { tier: string; interval: Interval | null; status?: string; availableUsd?: number; periodEnd?: string };
   offers: PlanOption[];
   grants: MediaGrant[];
   quotes: ComparisonQuote[];
   discounts: { model: string; discountPercent: number }[];
+}
+
+export function billingCycle(value?: string | null): Interval | null {
+  if (value === 'monthly' || value === 'month') return 'month';
+  if (value === 'yearly' || value === 'year') return 'year';
+  return null;
+}
+
+export function visiblePlanPerks(perks: PlanPerks | undefined, now: number) {
+  if (!perks || !(Date.parse(perks.startsAt) <= now)) return;
+  if (perks.endsBefore !== undefined && !(now < Date.parse(perks.endsBefore))) return;
+  return perks.plans;
 }
 
 export function activePeriod(item: { startsAt: string; endsBefore: string }, now: number) {

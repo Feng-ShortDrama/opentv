@@ -5,7 +5,7 @@ import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs'
 import RiFlashlightFill from 'open-design-ui/icons/flashlight-fill';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiInformationLine from 'open-design-ui/icons/information-line';
-import { activePeriod, campaignRate, type Interval, type MediaGrant } from '@shared/tv-membership';
+import { campaignRate, visiblePlanPerks, type Interval, type MediaGrant } from '@shared/tv-membership';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { ModelComparison } from './ModelComparison';
 import { useMembership } from './useMembership';
@@ -29,37 +29,56 @@ function Switch({ items, label, value, change }: {
 }
 
 function Plans({ view, period }: { view: View; period: Interval }) {
-  const { data, campaign, grants, text: t, date, now } = view;
+  const { data, current, campaign, grants, text: t, date, now } = view;
   useLayoutEffect(() => {
     useViewingMembership.setState(true);
     return () => useViewingMembership.setState(false);
   }, []);
   const [expanded, setExpanded] = useState(false);
-  if (!data?.config) return null;
-  const { config, current } = data;
-  const currentName = config.plans.find(p => p.tier === current?.tier)?.name ?? current?.tier.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
+  const paid = current && current.tier !== 'free';
+  const label = current?.status;
+  const status = label && Object.hasOwn(t.status, label) ? t.status[label as keyof typeof t.status] : label;
+  const summary = paid && <div className="tm-active">{[
+    t.current + ' · ' + (data?.config?.plans.find(p => p.tier === current.tier)?.name ??
+      current.tier.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())),
+    current.interval && (current.interval === 'month' ? t.monthly : t.yearly), status,
+    current.periodEnd && t.until + ' ' + date(current.periodEnd),
+    current.availableUsd != null && t.remaining + ' ' + dollars(current.availableUsd),
+  ].filter(Boolean).join(' · ')}</div>;
+  const manage = paid && <AttributedOutboundLink targetKind="billing_plan" hookId="pricing_modal_upgrade"
+    area="pricing_modal" element="open_upgrade" variant="plain">{t.access} ↗</AttributedOutboundLink>;
+  if (!data?.config) return <div className="tv-membership">{summary}{manage}</div>;
+  const { config } = data;
+  const perks = visiblePlanPerks(config.planPerks, now);
+  const liveOffers = data.offers.filter(p => !p.expiresAt || Date.parse(p.expiresAt) > now);
   const plans = config.plans.map(plan => ({
-    ...plan, offer: data.offers.find(p => p.tier === plan.tier && p.interval === period &&
-      (!p.expiresAt || Date.parse(p.expiresAt) > now)),
+    ...plan, offer: liveOffers.find(p => p.tier === plan.tier && p.interval === period),
     terms: campaign?.terms.filter(term => term.tier === plan.tier) ?? [],
   }));
   const models = config.models.filter(m => campaign?.models.includes(m.id));
-  // Compare one verified specification across the visible plans, never across resolutions.
   const model = models[0];
+  // The reference sample is a comparison example only. It never scopes the model discount.
   const quotes = data.quotes.filter(q => {
     const target = models.find(m => m.id === q.model);
     if (!target || q.campaignId !== campaign?.id || Date.parse(q.expiresAt) <= now) return false;
     const sample = target.referenceExample;
-    return !sample || (q.referenceSeconds === sample.referenceSeconds && q.durationSeconds === sample.durationSeconds);
+    return !q.referenceSeconds || !sample ||
+      (q.referenceSeconds === sample.referenceSeconds && q.durationSeconds === sample.durationSeconds);
   });
-  const quote = quotes.find(q => q.model === model?.id && q.resolution === '1080p');
-  const rates = plans.map(p => quote && campaignRate(p.offer, quote,
-    p.terms.find(term => term.model === quote.model)?.discountPercent));
-  const best = rates.reduce<number | undefined>((winner, item, index) => {
-    const plan = plans[index];
-    if (!item || !plan?.offer || !['purchase', 'upgrade', 'switch_to_yearly', 'current'].includes(plan.offer.action)) return winner;
-    return winner == null || item.rate < rates[winner]!.rate ? index : winner;
-  }, undefined);
+  const examples = ['720p', '1080p'].flatMap(resolution => {
+    const quote = quotes.find(q => q.model === model?.id && q.resolution === resolution && !q.referenceSeconds);
+    return quote ? [quote] : [];
+  });
+  // Keep the annual headline independent of the card switch. Never substitute a reference-video price.
+  const baseline = examples.find(q => q.resolution === '720p');
+  const best = baseline && plans.flatMap(plan => {
+    const annual = liveOffers.find(p => p.tier === plan.tier && p.interval === 'year');
+    if (!annual || !['purchase', 'upgrade', 'switch_to_yearly', 'current'].includes(annual.action)) return [];
+    const rate = campaignRate(annual, baseline, plan.terms.find(t => t.model === baseline.model)?.discountPercent);
+    return rate ? [{ ...rate, name: plan.name }] : [];
+  }).sort((a, b) => a.rate - b.rate)[0];
+  const basis = best && baseline && [best.name, t.firstYear, baseline.resolution, t.noVideo, baseline.specification,
+    t.price + ' ' + dollars(baseline.officialPerSecondUsd, 6), t.note].join(' · ');
   const left = campaign ? Math.ceil((Date.parse(campaign.endsBefore) - now) / 1000) : 0;
   const clock = (left >= 86400 ? t.days(Math.floor(left / 86400)) + ' ' : '') + [Math.floor(left / 3600) % 24, Math.floor(left / 60) % 60, left % 60].map(n => String(n).padStart(2, '0')).join(':');
   const active = grants.find(g => g.kind === 'discount' && g.campaignId === campaign?.id && campaign.models.includes(g.model));
@@ -78,32 +97,35 @@ function Plans({ view, period }: { view: View; period: Interval }) {
     {campaign && <section className="tm-banner">
       <div className="tm-copy">
         <strong>{campaign.title}</strong>
-        {quote && best != null && <div className="tm-best">
-          {quote.resolution}{quote.referenceSeconds && ' · ' + t.withReference} · {plans[best].name} {period === 'year' ? t.firstYear : t.firstMonth}
-          {' '}{t.from} <b>{dollars(rates[best]!.rate, 4)}{t.second}</b>
+        {best && <div className="tm-best">
+          {t.from} <b>{dollars(best.rate, 3)}{t.bannerSecond}</b>
+          {best.savings > 0 && ' · ' + t.saveUpTo(best.savings)}
+          <span className="tv-info" role="img" tabIndex={0} aria-label={basis} data-icon-tooltip={basis}>
+            <RiInformationLine size={14} aria-hidden="true" />
+          </span>
         </div>}
         {discounts.map(offer => <span key={offer}>{offer}</span>)}
-        <p>{quote && best != null && t.useAll + ' · '}{campaign.subtitle}</p>
+        <p>{campaign.subtitle}</p>
         {active && <p>{config.models.find(m => m.id === active.model)?.name} · {benefitLabel(active, view)}</p>}
       </div>
       <div className="tm-deadline">{t.ends}<time dateTime={campaign.endsBefore}>{clock}</time></div>
     </section>}
+    {summary}
     {grants.length > 0 && <details className="tm-active" open>
-      <summary>{t.available}{current && current.tier !== 'free' && ' · ' + [
-        currentName, current.periodEnd && t.until + ' ' + date(current.periodEnd),
-        current.availableUsd != null && t.remaining + ' ' + dollars(current.availableUsd),
-      ].filter(Boolean).join(' · ')}</summary>
+      <summary>{t.available}</summary>
       {grants.map(g => <div key={JSON.stringify(g)}>
         <strong>{config.models.find(m => m.id === g.model)?.name ?? g.model}</strong> {benefitLabel(g, view)}
       </div>)}
     </details>}
     <div className="tm-grid">
-      {plans.map((plan, index) => {
+      {plans.map(plan => {
         const { name, tier, tone, offer } = plan;
-        const estimate = rates[index];
+        const amounts = examples.flatMap(quote => {
+          const estimate = campaignRate(offer, quote, plan.terms.find(t => t.model === quote.model)?.discountPercent);
+          return estimate ? [{ quote, estimate }] : [];
+        });
         const selected = current?.tier === tier && current.interval === period;
-        const existing = config.planPerks && activePeriod(config.planPerks, now)
-          ? config.planPerks.plans.find(p => p.tier === tier) : undefined;
+        const existing = perks?.find(p => p.tier === tier);
         const unlimited = (existing?.unlimited ?? []).filter(row =>
           !models.some(m => m.id === row.model || m.name === row.name));
         const remaining = unlimited.length - 7;
@@ -117,23 +139,26 @@ function Plans({ view, period }: { view: View; period: Interval }) {
             t.renew + ' ' + dollars(offer.renewalUsd) + (period === 'year' ? t.perYear : t.month),
           ].filter(Boolean).join(' · ') : t.unavailable}</div>
           <p>{t.credit} <strong>{offer?.mediaUsd != null ? dollars(offer.mediaUsd) : '—'}</strong></p>
-          {estimate && quote && offer && amount != null && <div className="tm-rate">
-            <div>{model.name} · {quote.resolution}{quote.referenceSeconds && ' · ' + t.withReference}
-              <Button variant="plain" className="tv-info" aria-label={t.effective}
-                data-icon-tooltip={[
-                  quote.specification, t.price + ' ' + dollars(quote.officialPerSecondUsd, 6),
-                  t.member + ' ' + dollars(quote.memberPerSecondUsd, 6),
-                  quote.durationSeconds + 's ' + t.cost + ' ' + dollars(quote.durationSeconds * quote.memberPerSecondUsd),
-                  dollars(quote.memberPerSecondUsd, 6) + ' × ' + dollars(amount) + ' ÷ ' + dollars(offer.mediaUsd!),
-                  estimate.renewal && t.renew + ' ' + dollars(estimate.renewal, 4) + t.second,
-                  t.note,
-                ].filter(Boolean).join(' · ')}>
-                <RiInformationLine size={14} aria-hidden="true" />
-              </Button>
+          {amounts.length > 0 && offer && amount != null && <div className="tm-rate">
+            <div>{model.name}
+              {amounts[0].estimate.savings > 0 && <span>{t.save(amounts[0].estimate.savings)}</span>}
             </div>
-            <div><b>{dollars(estimate.rate, 4)}{t.second}</b>
-              {estimate.savings > 0 && <span>{t.save(estimate.savings)}</span>}
-            </div>
+            {amounts.map(({ quote, estimate }) => <div key={quote.resolution}>
+              <div>{quote.resolution}
+                <Button variant="plain" className="tv-info" aria-label={t.effective + ' ' + quote.resolution}
+                  data-icon-tooltip={[
+                    t.noVideo, quote.specification, t.price + ' ' + dollars(quote.officialPerSecondUsd, 6),
+                    t.member + ' ' + dollars(quote.memberPerSecondUsd, 6),
+                    quote.durationSeconds + 's ' + t.cost + ' ' + dollars(quote.durationSeconds * quote.memberPerSecondUsd, 6),
+                    dollars(quote.memberPerSecondUsd, 6) + ' × ' + dollars(amount) + ' ÷ ' + dollars(offer.mediaUsd!),
+                    estimate.renewal && t.renew + ' ' + dollars(estimate.renewal, 4) + t.second,
+                    t.note,
+                  ].filter(Boolean).join(' · ')}>
+                  <RiInformationLine size={14} aria-hidden="true" />
+                </Button>
+              </div>
+              <b>${estimate.rate.toFixed(4)}{t.second}</b>
+            </div>)}
           </div>}
           {canChoose && !selected ? <AttributedOutboundLink
             targetKind="billing_plan" hookId="pricing_modal_upgrade" area="pricing_modal" element="open_upgrade"
@@ -154,24 +179,24 @@ function Plans({ view, period }: { view: View; period: Interval }) {
       })}
     </div>
     <ModelComparison plans={plans} config={config} quotes={quotes} period={period} text={t} />
-    {current && current.tier !== 'free' && <AttributedOutboundLink targetKind="billing_plan" hookId="pricing_modal_upgrade"
-      area="pricing_modal" element="open_upgrade" variant="plain">{t.access} ↗</AttributedOutboundLink>}
+    {manage}
   </div>;
 }
 
 export function MembershipView({ children, busy }: { children: ReactNode; busy: boolean }) {
   const view = useMembership();
   const { data, campaign, text: t } = view;
-  const [period, setPeriod] = useState<Interval>('year');
+  const [chosenPeriod, setPeriod] = useState<Interval>();
+  const period = chosenPeriod ?? view.current?.interval ?? 'year';
   const [tab, setTab] = useState<string>();
-  if (!data?.config) return children;
+  if (!data?.config && (!view.current || view.current.tier === 'free')) return children;
   const selected = busy ? 'wallet' : tab ?? (campaign ? 'plans' : 'wallet');
   return <>
     <div className="tm-toolbar">
       <div className="tm-switch">
         <Switch label={t.plans} value={selected} items={[['plans', t.plans], ['wallet', t.wallet]]} change={setTab} />
       </div>
-      {selected === 'plans' && <div className="tm-period">
+      {selected === 'plans' && data?.config && <div className="tm-period">
         <Switch label={t.period} value={period} items={[['month', t.monthly], ['year', t.yearly]]}
           change={next => setPeriod(next === 'month' ? 'month' : 'year')} />
       </div>}

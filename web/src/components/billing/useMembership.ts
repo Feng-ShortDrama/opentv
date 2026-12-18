@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { activeGrants, activePeriod, type MembershipData } from '@shared/tv-membership';
+import { activeGrants, activePeriod, billingCycle, type MembershipData } from '@shared/tv-membership';
 import { apiFetch } from '@/api/transport';
 import { useAppStore } from '@/store/useAppStore';
 import { tvMembership } from '@/i18n/tvMembership';
@@ -53,6 +53,13 @@ export function useMembership(enabled = true) {
   const grants = activeGrants(data?.grants ?? [], now);
   const date = (time: string) => new Date(time).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' });
   const text = tvMembership[locale];
-  return { data, campaign, grants, now, date, text, workspaceName: account?.activeWorkspace?.workspaceName,
+  // The TV merchandising resource is optional. Subscription status belongs to the active workspace.
+  const billing = key && scope && workspace && !account?.billingSyncWarning && account?.billing?.source === 'workspace_snapshot'
+    ? account.billing : undefined;
+  const current = data?.current ?? (billing?.planTier ? {
+    tier: billing.planTier, interval: billingCycle(billing.billingInterval), status: billing.planStatus,
+    periodEnd: billing.planPeriodEnd, availableUsd: billing.subscriptionCreditsUsd,
+  } : undefined);
+  return { data, current, campaign, grants, now, date, text, workspaceName: account?.activeWorkspace?.workspaceName,
     error: state?.key === key && state?.error, reload: () => refresh(n => n + 1) };
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { activeGrants, activePeriod, campaignRate, outputCount, confirmedWaiver, equivalentRate, membershipConfig } from '../shared/tv-membership.ts';
+import { activeGrants, activePeriod, visiblePlanPerks, campaignRate, outputCount, confirmedWaiver, equivalentRate, membershipConfig } from '../shared/tv-membership.ts';
 import fixture from './fixtures/tv-membership.json' with { type: 'json' };
 
 test('Member campaign dates are half open and the launch grants a discount only', () => {
@@ -74,5 +74,13 @@ test('Shared plan perks keep exact variant durations and specs, excluding text m
   assert.deepEqual(perks.plans.map(p => [p.tier, p.unlimited[0].month, p.unlimited[0].year]),
     [['ultra_200', 14, 90], ['ultra_400', 30, 365]]);
   assert.equal(readPlanPerks({ ...sample, campaign: { ...campaign, enabled: false } }), undefined);
+  const rolling = readPlanPerks({ ...sample, campaign: { ...campaign, endsAt: undefined } });
+  const start = Date.parse(campaign.startsAt);
+  const end = Date.parse(campaign.endsAt);
+  assert.equal(visiblePlanPerks(rolling, start - 1), undefined);
+  assert.deepEqual(visiblePlanPerks(rolling, start), perks.plans);
+  assert.deepEqual(visiblePlanPerks(rolling, end), perks.plans);
+  assert.equal(visiblePlanPerks(perks, end), undefined);
+  assert.equal(readPlanPerks({ ...sample, campaign: { ...campaign, endsAt: 'broken' } }), undefined);
   assert.equal(readPlanPerks({}), undefined);
 });

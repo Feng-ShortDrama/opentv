@@ -28,6 +28,8 @@ test('Membership compares effective unit prices separately from regular output a
   const workspace = { workspaceId: 'A', activeWorkspaceId: 'A', workspaceName: 'Studio A', lifecycleState: 'active', permissions: { canManageBilling: true },
     workspaceMemberId: 'owner', role: 'owner', workspaceType: 'personal', isDefault: true };
   let member = false;
+  let hasConfig = true;
+  let hasGrant = true;
   const grant = { campaignId: config.campaign.id, model: config.models[0].id, startsAt: new Date(Date.now() - 1000).toISOString() };
   const balanceUsd = '0';
   const nativeFetch = globalThis.fetch;
@@ -39,9 +41,13 @@ test('Membership compares effective unit prices separately from regular output a
     if (url.pathname === '/api/v1/workspaces') return Response.json({ items: [workspace] });
     if (url.pathname.endsWith('/current')) return Response.json(workspace);
     if (url.pathname.endsWith('/billing/snapshot')) return Response.json({
-      ...workspace, firstRechargeMaxUsd: 3000, wallet: { balanceUsd: '90' }, apiWallet: { enabled: true, balanceUsd }, plan: { tier: member ? 'ultra_400' : 'free' },
+      ...workspace, firstRechargeMaxUsd: 3000, wallet: { balanceUsd: '90', expiresAt: '2035-01-01T00:00:00Z' },
+      apiWallet: { enabled: true, balanceUsd }, plan: member
+        ? { tier: 'ultra_400', interval: 'yearly', status: 'active', currentPeriodEnd: '2029-05-05T12:00:00Z' }
+        : { tier: 'free' },
       mediaQuotes: member ? [] : [
-        { resolution: '1080p', officialPerSecondUsd: 0.60264, referenceSeconds: undefined },
+        { resolution: '720p', officialPerSecondUsd: 0.24408, referenceSeconds: undefined },
+        { resolution: '1080p', officialPerSecondUsd: 0.60264, referenceSeconds: 0 },
         { resolution: '1080p', officialPerSecondUsd: 0.71928, referenceSeconds: 5 },
         { resolution: '720p', officialPerSecondUsd: 0.264384 },
         { resolution: '1080p', officialPerSecondUsd: 0.647352 },
@@ -49,9 +55,10 @@ test('Membership compares effective unit prices separately from regular output a
       ].map(q => ({
         referenceSeconds: 4, ...q, model: grant.model, campaignId: grant.campaignId, verified: true,
         expiresAt: new Date(Date.now() + 600000).toISOString(), memberPerSecondUsd: q.officialPerSecondUsd / 2,
-        specification: '参考视频 4 秒 · 生成 5 秒 · 16:9 · 24 fps', durationSeconds: 5,
+        specification: 'referenceSeconds' in q && !q.referenceSeconds
+          ? '16:9 · 24 fps' : '参考视频 4 秒 · 生成 5 秒 · 16:9 · 24 fps', durationSeconds: 5,
       })),
-      mediaBenefits: member ? [
+      mediaBenefits: member && hasGrant ? [
         { ...grant, model: grant.model + '-other', kind: 'unlimited', concurrency: 1,
           endsBefore: new Date(Date.now() + 180 * 86400000).toISOString() },
         { ...grant, model: grant.model + '-other', kind: 'discount', discountPercent: 50,
@@ -73,7 +80,7 @@ test('Membership compares effective unit prices separately from regular output a
     return new Response(null, { status: 404 });
   });
   const handle = await createServer({
-    membershipConfig: async () => membershipConfig.parse({ ...config, campaign: { ...config.campaign,
+    membershipConfig: async () => !hasConfig ? null : membershipConfig.parse({ ...config, campaign: { ...config.campaign,
       startsAt: new Date(Date.now() - 3600000).toISOString(), endsBefore: new Date(Date.now() + 604800000).toISOString() } }),
     port: 0, host: '127.0.0.1', projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'tv.json'),
     templatesPath: path.join(home, 'templates.json'), webDistDir, enableWatcher: false, writeRuntimeState: false,
@@ -93,7 +100,7 @@ test('Membership compares effective unit prices separately from regular output a
   await page.waitForSelector('.tm-grid');
   assert.equal(await page.$eval('.tm-switch [role="tab"]:last-of-type', el => el.textContent), '按量充值');
   assert.equal(await page.$eval('.tm-banner strong', el => el.textContent), 'Seedance 2.6 上线');
-  assert.deepEqual(await page.$$eval('.tm-copy > span', els => els.map(el => el.textContent)), ['Pro / Max / Ultra 享 7 天五折']);
+  assert.deepEqual(await page.$$eval('.tm-copy > span', els => els.map(el => el.textContent)), ['Pro / Max / Ultra 享 7 天五折，适用全部参数']);
   assert.match(await page.$eval('.tm-copy p', el => el.textContent ?? ''), /按量充值不参与/);
   assert.equal(await page.$('.otv-announcement-copy'), null);
   assert.deepEqual(await page.$$eval('.tm-grid article > a', els => els.map(e => e.textContent?.trim())), ['订阅', '订阅', '订阅']);
@@ -101,18 +108,23 @@ test('Membership compares effective unit prices separately from regular output a
   assert.equal(await page.$('.tm-heading, .tm-features, .tm-rate small, .tm-output p'), null);
   assert.doesNotMatch(await page.$eval('.tv-membership', el => el.textContent ?? ''), /Studio A|各行不可相加/);
   const rates = () => page.$$eval('.tm-rate b', els => els.map(el => el.textContent));
-  assert.deepEqual(await rates(), ['$0.1618/秒', '$0.1079/秒', '$0.0925/秒']);
-  assert.equal(await page.$eval('.tm-best b', el => el.textContent), '$0.0925/秒');
+  assert.deepEqual(await rates(), ['$0.0610/秒', '$0.1507/秒', '$0.0407/秒', '$0.1004/秒', '$0.0349/秒', '$0.0861/秒']);
+  const headline = () => page.$eval('.tm-best', el => el.textContent ?? '');
+  assert.equal(await headline(), '低至 $0.035/秒 · 最高省 85.7%');
+  assert.match(await page.$eval('.tm-best .tv-info', e => e.getAttribute('data-icon-tooltip') ?? ''),
+    /Ultra.*年付首年.*720p.*无视频输入.*0\.24408/);
   assert.deepEqual(await page.$$eval('.tm-rate span:not(button span)', els => els.map(el => el.textContent)),
     ['较官价省 75%', '较官价省 83.3%', '较官价省 85.7%']);
   const prices = () => page.$$eval('.tm-prices tr[data-promo] td', els => els.map(el => el.textContent));
   assert.deepEqual(await prices(), [
+    '$0.0610/秒', '$0.0407/秒', '$0.0349/秒',
+    '$0.1507/秒', '$0.1004/秒', '$0.0861/秒',
     '$0.0661/秒', '$0.0441/秒', '$0.0378/秒',
     '$0.1618/秒', '$0.1079/秒', '$0.0925/秒',
     '$0.2712/秒', '$0.1808/秒', '$0.1550/秒',
   ]);
   assert.deepEqual(await page.$$eval('.tm-prices tr[data-promo] small', els => els.map(el => el.textContent)),
-    ['720p · 有参', '1080p · 有参', '4K · 有参']);
+    ['720p', '1080p', '720p · 有参', '1080p · 有参', '4K · 有参']);
   assert.doesNotMatch(await page.$eval('.tm-grid', el => el.textContent ?? ''), /按量约|Seedance 2\.5/);
   assert.match(await page.$eval('.tm-prices', el => el.textContent ?? ''), /Seedance 2\.5.*\$0\.0691\/秒/);
   assert.match(await page.$eval('.tm-prices', el => el.textContent ?? ''), /Nano Banana 3.*\$0\.0168\/张/);
@@ -128,7 +140,7 @@ test('Membership compares effective unit prices separately from regular output a
     cells.map(cell => cell.querySelector('small')?.textContent));
   const common = ['720p · 有参', '1080p', '720p', '480p', '1K', '1K', '1K', '2K'];
   assert.deepEqual(await specs('.tm-output'), ['1080p · 有参', ...common]);
-  assert.deepEqual((await specs('.tm-prices')).slice(3), common);
+  assert.deepEqual((await specs('.tm-prices')).slice(5), common);
   assert.deepEqual(normal.slice(-3), ['3,428 张', '8,571 张', '20,000 张']);
   assert.equal(normal[18], '8,255 张');
   assert.equal(normal[3], '868 秒');
@@ -152,10 +164,10 @@ test('Membership compares effective unit prices separately from regular output a
   assert.equal((await page.$$('.tm-grid a')).length, 3);
   await page.evaluate(() => document.fonts.ready);
   await page.locator('.tm-period [role="tab"]:first-of-type').click();
-  await page.waitForFunction(() => document.querySelector('.tm-rate b')?.textContent === '$0.2158/秒');
-  assert.deepEqual((await prices()).slice(3, 6), await rates());
-  assert.deepEqual(await rates(), ['$0.2158/秒', '$0.1726/秒', '$0.1387/秒']);
-  assert.equal(await page.$eval('.tm-best b', el => el.textContent), '$0.1387/秒');
+  await page.waitForFunction(() => document.querySelector('.tm-rate b')?.textContent === '$0.0814/秒');
+  assert.deepEqual(await rates(), ['$0.0814/秒', '$0.2009/秒', '$0.0651/秒', '$0.1607/秒', '$0.0523/秒', '$0.1291/秒']);
+  assert.deepEqual((await prices()).slice(0, 3), (await rates()).filter((_, i) => i % 2 === 0));
+  assert.equal(await headline(), '低至 $0.035/秒 · 最高省 85.7%');
   assert.deepEqual(await output(), normal);
   await page.locator('.tm-switch [role="tab"]:last-of-type').click();
   await page.waitForSelector('.tv-packs');
@@ -182,7 +194,20 @@ test('Membership compares effective unit prices separately from regular output a
   assert.doesNotMatch(await page.$eval('.tm-prices', e => e.textContent ?? ''), /Seedance 2\.6/);
   await checkBanner();
   assert.match(await page.$eval('.tm-copy p:last-child', el => el.textContent ?? ''), /5 折/);
-  assert.equal(await page.$$eval('.tm-active div', els => els.length), 1);
-  assert.match(await page.$eval('.tm-active summary', el => el.textContent ?? ''), /Ultra 400/);
-  assert.equal(await page.$('.tm-grid a'), null);
+  assert.equal(await page.$$eval('details.tm-active div', els => els.length), 1);
+  const checkSubscription = async () => {
+    await page.waitForSelector('div.tm-active');
+    assert.match(await page.$eval('div.tm-active', el => el.textContent ?? ''), /Ultra 400.*年付.*生效中.*2029/);
+    assert.equal(await page.$('.tm-grid a'), null);
+  };
+  await checkSubscription();
+  hasGrant = false;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await checkSubscription();
+  assert.equal(await page.$('details.tm-active'), null);
+  hasConfig = false;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('.tm-switch [role="tab"]:first-of-type').click();
+  await checkSubscription();
+  assert.equal(await page.$('.tm-grid, .tm-banner, .tm-period'), null);
 });

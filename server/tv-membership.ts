@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { endpoints } from '../shared/api-environment.ts';
 import { resolvePricingPrismEnv, toPrismPricingLocale } from '../shared/prism-pricing.ts';
 import {
-  comparisonQuote, mediaGrant, membershipConfig,
+  billingCycle, comparisonQuote, mediaGrant, membershipConfig,
   type MembershipConfig, type MembershipData, type PlanOption,
 } from '../shared/tv-membership.ts';
 import { pricingClient } from './pricing-client.ts';
@@ -13,7 +13,7 @@ import { fetchOpenDesignJson, getOpenDesignBearer, OPENDESIGN_WORKSPACES_PATH } 
 
 const usd = z.string().regex(/^\d+(?:\.\d{1,6})?$/).transform(Number).pipe(z.number().nonnegative());
 const timestamp = z.string().datetime({ offset: true });
-const interval = z.enum(['month', 'year']);
+const interval = z.enum(['month', 'year', 'monthly', 'yearly']).transform(billingCycle);
 const price = z.object({
   amountUsd: usd,
   offer: z.object({ finalPriceUsd: usd, annualOfferExpiresAt: timestamp.optional() }).optional(),
@@ -30,7 +30,7 @@ const catalog = z.object({
 });
 const snapshot = z.object({
   workspaceId: z.string(), plan: z.object({
-    tier: z.string(), currentPeriodEnd: timestamp.nullish(),
+    tier: z.string(), interval: z.string().nullish(), status: z.string().nullish(), currentPeriodEnd: timestamp.nullish(),
   }).optional(),
   walletBreakdown: z.array(z.object({ kind: z.string(), amountUsd: usd })).optional().catch(undefined),
   mediaBenefits: z.array(mediaGrant).optional().catch(undefined),
@@ -109,7 +109,8 @@ export async function loadMembership(config: MembershipConfig, auth?: Workspace)
     campaign?.id === row.campaignId && campaign.models.includes(row.model);
   const listed = new Set(config.models.map(m => m.id));
   return { config, workspaceId: auth?.workspaceId, offers,
-    current: current && { ...current, periodEnd: state?.plan?.currentPeriodEnd ?? undefined,
+    current: current && { ...current, interval: current.interval ?? billingCycle(state?.plan?.interval),
+      status: state?.plan?.status ?? undefined, periodEnd: state?.plan?.currentPeriodEnd ?? undefined,
       availableUsd: lots?.reduce((sum, lot) => sum + lot.amountUsd, 0) },
     grants: state?.mediaBenefits?.filter(g => g.campaignId !== campaign?.id || matchesCampaign(g)) ?? [],
     quotes: state?.mediaQuotes?.filter(matchesCampaign) ?? [],

@@ -13,7 +13,7 @@ const access = z.object({
 });
 const catalog = z.object({
   campaign: z.object({
-    enabled: z.literal(true), startsAt: z.string().datetime({ offset: true }), endsAt: z.string().datetime({ offset: true }),
+    enabled: z.literal(true), startsAt: z.string().datetime({ offset: true }), endsAt: z.string().datetime({ offset: true }).optional(),
     unlimitedPerks: z.object({ highlightModelIds: z.array(label) }),
   }),
   models: z.array(z.object({ id: label, name: label, kind: z.string().optional() })),

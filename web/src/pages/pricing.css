@@ -207,8 +207,8 @@
 .tm-copy:has(.tm-best) > span { display: block; margin: var(--od-space-4) 0; }
 .tm-best b { font-size: var(--od-text-step-26); color: var(--otv-success); white-space: nowrap; }
 .tm-rate { margin-bottom: var(--od-space-16); padding-top: var(--od-space-10); border-top: 1px solid var(--od-border-subtle); }
-.tm-rate > div { display: flex; align-items: center; flex-wrap: wrap; gap: var(--od-space-4); color: var(--otv-text-2); font-size: var(--od-text-md); }
-.tm-rate > div:nth-child(2) { justify-content: space-between; }
+.tm-rate > div { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--od-space-4); color: var(--otv-text-2); font-size: var(--od-text-md); }
+.tm-rate .tv-info, .tm-best .tv-info { vertical-align: middle; margin-inline-start: var(--od-space-4); color: inherit; }
 .tm-rate b { color: var(--otv-text-1); font-size: var(--od-text-step-22); }
 .tm-table small { font-size: var(--od-text-md); color: var(--otv-text-2); }
 .tm-prices { margin-bottom: var(--od-space-24); }

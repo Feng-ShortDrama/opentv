@@ -529,10 +529,8 @@ export function parseOpenDesignBillingSnapshot(payload: unknown): OpenDesignBill
     typeof plan?.interval === 'string' && plan.interval.trim() ? plan.interval.trim() : undefined;
   const billingMode =
     typeof obj.billingMode === 'string' && obj.billingMode.trim() ? obj.billingMode.trim() : undefined;
-  const expiresAt =
-    (typeof wallet?.expiresAt === 'string' && wallet.expiresAt.trim()) ||
-    (typeof plan?.currentPeriodEnd === 'string' && plan.currentPeriodEnd.trim()) ||
-    undefined;
+  const planPeriodEnd = typeof plan?.currentPeriodEnd === 'string' && plan.currentPeriodEnd.trim();
+  const expiresAt = (typeof wallet?.expiresAt === 'string' && wallet.expiresAt.trim()) || planPeriodEnd || undefined;
   const updatedAt =
     (typeof wallet?.updatedAt === 'string' && wallet.updatedAt.trim()) ||
     (typeof obj.updatedAt === 'string' && obj.updatedAt.trim()) ||
@@ -544,6 +542,7 @@ export function parseOpenDesignBillingSnapshot(payload: unknown): OpenDesignBill
     ...(rechargeCreditsUsd !== undefined ? { rechargeCreditsUsd } : {}),
     ...(planTier ? { planTier } : {}),
     ...(planStatus ? { planStatus } : {}),
+    ...(planPeriodEnd && Number.isFinite(Date.parse(planPeriodEnd)) ? { planPeriodEnd } : {}),
     ...(billingInterval ? { billingInterval } : {}),
     ...(billingMode ? { billingMode } : {}),
     ...(expiresAt ? { expiresAt } : {}),
