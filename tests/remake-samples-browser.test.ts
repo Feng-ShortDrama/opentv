@@ -200,7 +200,9 @@ test('remake has three sources and previews a paste without any installer or pai
   await page.goto(url + '/remake?lang=zh');
   await page.waitForSelector(input);
   assert.deepEqual(await page.$$eval('.adp-composer [role="tab"]', tabs =>
-    tabs.map(tab => tab.textContent?.trim())), ['视频链接', '短篇故事', '本地视频']);
+    tabs.map(tab => tab.textContent?.trim())), ['视频链接', '本地视频', '短篇故事']);
+  assert.equal(await page.$eval('.adp-composer [role="tab"][aria-selected="true"]', tab => tab.textContent?.trim()), '视频链接');
+  assert.equal(await page.$eval('.adp-hub-sub', el => el.textContent?.trim()), '粘贴一条爆款短剧链接，AI 帮你拆解剧情、重构角色，创作属于你的短剧。');
   await page.$eval(input, el => {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
     setter.call(el, 'share https://b23.tv/watch');

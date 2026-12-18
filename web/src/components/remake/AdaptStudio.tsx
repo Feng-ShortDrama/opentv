@@ -1754,8 +1754,8 @@ export function AdaptStudio() {
               <TabsList aria-label={t.sources}>
                 <TabsIndicator />
                 <TabsTrigger disabled={busy} value="link" icon={<Link2 size={14} />}>{t.kind.url}</TabsTrigger>
-                <TabsTrigger disabled={busy} value="story" icon={<FileText size={14} />}>{t.kind.story}</TabsTrigger>
                 <TabsTrigger disabled={busy} value="upload" icon={<Upload size={14} />}>{t.kind.upload}</TabsTrigger>
+                <TabsTrigger disabled={busy} value="story" icon={<FileText size={14} />}>{t.kind.story}</TabsTrigger>
               </TabsList>
             </Tabs>
 

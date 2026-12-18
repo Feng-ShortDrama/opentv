@@ -420,7 +420,7 @@ export const en = {
       editedPortraitAuto: 'Automatic filming paused because the current model may reject edited portraits. In model settings, choose a different video model or explicitly select the current one.',
       editedPortraitFixed: 'This model may reject an edited first frame with realistic faces. Try a preview first or switch video models.',
       title: 'Drama adaptation',
-      subtitle: 'Turn a video or story into a short drama.',
+      subtitle: 'Paste a link to a hit short drama. AI helps you break down the plot, reimagine the characters and create your own drama.',
       sources: 'Source material',
       kind: { url: 'Video link', story: 'Story', sample: 'Samples', upload: 'Upload' },
       ...enRemakeInput,

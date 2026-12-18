@@ -418,7 +418,7 @@ export const zh = {
       editedPortraitAuto: '编辑过的写实人像可能触发当前视频模型的审核，自动拍摄已暂停。请在模型设置中换用其他模型，或手动指定当前模型。',
       editedPortraitFixed: '如果首帧包含编辑过的写实人像，当前模型可能拒绝生成。建议先试拍或更换视频模型。',
       title: '短剧改编',
-      subtitle: '从视频或故事中拆解人物与剧情，选择改编方向，制作你的短剧。',
+      subtitle: '粘贴一条爆款短剧链接，AI 帮你拆解剧情、重构角色，创作属于你的短剧。',
       sources: '参考素材来源',
       kind: { url: '视频链接', story: '短篇故事', sample: '内置样片', upload: '本地视频' },
       ...zhRemakeInput,
