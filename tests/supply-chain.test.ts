@@ -1,15 +1,34 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { renderTestInstaller } from '../scripts/release/r2.ts';
-import { test } from 'node:test';
+import { BRAND } from '../shared/brand.ts';
+import { test, type TestContext } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { parse } from 'yaml';
 
 const read = (path: string) => readFileSync(path, 'utf8');
 const workflows = '.github/workflows/';
+
+const ephemeralPackage = /\b(?:npx(?:[ \t]+[^\s;&|]+)*?[ \t]+(?:--yes|-y)\b|npm(?:[ \t]+(?:--prefix(?:=|[ \t]+)|-C[ \t]+)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s;&|]+))?[ \t]+exec\b)/;
+
+test('workflow guard rejects ad hoc packages and allows locked local tools', () => {
+  for (const command of ['npx --yes cli', 'run && npx -y cli', 'npm exec -- cli', 'npm --prefix desktop exec cli']) {
+    assert.match(command, ephemeralPackage);
+  }
+  assert.doesNotMatch('npx --no-install odui-lint', ephemeralPackage);
+});
+
+test('package guards respect shell command boundaries and npm directory flags', () => {
+  for (const separator of ['\n', ';', '&&', '||', '|']) {
+    assert.doesNotMatch('npx --no-install odui-lint ' + separator + ' apt-get install -y curl', ephemeralPackage);
+  }
+  for (const prefix of ['--prefix=desktop', '--prefix "Open TV"', "-C 'Open TV'", '-C desktop']) {
+    assert.match('npm ' + prefix + ' exec cli', ephemeralPackage);
+  }
+});
 
 test('workflows use ephemeral checkout credentials and skip dependency lifecycle scripts', () => {
   for (const file of readdirSync(workflows).filter(name => name.endsWith('.yml'))) {
@@ -20,10 +39,62 @@ test('workflows use ephemeral checkout credentials and skip dependency lifecycle
           assert.equal(step.with?.['persist-credentials'], false, file);
           assert.equal(step.with?.token, undefined, file);
         }
+        assert.doesNotMatch(step.run?.replace(/\\\r?\n/g, ' ') ?? '', ephemeralPackage, file);
         for (const line of step.run?.split('\n') ?? []) {
           if (/^\s*npm (?:--prefix \S+ )?(?:ci|install)\b/.test(line)) assert.match(line, /--ignore-scripts\b/, file);
         }
       }
+    }
+  }
+});
+
+test('Sentry symbols use the verified Linux CLI on main for both release channels', t => {
+  const { steps } = parse(read(workflows + 'desktop-release.yml')).jobs.release;
+  const upload = steps.find((step: { name?: string }) => step.name === 'Upload desktop sourcemaps to Sentry');
+  const { candidate, release } = parse(read(workflows + 'desktop-release.yml')).jobs;
+  assert.equal(release.needs, 'candidate');
+  const target = candidate.steps.find((step: { id?: string }) => step.id === 'target');
+  assert.ok(target.run.includes('git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main'));
+  assert.ok(read('scripts/release/prepare-draft.ts').includes('if (sha !== env.GITHUB_SHA) throw'));
+  assert.ok(read('scripts/release/prepare-draft.ts').includes("workflowRef !== 'refs/tags/' + run.head_branch"));
+  function enabled(prerelease: boolean, dry_run = false, outcome = 'success', ref_type = 'tag', dsn = 'configured') {
+    return runInNewContext(upload.if, { inputs: { dry_run }, github: { ref_type }, env: { PRERELEASE: String(prerelease) },
+      vars: { OPENTV_SENTRY_DSN: dsn }, steps: { prepare: { outcome } } });
+  }
+  assert.equal(enabled(false), true);
+  assert.equal(enabled(true), true);
+  assert.equal(enabled(true, true), false);
+  assert.equal(enabled(true, false, 'failure'), false);
+  assert.equal(enabled(true, false, 'skipped'), false);
+  assert.equal(enabled(true, false, 'success', 'branch'), false);
+  assert.equal(enabled(false, false, 'success', 'tag', ''), false);
+  assert.match(upload.run, /https:\/\/github\.com\/getsentry\/sentry-cli\/releases\/download\/2\.58\.6\/sentry-cli-Linux-x86_64/);
+  assert.match(upload.run, /36b689311b399d9332950d84f4299aee682d2d290a770a77372b30a74f7e7add/);
+  assert.match(upload.run, /curl .*--connect-timeout 15 --max-time 120\b/);
+  const unconfigured = spawnSync('bash', ['-e', '-c', 'curl() { exit 1; }\n' + upload.run], {
+    encoding: 'utf8', env: {},
+  });
+  assert.equal(unconfigured.status, 0);
+  assert.match(unconfigured.stdout, /::warning::Desktop symbol upload is not configured/);
+  const dir = mkdtempSync(join(tmpdir(), 'desktop symbols-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const symbols = join(dir, 'candidates', 'desktop-symbols-Windows-x64');
+  mkdirSync(symbols, { recursive: true });
+  writeFileSync(join(symbols, 'main.mjs.map'), '{}');
+  const stub = `curl() { printf '#!/bin/bash\\necho executed "$@"\\n' > "$RUNNER_TEMP/sentry-cli"; }`;
+  for (const verified of [false, true]) {
+    const script = [stub, verified ? 'sha256sum() { cat >/dev/null; }' : '', upload.run].join('\n');
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
+      encoding: 'utf8', env: { RUNNER_TEMP: dir, RELEASE_TAG: 'v0.1.4-test.2',
+        SENTRY_RELEASE_PREFIX: 'opendesign-tv-desktop', SENTRY_AUTH_TOKEN: 'fixture', SENTRY_ORG: 'fixture', SENTRY_PROJECT: 'fixture' },
+    });
+    if (verified) {
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /executed sourcemaps upload --release opendesign-tv-desktop@0\.1\.4-test\.2/);
+      assert.ok(result.stdout.includes(symbols));
+    } else {
+      assert.notEqual(result.status, 0);
+      assert.doesNotMatch(result.stdout, /executed/);
     }
   }
 });
@@ -203,24 +274,31 @@ test('SBOM generation rejects a stale desktop lockfile before attestation', asyn
   }
 });
 
-test('rendered installer validates the bundle and signature before removing quarantine, even with URL overrides', {
-  skip: process.platform === 'win32',
-}, t => {
-  for (const id of [undefined, '', 'ABCDE', 'ABCDE"1234']) assert.throws(() => renderTestInstaller(id), /APPLE_TEAM_ID/);
+function installerFixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'opentv-installer-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const script = renderTestInstaller('ABCD123456');
   const mocks = `
     uname() { echo Darwin; }
     curl() { echo "$*"; }
-    osascript() { printf '0.1.3\\tOpenDesign-TV-0.1.3-mac-arm64.zip\\thttps://qa.example.invalid/test.zip\\t%064d\\n' 0; }
+    osascript() { printf '0.1.3\\t%s-0.1.3-mac-arm64.zip\\thttps://qa.example.invalid/test.zip\\t%064d\\n' "$PREFIX" 0; }
     shasum() { printf '%064d  archive\\n' 0; }
-    ditto() { mkdir -p "$3/OpenDesign TV.app"; }
-    plutil() { [[ "$2" == CFBundleIdentifier ]] && echo "$PLIST_ID"; }
+    ditto() {
+      mkdir -p "$3/$APP"
+      if [[ "$MULTIPLE" == 1 ]]; then mkdir "$3/Other.app"; fi
+    }
+    mv() {
+      if [[ "$FAIL_MOVE" == 1 && "$1" == */extract/* ]]; then return 9; fi
+      command mv "$@"
+    }
+    plutil() {
+      [[ "$2" == CFBundleIdentifier ]] || return 1
+      if [[ "$4" == *"OpenDesign TV Candidate.app/"* ]]; then echo "$OLD_ID"; else echo "$PLIST_ID"; fi
+    }
     codesign() { echo "$*"; return "$SIGNATURE_STATUS"; }
     xattr() { echo "$*"; }
   `;
-  function install(id: string, signatureStatus = 0) {
+  function install(id: string, signatureStatus = 0, extra: Record<string, string> = {}) {
     return spawnSync('bash', ['-s', '--', '--latest-url', 'https://qa.example.invalid/latest.json',
       '--mirror', '--arch', 'arm64', '--install-dir', dir, '--no-launch'], {
       input: mocks + script, encoding: 'utf8',
@@ -228,9 +306,37 @@ test('rendered installer validates the bundle and signature before removing quar
         PATH: process.env.PATH, TMPDIR: dir, APPLE_TEAM_ID: 'ZZZZ999999',
         OPENTV_TEST_MIRROR_URL: 'https://mirror.example.invalid/test/',
         PLIST_ID: id, SIGNATURE_STATUS: String(signatureStatus),
+        APP: 'OpenDesign TV.app', PREFIX: 'OpenDesign-TV', OLD_ID: 'io.opentv.desktop.candidate',
+        MULTIPLE: '0', FAIL_MOVE: '0', ...extra,
       },
     });
   }
+  return { dir, install };
+}
+
+test('legacy test archives cannot replace a stable application with the same name', {
+  skip: process.platform === 'win32',
+}, t => {
+  const { dir, install } = installerFixture(t);
+  for (const [PREFIX, APP] of [['OpenTV', 'OpenTV.app'], ['OpenDesign-TV', 'OpenDesign TV.app']]) {
+    const target = join(dir, APP);
+    mkdirSync(target);
+    writeFileSync(join(target, 'marker'), 'stable');
+    const result = install('io.opentv.desktop', 0, { PREFIX, APP });
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /--install-dir/);
+    assert.equal(readFileSync(join(target, 'marker'), 'utf8'), 'stable');
+    assert.doesNotMatch(result.stdout, /Installing to/);
+    assert.equal(install('io.opentv.desktop.candidate', 0, { PREFIX, APP }).status, 0);
+    assert.equal(readFileSync(join(target, 'marker'), 'utf8'), 'stable');
+  }
+});
+
+test('rendered installer validates the bundle and signature before removing quarantine, even with URL overrides', {
+  skip: process.platform === 'win32',
+}, t => {
+  for (const id of [undefined, '', 'ABCDE', 'ABCDE"1234']) assert.throws(() => renderTestInstaller(id), /APPLE_TEAM_ID/);
+  const { dir, install } = installerFixture(t);
   for (const id of ['', 'io.opentv.desktop.other', 'io.opentv.desktop" or true']) {
     const result = install(id);
     assert.equal(result.status, 1, result.stderr);
@@ -254,6 +360,69 @@ test('rendered installer validates the bundle and signature before removing quar
     assert.ok(result.stdout.indexOf('com.apple.quarantine') > result.stdout.indexOf('--verify'));
     assert.ok(readdirSync(dir).includes(name));
   }
+
+  const legacy = join(dir, 'OpenDesign TV Candidate.app');
+  const current = join(dir, 'OpenTV Candidate.app');
+  const candidate = 'io.opentv.desktop.candidate';
+  const renamed = { APP: 'OpenTV.app', PREFIX: 'OpenTV' };
+  assert.equal(install(candidate, 0, { ...renamed, MULTIPLE: '1' }).status, 1);
+  assert.equal(install(candidate, 0, { ...renamed, PREFIX: 'Other' }).status, 1);
+  assert.equal(install(candidate, 0, { ...renamed, FAIL_MOVE: '1' }).status, 9);
+  assert.deepEqual(readdirSync(legacy), []);
+  assert.equal(install(candidate, 0, { ...renamed, OLD_ID: 'io.opentv.desktop' }).status, 0);
+  assert.deepEqual(readdirSync(legacy), []);
+  assert.equal(install(candidate, 0, renamed).status, 0);
+  assert.deepEqual(readdirSync(current), []);
+  assert.ok(!readdirSync(dir).includes('OpenDesign TV Candidate.app'));
+  symlinkSync(join(dir, 'OpenDesign TV.app'), legacy);
+  assert.equal(install(candidate, 0, renamed).status, 0);
+  assert.ok(readdirSync(dir).includes('OpenDesign TV Candidate.app'));
+});
+
+test('the SBOM command emits the renamed candidate filename and component for the upload step', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-sbom-name-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const path of ['shared', 'scripts/release', 'desktop/scripts', 'desktop/.media', 'desktop/release']) {
+    mkdirSync(join(dir, path), { recursive: true });
+  }
+  for (const file of ['shared/brand.ts', 'scripts/release/sbom.ts', 'desktop/scripts/media.sh']) {
+    writeFileSync(join(dir, file), read(file));
+  }
+  const config = JSON.parse(read('shared/brand.json'));
+  config.brand.displayName = config.brand.artifactPrefix = 'OpenTV';
+  writeFileSync(join(dir, 'shared/brand.json'), JSON.stringify(config));
+  const version = '0.1.4';
+  writeFileSync(join(dir, 'desktop/package.json'), JSON.stringify({ version }));
+  for (const file of ['package-lock.json', 'desktop/package-lock.json']) {
+    writeFileSync(join(dir, file), JSON.stringify({ version, packages: { '': { version } } }));
+  }
+  const sources = Array.from(read('desktop/scripts/media.sh').matchAll(/^fetch (\S+) ([\da-f]{64}) /gm),
+    ([, file, digest]) => `${digest}  ${file}  https://example.invalid/${file}`);
+  writeFileSync(join(dir, 'desktop/.media/SOURCES.txt'), sources.join('\n'));
+  const output = join(dir, 'output');
+  const result = spawnSync(process.execPath, ['--experimental-strip-types', 'scripts/release/sbom.ts'], {
+    cwd: dir, env: { GITHUB_OUTPUT: output }, encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const platform = process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : process.platform;
+  const name = `desktop/release/OpenTV-0.1.4-${platform}-${process.arch}.cdx.json`;
+  assert.equal(read(output), 'path=' + name + '\n');
+  assert.equal(JSON.parse(read(join(dir, name))).metadata.component.name, 'OpenTV');
+});
+
+test('the test installer recognizes configured artifact prefixes outside the history', {
+  skip: process.platform === 'win32',
+}, t => {
+  const previous = BRAND.artifactPrefix;
+  t.after(() => { Object.assign(BRAND, { artifactPrefix: previous }); });
+  Object.assign(BRAND, { artifactPrefix: 'Example-Studio' });
+  const { install } = installerFixture(t);
+  for (const PREFIX of ['Example-Studio', 'OpenDesign-TV', 'OpenTV']) {
+    const result = install('io.opentv.desktop.candidate', 0, { PREFIX });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  Object.assign(BRAND, { artifactPrefix: 'Example|Other' });
+  assert.throws(() => renderTestInstaller('ABCD123456'), /Invalid artifact prefix/);
 });
 
 const owners = '@PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao';

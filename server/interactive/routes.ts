@@ -4,6 +4,7 @@ import { hostedApiPrefix, standaloneApiPrefix } from '../../shared/api-prefix.ts
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import { sanitizeProviderErrorMessage } from '../../shared/provider-errors.ts';
 import type { ProjectStore } from '../projects/store.ts';
+import type { TemplateStore } from '../projects/templates.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { exportInteractiveStory } from './exporter.ts';
 import type { InteractiveMediaProviders } from './production.ts';
@@ -36,7 +37,7 @@ function rewriteHostedUrls<T>(value: T, context: Context): T {
     if (Array.isArray(item)) return item.map(walk);
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(item)) {
-      if ((k === 'url' || k === 'posterUrl' || k === 'audioUrl' || k === 'coverUrl' || k === 'referenceUrl') && typeof v === 'string') {
+      if ((k === 'url' || k === 'posterUrl' || k === 'audioUrl' || k === 'coverUrl' || k === 'referenceUrl' || k === 'previewVideoUrl') && typeof v === 'string') {
         out[k] = rewrite(v);
       } else {
         out[k] = walk(v);
@@ -50,12 +51,13 @@ function rewriteHostedUrls<T>(value: T, context: Context): T {
 export type RegisterInteractiveRoutesOptions = {
   store: ProjectStore;
   providers?: InteractiveMediaProviders;
+  templateStore?: TemplateStore;
   service?: InteractiveStoryService;
   canAccessProject?: (c: Context, projectId: string) => boolean;
 };
 
 export function registerInteractiveRoutes(app: Hono, opts: RegisterInteractiveRoutesOptions): InteractiveStoryService {
-  const service = opts.service ?? new InteractiveStoryService(opts.store, opts.providers);
+  const service = opts.service ?? new InteractiveStoryService(opts.store, opts.providers, opts.templateStore);
   const api = new Hono();
   const collection = '/projects/:projectId/interactive';
   const item = `${collection}/:storyId`;
@@ -101,13 +103,24 @@ export function registerInteractiveRoutes(app: Hono, opts: RegisterInteractiveRo
       code: 'INTERACTIVE_FAILED',
     }, 500);
   });
-  api.get('/interactive/templates', context => context.json({ templates: service.listTemplates() }));
+  api.get('/interactive/templates', async context => {
+    const locale = context.req.query('locale') || undefined;
+    const refresh = context.req.query('refresh') === '1' || context.req.query('refresh') === 'true';
+    const { templates, syncError } = await service.listTemplatesWithStatus({ locale, refresh });
+    if (refresh) context.header('Cache-Control', 'no-store');
+    return context.json(rewriteHostedUrls({
+      templates,
+      ...(syncError ? { syncError } : {}),
+    }, context));
+  });
   api.get('/interactive/stories', async context => context.json(rewriteHostedUrls({ stories: await service.listAllStories() }, context)));
   api.get(collection, async context => context.json(rewriteHostedUrls({
     stories: await service.listProjectStories(projectIdSchema.parse(context.req.param('projectId'))),
   }, context)));
   api.post(collection, async context => context.json(rewriteHostedUrls(await service.createStory(
-    projectIdSchema.parse(context.req.param('projectId')), createSchema.strict().parse(await body(context)),
+    projectIdSchema.parse(context.req.param('projectId')),
+    createSchema.strict().parse(await body(context)),
+    context.req.raw.signal,
   ), context), 201));
   api.post(`${collection}/import-canvas`, async context => context.json(rewriteHostedUrls(await service.importFromCanvas(
     projectIdSchema.parse(context.req.param('projectId')), importSchema.strict().parse(await body(context)),

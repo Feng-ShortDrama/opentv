@@ -1,20 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
-
-function resolveRepository(env: NodeJS.ProcessEnv) {
-  const slug = env.GITHUB_REPOSITORY;
-  return slug && /^[\w.-]+\/[\w.-]+$/.test(slug) && !slug.split('/').some(part => part === '.' || part === '..')
-    ? slug : 'nexu-io/opentv';
-}
-
-const repositoryId = '1496612577';
+import { BRAND, resolveGitHubRepository } from '../../shared/brand.ts';
 
 function expectedRepository(env: NodeJS.ProcessEnv) {
-  return env.GITHUB_REPOSITORY_ID === repositoryId;
+  return env.GITHUB_REPOSITORY_ID === BRAND.repositoryId;
 }
 
 const env = process.env;
-export const repo = resolveRepository(env);
+export const repo = resolveGitHubRepository(env);
 export const github = `https://github.com/${repo}`;
 export function api(path: string, ...args: string[]) {
   return JSON.parse(execFileSync('gh', ['api', `repos/${repo}/${path}`, ...args], {
@@ -39,7 +32,7 @@ type Event = {
 
 export function trusted(pr: Pull, sha: string, targetRepo = repo) {
   // Plane handoffs also use this check, outside the Actions environment.
-  return pr.base.repo?.id === Number(repositoryId) && pr.state === 'open' &&
+  return pr.base.repo?.id === Number(BRAND.repositoryId) && pr.state === 'open' &&
     pr.base.ref === 'main' && pr.head.repo?.full_name === targetRepo &&
     /^[0-9a-f]{40}$/.test(sha) && pr.head.sha === sha;
 }
@@ -97,7 +90,7 @@ function matchesComment(pr: Pull, created: string, prefix: string | undefined, g
 
 export function plan(event: Event, env: NodeJS.ProcessEnv, get = api) {
   if (!expectedRepository(env)) return skip('Unexpected repository.');
-  const targetRepo = resolveRepository(env);
+  const targetRepo = resolveGitHubRepository(env);
   if (env.GITHUB_EVENT_NAME === 'schedule') {
     if (env.GITHUB_REF !== 'refs/heads/main') return skip('Nightlies require main.');
     return { id: 'nightly', sha: env.GITHUB_SHA, platforms: Object.keys(platforms) };
@@ -155,7 +148,9 @@ export function evidence(run: string, number: number, sha: string, artifacts: Ar
   const url = `${github}/actions/runs/${run}`;
   const result = [];
   for (const [platform, names] of Object.entries(platforms)) {
-    const pkg = artifacts.find(a => a.name === `test-pr-${number}-${sha}-OpenDesign-TV-${names.package}`);
+    const pkg = ['desktop', ...BRAND.legacy.artifactPrefixes]
+      .map(prefix => artifacts.find(a => a.name === `test-pr-${number}-${sha}-${prefix}-${names.package}`))
+      .find(Boolean);
     if (!pkg) continue;
     const shots = artifacts.find(a => a.name === 'ui-smoke-screenshots-stage-' + names.screenshots);
     if (!shots || pkg.expired || shots.expired || !/^sha256:[a-f0-9]{64}$/.test(pkg.digest)) {
@@ -201,7 +196,8 @@ if (import.meta.main) {
   if (process.argv[2] === 'plan') {
     const request = plan(JSON.parse(readFileSync(env.GITHUB_EVENT_PATH!, 'utf8')), env);
     if (request) appendFileSync(env.GITHUB_OUTPUT!,
-      `id=${request.id}\nsha=${request.sha}\nplatforms=${JSON.stringify(request.platforms)}\n`);
+      `id=${request.id}\nsha=${request.sha}\nplatforms=${JSON.stringify(request.platforms)}\n` +
+      `artifact_prefix=${BRAND.artifactPrefix}\n`);
   } else if (process.argv[2] === 'comment') {
     if (!expectedRepository(env)) skip('Unexpected repository ID.');
     else comment(Number(env.PREVIEW_ID!.slice(3)), env.PREVIEW_SHA!, env.GITHUB_RUN_ID!, JSON.parse(env.PLATFORMS!));

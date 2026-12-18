@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { checkNotes } from './draft-notes.ts';
@@ -8,8 +9,8 @@ export function buildStartCard(tag: string, notes: string) {
   if (releaseTarget(tag).prerelease) throw new Error('Only stable builds have a start card');
   checkNotes(notes, { publish: true, prerelease: false });
   const copy = JSON.parse(readFileSync(new URL('./release-copy.json', import.meta.url), 'utf8')).card;
-  const title = copy.building.replace('{tag}', tag);
-  const url = `https://github.com/nexu-io/opentv/blob/${tag}/docs/release-notes/${tag}.md`;
+  const title = copy.building.replace('{brand}', BRAND.displayName).replace('{tag}', tag);
+  const url = `https://github.com/${BRAND.repositorySlug}/blob/${tag}/docs/release-notes/${tag}.md`;
   return {
     msg_type: 'interactive',
     card: {

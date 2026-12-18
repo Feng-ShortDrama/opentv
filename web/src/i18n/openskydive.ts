@@ -1,4 +1,17 @@
+import { BRAND } from '../../../shared/brand.ts';
+
 export const openskydiveZh = {
+  legacyTitle: '旧版本机语音服务',
+  legacyHint: '检查本机 8080–8085 端口。检查不会发送录音、屏幕或文本。仅在确认服务由你启动后才允许使用。',
+  legacyCheck: '检查服务',
+  legacyConfirm: '无法验证服务身份。允许后，此地址可接收录音、屏幕或文本。',
+  legacyUse: '允许使用',
+  legacyRemove: '撤销授权',
+  legacyEnabled: '已授权',
+  legacyRestart: '已保存，重启应用后生效。',
+  legacyOffline: '服务不可达。请启动服务后重新检查。',
+  legacyNone: '未发现可恢复的服务。请启动旧版服务后重新检查。',
+  legacyError: '无法检查或保存。请检查服务和配置目录的写入权限。',
   screenControlLabel: '操控屏幕',
   screenControlTip: '默认开启：实时识别画面并用专属光标精准点击，关闭则切回快捷直控',
   screenControlOn: '操控屏幕已开启',
@@ -20,7 +33,9 @@ export const openskydiveZh = {
   permScreen: '屏幕录制（跨应用看屏）',
   permGrant: '前往开启',
   permRestart: '重启生效',
-  permMicDenied: '麦克风未授权，请在系统设置中允许 OpenDesign TV 访问麦克风',
+  permMicDenied: `麦克风未授权，请在系统设置中允许 ${BRAND.displayName} 访问麦克风`,
+  duplexDisabled: '未启用',
+  duplexUnavailable: '不可用',
   duplexLabel: '全双工',
   duplexTip: '当前：AmphionLive 全双工边说边干（80ms 音频直通 + 随时打断）。点击切换其他模式',
   duplexSwitched: '已切至 AmphionLive 全双工·边说边干',
@@ -29,7 +44,7 @@ export const openskydiveZh = {
   duplexActing: '全双工派发：{text}',
   duplexYielded: '已检测到插话打断',
   duplexSceneInstructions:
-    '你是 OpenDesign TV（无限画布 AI 视频创作桌面客户端）的实时语音副驾 OpenSkydive。' +
+    `你是 ${BRAND.displayName}（无限画布 AI 视频创作桌面客户端）的实时语音副驾 OpenSkydive。` +
     '1) 只有当用户明确下达可执行的界面/画布/项目操作指令时，才调用 delegate 把具体指令交给后台执行；' +
     '2) 如果用户只是自言自语、评价画面、或犹豫思考，不要调用 delegate；' +
     '3) 用户一句话里连续交代多个操作时，前一个意图清晰完整就尽快分步派发；' +
@@ -55,6 +70,8 @@ export const openskydiveZh = {
   modelsStatusRunning: '运行中',
   modelsStatusStarting: '加载中',
   modelsStatusInstalled: '已下载',
+  modelsStatusVerifying: '校验中',
+  modelsStatusRepair: '需要修复',
   modelsBtnStart: '启动',
   modelsBtnStarting: '启动中',
   modelsBtnStop: '停止',
@@ -72,6 +89,17 @@ export const openskydiveZh = {
 } as const;
 
 export const openskydiveEn = {
+  legacyTitle: 'Local voice services from older versions',
+  legacyHint: 'Check local ports 8080–8085 without sending audio, screen captures or text. Only allow services you started.',
+  legacyCheck: 'Check services',
+  legacyConfirm: 'Identity unverified. If allowed, this address may receive audio, screen captures or text.',
+  legacyUse: 'Allow service',
+  legacyRemove: 'Revoke access',
+  legacyEnabled: 'Allowed',
+  legacyRestart: 'Saved. Restart the app to use this service.',
+  legacyOffline: 'Service unreachable. Start the service and check again.',
+  legacyNone: 'No services found to restore. Start your previous service and check again.',
+  legacyError: 'Could not check or save. Check the service and write access to your settings folder.',
   screenControlLabel: 'Screen Control',
   screenControlTip: 'On by default: live vision + system cursor control; off uses fast shortcuts',
   screenControlOn: 'Screen control enabled',
@@ -94,6 +122,8 @@ export const openskydiveEn = {
   permGrant: 'Grant',
   permRestart: 'Restart',
   permMicDenied: 'Microphone access denied; allow it in System Settings',
+  duplexDisabled: 'Not enabled',
+  duplexUnavailable: 'Unavailable',
   duplexLabel: 'Duplex Live',
   duplexTip: 'AmphionLive full-duplex speak-while-acting (80ms audio stream + barge-in). Click to switch',
   duplexSwitched: 'Switched to AmphionLive Full-Duplex (speak while acting)',
@@ -102,7 +132,7 @@ export const openskydiveEn = {
   duplexActing: 'Dispatched: {text}',
   duplexYielded: 'Interrupted by user speech',
   duplexSceneInstructions:
-    'You are OpenSkydive, the real-time voice copilot for OpenDesign TV (an infinite-canvas AI video studio). ' +
+    `You are OpenSkydive, the real-time voice copilot for ${BRAND.displayName} (an infinite-canvas AI video studio). ` +
     '1) Call delegate ONLY when the user gives a clear actionable UI/canvas/project command; ' +
     '2) Stay silent or reply briefly without delegate for commentary, hesitation, or thinking aloud; ' +
     '3) Dispatch completed clauses incrementally during multi-step speech; ' +
@@ -127,7 +157,9 @@ export const openskydiveEn = {
   modelsBadgeAdvanced: 'Advanced',
   modelsStatusRunning: 'Running',
   modelsStatusStarting: 'Starting',
-  modelsStatusInstalled: 'Installed',
+  modelsStatusInstalled: 'Downloaded',
+  modelsStatusVerifying: 'Verifying',
+  modelsStatusRepair: 'Repair required',
   modelsBtnStart: 'Start',
   modelsBtnStarting: 'Starting',
   modelsBtnStop: 'Stop',
@@ -150,6 +182,8 @@ export const openskydiveJa = {
   screenControlTip: 'デフォルト有効：画面を認識し専用カーソルでクリック。オフでショートカット操作へ切替',
   screenControlOn: '画面操作を有効にしました',
   screenControlOff: '画面操作をオフにしました',
+  duplexDisabled: '未有効',
+  duplexUnavailable: '利用不可',
   duplexLabel: '全二重',
   duplexTip: 'AmphionLive 全二重（話しながら即実行・割り込み停止対応）。クリックで切替',
   duplexSwitched: 'AmphionLive 全二重モードに切替ました',
@@ -177,7 +211,9 @@ export const openskydiveJa = {
   modelsBadgeAdvanced: '上級者向け',
   modelsStatusRunning: '実行中',
   modelsStatusStarting: '起動中',
-  modelsStatusInstalled: '導入済',
+  modelsStatusInstalled: 'ダウンロード済み',
+  modelsStatusVerifying: '検証中',
+  modelsStatusRepair: '修復が必要です',
   modelsBtnStart: '起動',
   modelsBtnStarting: '起動中',
   modelsBtnStop: '停止',
@@ -200,6 +236,8 @@ export const openskydiveKo = {
   screenControlTip: '기본 켜짐: 화면을 인식해 전용 커서로 클릭합니다. 끄면 빠른 단축 제어를 사용합니다.',
   screenControlOn: '화면 제어가 켜졌습니다',
   screenControlOff: '화면 제어가 꺼졌습니다',
+  duplexDisabled: '활성화 안 됨',
+  duplexUnavailable: '사용 불가',
   duplexLabel: '전이중',
   duplexTip: 'AmphionLive 전이중(말하면서 즉시 실행 · 중간 중단 지원). 클릭하여 전환',
   duplexSwitched: 'AmphionLive 전이중 모드로 전환했습니다',
@@ -227,7 +265,9 @@ export const openskydiveKo = {
   modelsBadgeAdvanced: '고급 선택',
   modelsStatusRunning: '실행 중',
   modelsStatusStarting: '시작 중',
-  modelsStatusInstalled: '설치됨',
+  modelsStatusInstalled: '다운로드됨',
+  modelsStatusVerifying: '검증 중',
+  modelsStatusRepair: '복구 필요',
   modelsBtnStart: '시작',
   modelsBtnStarting: '시작 중',
   modelsBtnStop: '중지',
@@ -243,3 +283,53 @@ export const openskydiveKo = {
   modelsDescQwenVl: '완전 오프라인 로컬 비전 모델(Apple Silicon MLX). 클라우드 계정 있으면 생략 가능.',
   modelsDescDexter: '비-DOM 화면용 픽셀 정밀 포인터 보정(Apple Silicon MLX). 선택 사항.',
 } as const;
+
+export const voiceLauncherEn = {
+  retryVoice: 'Retry loading OpenSkydive',
+  voiceLoadFailed: 'OpenSkydive could not load. Try again.',
+  expandVoice: 'Expand OpenSkydive',
+  voiceOrbTip: 'Click to expand OpenSkydive · Drag to move · ⌥Space to speak',
+};
+
+export const voiceLauncherZh = {
+  retryVoice: '重新加载 OpenSkydive',
+  voiceLoadFailed: 'OpenSkydive 加载失败，请重试。',
+  expandVoice: '展开 OpenSkydive',
+  voiceOrbTip: '点击展开 OpenSkydive · 按住可拖动 · ⌥Space 说话',
+};
+
+export const voiceCompanionEn = {
+  expand: 'Click to expand · Drag to move · Double-click to reset position',
+  model: 'Speech model needed',
+  setup: 'Set up a model in Settings →',
+  checking: 'Checking speech recognition…',
+  microphone: 'Check microphone access',
+  unreachable: 'Speech service unreachable. Check the service and try again.',
+};
+
+export const voiceCompanionZh = {
+  expand: '点击展开面板 · 按住拖动位置 · 双击回到顶部居中',
+  model: '需要语音识别模型',
+  setup: '前往设置下载或配置 →',
+  checking: '正在检查语音识别…',
+  microphone: '请检查麦克风和录音权限',
+  unreachable: '语音服务不可达，请检查服务后重试',
+};
+
+export const voiceCompanionJa = {
+  expand: 'クリックで展開 · ドラッグで移動 · ダブルクリックで位置をリセット',
+  model: '音声認識モデルが必要です',
+  setup: '設定でダウンロード・設定 →',
+  checking: '音声認識を確認中…',
+  microphone: 'マイクのアクセス権を確認',
+  unreachable: '音声サービスに接続できません。もう一度お試しください。',
+};
+
+export const voiceCompanionKo = {
+  expand: '클릭하여 펼치기 · 드래그하여 이동 · 두 번 클릭하여 위치 재설정',
+  model: '음성 인식 모델 필요',
+  setup: '설정에서 다운로드 또는 구성 →',
+  checking: '음성 인식 확인 중…',
+  microphone: '마이크 권한을 확인하세요',
+  unreachable: '음성 서비스에 연결할 수 없습니다. 다시 시도하세요.',
+};

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
-import { mkdtemp, readFile, realpath } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { BRAND } from '../../shared/brand.ts';
 
 export const json = async file => JSON.parse(await readFile(file, 'utf8'));
 export async function until(check, timeout = 90_000) {
@@ -54,6 +55,15 @@ export async function tempDirectory(prefix, parent = tmpdir()) {
   return mkdtemp(join(await realpath(parent), prefix));
 }
 
+// The signed updater intentionally refuses a Mac app launched from tmpdir.
+// The caller enforces a disposable OS account before creating this workspace.
+export async function installationDirectory(platform = process.platform, home = homedir()) {
+  if (platform !== 'darwin') return tempDirectory('otv-');
+  const apps = join(home, 'Applications');
+  await mkdir(apps, { recursive: true });
+  return tempDirectory('otv-', apps);
+}
+
 export function mediaEnv(home, platform = process.platform, env = process.env) {
   const result = { HOME: home, PATH: '' };
   if (platform === 'win32') {
@@ -62,6 +72,19 @@ export function mediaEnv(home, platform = process.platform, env = process.env) {
     }
   }
   return result;
+}
+
+export async function installMacBundle(mount, parent, { legacy, root, overwrite }, run = execFileSync) {
+  const apps = (await readdir(mount, { withFileTypes: true })).filter(entry => entry.name.endsWith('.app'));
+  assert.ok(apps.length === 1 && apps[0].isDirectory(), 'Expected one app bundle on the disk image');
+  const name = apps[0].name;
+  assert.ok(name === BRAND.internal.macBundleBaseName + '.app' || BRAND.legacy.macBundleNames.includes(name),
+    'Unexpected app bundle on the disk image');
+  // A manual overwrite must retain the original destination even if the DMG changed names.
+  const target = root ?? join(parent, legacy ? 'OpenTV.app' : name);
+  if (overwrite) await rm(target, { recursive: true });
+  run('ditto', [join(mount, name), target]);
+  return target;
 }
 
 export async function detach(mount, run = execFileSync, pause = sleep) {

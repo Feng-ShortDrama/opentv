@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { rollout } from './channel.ts';
+import { resolveGitHubRepository } from '../../shared/brand.ts';
 import { assemble } from './assemble.ts';
 import { releaseTarget, requireTagRules, tagCommit } from './tag.ts';
 import { githubApi, publishedNotes, releaseNotes } from './draft-notes.ts';
@@ -173,7 +174,7 @@ export function checkPromotion(manifest: Promotion, releaseId: number, repo: str
 if (import.meta.main) {
   const env = process.env;
   rollout(env.STAGING_PERCENTAGE, env.MAC_PERCENTAGE, env.WINDOWS_PERCENTAGE);
-  const repo = env.GITHUB_REPOSITORY!;
+  const repo = resolveGitHubRepository(env);
   const id = env.CANDIDATE_RUN_ID!;
   const tag = env.RELEASE_TAG!;
   const { prerelease } = releaseTarget(tag);

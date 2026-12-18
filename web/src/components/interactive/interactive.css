@@ -817,12 +817,12 @@
   position: absolute;
   translate: -50% -50%;
   border-radius: 50%;
-  border: 2px solid var(--otv-stage-hud-text);
-  box-shadow: 0 0 16px var(--otv-cyan), var(--otv-shadow-sm);
+  border: 1.5px solid var(--otv-stage-hud-text);
+  box-shadow: var(--otv-shadow-md);
 }
 
 .otv-ig-playable .otv-ig-zone {
-  width: clamp(44px, 9cqmin, 60px);
+  width: clamp(36px, 8cqmin, 48px);
   aspect-ratio: 1;
 }
 
@@ -849,8 +849,9 @@
 
 .otv-ig-playable .otv-ig-zone[data-near='true'],
 .otv-ig-drop-target[data-over='true'] {
-  border-color: var(--otv-gold);
-  box-shadow: 0 0 24px var(--otv-gold), inset 0 0 12px var(--otv-gold);
+  border-color: var(--otv-stage-hud-text);
+  background: color-mix(in srgb, var(--otv-stage-hud-text) 20%, var(--otv-stage-hud-bg));
+  box-shadow: 0 0 0 4px var(--otv-stage-hud-border);
 }
 
 .otv-ig-zone[data-near='true'] {

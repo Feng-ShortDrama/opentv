@@ -7,6 +7,15 @@
     "suspense_thriller": "悬疑暗调",
     "commercial_clean": "质感棚拍"
   },
+  "genres": {
+    "romance": { "zh": "恋爱", "en": "Romance" },
+    "suspense": { "zh": "悬疑", "en": "Suspense" },
+    "palace": { "zh": "古风", "en": "Historical" },
+    "scifi": { "zh": "科幻", "en": "Sci-Fi" },
+    "adventure": { "zh": "冒险", "en": "Adventure" },
+    "quiz": { "zh": "测评", "en": "Quiz" },
+    "marketing": { "zh": "营销", "en": "Marketing" }
+  },
   "engine": {
     "actor": "主角",
     "dropTarget": "拖放到此处抉择",

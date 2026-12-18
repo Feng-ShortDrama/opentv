@@ -181,8 +181,9 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
     await other.send('DOMStorage.setDOMStorageItem', {
       storageId, key, value: JSON.stringify({ changed: 'changed-reply' }),
     });
+    // Opening the writer tab backgrounds the reader, where animation frames can stop.
     await page.waitForFunction(() => document.querySelector('.otv-unread-badge')?.textContent === '1 unread',
-      { timeout: 5000 });
+      { polling: 'mutation', timeout: 5000 });
     assert.equal(await count(), '1 unread');
   });
 

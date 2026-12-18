@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
 import { readPersistedDesktopPreferences } from '../src/preferences.ts';
-import { checkMacUser, detach, mediaEnv, profilePaths, readRuntime, tempDirectory, verifyInstalledWindow } from './lifecycle.mjs';
+import { checkMacUser, detach, installMacBundle, mediaEnv, profilePaths, readRuntime, tempDirectory, verifyInstalledWindow } from './lifecycle.mjs';
 
 async function workspace(t) {
   const dir = await tempDirectory('desktop-lifecycle-');
@@ -122,6 +122,20 @@ test('Windows driver handles empty hives, synchronous NSIS results and staged in
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
+test('Windows upgrade distinguishes the installed baseline, candidate and prerelease', async () => {
+  const { windowsInstalledVersion } = await import('./upgrade-driver.mjs');
+  const read = (ProductVersion, FileVersion) => windowsInstalledVersion({ ProductVersion, FileVersion });
+  assert.equal(read('0.1.3.0', '0.1.3'), '0.1.3');
+  assert.equal(read('0.1.4.0', '0.1.4'), '0.1.4');
+  assert.equal(read('0.1.4.0', '0.1.4-test.2'), '0.1.4-test.2');
+  assert.equal(read('1.2.0', '1.2.0.0'), '1.2.0');
+  assert.equal(read('1.2.0.0', '1.2.0-test.0'), '1.2.0-test.0');
+  assert.throws(() => read('0.1.3.0', '0.1.4'));
+  assert.throws(() => read('0.1.4.1', '0.1.4'));
+  assert.throws(() => read('0.1.4.0.0', '0.1.4'));
+  assert.throws(() => read('0.1.4-test.2', '0.1.4'));
+});
+
 test('installed upgrade uses Chromium for both launches and never needs a main-process debugger', async () => {
   const source = await readFile(new URL('./upgrade.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /_electron|app\.evaluate|firstWindow|--inspect/);
@@ -150,9 +164,17 @@ test('native exit rejects crashes and signals immediately, including an already 
   await waitForUpgradeExit(child, 500);
 });
 
-for (const previous of ['0.1.0', '0.1.2', '0.1.3', '0.1.10']) {
+for (const [previous, prefix, name, version] of [
+  ['0.1.0', 'OpenTV', 'OpenTV', '0.1.4'],
+  ['0.1.2', 'OpenDesign-TV', 'OpenDesign TV', '0.1.4'],
+  ['0.1.3', 'OpenDesign-TV', 'OpenDesign TV', '0.1.4'],
+  ['0.1.4', 'OpenTV', 'OpenTV', '0.1.5'],
+  ['0.1.10', 'OpenTV', 'OpenTV', '0.1.11'],
+]) {
   test(previous + ' stages via the renderer, chooses Later and uses the available restart UI', async () => {
-    const { stageUpdate } = await import('./upgrade-driver.mjs');
+    const { baselineInfo, stageUpdate } = await import('./upgrade-driver.mjs');
+    const baseline = baselineInfo(prefix + '-' + previous + '-win-x64-setup.exe');
+    assert.deepEqual(baseline, { version: previous, displayName: name });
     const actions = [];
     const page = {
       async evaluate(fn) {
@@ -165,27 +187,27 @@ for (const previous of ['0.1.0', '0.1.2', '0.1.3', '0.1.10']) {
       },
     };
     const feed = {
-      version: '0.1.4', offlineChecks: 1, stats: { manifests: 1, full: 1, ranges: 0 },
+      version, offlineChecks: 1, stats: { manifests: 1, full: 1, ranges: 0 },
       setOffline(value) { assert.equal(value, false); actions.push('online'); },
     };
-    const confirm = 'Restart to install OpenDesign TV 0.1.4?';
+    const confirm = 'Restart to install ' + name + ' ' + version + '?';
     const dialog = async (message, button) => actions.push([message, button]);
-    const restart = await stageUpdate(page, previous, feed, dialog);
+    const restart = await stageUpdate(page, baseline, feed, dialog);
     assert.deepEqual(actions.splice(0), [
-      'check', ['OpenDesign TV could not check for updates', 'OK'], 'online', 'check', [confirm, 'Later'],
+      'check', [name + ' could not check for updates', 'OK'], 'online', 'check', [confirm, 'Later'],
     ]);
     await restart();
     assert.deepEqual(actions, ['0.1.0', '0.1.2'].includes(previous) ? ['check', [confirm, 'Restart now']] : ['update-ready-restart']);
     feed.offlineChecks = 0;
-    await assert.rejects(stageUpdate(page, previous, feed, dialog), /offline/i);
+    await assert.rejects(stageUpdate(page, baseline, feed, dialog), /offline/i);
     feed.offlineChecks = 1;
     feed.requireRanges = true;
-    await assert.rejects(stageUpdate(page, previous, feed, dialog), /differential/);
+    await assert.rejects(stageUpdate(page, baseline, feed, dialog), /differential/);
     feed.stats.ranges = 1;
-    await assert.rejects(stageUpdate(page, previous, feed, dialog), /differential/);
+    await assert.rejects(stageUpdate(page, baseline, feed, dialog), /differential/);
     feed.stats.ranges = 0;
     feed.stats.full = 0;
-    await assert.rejects(stageUpdate(page, previous, feed, dialog), /payload transfer/);
+    await assert.rejects(stageUpdate(page, baseline, feed, dialog), /payload transfer/);
   });
 }
 
@@ -247,7 +269,9 @@ test('Mac probes Accessibility before opening dialogs and keeps native automatio
 });
 
 test('Mac without Accessibility checks a real startup 503, then stages via the in-app notice', async () => {
-  const { backgroundCheck, stageMacUpdate } = await import('./upgrade-driver.mjs');
+  const { backgroundCheck, baselineInfo, stageMacUpdate } = await import('./upgrade-driver.mjs');
+  const baseline = baselineInfo('OpenDesign-TV-0.1.3-mac-x64.dmg');
+  let title = 'OpenDesign TV 0.1.4 is ready';
   const events = [];
   const feed = {
     version: '0.1.4', offlineChecks: 1, stats: { manifests: 0, ranges: 0, full: 0 },
@@ -261,25 +285,33 @@ test('Mac without Accessibility checks a real startup 503, then stages via the i
         async waitFor({ state }) { events.push([id, state]); },
         locator(selector) {
           assert.equal(selector, 'strong');
-          return { async textContent() { return 'OpenDesign TV 0.1.4 is ready'; } };
+          return { async textContent() { return title; } };
         },
         async click() { events.push(id); },
       };
     },
   };
-  await assert.rejects(stageMacUpdate(page, '0.1.3', feed, 'restart'), /payload transfer/);
+  await assert.rejects(stageMacUpdate(page, baseline, feed, 'restart'), /payload transfer/);
   feed.stats = { manifests: 1, ranges: 0, full: 1 };
-  await assert.rejects(stageMacUpdate(page, '0.1.3', { ...feed, version: '0.1.5' }, 'restart'), /0.1.5/);
+  await assert.rejects(stageMacUpdate(page, baseline, { ...feed, version: '0.1.5' }, 'restart'), /0.1.5/);
   events.length = 0;
-  const restart = await stageMacUpdate(page, '0.1.3', feed, 'restart');
+  const restart = await stageMacUpdate(page, baseline, feed, 'restart');
   assert.deepEqual(events.splice(0), [['update-ready-notice', 'visible']]);
   await restart();
   assert.deepEqual(events.splice(0), ['update-ready-restart']);
-  await stageMacUpdate(page, '0.1.3', feed, 'quit');
+  await stageMacUpdate(page, baseline, feed, 'quit');
   assert.deepEqual(events.splice(0), [['update-ready-notice', 'visible'], 'update-ready-later', ['update-ready-notice', 'hidden']]);
-  await stageMacUpdate(page, '0.1.2', feed, 'quit', async () => events.push('ShipIt'));
-  assert.deepEqual(events, ['ShipIt']);
-  await assert.rejects(stageMacUpdate(page, '0.1.2', feed, 'restart'), /quit/);
+  await stageMacUpdate(page, baselineInfo('OpenDesign-TV-0.1.2-mac-x64.dmg'), feed, 'quit', async () => events.push('ShipIt'));
+  assert.deepEqual(events.splice(0), ['ShipIt']);
+  const renamed = baselineInfo('OpenTV-0.1.4-mac-arm64.dmg');
+  feed.version = '0.1.5';
+  title = 'OpenDesign TV 0.1.5 is ready';
+  await assert.rejects(stageMacUpdate(page, renamed, feed, 'restart'), /0.1.5/);
+  title = 'OpenTV 0.1.5 is ready';
+  const restartRenamed = await stageMacUpdate(page, renamed, feed, 'restart');
+  await restartRenamed();
+  assert.equal(events.at(-1), 'update-ready-restart');
+  await assert.rejects(stageMacUpdate(page, baselineInfo('OpenDesign-TV-0.1.2-mac-x64.dmg'), feed, 'restart'), /quit/);
 });
 
 test('Mac background upgrade is explicitly enabled for hosted legacy installs and recorded', async () => {
@@ -347,12 +379,14 @@ test('Windows standard OK uses the language-independent Win32 IDOK instead of th
   const script = await readFile(new URL('./upgrade-dialog.ps1', import.meta.url), 'utf8');
   const action = script.slice(script.indexOf('$action ='), script.indexOf('while ('));
   assert.match(action, /if \(\$Button -eq 'OK'\) \{\s*\$property::new\(\$element::AutomationIdProperty, '1'\)\s*\} else \{\s*\$property::new\(\$element::NameProperty, \$Button\)/);
+  assert.match(action, /AutomationIdProperty, 'CommandButton_1'[\s\S]*ClassNameProperty, 'CCPushButton'[\s\S]*IsEnabledProperty, \$true/);
   assert.match(action, /ControlTypeProperty, .*::Button[\s\S]+IsEnabledProperty, \$true/);
-  assert.equal(action.match(/NameProperty/g)?.length, 1);
+  assert.equal(action.match(/::NameProperty/g)?.length, 1);
 });
 
 test('Mac notice must name the exact target in the title, even if the body mentions it', async () => {
-  const { stageMacUpdate } = await import('./upgrade-driver.mjs');
+  const { baselineInfo, stageMacUpdate } = await import('./upgrade-driver.mjs');
+  const baseline = baselineInfo('OpenDesign-TV-0.1.3-mac-x64.dmg');
   const feed = { version: '0.1.4', stats: { manifests: 1, ranges: 0, full: 1 } };
   for (const wrong of ['0.1.40', '10.1.4', '0.1.4-test.1']) {
     const title = 'OpenDesign TV ' + wrong + ' is ready';
@@ -365,27 +399,39 @@ test('Mac notice must name the exact target in the title, even if the body menti
       },
     };
     const page = { getByTestId: () => notice };
-    await assert.rejects(stageMacUpdate(page, '0.1.3', feed, 'restart'), /0\.1\.4/);
+    await assert.rejects(stageMacUpdate(page, baseline, feed, 'restart'), /0\.1\.4/);
   }
 });
 
-for (const [button, caption] of [['Later', 'Later'], ['OK', '确定']]) {
-  test('Windows invokes the owned native dialog button labeled ' + caption, {
+for (const [button, caption] of [['Later', 'Later'], ['OK', '确定'], ['OK', 'TaskDialog']]) {
+  test('Windows invokes the owned native dialog button for ' + caption, {
     skip: process.platform !== 'win32' && 'Win32 dialog required',
   }, async t => {
     const { chooseDialog } = await import('./upgrade-driver.mjs');
     const fixture = fileURLToPath(new URL('./upgrade-dialog.test.ps1', import.meta.url));
     const message = 'OpenDesign TV dialog test';
     const child = spawn('pwsh', ['-NoProfile', '-STA', '-File', fixture, message, caption], {
-      timeout: 45_000, stdio: ['ignore', 'pipe', 'inherit'],
+      stdio: ['ignore', 'pipe', 'inherit'],
     });
     t.after(() => { if (child.exitCode === null) child.kill(); });
     const exit = once(child, 'exit');
-    const lines = createInterface({ input: child.stdout });
-    const { value: executable } = await lines[Symbol.asyncIterator]().next();
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    async function within(promise, ms) {
+      const timer = setTimeout(() => child.kill(), ms);
+      try {
+        return await promise;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    // Cold pwsh, WinForms and Add-Type compilation precede the native dialog.
+    // Give setup the same budget as the separate pwsh driver in chooseDialog.
+    const ready = await within(lines.next(), 180_000);
+    assert.equal(ready.value, 'fixture-ready', 'Windows dialog fixture failed to initialize');
+    const { value: executable } = await within(lines.next(), 45_000);
     assert.ok(executable, 'No owned dialog was displayed');
     await chooseDialog(child.pid, executable, message, button);
-    assert.deepEqual(await exit, [0, null]);
+    assert.deepEqual(await within(exit, 45_000), [0, null]);
   });
 }
 
@@ -403,6 +449,42 @@ test('the Windows fixture distinguishes localized IDOK from a misleading English
   assert.match(fixture, /"Button", "OK", 2/);
   assert.match(fixture, /GetWindowText\(target,[\s\S]*caption/);
   assert.match(fixture, /lParam == target/);
+});
+
+test('DMG installs copy the mounted app and retain the installed path across a rename', async t => {
+  const dir = await workspace(t);
+  const mount = join(dir, 'mount');
+  const parent = join(dir, 'Applications');
+  await mkdir(mount);
+  await mkdir(parent);
+  const old = 'OpenDesign TV.app';
+  const current = 'OpenTV.app';
+  const copies = [];
+  const copy = (command, args) => copies.push([command, ...args]);
+  for (const name of [old, current]) {
+    await mkdir(join(mount, name));
+    for (const legacy of [true, false]) {
+      const target = join(parent, legacy ? current : name);
+      assert.equal(await installMacBundle(mount, parent, { legacy }, copy), target);
+      assert.deepEqual(copies.pop(), ['ditto', join(mount, name), target]);
+    }
+    await rm(join(mount, name), { recursive: true });
+  }
+  await mkdir(join(mount, current));
+  const root = join(parent, old);
+  await mkdir(root);
+  assert.equal(await installMacBundle(mount, parent, { root, overwrite: true }, copy), root);
+  assert.deepEqual(copies.pop(), ['ditto', join(mount, current), root]);
+  await mkdir(join(mount, old));
+  await assert.rejects(installMacBundle(mount, parent, {}, copy), /Expected one app bundle/);
+  await rm(join(mount, old), { recursive: true });
+  await rm(join(mount, current), { recursive: true });
+  await mkdir(join(mount, 'Other.app'));
+  await assert.rejects(installMacBundle(mount, parent, {}, copy), /Unexpected app bundle/);
+  await rm(join(mount, 'Other.app'), { recursive: true });
+  await symlink(parent, join(mount, current), 'junction');
+  await assert.rejects(installMacBundle(mount, parent, {}, copy), /Expected one app bundle/);
+  assert.deepEqual(copies, []);
 });
 
 test('packaged RSS uses native units and fails on invalid or absent samples', async () => {
@@ -445,4 +527,14 @@ test('shuffle is opt-in and never consumes the public smoke filter as a seed', a
   const filter = ['packaged.spec.mjs'];
   assert.equal(installedTests(filter, {}).includes('--shuffle'), false);
   assert.deepEqual(installedTests(filter, { OPENTV_E2E_SHUFFLE: 'true' }).slice(-2), [...filter, '--shuffle']);
+});
+
+test('Mac lifecycle installs use unique directories in the disposable user Applications folder', async t => {
+  const { installationDirectory } = await import('./lifecycle.mjs');
+  const home = await workspace(t);
+  const first = await installationDirectory('darwin', home);
+  const second = await installationDirectory('darwin', home);
+  assert.notEqual(first, second);
+  assert.ok(first.startsWith(join(home, 'Applications', 'otv-')));
+  assert.ok(second.startsWith(join(home, 'Applications', 'otv-')));
 });

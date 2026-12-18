@@ -651,6 +651,8 @@ export type InteractiveTemplateKind = 'playable' | 'skeleton';
 
 export type InteractiveTemplateDifficulty = 'beginner' | 'intermediate' | 'advanced';
 
+export type InteractiveTemplateSource = 'builtin' | 'prism' | 'repository';
+
 export interface InteractiveTemplateMeta {
   id: string;
   title: string;
@@ -666,6 +668,13 @@ export interface InteractiveTemplateMeta {
   difficulty?: InteractiveTemplateDifficulty;
   topology?: InteractiveTemplateTopology;
   featured?: boolean;
+  source?: InteractiveTemplateSource;
+  coverUrl?: string;
+  previewVideoUrl?: string;
+  hasRealVideo?: boolean;
+  bundleBytes?: number;
+  author?: string;
+  badge?: string;
 }
 
 export interface StoryNodeGenerateRequest {

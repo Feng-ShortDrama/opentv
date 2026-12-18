@@ -1,11 +1,63 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { z } from 'zod';
 
 // Run the real preload and main in the same Electron fixture as the update tests.
 // Keep the expected wire vocabulary independent of both implementations.
 export function registerIpcContracts(desktopFixture) {
+  test('media save opens the destination before downloading and preserves existing files on failure', async t => {
+    const { home, bridge, electron } = await desktopFixture(t, process.platform, false);
+    electron.app.setPath('downloads', home);
+    const folder = join(home, 'Save As');
+    const filePath = join(folder, 'cut.mp4');
+    electron.dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    const save = () => bridge.saveMedia('/api/projects/id/assets/file?path=cut.mp4', 'Cut');
+    let statusCode = 503;
+    const get = t.mock.method(http, 'get', (_url, _options, respond) => {
+      respond(Object.assign(Readable.from(['new cut']), { statusCode, headers: { 'content-type': 'video/mp4' } }));
+      return { setTimeout() {}, on() {} };
+    });
+    assert.equal(await save(), false);
+    assert.equal(get.mock.callCount(), 0);
+    await mkdir(folder);
+    await writeFile(filePath, 'old cut');
+    assert.equal(await save(), false);
+    assert.equal(get.mock.callCount(), 1);
+    assert.equal(await readFile(filePath, 'utf8'), 'old cut');
+    assert.deepEqual(await readdir(folder), ['cut.mp4']);
+    statusCode = 200;
+    assert.equal(await save(), 'cut.mp4');
+    assert.equal(await readFile(filePath, 'utf8'), 'new cut');
+    assert.deepEqual(await readdir(folder), ['cut.mp4']);
+  });
+
+  test('Windows media save still offers a filename when Downloads is unavailable', async t => {
+    const { app, bridge, electron } = await desktopFixture(t, 'win32', false);
+    const downloads = 'D:\\User Files\\Downloads';
+    const paths = [];
+    electron.dialog.showSaveDialog = async (_, options) => {
+      paths.push(options.defaultPath);
+      return { canceled: true };
+    };
+    const source = '/api/projects/id/assets/file?path=assets%2Fcut.mp4';
+    const getPath = app.getPath.bind(app);
+    let available = true;
+    app.getPath = key => {
+      if (key !== 'downloads') return getPath(key);
+      if (!available) throw new Error("Failed to get 'downloads' path");
+      return downloads;
+    };
+    assert.equal(await bridge.saveMedia(source, 'Cut:1'), null);
+    available = false;
+    assert.equal(await bridge.saveMedia(source, 'Cut:1'), null);
+    assert.deepEqual(paths, [downloads + '\\Cut_1.mp4', 'Cut_1.mp4']);
+  });
+
   test('desktop IPC has no path opener and only accepts the app main frame', async t => {
     const { handlers, event, bridge } = await desktopFixture(t, 'linux', false);
     assert.equal(handlers.has('opentv:open-path'), false);
@@ -38,6 +90,7 @@ export function registerIpcContracts(desktopFixture) {
       isDesktop: true, platform: 'linux', arch: 'x64', appVersion: '0.1.0', isPackaged: true,
       electronVersion: '', chromeVersion: '', nodeVersion: '', projectsDir,
     }],
+    ['getTrackingContext', 'tracking-context', []],
     ['canvasDrafts', 'canvas-drafts', [{ action: 'list', scope: 'local' }], { keys: [] }],
     ['selectFolder', 'select-folder', [], null],
     ['saveMedia', 'save-media', ['https://example.org/video.mp4', 'Video'], false],
@@ -71,6 +124,7 @@ export function registerIpcContracts(desktopFixture) {
       assert.equal(bridge.isDesktop, true);
       assert.equal(bridge.platform, 'linux');
       assert.equal(bridge.insetLeft, 0);
+      assert.equal(bridge.pageZoom(), 1.25);
       assert.equal(dom.opentvDesktop.selectFolder, bridge.selectFolder);
       f.event.sender.emit('did-navigate', {}, f.event.senderFrame.url);
       const invoke = t.mock.method(ipcRenderer, 'invoke');
@@ -79,8 +133,8 @@ export function registerIpcContracts(desktopFixture) {
       else assert.equal(bridge.switchApiEnvironment, undefined);
       const expected = new Set(['storage', 'update-ready-state', ...cases.map(([, name]) => name)]);
       assert.deepEqual([...handlers.keys()].sort(), [...expected].map(name => 'opentv:' + name).sort());
-      const methods = new Set([...cases.map(([name]) => name), 'storage', 'startAppDrag',
-        'subscribeUpdateReady', 'subscribeUpdateChecking', 'subscribeMenuActions']);
+      const methods = new Set([...cases.map(([name]) => name), 'storage', 'startAppDrag', 'pageZoom',
+        'subscribeUpdateReady', 'subscribeUpdateStatus', 'subscribeUpdateChecking', 'subscribeMenuActions']);
       assert.deepEqual(Object.keys(bridge).filter(k => typeof bridge[k] === 'function').sort(), [...methods].sort());
 
       // Stub only the native surfaces used by the guide, dialogs and window actions.
@@ -91,14 +145,17 @@ export function registerIpcContracts(desktopFixture) {
       electron.shell.openPath = async () => '';
       electron.screen = { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }) };
       electron.BrowserWindow = class extends EventEmitter {
-        webContents = { executeJavaScript: async () => true };
-        loadURL() {}
+        webContents = Object.assign(new EventEmitter(), {
+        mainFrame: { url: '' }, setWindowOpenHandler() {}, executeJavaScript: async () => true,
+      });
+        loadURL(url) { this.webContents.mainFrame.url = url; }
         showInactive() {}
         isDestroyed() { return false; }
         close() { this.emit('closed'); }
       };
       const actions = [];
-      electron.app.relaunch = () => { actions.push('relaunch'); };
+      const relaunched = Promise.withResolvers();
+      electron.app.relaunch = () => { actions.push('relaunch'); relaunched.resolve(); };
       window.minimize = () => { actions.push('minimize'); };
       window.isMaximized = () => false;
       window.maximize = () => { actions.push('maximize'); };
@@ -109,6 +166,12 @@ export function registerIpcContracts(desktopFixture) {
       const stopMenu = bridge.subscribeMenuActions(value => menu.push(value));
       const stopCheck = bridge.subscribeUpdateChecking(value => checking.push(value));
       const stopReady = bridge.subscribeUpdateReady(value => ready.push(value));
+      const statuses = [];
+      const stopStatus = bridge.subscribeUpdateStatus(value => statuses.push(value));
+      window.webContents.send('opentv:update-status', { failure: 'network' });
+      stopStatus();
+      window.webContents.send('opentv:update-status', null);
+      assert.deepEqual(statuses, [null, { failure: 'network' }]);
       await new Promise(resolve => setImmediate(resolve));
       assert.deepEqual(ready, [null]);
       const state = { version: '0.1.1', dismissed: false };
@@ -140,6 +203,8 @@ export function registerIpcContracts(desktopFixture) {
         const response = bridge[method](...args);
         assert.equal(typeof response.then, 'function', method);
         assert.deepEqual(structuredClone(await response), result, method);
+        // The IPC result confirms acceptance. Shutdown completes after the asynchronous drain.
+        if (method === 'relaunchApp') await relaunched.promise;
       }
       // Release the draft database before Windows removes the fixture profile.
       f.app.emit('quit');

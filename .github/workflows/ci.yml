@@ -100,7 +100,7 @@ jobs:
             for file in "$@"; do
               [ -z "$file" ] && continue
               case "$file" in
-                desktop/README.md|docs/releasing-desktop.md|docs/release-notes/v0.1.1.md|.github/workflows/desktop-candidate.yml)
+                desktop/README.md|docs/releasing-desktop.md|docs/release-notes/v0.1.1.md|.github/workflows/*.yml|.github/workflows/*.yaml)
                   run_release=true
                   ;;
               esac
@@ -399,14 +399,14 @@ jobs:
           echo "FFPROBE_PATH=$ffprobe_path" >> "$GITHUB_ENV"
       - name: Check desktop release consistency
         if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_release == 'true'
-        run: node --experimental-strip-types --test tests/release-consistency.test.ts
+        run: node --experimental-strip-types --test tests/release-consistency.test.ts tests/brand-consistency.test.ts tests/release-sync.test.ts
       - name: Check supply-chain guards
         if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_supply_chain == 'true'
         run: node --experimental-strip-types --test tests/supply-chain.test.ts
       - name: Run README checks
         if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_readme == 'true'
         run: |
-          node --experimental-strip-types --test tests/readme.test.ts
+          node --experimental-strip-types --test tests/readme.test.ts tests/brand-consistency.test.ts
           node --experimental-strip-types --test --test-name-pattern "enforces canonical GitHub referral UTM params" tests/tracert-tracking.test.ts
       - name: Check agent guides
         if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_guidance == 'true'
@@ -461,7 +461,7 @@ jobs:
             --test-coverage-include='server/**/*.ts' --test-coverage-include='desktop/src/**/*.ts' \
             --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=lcov --test-reporter-destination="$RUNNER_TEMP/coverage.info" \
-            tests/unit.test.ts desktop/scripts/{updates,startup}.test.mjs
+            tests/unit.test.ts tests/http-shutdown.test.ts desktop/scripts/{updates,startup}.test.mjs
           awk -F: '
             BEGIN { print "### Unit coverage (loaded files)\n\n| Source | Lines | Branches | Functions |\n|---|---:|---:|---:|" }
             /^SF:/ { split($2, path, "/"); group = path[1]; groups[group] = 1 }

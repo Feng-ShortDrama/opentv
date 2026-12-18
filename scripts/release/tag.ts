@@ -1,3 +1,4 @@
+import { resolveGitHubRepository } from '../../shared/brand.ts';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { posix } from 'node:path';
@@ -69,6 +70,6 @@ export function verifyTag(env: NodeJS.ProcessEnv) {
   const sha = git('rev-parse', '--verify', env.GITHUB_REF + '^{commit}');
   if (sha !== env.GITHUB_SHA || sha !== git('rev-parse', 'HEAD') ||
       git('branch', '-r', '--list', 'origin/' + tag)) throw new Error('Moved or ambiguous release tag');
-  requireTagRules(tag, env.GITHUB_REPOSITORY!);
+  requireTagRules(tag, resolveGitHubRepository(env));
   appendFileSync(env.GITHUB_OUTPUT!, `channel=${channel}\nprerelease=${prerelease}\n`);
 }

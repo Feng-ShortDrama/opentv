@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -190,10 +191,10 @@ test('start cards link to the tagged changelog, remove internal IDs and truncate
   const { card } = buildStartCard('v0.1.3', notes);
   assert.equal(card.schema, '2.0');
   assert.equal(card.header.template, 'wathet');
-  assert.equal(card.header.title.content, 'OpenDesign TV v0.1.3 正式版开始打包');
+  assert.equal(card.header.title.content, BRAND.displayName + ' v0.1.3 正式版开始打包');
   const text = card.body.elements[0].content;
   assert.equal(text.match(/^- /gm)?.length, 6);
-  assert.ok(text.includes('/blob/v0.1.3/docs/release-notes/v0.1.3.md'));
+  assert.ok(text.includes('https://github.com/' + BRAND.repositorySlug + '/blob/v0.1.3/docs/release-notes/v0.1.3.md'));
   for (const missing of ['', '# Notes\n## Fixes\n- **Fallback**', body('PR #12'), body('')]) {
     assert.throws(() => buildStartCard('v0.1.4', missing), /notes_path|feishu-summary/);
   }

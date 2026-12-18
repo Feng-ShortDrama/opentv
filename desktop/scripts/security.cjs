@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
-const { readFile } = require('node:fs/promises');
+const { lstat, readFile, writeFile } = require('node:fs/promises');
 const { join, dirname } = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { flipFuses, getCurrentFuseWire, FuseVersion, FuseV1Options: option } = require('@electron/fuses');
@@ -23,6 +23,31 @@ const policy = {
   [option.GrantFileProtocolExtraPrivileges]: false,
 };
 
+const longPaths = '<longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>';
+
+function appManifest(resources) {
+  const entry = resources.entries.find(item => item.type === 24 && item.id === 1);
+  assert.ok(entry, 'Missing Windows application manifest');
+  return entry;
+}
+
+// Electron 43 has separate asmv3:windowsSettings blocks for DPI and window
+// filtering. Preserve the rest of the manifest and refuse unexpected drift.
+async function enableLongPaths(binary) {
+  const { NtExecutable, NtExecutableResource } = require('resedit');
+  const exe = NtExecutable.from(await readFile(binary));
+  const resources = NtExecutableResource.from(exe);
+  const entry = appManifest(resources);
+  const xml = Buffer.from(entry.bin).toString('utf8');
+  if (xml.includes(longPaths)) return;
+  assert.doesNotMatch(xml, /longPathAware/);
+  const end = '</asmv3:windowsSettings>';
+  assert.ok(xml.includes(end), 'Missing Windows settings');
+  entry.bin = Buffer.from(xml.replace(end, longPaths + end));
+  resources.outputResource(exe);
+  await writeFile(binary, Buffer.from(exe.generate()));
+}
+
 async function checkIntegrity(binary, mac) {
   const resources = mac ? join(binary, 'Contents/Resources') : join(dirname(binary), 'resources');
   const { header } = await readAsarHeader(join(resources, 'app.asar'));
@@ -37,7 +62,9 @@ async function checkIntegrity(binary, mac) {
     const { NtExecutable, NtExecutableResource } = require('resedit');
     // Only parse resources here. SignTool independently verifies the installed signature.
     const executable = NtExecutable.from(await readFile(binary), { ignoreCert: true });
-    const resource = NtExecutableResource.from(executable).entries.find(
+    const table = NtExecutableResource.from(executable);
+    assert.ok(Buffer.from(appManifest(table).bin).toString('utf8').includes(longPaths), 'Missing longPathAware');
+    const resource = table.entries.find(
       entry => entry.type === 'INTEGRITY' && entry.id === 'ELECTRONASAR');
     assert.ok(resource, 'Missing embedded Windows ASAR integrity');
     const entries = JSON.parse(Buffer.from(resource.bin).toString('utf8'));
@@ -46,7 +73,18 @@ async function checkIntegrity(binary, mac) {
   }
 }
 
+// Electron first ships electron_wer.dll in 45. Builder renames it alongside
+// the executable. Verify the pair both before signing and after NSIS install.
+async function checkWindowsWer(binary, version = require('electron/package.json').version) {
+  if (parseInt(version, 10) < 45) return;
+  assert.match(binary, /\.exe$/i);
+  const helper = binary.replace(/\.exe$/i, '_wer.dll');
+  const info = await lstat(helper);
+  assert.ok(info.isFile() && info.size > 0, 'Invalid Windows crash helper ' + helper);
+}
+
 async function verify(binary, platform = process.platform) {
+  if (platform === 'win32') await checkWindowsWer(binary);
   const wire = await getCurrentFuseWire(binary);
   assert.equal(wire.version, FuseVersion.V1);
   for (const [id, enabled] of Object.entries({ ...policy, [option.RunAsNode]: true })) {
@@ -76,6 +114,7 @@ async function harden(binary, platform, run = execFileSync) {
     for (const key of unusedPermissions) delete plist[key];
     await savePlistFile(file, plist);
   }
+  if (platform === 'win32') await enableLongPaths(binary);
   await flipFuses(binary, { version: FuseVersion.V1, ...policy });
   if (adHoc) {
     // The pre-sign smoke launches the Helper on Apple Silicon. Repair the modified
@@ -85,5 +124,5 @@ async function harden(binary, platform, run = execFileSync) {
   await verify(binary, platform);
 }
 
-module.exports = { harden, verify, checkIntegrity };
+module.exports = { harden, verify, checkIntegrity, checkWindowsWer };
 if (require.main === module) verify(process.argv[2]).catch(error => { console.error(error); process.exitCode = 1; });

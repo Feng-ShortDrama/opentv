@@ -1,4 +1,6 @@
+import { currentGeneration } from '../generation-tracking.ts';
 import type { CatalogQuery } from './catalog-query.ts';
+import { telemetryConsent } from '../../shared/telemetry-consent.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import {
   extractConfigUiPreferences,
@@ -7,7 +9,7 @@ import {
   UI_PREFERENCE_KEYS,
   type BootstrappedUiPreferences,
   type PersistedUiPreferences,
-  type UiPreferenceSource,
+  type UiPreferenceWriteSource,
   type UiPreferenceSources,
 } from '../../shared/ui-preferences.ts';
 import { graphVideoDefault } from './graph-video-policy.ts';
@@ -15,16 +17,17 @@ import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
-import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { appendTextPath } from './text-url.ts';
+import { initializeLocale } from './initial-locale.ts';
 import { readConfigBytes, writePrivateConfig } from './private-config.ts';
 import {
   checkSavedKey, credentialWarnings, desktopSecrets, hasEncryptedKey, KeychainUnavailableError, lockedProvider,
   openProvider, sealProvider, unreadableKeyMessage, type SecretBox,
 } from './desktop-secrets.ts';
 import { withProviderConfigLock } from './config-lock.ts';
+import { mergedOpenSkydivePosition, normalizeDefaultAgent, onlyOpenSkydivePosition, openSkydivePositionSetting, validPermissionMode, withOpenSkydivePosition } from './user-settings.ts';
 import { readLocalEnvValues, resolveIsolatedDesktopHome, resolveOpenTvConfigPath } from '../config-path.ts';
 import {
   atlasUpscalerForNode,
@@ -103,10 +106,7 @@ import type { TakeReviewer } from '../remake/take-observer.ts';
 import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
-import {
-  LOCAL_CODING_AGENT_PROVIDER_ID,
-  parseLocalCodingAgentId,
-} from '../../shared/local-agent-models.ts';
+import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
@@ -117,29 +117,18 @@ import {
   testLocalVideoConnection,
 } from './local-video.ts';
 import {
-  clearOpenDesignCaches,
-  withWorkflowAccount,
-  hasWorkflowAccount,
-  generateOpenDesignAudio,
-  validateOpenDesignSpeechVoice,
-  generateOpenDesignImage,
-  generateOpenDesignText,
-  generateOpenDesignVideo,
-  recoverOpenDesignVideo,
-  type BeforeVideoDispatch,
-  type VideoQueueStateEvent,
-  type VideoReceipt,
+  clearOpenDesignCaches, withWorkflowAccount, hasWorkflowAccount,
+  generateOpenDesignAudio, generateOpenDesignImage, generateOpenDesignText, generateOpenDesignVideo,
+  validateOpenDesignSpeechVoice, recoverOpenDesignVideo,
+  type BeforeVideoDispatch, type VideoQueueStateEvent, type VideoReceipt,
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
   getAgentLinkProfile as getOpenDesignAgentLinkProfile,
-  getAgentSessionIdentity,
-  getOpenDesignCacheEpoch,
-  listOpenDesignModelsWithWarnings,
-  listOpenDesignTextModels,
+  getAgentSessionIdentity, getOpenDesignCacheEpoch, localCanvasDraftScope,
+  listOpenDesignModelsWithWarnings, listOpenDesignTextModels,
   logoutOpenDesign,
   startLogin as startOpenDesignLogin,
-  type GetAccountStatusOptions,
-  type StartLoginOptions,
+  type GetAccountStatusOptions, type StartLoginOptions,
 } from './opendesign.ts';
 import { DEFAULT_WAVESPEED_BASE_URL, generateWaveSpeedMedia, listWaveSpeedModels } from './wavespeed.ts';
 
@@ -750,15 +739,6 @@ async function saveOutputIfRequested(
   return saved;
 }
 
-function validPermissionMode(value: unknown) {
-  return value === 'auto' || value === 'on-request' ? value : undefined;
-}
-
-function normalizeDefaultAgent(agent: UserSettingsConfig['defaultAgent']) {
-  const agentId = defaultAgentId(agent?.agentId);
-  return agentId === normalizeAgentId(agent?.agentId) ? { ...agent, agentId } : { agentId };
-}
-
 const MODEL_CATALOG_CACHE_TTL_MS = 30_000;
 
 // Known incompatibilities are preflight failures. Marking a request as dispatched
@@ -839,6 +819,8 @@ export class ProviderService {
     return config;
   }
 
+  drainWrites() { return this.writeQueue; }
+
   private async writeConfigFile(
     mutator: (current: OpenTvConfigFile, state: { unreadable: boolean }) => OpenTvConfigFile | null,
   ): Promise<OpenTvConfigFile> {
@@ -856,10 +838,7 @@ export class ProviderService {
       this.clearModelCatalogCache();
       return next;
     }));
-    this.writeQueue = run.then(
-      () => undefined,
-      () => undefined,
-    );
+    this.writeQueue = run.then(() => undefined, () => undefined);
     return run;
   }
 
@@ -960,11 +939,6 @@ export class ProviderService {
   private buildUserSettingsFromConfig(cfg: OpenTvConfigFile, unreadable: boolean): UserSettingsConfig {
     const s = cfg.settings ?? {};
     const uiPrefs = unreadable ? {} : extractConfigUiPreferences(cfg);
-    const telemetryEnabled = unreadable
-      ? false
-      : typeof s.telemetryEnabled === 'boolean'
-        ? s.telemetryEnabled
-        : true;
     return {
       defaultAgent: normalizeDefaultAgent(s.defaultAgent),
       defaultModels: {
@@ -976,11 +950,12 @@ export class ProviderService {
       permissionMode: validPermissionMode(s.permissionMode) ?? 'auto',
       followUpBehavior: s.followUpBehavior ?? 'steer',
       autoGenerateMultimodal: s.autoGenerateMultimodal ?? true,
-      telemetryEnabled,
+      ...telemetryConsent(cfg.settings, unreadable),
       defaultAspectRatio: s.defaultAspectRatio ?? '16:9',
       defaultResolution: s.defaultResolution ?? '720p',
       customAgentModels: s.customAgentModels ?? {},
       ...uiPrefs,
+      ...openSkydivePositionSetting(unreadable ? undefined : s.openSkydivePosition),
     };
   }
 
@@ -994,15 +969,15 @@ export class ProviderService {
     if (unreadable) return { values: {}, sources: {} };
     const values = extractConfigUiPreferences(cfg);
     const sources = sanitizeUiPreferenceSources(cfg.uiPreferenceSources, values);
+    if (values.locale && cfg.desktopLocaleDefault === values.locale) sources.locale = 'migrated';
     return { values, sources };
   }
 
   private async getOpenDesignScopeOptions(): Promise<GetAccountStatusOptions> {
     const cfg = await this.readConfigFile();
-    const legacyRaw =
-      cfg.settings && typeof cfg.settings === 'object' && !Array.isArray(cfg.settings)
-        ? (cfg.settings as Record<string, unknown>).openDesignWorkspaceByUser
-        : undefined;
+    const legacyRaw = cfg.settings && typeof cfg.settings === 'object' && !Array.isArray(cfg.settings)
+      ? (cfg.settings as Record<string, unknown>).openDesignWorkspaceByUser
+      : undefined;
     const map = {
       ...sanitizeWorkspaceByUserMap(legacyRaw),
       ...sanitizeWorkspaceByUserMap(cfg.openDesignWorkspaceByUser),
@@ -1011,26 +986,31 @@ export class ProviderService {
   }
 
   async updateUserSettings(
-    patch: Partial<UserSettingsConfig>,
-    options: { uiPreferenceSource?: UiPreferenceSource } = {},
+    patch: Partial<UserSettingsConfig> & { usageOnly?: boolean },
+    options: { uiPreferenceSource?: UiPreferenceWriteSource } = {},
   ): Promise<UserSettingsConfig> {
-    const uiPreferenceSource: UiPreferenceSource = options.uiPreferenceSource ?? 'explicit';
+    const uiPreferenceSource = options.uiPreferenceSource ?? 'explicit';
     const patchUiPrefs = extractPersistedUiPreferences(patch);
-    const hasNonUiPatchFields =
-      patch.defaultAgent !== undefined ||
-      patch.defaultModels !== undefined ||
-      patch.permissionMode !== undefined ||
-      patch.followUpBehavior !== undefined ||
-      patch.autoGenerateMultimodal !== undefined ||
-      patch.telemetryEnabled !== undefined ||
-      patch.defaultAspectRatio !== undefined ||
-      patch.defaultResolution !== undefined ||
-      patch.customAgentModels !== undefined;
-
+    if (uiPreferenceSource === 'initial-locale' || uiPreferenceSource === 'legacy-locale') {
+      await this.writeConfigFile((cfg, { unreadable }) =>
+        unreadable ? null : initializeLocale(cfg, patchUiPrefs.locale, uiPreferenceSource === 'initial-locale'));
+      return this.getUserSettings();
+    }
+    const hasNonUiPatchFields = [
+      patch.defaultAgent, patch.defaultModels, patch.permissionMode, patch.followUpBehavior,
+      patch.autoGenerateMultimodal, patch.telemetryEnabled, patch.diagnosticsEnabled, patch.defaultAspectRatio,
+      patch.defaultResolution, patch.customAgentModels,
+    ].some(value => value !== undefined);
     let nextSettings: UserSettingsConfig | undefined;
     await this.writeConfigFile((cfg, { unreadable }) => {
       const prev = cfg.settings ?? {};
       const prevUiPrefs = unreadable ? {} : extractConfigUiPreferences(cfg);
+      if (onlyOpenSkydivePosition(patch)) {
+        // Orb moves touch only their own field and never rewrite an unreadable config.
+        const next = unreadable ? null : withOpenSkydivePosition(cfg, patch.openSkydivePosition, uiPreferenceSource === 'migrated');
+        nextSettings = this.buildUserSettingsFromConfig(next ?? cfg, unreadable);
+        return next;
+      }
       if (uiPreferenceSource === 'migrated' && !hasNonUiPatchFields) {
         if (unreadable) {
           nextSettings = this.buildUserSettingsFromConfig(cfg, unreadable);
@@ -1044,25 +1024,17 @@ export class ProviderService {
           return null;
         }
       }
-      const nextSources = unreadable
-        ? {}
-        : { ...sanitizeUiPreferenceSources(cfg.uiPreferenceSources, prevUiPrefs) };
+      const nextSources = unreadable ? {} : { ...sanitizeUiPreferenceSources(cfg.uiPreferenceSources, prevUiPrefs) };
       const nextUiPrefs: PersistedUiPreferences = { ...prevUiPrefs };
       for (const key of UI_PREFERENCE_KEYS) {
         const incoming = patchUiPrefs[key];
         if (incoming === undefined) continue;
-        if (uiPreferenceSource === 'migrated' && prevUiPrefs[key] !== undefined) {
-          continue;
-        }
+        if (uiPreferenceSource === 'migrated' && prevUiPrefs[key] !== undefined) continue;
         (nextUiPrefs as Record<string, unknown>)[key] = incoming;
         nextSources[key] = uiPreferenceSource;
       }
 
-      const fallbackTelemetryEnabled = unreadable
-        ? false
-        : typeof prev.telemetryEnabled === 'boolean'
-          ? prev.telemetryEnabled
-          : true;
+      const prior = telemetryConsent(cfg.settings, unreadable);
       const merged: UserSettingsConfig = {
         defaultAgent: normalizeDefaultAgent(patch.defaultAgent ?? prev.defaultAgent),
         defaultModels: {
@@ -1077,8 +1049,13 @@ export class ProviderService {
           patch.autoGenerateMultimodal !== undefined
             ? patch.autoGenerateMultimodal
             : (prev.autoGenerateMultimodal ?? true),
-        telemetryEnabled:
-          patch.telemetryEnabled !== undefined ? patch.telemetryEnabled : fallbackTelemetryEnabled,
+        ...telemetryConsent({
+          telemetryEnabled: patch.telemetryEnabled === undefined ? prior.telemetryEnabled : patch.telemetryEnabled,
+          // A legacy client can still revoke both channels in a single PATCH.
+          diagnosticsEnabled: patch.diagnosticsEnabled === undefined
+            ? prior.diagnosticsEnabled && (patch.telemetryEnabled !== false || patch.usageOnly === true)
+            : patch.diagnosticsEnabled,
+        }),
         defaultAspectRatio: patch.defaultAspectRatio ?? prev.defaultAspectRatio ?? '16:9',
         defaultResolution: patch.defaultResolution ?? prev.defaultResolution ?? '720p',
         customAgentModels:
@@ -1086,15 +1063,21 @@ export class ProviderService {
             ? { ...(prev.customAgentModels ?? {}), ...patch.customAgentModels }
             : (prev.customAgentModels ?? {}),
         ...nextUiPrefs,
+        ...mergedOpenSkydivePosition(patch.openSkydivePosition, unreadable ? undefined : prev.openSkydivePosition,
+          uiPreferenceSource === 'migrated'),
       };
       nextSettings = merged;
       const cleanedSources = sanitizeUiPreferenceSources(nextSources, nextUiPrefs);
       const nextConfig: OpenTvConfigFile = { ...cfg, settings: merged };
-      if (Object.keys(cleanedSources).length > 0) {
-        nextConfig.uiPreferenceSources = cleanedSources;
-      } else {
-        delete nextConfig.uiPreferenceSources;
+      // Let idle CLI/MCP processes detect an intervening opt-out even after a new grant.
+      if (prior.telemetryEnabled && !merged.telemetryEnabled) {
+        nextConfig.telemetryRevocation = (Number.isSafeInteger(cfg.telemetryRevocation) ? Number(cfg.telemetryRevocation) : 0) + 1;
       }
+      if (patchUiPrefs.locale && uiPreferenceSource === 'explicit') delete nextConfig.desktopLocaleDefault;
+      if (Object.keys(cleanedSources).length > 0) nextConfig.uiPreferenceSources = cleanedSources;
+      else delete nextConfig.uiPreferenceSources;
+      if (cfg.settings?.telemetryEnabled !== true || cfg.settings.diagnosticsEnabled !== true ||
+          !merged.telemetryEnabled || !merged.diagnosticsEnabled) delete nextConfig.nativeCrashReportsEnabled;
       return nextConfig;
     });
     return nextSettings ?? this.getUserSettings();
@@ -1213,10 +1196,11 @@ export class ProviderService {
       this.clearModelCatalogCache();
     }
     this.lastAccountCacheKey = nextKey;
-    return {
-      ...status,
-      mode,
-    };
+    return { ...status, mode };
+  }
+
+  async getCanvasDraftScope() {
+    return localCanvasDraftScope(await this.getOpenDesignScopeOptions());
   }
 
   async getAgentSessionIdentity() {
@@ -2722,6 +2706,7 @@ export class ProviderService {
         ? parseLocalCodingAgentId(requested, req.providerId)
         : undefined;
     if (localAgentId) {
+      currentGeneration()?.resolved(LOCAL_CODING_AGENT_PROVIDER_ID, LOCAL_CODING_AGENT_PROVIDER_ID);
       await req.beforeDispatch?.();
       return generateLocalAgentText({
         agentId: localAgentId,
@@ -2732,6 +2717,7 @@ export class ProviderService {
         signal: req.signal,
       });
     }
+    currentGeneration()?.move('prepare');
     let resolved: { model: ModelDescriptor; provider: ProviderConfig };
     try {
       resolved = await this.resolveModel(requested, 'text', req.providerId, req.signal, {
@@ -2749,6 +2735,7 @@ export class ProviderService {
     if (req.requireExactProvider && req.providerId && provider.id !== req.providerId) {
       throw new MissingProviderCredentialsError('The selected provider is unavailable.');
     }
+    currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'text');
     if (req.authorizeText && provider.kind !== 'opendesign-account') {
       const baseUrl = provider.kind === 'atlascloud'
@@ -2828,11 +2815,13 @@ export class ProviderService {
   }
 
   async generateImage(req: ImageGenerationRequest): Promise<MediaGenerationResult> {
+    currentGeneration()?.move('prepare');
     const { model, provider } = await this.resolveModel(req.model, 'image', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
       mode: req.mode,
       hasReferenceImages: Boolean(req.referenceImages?.length),
     });
+    currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'image');
     req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
     if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
@@ -2895,6 +2884,11 @@ export class ProviderService {
         ...scope,
         signal: req.signal,
       });
+      const estimatedCostUsd = estimateModelGenerationCostUsd(model, {
+        actualCostUsd: res.actualCostUsd, count: res.urls.length,
+        resolution: res.resolution,
+      });
+      if (res.actualCostUsd === undefined && estimatedCostUsd > 0) currentGeneration()?.recordCharge(estimatedCostUsd);
       const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
       const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
       return {
@@ -2902,11 +2896,7 @@ export class ProviderService {
         providerId: provider.id,
         imageEdited: Boolean(req.referenceImages?.length),
         predictionId: res.taskId,
-        estimatedCostUsd: estimateModelGenerationCostUsd(model, {
-          actualCostUsd: res.actualCostUsd,
-          resolution: res.resolution,
-          count: outputs.length,
-        }),
+        estimatedCostUsd,
         outputs,
       };
     }
@@ -3006,6 +2996,7 @@ export class ProviderService {
   }
 
   async generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult> {
+    currentGeneration()?.move('prepare');
     const { model, provider } = await this.resolveModel(req.model, 'video', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
       mode: req.mode,
@@ -3015,6 +3006,7 @@ export class ProviderService {
       hasVideoInput: Boolean(req.video),
       hasAudioInput: Boolean(req.audio),
     });
+    currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'video', model.id);
     const videoMode = normalizeVideoMode(req.mode, model.id);
     if (req.audio && videoMode === 'lipsync') assertLipsyncAudioSupport(model, provider);
@@ -3101,9 +3093,11 @@ export class ProviderService {
         onTerminalError: req.onTerminalError,
         onQueueState: req.onQueueState,
         onProgress: req.onProgressUpdate,
-        onReceipt: async (receipt, spec) => req.onReceipt?.({
-          ...receipt, estimatedCostUsd: estimateModelGenerationCostUsd(model, { ...spec, count: 1 }),
-        }),
+        onReceipt: async (receipt, spec) => {
+          const event = { ...receipt, estimatedCostUsd: estimateModelGenerationCostUsd(model, { ...spec, count: 1 }) };
+          currentGeneration()?.videoReceipt(event);
+          return req.onReceipt?.(event);
+        },
         recoverableOrder: Boolean(req.onReceipt),
         model: model.id,
         mode: req.nodeMode ?? req.mode,
@@ -3223,11 +3217,13 @@ export class ProviderService {
   }
 
   async generateAudio(req: AudioGenerationRequest): Promise<MediaGenerationResult> {
+    currentGeneration()?.move('prepare');
     const { model, provider } = await this.resolveModel(req.model, 'audio', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
       mode: req.mode,
       audioTrackKind: req.audioTrackKind,
     });
+    currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'audio');
     if (provider.kind === 'fal' || provider.kind === 'wavespeed') {
       if (req.voice?.trim() || model.capabilities?.voiceRequired) {
@@ -3280,6 +3276,11 @@ export class ProviderService {
         ...scope,
         signal: req.signal,
       });
+      const estimatedCostUsd = estimateModelGenerationCostUsd(model, {
+        actualCostUsd: res.actualCostUsd, count: res.urls.length,
+        durationSec: req.duration, charCount: Array.from(req.prompt.trim()).length,
+      });
+      if (res.actualCostUsd === undefined && estimatedCostUsd > 0) currentGeneration()?.recordCharge(estimatedCostUsd);
       const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
       const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
       return {
@@ -3287,12 +3288,7 @@ export class ProviderService {
         voiceId: res.voiceId,
         providerId: provider.id,
         predictionId: res.taskId,
-        estimatedCostUsd: estimateModelGenerationCostUsd(model, {
-          actualCostUsd: res.actualCostUsd,
-          durationSec: req.duration,
-          charCount: Array.from(req.prompt.trim()).length,
-          count: outputs.length,
-        }),
+        estimatedCostUsd,
         outputs,
       };
     }
@@ -3610,6 +3606,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         signal: input.signal,
         ...(input.responseFormatJson ? { responseFormat: { type: 'json_object' } } : {}),
       });
+      currentGeneration()?.recordCharge(res.usage?.costUsd);
       return {
         text: res.content,
         model: res.modelId,

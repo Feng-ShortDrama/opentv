@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { computeStructuralCanvasRevision, TurnGuard } from '../server/agents/turn-guard.ts';
-import { OpenDesignMediaError } from '../server/providers/opendesign.ts';
+import { GenerationTrace } from '../server/generation-tracking.ts';
+import { generateOpenDesignImage, generateOpenDesignAudio, OpenDesignMediaError } from '../server/providers/opendesign.ts';
 import { VideoPendingError } from '../server/providers/errors.ts';
 import { getOpenDesignVideoQueue } from '../server/providers/opendesign-video-queue.ts';
 import { CanvasRevisionConflictError } from '../server/projects/store.ts';
@@ -500,6 +501,7 @@ test('OPEND-7395: single queued child cancel restores completed take, releases r
 test('OPEND-7395: cloud-lag grace retries once after local slot release, while cold-start 429 and non-429 errors fail fast with zero retries', async (t) => {
   const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 1 });
   const { project, canvas } = await studio.store.createProject({ name: 'Grace & Fail-Fast' });
+  const captured = t.mock.method(studio.tracker, 'capture');
 
   const nodes = [
     createVideoNode('v1', '镜1', 'grace-1'),
@@ -575,6 +577,20 @@ test('OPEND-7395: cloud-lag grace retries once after local slot release, while c
   const wfRes = await wf;
   assert.equal(wfRes.job.status, 'completed');
   assert.equal(zeroActive429Count, 1);
+  const events = captured.mock.calls.filter(c => c.arguments[0] === 'generation_finished').map(c => c.arguments[1]!);
+  assert.equal(events.length, 6);
+  assert.equal(events[0].http_status, 429);
+  assert.equal(events[0].requeue_429_count, 0);
+  const completed = events.slice(4);
+  assert.ok(completed.some(e => Number(e.requeue_429_count) > 0));
+  for (const event of completed) {
+    const accepted = state.videoAttempts.find(a => a.taskId === event.task_id);
+    assert.ok(accepted);
+    assert.equal(event.http_status, 200);
+    assert.equal(event.requeue_429_count, state.videoAttempts.filter(a => a.prompt === accepted.prompt && a.status === 429).length);
+    assert.ok(Number(event.t4_ms) > 0);
+  }
+  assert.ok(completed.some(e => Number(e.t2_ms) > 0));
   const secondGracePrompt = firstGracePrompt === 'grace-1' ? 'grace-2' : 'grace-1';
   assert.equal(state.videoAttempts.filter((a) => a.prompt === secondGracePrompt && a.status === 200).length, 1);
 });
@@ -872,6 +888,58 @@ test('OPEND-7395 review: batchCount > 1 clears videoTask/runningStartedAt when q
     idempotencyKey: 'batch-guarded-2',
   });
   assert.equal(followUp.job.status, 'completed');
+});
+
+test('paid image and audio tasks retain charges when assets are missing', async t => {
+  const { studio } = await createQuotaFixture(t, { missingAssets: true });
+  const capture = t.mock.method(studio.tracker, 'capture');
+  for (const nodeType of ['image', 'audio']) {
+    const trace = new GenerationTrace(studio.tracker, { nodeType });
+    const model = nodeType === 'image' ? 'nano-banana-3' : 'elevenlabs-sound-v3';
+    const generate = nodeType === 'image' ? generateOpenDesignImage : generateOpenDesignAudio;
+    await assert.rejects(trace.run(() => generate({ model, prompt: 'rain' })), /succeeded without assets/);
+    trace.finish({ model, outcome: 'failure' });
+  }
+  const costs = capture.mock.calls.filter(c => c.arguments[0] === 'generation_finished').map(c => c.arguments[1]?.estimated_cost_usd);
+  assert.deepEqual(costs, [0.02, 0.03]);
+});
+
+for (const modality of ['image', 'audio'] as const) {
+  test('a failed platform download preserves the ' + modality + ' estimate without a settlement', async t => {
+    const { studio } = await createQuotaFixture(t, { unpricedDownloadFailure: true });
+    const capture = t.mock.method(studio.tracker, 'capture');
+    const trace = new GenerationTrace(studio.tracker, { nodeType: modality });
+    const resolved = await studio.providers.resolveModel('opendesign:nano-banana-3', 'image');
+    const id = modality === 'image' ? 'opendesign:nano-banana-3' : 'opendesign:elevenlabs-sound-v3';
+    t.mock.method(studio.providers, 'resolveModel', async () => ({
+      provider: resolved.provider,
+      model: { ...resolved.model, id, modality, priceUnit: 'request', priceUsd: 0.08 },
+    }));
+    await assert.rejects(trace.run(() => modality === 'image'
+      ? studio.providers.generateImage({ model: id, prompt: 'rain' })
+      : studio.providers.generateAudio({ model: id, prompt: 'rain' })), /404/);
+    trace.finish({ outcome: 'failure' });
+    const finished = capture.mock.calls.find(c => c.arguments[0] === 'generation_finished');
+    assert.equal(finished?.arguments[1]?.estimated_cost_usd, 0.08);
+  });
+}
+
+test('video downloads without a workflow receipt handler retain the settled estimate', async t => {
+  const { studio } = await createQuotaFixture(t, { unpricedDownloadFailure: true });
+  const capture = t.mock.method(studio.tracker, 'capture');
+  const trace = new GenerationTrace(studio.tracker, { nodeType: 'video' });
+  const model = 'opendesign:magi-2';
+  const resolved = await studio.providers.resolveModel(model, 'video');
+  t.mock.method(studio.providers, 'resolveModel', async () => ({
+    provider: resolved.provider,
+    model: { ...resolved.model, priceUnit: 'request', priceUsd: 0.18 },
+  }));
+  await assert.rejects(trace.run(() => studio.providers.generateVideo({
+    model, mode: 'text-to-video', prompt: 'rain', duration: 5,
+  })), /404/);
+  trace.finish({ outcome: 'failure' });
+  const finished = capture.mock.calls.find(c => c.arguments[0] === 'generation_finished');
+  assert.equal(finished?.arguments[1]?.estimated_cost_usd, 0.18);
 });
 
 test('OPEND-7565: needs_reconciliation releases the video slot, keeps the original order, and recovers it later without a new order', { timeout: 60_000 }, async (t) => {

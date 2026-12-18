@@ -539,15 +539,25 @@ test('first stage messages and setup replay persist the actual session destinati
             if (scenario === 'setup-retry') {
               assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes[0].data.prompt, legacy);
               // Settings unmounts the modal. Repeated detours must keep the same retry destination.
-              for (let visit = 0; visit < 2; visit++) {
-                await page.keyboard.down('Control');
+              const [retry] = await sessions();
+              const visitSettings = async (modifier: 'Control' | 'Meta') => {
+                await page.keyboard.down(modifier);
                 await page.keyboard.press(',');
-                await page.keyboard.up('Control');
+                await page.keyboard.up(modifier);
                 await page.waitForSelector('[data-testid="settings-modal"]');
                 await page.keyboard.press('Escape');
                 await page.waitForSelector(stage);
                 await page.waitForSelector(confirm + ':enabled');
-              }
+                assert.deepEqual((await sessions()).map(session => session.id), [retry.id]);
+                assert.equal(await draft(), 'Build stage');
+              };
+              await visitSettings('Control');
+              await visitSettings('Control');
+              await scenarioTest.test('Cmd+, opens Settings with focus inside the retry dialog', async () => {
+                await page.focus(confirm);
+                assert.ok(await page.$(confirm + ':focus'));
+                await visitSettings('Meta');
+              });
             }
             if (scenario === 'setup-deleted') {
               const [retry] = await sessions();

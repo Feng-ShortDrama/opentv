@@ -1,3 +1,5 @@
+import { BRAND } from '@shared/brand';
+import { visibleInterval } from '@/utils/visibleInterval';
 import { animateSpinner } from '@/utils/animateSpinner';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import RiAlertLine from 'open-design-ui/icons/alert-line';
@@ -119,14 +121,13 @@ export function LocalH3Card() {
   useEffect(() => {
     if (!launchState?.running) return;
     pollCountRef.current = 0;
-    const timer = window.setInterval(() => {
+    return visibleInterval(() => {
       pollCountRef.current += 1;
       void loadLaunchLogs();
       if (pollCountRef.current % 3 === 0) {
         void loadStatus(true);
       }
-    }, 2000);
-    return () => window.clearInterval(timer);
+    }, 2000, null);
   }, [launchState?.running, loadLaunchLogs, loadStatus]);
 
   const localProvider = providers.find((p) => p.kind === 'local-video' && p.enabled);
@@ -141,7 +142,8 @@ export function LocalH3Card() {
   const manualStart = !isNcnnSelected && report?.recommendedEngine === 'freevideo' &&
     (report.hardware.platform !== 'win32' || report.hardware.arch !== 'x64');
   const isReadyRunning = isRunning && !isLaunching && (!isNcnnSelected || Boolean(h3NcnnService?.running));
-  const canStart = (Boolean(report?.canRunLocally) || isNcnnSelected) && !manualStart && !isReadyRunning;
+  const setupEnabled = useAppStore(s => s.runtimeConfig.killSwitches?.localH3Install !== false);
+  const canStart = setupEnabled && (Boolean(report?.canRunLocally) || isNcnnSelected) && !manualStart && !isReadyRunning;
   const activeWeightService = isNcnnSelected ? h3NcnnService : h3cService;
   const canInstallWeights = canStart && (report?.recommendedEngine === 'h3c' || isNcnnSelected);
   const isEngineReadyMissingWeights = Boolean(
@@ -307,7 +309,7 @@ export function LocalH3Card() {
             )}
             {localProvider && isReadyRunning && (
               <span className="otv-badge otv-badge-success">
-                {isZh ? '已接入 OpenDesign TV' : 'Connected'}
+                {isZh ? `已接入 ${BRAND.displayName}` : 'Connected'}
               </span>
             )}
           </div>
@@ -324,8 +326,8 @@ export function LocalH3Card() {
                 ? error
                 : isReadyRunning && localProvider
                   ? isZh
-                    ? '本地 MiniMax H3 推理引擎与完整权重已就绪并接入 OpenDesign TV，可直接回画布免费生成视频。'
-                    : 'Local MiniMax H3 engine and full weights are ready and connected to OpenDesign TV — generate locally at $0.'
+                    ? `本地 MiniMax H3 推理引擎与完整权重已就绪并接入 ${BRAND.displayName}，可直接回画布免费生成视频。`
+                    : `Local MiniMax H3 engine and full weights are ready and connected to ${BRAND.displayName} — generate locally at $0.`
                   : report
                     ? formatLocalH3Summary(report, summaryLocale)
                     : null}
@@ -355,7 +357,7 @@ export function LocalH3Card() {
             </Button>
           )}
 
-          {report && isReadyRunning && (
+          {setupEnabled && report && isReadyRunning && (
             <Button
               type="button"
               variant={localProvider ? 'secondary' : 'primary'}

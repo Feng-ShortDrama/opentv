@@ -812,7 +812,7 @@
   flex-shrink: 0;
 }
 
-/* Floating 2.5D OpenDesign TV brand pointer cursor (web fallback when OS overlay is unavailable) */
+/* Floating 2.5D OpenTV brand pointer cursor (web fallback when OS overlay is unavailable) */
 .otv-vc-cursor {
   position: fixed;
   top: 0;

@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, matchesGlob } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { parse, stringify } from 'yaml';
+import { manualInstaller } from '../desktop/src/updateFeed.ts';
+import { channelObjects } from '../scripts/release/channel.ts';
+import { BRAND } from '../shared/brand.ts';
 import { checkInstalledClients } from '../scripts/release/compatibility.ts';
 import { assemble } from '../scripts/release/assemble.ts';
 import { plan, sha256, sums, verify } from '../scripts/release/manifest.ts';
@@ -14,6 +17,58 @@ import { candidateCommit, checkPublication } from '../scripts/release/prepare-dr
 
 const repo = 'nexu-io/opentv';
 const date = '2026-12-16T09:15:10.697Z';
+const shellEnv = { PATH: process.env.PATH };
+
+test('install checks download arm64 Mac packages without symbols or E2E reports', () => {
+  const workflow = parse(readFileSync(new URL('../.github/workflows/desktop-install-check.yml', import.meta.url), 'utf8'));
+  // Intel can precede Apple silicon in the install matrix.
+  const entries: { os: string; artifact: string }[] = [
+    { os: 'macos-15-intel', artifact: '*-macos-15-intel-x64' }, ...workflow.jobs.verify.strategy.matrix.include,
+  ];
+  const arm = entries.find(entry => entry.os === 'macos-15' && entry.artifact.endsWith('-arm64'));
+  assert.ok(arm);
+  const { artifact } = arm;
+  for (const runner of ['macos-15', 'macos-26']) assert.ok(matchesGlob(`desktop-${runner}-arm64`, artifact));
+  for (const name of ['desktop-symbols-macOS-arm64', 'desktop-e2e-macOS-arm64', 'desktop-macos-15-intel-x64']) {
+    assert.ok(!matchesGlob(name, artifact), name);
+  }
+});
+
+test('install checks download both historical and neutral candidate packages for the selected platform only', t => {
+  const { jobs: { verify } } = parse(readFileSync(new URL('../.github/workflows/desktop-install-check.yml', import.meta.url), 'utf8'));
+  const script = (needle: string): string => verify.steps.find((step: { run?: string }) => step.run?.includes(needle)).run;
+  const download = script('candidateCommit').split('\nJS\n')[1].split('\nfi')[0];
+  const upgrade = script('upgrade.mjs');
+  const select = upgrade.slice(upgrade.indexOf('shopt -s nullglob'), upgrade.indexOf('args=('));
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-check-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const candidates = [
+    'desktop-macos-15-arm64', 'OpenDesign-TV-macos-15-arm64',
+    'desktop-windows-2025-x64', 'OpenDesign-TV-windows-2025-x64',
+    'desktop-symbols-macOS-arm64', 'desktop-e2e-macOS-arm64', 'desktop-macos-15-intel-x64',
+    'test-pr-32-abc-desktop-windows-2025-x64', 'other-macos-15-arm64',
+  ];
+  for (const os of ['windows-2025', 'macos-15']) {
+    const { artifact } = verify.strategy.matrix.include.find((entry: { os: string }) => entry.os === os);
+    const result = spawnSync('bash', ['-ec', 'gh() { printf "%s\\n" "$@"; }\n' + download], {
+      encoding: 'utf8', env: { ...shellEnv, CANDIDATE_RUN: '123', PATTERN: artifact, INSTALL_OS: os },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const args = result.stdout.trim().split('\n');
+    const patterns = args.filter((_, i) => args[i - 1] === '--pattern');
+    const expected = os === 'macos-15' ? candidates.slice(0, 2) : candidates.slice(2, 4);
+    assert.deepEqual(candidates.filter(name => patterns.some(pattern => matchesGlob(name, pattern))), expected);
+    for (const name of expected) {
+      const cwd = join(dir, name);
+      const path = 'candidate/' + name;
+      mkdirSync(join(cwd, path), { recursive: true });
+      writeFileSync(join(cwd, path, 'candidate-api-env.txt'), 'prod');
+      const check = spawnSync('bash', ['-ec', select + 'printf "%s" "${dirs[0]}"'], { cwd, encoding: 'utf8' });
+      assert.equal(check.status, 0, check.stderr);
+      assert.equal(check.stdout, path);
+    }
+  }
+});
 
 test('only accepts a successful candidate dispatch from this repository', () => {
   const run = {
@@ -341,6 +396,99 @@ test('install evidence distinguishes the requested candidate from public install
   assert.match(step.run, /if \[\[ -z "\$CANDIDATE_RUN" \]\][\s\S]*else[\s\S]*node desktop\/e2e\/upgrade\.mjs/);
 });
 
+test('candidate workflow supports pre-brand previews but rejects incomplete or broken branding', t => {
+  const { steps } = parse(readFileSync('.github/workflows/desktop-candidate.yml', 'utf8')).jobs.package;
+  const step = steps.find((step: { id?: string }) => step.id === 'brand');
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-preview-brand-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const output = join(dir, 'outputs');
+  function run(sha: string) {
+    writeFileSync(output, '');
+    return spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+      cwd: dir, encoding: 'utf8', env: { ...shellEnv, PREVIEW_SHA: sha, GITHUB_OUTPUT: output },
+    });
+  }
+  const sha = 'a'.repeat(40);
+  mkdirSync(join(dir, 'desktop'));
+  mkdirSync(join(dir, 'shared'));
+  writeFileSync(join(dir, 'desktop/package.json'), '{"productName":"OpenDesign TV"}');
+  assert.notEqual(run('').status, 0);
+  const old = run(sha);
+  assert.equal(old.status, 0, old.stderr);
+  assert.equal(readFileSync(output, 'utf8'), 'brand_display_name=OpenDesign TV\nartifact_prefix=OpenDesign-TV\n' +
+    'mac_app_name=OpenDesign TV.app\nmac_helpers<<HELPERS\nOpenDesign TV Helper\nOpenTV Helper\nHELPERS\n');
+  assert.equal(step.env.PREVIEW_SHA, '${{ inputs.preview_sha }}');
+  const config = join(dir, 'shared/brand.json');
+  writeFileSync(config, '{}');
+  assert.notEqual(run(sha).status, 0);
+  writeFileSync(join(dir, 'shared/brand.ts'), readFileSync('shared/brand.ts'));
+  writeFileSync(config, '{broken');
+  assert.notEqual(run(sha).status, 0);
+  const flipped = JSON.parse(readFileSync('shared/brand.json', 'utf8'));
+  flipped.brand.displayName = flipped.brand.artifactPrefix = flipped.internal.macBundleBaseName = 'OpenTV';
+  writeFileSync(config, JSON.stringify(flipped));
+  for (const ref of [sha, '']) {
+    const current = run(ref);
+    assert.equal(current.status, 0, current.stderr);
+    assert.equal(readFileSync(output, 'utf8'), 'brand_display_name=OpenTV\nartifact_prefix=OpenTV\n' +
+      'mac_app_name=OpenTV.app\nmac_helpers<<HELPERS\nOpenTV Helper\nOpenDesign TV Helper\nHELPERS\n');
+  }
+  delete flipped.brand.artifactPrefix;
+  writeFileSync(config, JSON.stringify(flipped));
+  assert.notEqual(run(sha).status, 0);
+});
+
+test('release title follows the verified candidate across a brand change', t => {
+  const { steps } = parse(readFileSync('.github/workflows/desktop-release.yml', 'utf8')).jobs.release;
+  const prepare = steps.find((step: { id?: string }) => step.id === 'prepare');
+  const brand = steps.find((step: { id?: string }) => step.id === 'brand');
+  const draft = steps.find((step: { run?: string }) => step.run?.includes('gh release create'));
+  assert.ok(prepare);
+  assert.ok(steps.indexOf(brand) > steps.indexOf(prepare));
+  assert.equal(brand.env.CANDIDATE_SHA, '${{ steps.prepare.outputs.sha }}');
+  assert.equal(draft.env.BRAND_DISPLAY_NAME, '${{ steps.brand.outputs.brand_display_name }}');
+  assert.match(draft.run, /--title "\$BRAND_DISPLAY_NAME \$RELEASE_TAG"/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-release-brand-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = 'a'.repeat(40);
+  const output = join(dir, 'outputs');
+  symlinkSync(process.execPath, join(dir, 'node'));
+  writeFileSync(join(dir, 'gh'), `#!/bin/sh
+[ "$PATH" = "$MOCK_BIN" ] || exit 43
+if [ "$LISTING" = unavailable ]; then exit 1; fi
+case "$2" in
+  'repos/${repo}/contents/shared?ref=${sha}') printf '%s' "$LISTING" ;;
+  'repos/${repo}/contents/shared/brand.json?ref=${sha}') printf '%s' "$CONFIG" ;;
+  'repos/${repo}/contents/desktop/package.json?ref=${sha}') printf '%s' "$CONFIG" ;;
+  *) exit 42 ;;
+esac
+`, { mode: 0o755 });
+  function run(config: string, listing = '[{"name":"brand.json"}]') {
+    writeFileSync(output, '');
+    // Only the fixture gh and this Node executable may run, even in a remote shell.
+    const script = 'export PATH="$MOCK_BIN"\n' + brand.run;
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+      encoding: 'utf8', env: {
+        ...shellEnv, MOCK_BIN: dir, CANDIDATE_SHA: sha, GITHUB_REPOSITORY: repo,
+        GITHUB_OUTPUT: output, CONFIG: config, LISTING: listing,
+      },
+    });
+    return { status: result.status, output: readFileSync(output, 'utf8') };
+  }
+  const expected = (name: string) => ({
+    status: 0, output: `brand_display_name=${name}\nsentry_release_prefix=${BRAND.internal.sentryReleasePrefix}\n`,
+  });
+  assert.deepEqual(run('{"brand":{"displayName":"Candidate Brand"},"internal":{"sentryReleasePrefix":"other"}}'),
+    expected('Candidate Brand'));
+  assert.deepEqual(run('{"productName":"Pre-brand Desktop"}', '[]'), expected('Pre-brand Desktop'));
+  assert.notEqual(run('{}', '[]').status, 0);
+  for (const config of ['', '{}', '{"brand":{"displayName":" "}}', '{"brand":{"displayName":"x\\ninjected=y"}}']) {
+    assert.notEqual(run(config).status, 0);
+  }
+  assert.notEqual(run('', 'unavailable').status, 0);
+});
+
 test('existing drafts and bare version aliases prevent duplicate uploads', () => {
   const workflow = parse(readFileSync(new URL('../.github/workflows/desktop-release.yml', import.meta.url), 'utf8'));
   const create = workflow.jobs.release.steps.find((step: { run?: string }) => step.run?.includes('gh release create'));
@@ -358,7 +506,7 @@ test('existing drafts and bare version aliases prevent duplicate uploads', () =>
     ['v0.1.1', '0.1.1'], ['v0.1.1', 'v0.1.1', 'v0.1.1'], ['v0.1.1', '', '0.1.1'],
   ]) {
     const result = spawnSync('bash', ['-eo', 'pipefail', '-c', stub + '\n' + create.run], {
-      encoding: 'utf8', env: { PATH: process.env.PATH, RELEASE_TAG: tag, EXISTING: existing, DRAFT: draft },
+      encoding: 'utf8', env: { ...shellEnv, RELEASE_TAG: tag, EXISTING: existing, DRAFT: draft },
     });
     assert.notEqual(result.status, 0);
     assert.match(result.stdout, /already exists/);
@@ -372,18 +520,18 @@ test('test-profile artifacts cannot be promoted even alongside a complete stable
   await assert.rejects(build(), /test profile/i);
 });
 
-function fixture(t: TestContext, prerelease = false, version = prerelease ? '0.1.1-test.3' : '0.1.0') {
+function fixture(t: TestContext, prerelease = false, version = prerelease ? '0.1.1-test.3' : '0.1.0', brandPrefix = 'OpenDesign-TV') {
   const dir = mkdtempSync(join(tmpdir(), 'opentv-draft-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const source = join(dir, 'source');
   const output = join(dir, 'assets');
   const tag = 'v' + version;
-  const prefix = 'OpenDesign-TV-' + version + '-';
+  const prefix = brandPrefix + '-' + version + '-';
   const options = { tag, prerelease, dryRun: false };
   const expected: string[] = [sums, 'latest-mac.yml'];
 
   function artifact(runner: string, metadata: string, suffix: string) {
-    const path = join(source, 'OpenDesign-TV-' + runner);
+    const path = join(source, 'desktop-' + runner);
     mkdirSync(path, { recursive: true });
     const marker = join(path, 'candidate-api-env.txt');
     writeFileSync(marker, prerelease ? 'test' : 'prod');
@@ -434,8 +582,32 @@ for (const prerelease of [false, true]) {
   });
 }
 
+test('manual installer URLs resolve to published channel objects on both channels', async t => {
+  for (const channel of ['stable', 'test'] as const) {
+    const prerelease = channel === 'test';
+    const { output, linux, options, expected, build } = fixture(t, prerelease, prerelease ? '0.1.4-test.1' : '0.1.4');
+    linux();
+    await build();
+    const assets = await Promise.all(expected.map(async name => ({
+      name, size: readFileSync(join(output, name)).length, digest: 'sha256:' + await sha256(join(output, name)),
+    })));
+    const manifest = plan({ tag_name: options.tag, draft: false, published_at: date, prerelease, assets });
+    const { copies } = channelObjects(manifest, output);
+    for (const [os, arch, id] of [
+      ['darwin', 'arm64', 'mac-arm64'], ['darwin', 'x64', 'mac-x64'],
+      ['win32', 'x64', 'win-x64'], ['win32', 'arm64', 'win-x64'], ['linux', 'x64', 'linux-x64'],
+    ] as const) {
+      const file = manifest.files.find(file => file.platform === id)!;
+      const url = manualInstaller(channel, os, arch);
+      assert.ok(copies.some(copy => new URL('/' + copy.key, file.url).href === url &&
+        copy.source === new URL(file.url).pathname.slice(1)), url);
+    }
+  }
+});
+
 test('skips screenshots, private symbols and desktop E2E reports alongside OpenTV and OpenDesign-TV candidates', async t => {
-  const { source, output, win, expected, build } = fixture(t);
+  const { source, output, win, arm, expected, build } = fixture(t);
+  renameSync(arm.path, join(source, 'OpenDesign-TV-macos-26-arm64'));
   renameSync(win.path, join(source, 'OpenTV-windows-2025-x64'));
   for (const name of ['ui-smoke-screenshots-stage-Windows-x64', 'ui-smoke-screenshots-combined', 'desktop-symbols-Windows-x64']) {
     const dir = join(source, name);
@@ -577,4 +749,64 @@ test('real merged Mac and NSIS YAML must remain usable by the installed stable u
   feed.files.pop();
   writeFileSync(path, stringify(feed));
   assert.throws(() => checkInstalledClients(manifest, output), /Installed desktop/);
+});
+
+test('0.1.4 keeps OpenTV in release YAML, checksums and SBOMs while satisfying the frozen installed-client contract', async t => {
+  const { output, build, expected, linux } = fixture(t, false, '0.1.4', 'OpenTV');
+  linux();
+  await build();
+  assert.deepEqual(readdirSync(output).sort(), expected.sort());
+  for (const name of ['latest.yml', 'latest-mac.yml', sums]) {
+    const body = readFileSync(join(output, name), 'utf8');
+    assert.match(body, /OpenTV-0\.1\.4-/);
+    assert.doesNotMatch(body, /OpenDesign-TV/);
+  }
+  const assets = await Promise.all(expected.map(async name => ({
+    name, size: readFileSync(join(output, name)).length, digest: 'sha256:' + await sha256(join(output, name)),
+  })));
+  const release = { tag_name: 'v0.1.4', draft: false, published_at: date, prerelease: false, assets };
+  const manifest = plan(release);
+  await verify(manifest, output);
+  checkInstalledClients(manifest, output, 'OpenTV');
+  assert.throws(() => checkInstalledClients(manifest, output, 'OpenDesign-TV'), /Installed desktop/);
+  for (const suffix of ['.dmg', '.zip', '.blockmap', '.cdx.json']) {
+    const mixed = assets.map(asset => asset.name.endsWith(suffix)
+      ? { ...asset, name: asset.name.replace('OpenTV-', 'OpenDesign-TV-') } : asset);
+    assert.throws(() => plan({ ...release, assets: mixed }), /single known artifact prefix/);
+  }
+});
+
+test('draft assembly follows the candidate prefix even across a change of release checkout', async t => {
+  for (const product of ['OpenTV', 'OpenDesign-TV']) {
+    for (const prerelease of [false, true]) {
+      const version = prerelease ? '0.1.4-test.1' : '0.1.4';
+      const { source, output, linux, options, expected } = fixture(t, prerelease, version, product);
+      linux();
+      // Use the actual prepare-draft arguments, without a prefix override.
+      await assemble(source, output, { tag: options.tag, prerelease, dryRun: false });
+      assert.deepEqual(readdirSync(output).sort(), expected.sort());
+      const assets = await Promise.all(expected.map(async name => ({
+        name, size: readFileSync(join(output, name)).length, digest: 'sha256:' + await sha256(join(output, name)),
+      })));
+      const manifest = plan({ tag_name: options.tag, draft: false, published_at: date, prerelease, assets });
+      await verify(manifest, output);
+      checkInstalledClients(manifest, output);
+    }
+  }
+});
+
+test('draft assembly rejects inconsistent candidate prefixes within and across platforms', async t => {
+  for (const wholePlatform of [false, true]) {
+    const { source, output, arm, options } = fixture(t, true, '0.1.4-test.1');
+    const renamed = fixture(t, true, '0.1.4-test.1', 'OpenTV');
+    if (wholePlatform) {
+      rmSync(arm.path, { recursive: true });
+      renameSync(renamed.arm.path, arm.path);
+    } else {
+      const name = readdirSync(arm.path).find(name => name.endsWith('.cdx.json'))!;
+      renameSync(join(arm.path, name), join(arm.path, name.replace('OpenDesign-TV-', 'OpenTV-')));
+    }
+    await assert.rejects(assemble(source, output, { tag: options.tag, prerelease: true, dryRun: false }),
+      /single known artifact prefix/);
+  }
 });
