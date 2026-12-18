@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { open, readFile } from 'node:fs/promises';
-import { get } from 'node:http';
+import { createServer as createHttpServer, get } from 'node:http';
 import { connect } from 'node:net';
 import path from 'node:path';
 import { it } from 'node:test';
+import { httpShutdown } from '../../server/http-shutdown.ts';
 import { hostedApiPrefix, standaloneApiPrefix } from '../../shared/api-prefix.ts';
+import { pollJob } from '../../web/src/api/job-poll.ts';
 import type { createServer } from '../fixtures/server.ts';
 
 export function testHttpShutdown(eventServer: (initialProxy?: Promise<void>) => ReturnType<typeof createServer>) {
@@ -32,6 +35,74 @@ export function testHttpShutdown(eventServer: (initialProxy?: Promise<void>) => 
     assert.equal(stream.status, 200);
     await handle.close();
     assert.match(await stream.text(), /event: connected/);
+  });
+
+  for (const kind of ['media Range', 'completed ZIP export']) {
+    it(`finishes a progressing ${kind} download during shutdown`, { timeout: 20_000 }, async t => {
+      const handle = await eventServer();
+      t.after(() => handle.close());
+      const { project } = await handle.store.createProject({ name: 'Download' });
+      const asset = 'assets/videos/final.mp4';
+      const size = 32 * 1024 * 1024;
+      const file = await open(path.join(project.rootDir, asset), 'w');
+      const range = kind === 'media Range';
+      try {
+        // Keep the ZIP large enough to exert backpressure on the loopback socket.
+        if (range) await file.truncate(size);
+        else await file.writeFile(randomBytes(size));
+      } finally { await file.close(); }
+      const { url } = await handle.listen();
+      const endpoint = range ? `/api/projects/${project.id}/assets/file?path=${asset}`
+        : (await pollJob<{ downloadUrl: string }>(
+          async (path, init) => (await fetch(url + '/api' + path, init)).json(),
+          `/projects/${project.id}/export`, { method: 'POST', signal: t.signal },
+        )).downloadUrl;
+      const request = get(url + endpoint, { headers: range ? { Range: 'bytes=0-' } : {} });
+      t.after(() => { request.destroy(); });
+      const [response] = await once(request, 'response');
+      assert.equal(response.statusCode, range ? 206 : 200);
+      const expected = Number(response.headers['content-length']);
+      if (range) assert.equal(expected, size);
+      else assert.ok(expected >= size);
+      let bytes = 0;
+      let nextPause = 0;
+      const closed = once(response, 'close');
+      response.on('data', (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (bytes >= nextPause) {
+          nextPause += 2 * 1024 * 1024;
+          response.pause();
+          setTimeout(() => response.resume(), 50);
+        }
+      });
+      await once(response, 'data');
+      await Promise.all([handle.close(), closed]);
+      assert.equal(bytes, expected);
+      assert.equal(response.complete, true);
+    });
+  }
+
+  it('caps the shutdown wait even when a download keeps making progress', { timeout: 5000 }, async t => {
+    const server = createHttpServer((_, response) => {
+      response.writeHead(200, { 'Content-Length': '1000000' });
+      response.write('x');
+      const timer = setInterval(() => response.write('x'), 50);
+      response.once('close', () => clearInterval(timer));
+    });
+    const http = httpShutdown(server);
+    server.listen(0, '127.0.0.1');
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const request = get('http://127.0.0.1:' + address.port);
+    t.after(() => { request.destroy(); });
+    const [response] = await once(request, 'response');
+    await once(response, 'data');
+    const start = performance.now();
+    await http.close();
+    assert.ok(performance.now() - start >= 2900);
+    assert.equal(response.complete, false);
   });
 
   it('drains a paused media Range response', { timeout: 2500 }, async t => {
