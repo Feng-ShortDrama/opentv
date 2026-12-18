@@ -65,8 +65,13 @@ export function objects(store: Storage, Bucket: string) {
           }), options);
         } catch (error) {
           // Still release the upload when the job deadline itself caused the failure.
-          await client.send(new AbortMultipartUploadCommand({ Bucket, Key, UploadId }),
-            { abortSignal: AbortSignal.timeout(10000) });
+          try {
+            await client.send(new AbortMultipartUploadCommand({ Bucket, Key, UploadId }),
+              { abortSignal: AbortSignal.timeout(10000) });
+          } catch {
+            // Cleanup failure must not replace the original upload error.
+            throw error;
+          }
           throw error;
         }
       }

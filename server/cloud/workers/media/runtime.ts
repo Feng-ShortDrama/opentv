@@ -54,7 +54,14 @@ export async function withSandbox<T>(config: MediaConfig, work: (sandbox: Sandbo
   }
   async function measure() {
     let total = 0;
-    for (const name of await readdir(dir)) total += (await stat(join(dir, name))).size;
+    for (const name of await readdir(dir)) {
+      try {
+        total += (await stat(join(dir, name))).size;
+      } catch (error) {
+        // A child can unlink a scratch file after readdir returns.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
     account(total);
   }
   async function save(name: string, source: AsyncIterable<Uint8Array>, length?: number) {
@@ -94,7 +101,10 @@ export async function withSandbox<T>(config: MediaConfig, work: (sandbox: Sandbo
   try {
     return await work({ dir, config, signal, save, run });
   } finally {
-    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
-    config.disk.available += used;
+    try {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    } finally {
+      config.disk.available += used;
+    }
   }
 }
