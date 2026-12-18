@@ -25,6 +25,38 @@ test('only explicit OpenTV campaigns are eligible, bounded by both timestamps', 
   assert.equal(pick(offer, start + 60_000).modal, undefined);
 });
 
+test('a cached schedule triggers the start and expiry of both placements without another fetch', () => {
+  const cached = { topNotices: { items: [offer] }, modals: { items: [offer] } };
+  const before = selectPlacements(cached, start - 1000);
+  assert.equal(before.banner, undefined);
+  assert.equal(before.modal, undefined);
+  assert.equal(before.nextChangeAt, start);
+  const live = selectPlacements(cached, before.nextChangeAt);
+  assert.equal(live.banner?.id, offer.id);
+  assert.equal(live.modal?.id, offer.id);
+  assert.equal(live.nextChangeAt, start + 60_000);
+  assert.deepEqual(selectPlacements(cached, live.nextChangeAt), { banner: undefined, modal: undefined });
+});
+
+test('only eligible higher-priority starts preempt active placements, with independent clocks', () => {
+  const later = (ms: number) => ({ ...offer, id: 'later', startsAt: new Date(start + ms).toISOString() });
+  const cached = {
+    topNotices: { items: [{ ...later(100), apps: ['other'] }, later(4000), offer, later(200)] },
+    modals: { items: [{ ...later(300), bodyHtml: '<script>bad</script>' }, later(2000), offer] },
+  };
+  const first = selectPlacements(cached, start);
+  assert.equal(first.banner?.id, offer.id);
+  assert.equal(first.modal?.id, offer.id);
+  assert.equal(first.nextChangeAt, start + 2000);
+  const second = selectPlacements(cached, first.nextChangeAt);
+  assert.equal(second.banner?.id, offer.id);
+  assert.equal(second.modal?.id, 'later');
+  assert.equal(second.nextChangeAt, start + 4000);
+  const third = selectPlacements(cached, second.nextChangeAt);
+  assert.equal(third.banner?.id, 'later');
+  assert.equal(third.nextChangeAt, start + 60_000);
+});
+
 test('never returns HTML or remote destinations, and checks placements independently', () => {
   assert.deepEqual(pick(offer).modal?.lines, ['Pro', 'Details']);
   assert.equal(pick({ ...offer, bodyHtml: '<p><img src="bad"></p>' }).modal, undefined);
