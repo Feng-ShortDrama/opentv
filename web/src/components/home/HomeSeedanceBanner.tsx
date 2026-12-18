@@ -12,7 +12,7 @@ import { LazyStyle } from '@/components/common/LazyStyle';
 import { buildWorkspacePath } from '../../router/paths';
 import { confirmCanvasLeave, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
-import { trackUiClick } from '../../tracking/tracert';
+import { createTrackingEntryId, trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
 import bannerCss from './home-seedance-banner.css?inline';
 import {
@@ -21,6 +21,8 @@ import {
   SEEDANCE_BANNER_CASE_ID,
   SEEDANCE_BANNER_MEDIA,
 } from './seedanceBannerHelper';
+
+const SEEDANCE_CAMPAIGN_ID = 'seedance_26_launch' as const;
 
 interface HomeSeedanceBannerProps {
   readonly busy: boolean;
@@ -53,10 +55,20 @@ export function HomeSeedanceBanner({ busy, openingCaseId, onOpeningChange }: Hom
   const [userPaused, setUserPaused] = useState(false);
   const [isInView, setIsInView] = useState(() => typeof IntersectionObserver === 'undefined');
   const [hasIntersected, setHasIntersected] = useState(() => typeof IntersectionObserver === 'undefined');
+  const [entryId] = useState(createTrackingEntryId);
   const sectionRef = useRef<HTMLElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  useElementViewed(hasIntersected, 'home_banner:seedance_banner', 'home_banner', 'seedance_banner');
+  useElementViewed(
+    hasIntersected,
+    `home_banner:seedance_banner:${entryId}`,
+    'home_banner',
+    'seedance_banner',
+    {
+      option_value: SEEDANCE_CAMPAIGN_ID,
+      entry_id: entryId,
+    },
+  );
 
   useEffect(() => {
     const el = sectionRef.current;
@@ -104,6 +116,8 @@ export function HomeSeedanceBanner({ busy, openingCaseId, onOpeningChange }: Hom
     if (!(await confirmCanvasLeave())) return;
     trackUiClick('home_banner', 'launch_seedance_banner', {
       nav_target: 'canvas',
+      option_value: SEEDANCE_CAMPAIGN_ID,
+      entry_id: entryId,
     });
     onOpeningChange(SEEDANCE_BANNER_CASE_ID);
     try {
@@ -115,6 +129,8 @@ export function HomeSeedanceBanner({ busy, openingCaseId, onOpeningChange }: Hom
         name: copy.projectName,
         kind: 'short-drama',
         aspectRatio: '16:9',
+        source: 'seedance_banner',
+        entryId,
       });
       const state = useAppStore.getState();
       const match = resolveSeedanceBannerModel(state.models);
@@ -147,6 +163,14 @@ export function HomeSeedanceBanner({ busy, openingCaseId, onOpeningChange }: Hom
     } finally {
       onOpeningChange(null);
     }
+  };
+
+  const handleToggleMotion = () => {
+    const nextPaused = !userPaused;
+    setUserPaused(nextPaused);
+    trackUiClick('home_banner', 'toggle_seedance_preview', {
+      option_value: nextPaused ? 'pause' : 'play',
+    });
   };
 
   return (
@@ -216,7 +240,7 @@ export function HomeSeedanceBanner({ busy, openingCaseId, onOpeningChange }: Hom
           aria-label={userPaused ? copy.playPreview : copy.pausePreview}
           title={userPaused ? copy.playPreview : copy.pausePreview}
           data-testid="home-seedance-banner-motion-toggle"
-          onClick={() => setUserPaused((prev) => !prev)}
+          onClick={handleToggleMotion}
         >
           {userPaused ? (
             <RiPlayFill size={12} aria-hidden="true" />

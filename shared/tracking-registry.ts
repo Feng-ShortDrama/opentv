@@ -152,6 +152,7 @@ export const UI_CLICK_REGISTRY = {
     open_pricing: { tier: 'core', navTarget: 'modal' },
     dismiss: { tier: 'utility', navTarget: 'none' },
     launch_seedance_banner: { tier: 'core', navTarget: 'canvas' },
+    toggle_seedance_preview: { tier: 'utility', navTarget: 'none' },
   },
   project_tab_bar: {
     back_home: { tier: 'navigation', navTarget: 'home' },

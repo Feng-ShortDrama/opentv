@@ -171,6 +171,7 @@ import {
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { observeConnection } from './connection-tracking.ts';
+import { resolveProjectCreateTracking } from './tracking-inputs.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
 import { injectUiPreferencesIntoHtml, parseUiPreferenceSource } from '../shared/ui-preferences.ts';
 import { lazyRemake, mountLazyRemake } from './remake/lazy.ts';
@@ -690,8 +691,7 @@ export async function createServer(
       aspectRatio?: AspectRatio;
       description?: string;
       rootDir?: string;
-      initialPrompt?: string;
-      draftId?: string;
+      initialPrompt?: string; draftId?: string; source?: string; entryId?: string;
       tags?: string[];
     };
 
@@ -730,12 +730,8 @@ export async function createServer(
     });
 
     tracker.trackWorkCreated({
-      workId: result.project.id,
-      draftId: body.draftId,
-      source: body.rootDir?.trim() ? 'link_folder' : body.initialPrompt?.trim() ? 'home_prompt' : 'blank',
-      kind: result.project.kind,
-      aspectRatio: result.project.aspectRatio,
-      caller: 'ui',
+      workId: result.project.id, draftId: body.draftId, ...resolveProjectCreateTracking(body),
+      kind: result.project.kind, aspectRatio: result.project.aspectRatio, caller: 'ui',
       ctx: extractRequestTrackingContext(c.req.raw),
     });
 

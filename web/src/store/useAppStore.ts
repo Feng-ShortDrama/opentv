@@ -887,7 +887,7 @@ export interface AppState extends ConfirmationState {
     kind?: ProjectMetadata['kind'];
     aspectRatio?: AspectRatio;
     description?: string;
-    initialPrompt?: string; draftId?: string;
+    initialPrompt?: string; draftId?: string; source?: 'seedance_banner'; entryId?: string;
     initialFiles?: File[];
     launchAgent?: boolean;
     agentId?: string;
@@ -2124,7 +2124,7 @@ function createAppStore(
       kind: input.kind ?? 'short-drama',
       aspectRatio: input.aspectRatio ?? get().defaultAspectRatio,
       description: input.description,
-      initialPrompt: input.initialPrompt, draftId: input.draftId,
+      initialPrompt: input.initialPrompt, draftId: input.draftId, source: input.source, entryId: input.entryId,
     }, needsDraftScope(get()));
 
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
