@@ -61,5 +61,5 @@ export function useMembership(enabled = true) {
     periodEnd: billing.planPeriodEnd, availableUsd: billing.subscriptionCreditsUsd,
   } : undefined);
   return { data, current, campaign, grants, now, date, text, workspaceName: account?.activeWorkspace?.workspaceName,
-    error: state?.key === key && state?.error, reload: () => refresh(n => n + 1) };
+    error: Boolean(key && state?.key === key && state.error), reload: () => refresh(n => n + 1) };
 }

@@ -16,7 +16,7 @@
 .tv-wallet-actions button { color: var(--otv-text-2); }
 .tv-wallet-actions button:hover:not(:disabled) { color: var(--otv-text-1); }
 .tv-title-heading { display: flex; align-items: center; gap: var(--od-space-6); }
-.tv-pricing .tv-warning, .tv-checkout-error {
+.tv-pricing :is(.tv-warning, .tm-error), .tv-checkout-error {
   display: flex;
   align-items: center;
   gap: var(--od-space-6);
@@ -24,8 +24,9 @@
   color: var(--otv-danger);
   font-size: var(--od-text-md);
 }
-.tv-pricing .tv-warning { scroll-margin-top: var(--od-space-64); flex-wrap: wrap; }
-.tv-warning button { color: var(--otv-accent); }
+.tv-pricing :is(.tv-warning, .tm-error) { scroll-margin-top: var(--od-space-64); flex-wrap: wrap; }
+.tv-pricing .tm-error { margin-bottom: var(--od-space-12); }
+:is(.tv-warning, .tm-error) button { color: var(--otv-accent); }
 .tv-checkout-error { scroll-margin-block: var(--od-space-12); justify-content: space-between; line-height: 1.4; }
 .tv-checkout-error button { flex-shrink: 0; color: inherit; }
 .tv-custom .tv-checkout-error { grid-column: 1 / -1; margin-top: 0; justify-self: end; max-width: 100%; }

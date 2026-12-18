@@ -186,11 +186,11 @@ function Plans({ view, period, contact }: { view: View; period: Interval; contac
 
 export function MembershipView({ children, busy, contact }: { children: ReactNode; busy: boolean; contact: ReactNode }) {
   const view = useMembership();
-  const { data, campaign, text: t } = view;
+  const { data, campaign, text: t, error, reload } = view;
   const [chosenPeriod, setPeriod] = useState<Interval>();
   const period = chosenPeriod ?? view.current?.interval ?? 'year';
   const [tab, setTab] = useState<string>();
-  if (!data?.config && (!view.current || view.current.tier === 'free')) return children;
+  if (!data?.config && !error && (!view.current || view.current.tier === 'free')) return children;
   const selected = busy ? 'wallet' : tab ?? (campaign ? 'plans' : 'wallet');
   return <>
     <div className="tm-toolbar">
@@ -202,6 +202,10 @@ export function MembershipView({ children, busy, contact }: { children: ReactNod
           change={next => setPeriod(next === 'month' ? 'month' : 'year')} />
       </div>}
     </div>
+    {error && <div className="tm-error" role="status">
+      <span>{t.unavailable}</span>
+      <Button type="button" variant="plain" onClick={reload}>{t.refresh}</Button>
+    </div>}
     {selected === 'plans' ? <Plans view={view} period={period} contact={contact} /> : children}
   </>;
 }

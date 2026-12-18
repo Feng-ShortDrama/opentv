@@ -29,7 +29,9 @@ test('Membership compares effective unit prices separately from regular output a
     workspaceMemberId: 'owner', role: 'owner', workspaceType: 'personal', isDefault: true };
   let member = false;
   let hasConfig = true;
+  let failConfig = false;
   let hasGrant = true;
+  let estimateCalls = 0;
   const grant = { campaignId: config.campaign.id, model: config.models[0].id, startsAt: new Date(Date.now() - 1000).toISOString() };
   const balanceUsd = '0';
   const nativeFetch = globalThis.fetch;
@@ -81,11 +83,28 @@ test('Membership compares effective unit prices separately from regular output a
         actions: { month: { kind: member ? 'disabled' : 'purchase' }, year: { kind: member ? 'disabled' : 'purchase' } },
       })),
     });
+    if (url.pathname === '/api/v1/media/models') return Response.json({ models: [{
+      model: 'happywan', kind: 'video', display_name: 'HappyWan', description: 'Fast video generation ($0.045/s).',
+      enabled: true, capabilities: { durations: { values: [4, 5, 8, 10], default: 5 },
+        resolutions: { values: ['480p', '720p', '1080p'], default: '720p' }, aspect_ratios: ['9:16', '16:9', '1:1'] },
+    }] });
+    if (url.pathname === '/api/v1/media/pricing/estimate') {
+      estimateCalls++;
+      await new Promise(resolve => setTimeout(resolve, 60));
+      return Response.json({
+        exact: true, credits: 0, waiver_applied: true, max_concurrent_tasks: 1,
+        workspace_id: 'A', model: 'happywan', quote_expires_at: new Date(Date.now() + 600000).toISOString(),
+      });
+    }
     return new Response(null, { status: 404 });
   });
   const handle = await createServer({
-    membershipConfig: async () => !hasConfig ? null : membershipConfig.parse({ ...config, campaign: { ...config.campaign,
-      startsAt: new Date(Date.now() - 3600000).toISOString(), endsBefore: new Date(Date.now() + 604800000).toISOString() } }),
+    membershipConfig: async () => {
+      if (failConfig) throw new Error('prism_down');
+      if (!hasConfig) return null;
+      return membershipConfig.parse({ ...config, campaign: { ...config.campaign,
+        startsAt: new Date(Date.now() - 3600000).toISOString(), endsBefore: new Date(Date.now() + 604800000).toISOString() } });
+    },
     port: 0, host: '127.0.0.1', projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'tv.json'),
     templatesPath: path.join(home, 'templates.json'), webDistDir, enableWatcher: false, writeRuntimeState: false,
   });
@@ -236,4 +255,56 @@ test('Membership compares effective unit prices separately from regular output a
   await page.locator('.tm-switch [role="tab"]:first-of-type').click();
   await checkSubscription();
   assert.equal(await page.$('.tm-grid, .tm-banner, .tm-period'), null);
+
+  member = false;
+  hasConfig = true;
+  failConfig = true;
+  await handle.providers.getAccountStatus(true);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.tm-error');
+  assert.ok(await page.$('.tm-switch'));
+  assert.ok(await page.$('.tv-packs'));
+  assert.match(await page.$eval('.tm-error', el => el.textContent ?? ''), /暂时无法获取套餐信息.*刷新/);
+  failConfig = false;
+  await page.click('.tm-error button');
+  await page.waitForSelector('.tm-grid');
+  assert.equal(await page.$('.tm-error'), null);
+
+  const { project, canvas } = await handle.store.createProject({ name: 'Waiver Dock' });
+  await handle.store.addNode(project.id, canvas.id, {
+    id: 'vid-waiver', type: 'video', position: { x: 240, y: 180 },
+    data: { label: '视频', nodeType: 'video', status: 'idle', model: 'opendesign:happywan',
+      providerId: 'opendesign-account', mode: 'text-to-video', prompt: 'sunrise',
+      aspectRatio: '16:9', resolution: '720p', durationSec: 5, batchCount: 2 },
+  });
+  const dock = await browser.newPage();
+  dock.setDefaultTimeout(8000);
+  await dock.evaluateOnNewDocument(() => {
+    const rawSetTimeout = window.setTimeout.bind(window);
+    window.setTimeout = ((fn: TimerHandler, ms?: number, ...rest: unknown[]) =>
+      rawSetTimeout(fn, ms === 60000 ? 250 : ms, ...rest)) as typeof window.setTimeout;
+  });
+  await dock.setRequestInterception(true);
+  dock.on('request', req => {
+    const u = new URL(req.url());
+    if (u.pathname === '/api/agents') return void req.respond({ contentType: 'application/json', body: '{"agents":[]}' });
+    if (req.url().startsWith(url) || req.url().startsWith('data:')) void req.continue();
+    else void req.abort();
+  });
+  await dock.goto(`${url}/projects/${project.id}/canvas/${canvas.id}?lang=zh`, { waitUntil: 'domcontentloaded' });
+  await dock.waitForSelector('.react-flow__node[data-id="vid-waiver"]');
+  await dock.$eval('.react-flow__node[data-id="vid-waiver"]', el => (el as HTMLElement).click());
+  await dock.waitForFunction(() => document.querySelector('.otv-dock-cost')?.textContent === '预计扣费 $0 · 并发 1');
+  await dock.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __dockCosts: string[] }).__dockCosts = seen;
+    const record = () => seen.push(document.querySelector('.otv-dock-cost')?.textContent ?? '');
+    record();
+    new MutationObserver(record).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  const startCalls = estimateCalls;
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.ok(estimateCalls >= startCalls + 1);
+  const seen = await dock.evaluate(() => (window as unknown as { __dockCosts: string[] }).__dockCosts);
+  assert.deepEqual([...new Set(seen)], ['预计扣费 $0 · 并发 1']);
 });

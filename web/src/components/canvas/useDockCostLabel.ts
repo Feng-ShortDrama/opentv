@@ -29,8 +29,16 @@ function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, 
   const [quote, setQuote] = useState<{ scope: string; body: string; costUsd: number; concurrency?: number; until?: number }>();
   const [nonce, retry] = useState(0);
   useEffect(() => {
-    setQuote(undefined);
-    if (!scope || !body) return;
+    let stale: number | undefined;
+    setQuote(prev => {
+      if (!prev || prev.scope !== scope || prev.body !== body) return undefined;
+      if (!prev.until) return prev;
+      const left = prev.until - Date.now();
+      if (left <= 0) return undefined;
+      stale = window.setTimeout(() => setQuote(cur => cur?.until && cur.until <= Date.now() ? undefined : cur), left);
+      return prev;
+    });
+    if (!scope || !body) return () => window.clearTimeout(stale);
     const controller = new AbortController();
     let expiry: number | undefined;
     const timer = window.setTimeout(async () => {
@@ -39,7 +47,11 @@ function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, 
           method: 'POST', body, signal: controller.signal,
           headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': scope },
         });
-        if (response.status !== 200) return;
+        if (controller.signal.aborted) return;
+        if (response.status !== 200) {
+          setQuote(undefined);
+          return;
+        }
         const { costUsd, concurrency, expiresAt } = await response.json();
         if (controller.signal.aborted) return;
         const until = Date.parse(expiresAt);
@@ -47,11 +59,13 @@ function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, 
           setQuote({ scope, body, costUsd, concurrency, until });
           expiry = window.setTimeout(() => retry(n => n + 1), Math.min(until - Date.now(), 60000));
         } else if (Number.isFinite(costUsd) && costUsd > 0) setQuote({ scope, body, costUsd });
+        else setQuote(undefined);
       } catch {
         if (!controller.signal.aborted) setQuote(undefined);
       }
     }, 150);
     return () => {
+      window.clearTimeout(stale);
       window.clearTimeout(timer);
       window.clearTimeout(expiry);
       controller.abort();
@@ -88,7 +102,7 @@ export function useDockCostLabel({
   if ((cloud && (!catalogReady || !model)) || (lite && model && !isLiteModelId(model.id))) return '';
   const { durationSec, resolution, batchCount } = node.data;
   const count = Math.max(1, Math.min(4, Math.round(batchCount ?? 1)));
-  if (online?.concurrency) return count === 1 ? text.cost + ' $0 · ' + text.concurrent(online.concurrency) : '';
+  if (online?.concurrency) return text.cost + ' $0 · ' + text.concurrent(online.concurrency);
   const unitCost = model
     ? online?.costUsd ?? quoteModelGenerationCostUsd(model, { durationSec, resolution, charCount: promptLength })
     : modelId && computeEstimatedCostUsd(modelId, { durationSec });

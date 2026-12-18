@@ -84,3 +84,24 @@ test('Shared plan perks keep exact variant durations and specs, excluding text m
   assert.equal(readPlanPerks({ ...sample, campaign: { ...campaign, endsAt: 'broken' } }), undefined);
   assert.equal(readPlanPerks({}), undefined);
 });
+
+test('Media estimate route wraps null provider quotes as JSON objects', async t => {
+  const [{ mkdtemp, rm }, { tmpdir }, { join }, { createServer }] = await Promise.all([
+    import('node:fs/promises'), import('node:os'), import('node:path'), import('./fixtures/server.ts'),
+  ]);
+  const root = await mkdtemp(join(tmpdir(), 'tv-estimate-'));
+  const server = await createServer({
+    projectsDir: join(root, 'projects'), configPath: join(root, 'config.json'),
+    templatesPath: join(root, 'templates.json'), enableWatcher: false, tracking: { spmA: null },
+  });
+  t.after(async () => {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  t.mock.method(server.providers, 'estimateMediaCostUsd', async () => null as unknown as undefined);
+  const res = await server.app.request('/api/models/estimate', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { costUsd: null });
+});

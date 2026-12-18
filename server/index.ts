@@ -148,11 +148,7 @@ import { cancelLocalH3, getLocalH3LaunchStatus, setLocalH3InstallPolicy, startLo
 import { connectLocalH3Provider, type ConnectLocalH3Input } from './providers/h3-connect.ts';
 import { runLocalH3Doctor } from './providers/local-video.ts';
 import {
-  createWorkflowProviderAdapter,
-  getProviderService,
-  loadLocalEnvOnce,
-  MissingProviderCredentialsError,
-  ProviderService,
+  createWorkflowProviderAdapter, getProviderService, loadLocalEnvOnce, MissingProviderCredentialsError, ProviderService,
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
 import { currentTextTarget } from './agents/text-target.ts';
@@ -2480,7 +2476,7 @@ export async function createServer(
   api.post('/models/estimate', async (c) => {
     try {
       const costUsd = await providers.estimateMediaCostUsd(await c.req.json(), c.req.header('X-OpenTV-Account-Scope'));
-      return c.json(typeof costUsd === 'object' ? costUsd : { costUsd: costUsd ?? null });
+      return c.json(costUsd && typeof costUsd === 'object' ? costUsd : { costUsd: costUsd ?? null });
     } catch {
       return c.json({ costUsd: null, error: 'estimate_unavailable' });
     }
