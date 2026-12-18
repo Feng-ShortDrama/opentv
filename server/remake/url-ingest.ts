@@ -1,6 +1,5 @@
 import { requiresPlatformResolver } from '../../shared/remake-link.ts';
-import baseline from '../../shared/yt-dlp.json' with { type: 'json' };
-import { REPO_ROOT } from '../paths.ts';
+import { resolver } from './resolver.ts';
 import { runCommand } from '../child-processes.ts';
 import { lookup } from 'node:dns/promises';
 import { createWriteStream } from 'node:fs';
@@ -10,7 +9,6 @@ import https from 'node:https';
 import { BlockList, connect, isIP, type Socket } from 'node:net';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { findExecutable, pathCandidates } from '../executables.ts';
 import { resolveMediaBinaries } from '../media/ffmpeg.ts';
 
 const DOWNLOAD_IDLE_MS = 120_000;
@@ -70,13 +68,8 @@ export async function resolvePublicUrl(raw: string, resolve = lookup) {
   return { url, address: addresses[0].address };
 }
 
-export async function findYtDlp() {
-  const platform = process.platform;
-  const bundled = import.meta.url.endsWith('.mjs') && (platform === 'darwin' || platform === 'win32' || platform === 'linux');
-  return findExecutable([
-    ...(bundled ? [path.join(REPO_ROOT, 'resolver', baseline[platform].name)] : []),
-    ...pathCandidates(['yt-dlp', 'yt-dlp.exe']), '/opt/homebrew/bin/yt-dlp', '/usr/local/bin/yt-dlp',
-  ]);
+export async function videoLinkCapabilities() {
+  return { ytDlpAvailable: !!(await resolver.find()), ytDlpAutoSetup: resolver.autoSetup };
 }
 
 // Pin each connection to a checked address. Keep the URL hostname for Host, TLS and SNI.
@@ -93,9 +86,14 @@ function requestMedia(url: URL, address: string, signal: AbortSignal) {
 // yt-dlp follows redirects and obtains additional URLs from the page. Check every
 // tunnel and HTTP request at the point of connection, including CDN hosts.
 async function downloadPage(url: URL, dir: string, signal: AbortSignal, progress: () => void, onTitle?: (value: string) => void) {
-  const binary = await findYtDlp();
+  signal.throwIfAborted();
+  const binary = await resolver.ensure().catch(() => {
+    throw new RemakeError(502, 'YT_DLP_REQUIRED', 'Could not prepare the video importer. Retry or upload a local file.');
+  });
+  signal.throwIfAborted();
+  progress();
   if (!binary) throw new RemakeError(422, 'YT_DLP_REQUIRED',
-    'Direct MP4 links work directly. For platform pages install yt-dlp or drag and drop a local file.');
+    'Could not prepare the platform resolver. Retry or use a direct link or local video.');
   const sockets = new Set<Socket>();
   const proxy = http.createServer(async (req, res) => {
     try {

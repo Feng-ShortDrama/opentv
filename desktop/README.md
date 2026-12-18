@@ -42,8 +42,9 @@ downloads and verify notices before distribution.
 The resolver is updated only when OpenTV is updated. To upgrade it, verify the
 official release, update the version, sizes and SHA-256 values in the manifest,
 and rerun the package smoke checks. Pasting a link previews the video without
-calling an AI model. A restored draft does not start a download. In source and
-hosted deployments, platform links use the server's own yt-dlp installation.
+calling an AI model. A restored draft does not start a download. Source and
+self-hosted servers reuse a local yt-dlp or prepare the same pinned version
+during dependency installation, with a retry on the first platform link.
 
 ## Sidecar networking
 

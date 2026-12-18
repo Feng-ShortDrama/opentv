@@ -344,20 +344,7 @@ async function readAccount(data: unknown, recheck = true): Promise<AccountStatus
 
 const draftScopeHeaders = { 'X-OpenTV-Draft-Scope': '1' };
 
-export interface AdaptLinkPreview {
-  id: string;
-  title: string;
-  durationSec: number;
-  cover?: string;
-}
-
 export const api = {
-  previewAdaptLink: (videoUrl: string, signal: AbortSignal) =>
-    request<AdaptLinkPreview>('/api/remake/adapt/link-preview', {
-      method: 'POST', body: JSON.stringify({ videoUrl }), signal,
-    }),
-  releaseAdaptLink: (id: string) =>
-    request<void>('/api/remake/adapt/link-preview/' + encodeURIComponent(id), { method: 'DELETE' }),
   async getHealth(): Promise<HealthResponse> {
     return request<HealthResponse>('/health');
   },

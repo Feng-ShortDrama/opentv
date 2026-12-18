@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, type AdaptLinkPreview } from '../../api/client';
-import { remakeErrorCode } from '../../api/remake';
+import { remakeApi, remakeErrorCode, type AdaptLinkPreview } from '../../api/remake';
 
 function release(id: string) {
-  void api.releaseAdaptLink(id).catch(() => {
+  void remakeApi.releaseAdaptLink(id).catch(() => {
     // fail-open: The server expires unused receipts even if the page closes during cleanup.
   });
 }
@@ -25,7 +24,7 @@ export function useLinkPreview(link: string | null) {
     setFailure(undefined);
     setLoading(true);
     try {
-      const data = await api.previewAdaptLink(link, controller.signal);
+      const data = await remakeApi.previewAdaptLink(link, controller.signal);
       if (controller.signal.aborted) {
         release(data.id);
         return;

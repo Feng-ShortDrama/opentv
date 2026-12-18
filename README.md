@@ -142,6 +142,17 @@ cp .env.example .env.local   # add ATLASCLOUD_API_KEY (or sign in to OpenDesign 
 npm run build && npm start   # open http://127.0.0.1:41730 (`npm run dev` for hot reload)
 ```
 
+Source and self-hosted installs still need FFmpeg and FFprobe. For platform links,
+OpenTV reuses a local yt-dlp or downloads the pinned executable into
+`node_modules/.cache/opentv` during `npm install` or `npm ci`. No system install
+is required. If scripts were skipped, only manifests were copied into a Docker
+build layer, or setup failed, the first platform link retries automatically.
+A read-only project uses the service user's `~/.opentv/tools` as fallback.
+The server needs access to GitHub Releases for a missing binary. For offline
+containers run `npm run postinstall` with the source present during the build
+and keep the cache in the final image. Local uploads and direct video links
+do not need yt-dlp.
+
 <a id="agent-wall"></a>
 
 **Works with 22 Local Agents (BYOA)** · [Choose your agent](#choose-agent)
