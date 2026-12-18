@@ -1919,7 +1919,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       if (purpose === 'polish') return null;
       stopMic();
       setLiveTranscript('');
-      setMicNotice('model');
+      setMicNotice('unreachable');
       return null;
     }
     if (!res.ok) return { text: '', ms: 0 };
@@ -2550,7 +2550,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
         if (wsRef.current !== ws) return;
         stopMic();
         setLiveTranscript('');
-        setMicNotice(status.sensevoiceReady || status.whisperReady ? 'unreachable' : 'model');
+        setMicNotice('unreachable');
       };
       processor.onaudioprocess = (ev) => {
         if (ctx !== audioCtxRef.current || speakingTtsRef.current) return;
@@ -2620,10 +2620,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
         setMicNotice('microphone');
         return;
       }
-      if (!status.sensevoiceReady && !status.whisperReady) {
-        setMicNotice('model');
-        return;
-      }
+      if (!status.sensevoiceReady && !status.whisperReady) return setMicNotice('unreachable');
       await startWhisperStt(signal);
       if (!signal.aborted) setSttEngine('local');
     }
@@ -2701,7 +2698,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       } else if (status.sensevoiceReady || status.whisperReady) {
         await startWhisperStt(signal);
         if (!signal.aborted && sttEngine === 'stream') setSttEngine('local');
-      } else setMicNotice('model');
+      } else setMicNotice('unreachable');
     });
   }, [browserSttAvailable, checkVoiceInput, setMicNotice, startAmphionDuplex, startBrowserStt, startStreamingAsr, startWhisperStt, sttEngine]);
 
@@ -2979,7 +2976,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
               </span>
               <span className="otv-sk-orb-ring" />
             </span>
-            <span className="otv-sk-meta" role={needsModel ? 'status' : undefined}>
+            <span className="otv-sk-meta" role={micNotice && micNotice !== 'checking' ? 'status' : undefined}>
               <span className="otv-sk-meta-top">
                 <span className="otv-sk-phase">{needsModel ? voiceCopy.model : phase === 'idle' ? 'OpenSkydive' : phaseLabel}</span>
                 {micOn && <span className="otv-sk-sensor is-mic" title={isZh ? '麦克风收音中' : 'Microphone active'} />}

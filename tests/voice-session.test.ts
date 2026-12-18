@@ -128,6 +128,7 @@ test('loaded local settings and the model inventory agree on POST-only SenseVoic
       const status = await (await routes.request('/status?speech=1')).json();
       assert.equal(status.streamingAsrWsUrl, 'ws://localhost:9235/asr');
       assert.equal(status.sensevoiceReady, ready);
+      assert.equal(status.transcriptionConfigured, true);
       const { models } = await (await routes.request('/local-models')).json();
       assert.equal(models.find(m => m.id === 'sensevoice').running, ready);
     }
@@ -236,4 +237,22 @@ test('legacy desktop voice probes send no user data and require per-service conf
   await confirmed.update({ action: 'disable', id: 'sensevoice' });
   assert.equal((await load()).env.OPENTV_VOICE_SENSEVOICE_URL, undefined);
   assert.deepEqual(await confirmed.update({ action: 'check' }), []);
+});
+
+test('legacy service write errors never expose private paths to clients or global diagnostics', async t => {
+  const { Hono } = await import('hono');
+  const { mountLazyVoice } = await import('../server/lazy-voice.ts');
+  const app = new Hono();
+  const diagnostics = t.mock.fn((err: Error) => Response.json({ error: err.message }, { status: 500 }));
+  app.onError(diagnostics);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const update = async () => { throw new Error('EACCES at /private/example/config.json.voice.json'); };
+  mountLazyVoice(app, {} as Parameters<typeof mountLazyVoice>[1], {}, { env: {}, update });
+  const response = await app.request('/api/voice-companion/legacy-services', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'enable', id: 'whisper' }),
+  });
+  assert.equal(response.status, 500);
+  assert.equal(diagnostics.mock.callCount(), 0);
+  assert.deepEqual(await response.json(), { error: 'Could not save local voice setting' });
+  assert.doesNotMatch(JSON.stringify(warn.mock.calls.map(call => call.arguments)), /private|EACCES|voice\.json/);
 });

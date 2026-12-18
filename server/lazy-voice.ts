@@ -8,8 +8,14 @@ export function mountLazyVoice(app: Hono, providers: ProviderService, env: NodeJ
   const prefix = standaloneApiPrefix + '/voice-companion';
   if (legacy) app.post(prefix + '/legacy-services', async c => {
     // fail-open: malformed input gets the same 400 as an unknown service.
-    const result = await legacy.update(await c.req.json<{ action?: string; id?: string }>().catch(() => null));
-    return result ? c.json(result) : c.json({ error: 'Check the local service and retry' }, 400);
+    const input = await c.req.json<{ action?: string; id?: string }>().catch(() => null);
+    try {
+      const result = await legacy.update(input);
+      return result ? c.json(result) : c.json({ error: 'Check the local service and retry' }, 400);
+    } catch {
+      console.warn('Could not save local voice setting');
+      return c.json({ error: 'Could not save local voice setting' }, 500);
+    }
   });
   async function load() {
     const [{ voiceCompanionRoutes }, { stopLocalModelProcesses }] = await Promise.all([

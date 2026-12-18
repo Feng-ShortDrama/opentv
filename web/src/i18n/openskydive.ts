@@ -322,7 +322,7 @@ export const voiceCompanionJa = {
   setup: '設定でダウンロード・設定 →',
   checking: '音声認識を確認中…',
   microphone: 'マイクのアクセス権を確認',
-  unreachable: '確認できません。再試行してください',
+  unreachable: '音声サービスに接続できません。もう一度お試しください。',
 };
 
 export const voiceCompanionKo = {
@@ -331,5 +331,5 @@ export const voiceCompanionKo = {
   setup: '설정에서 다운로드 또는 구성 →',
   checking: '음성 인식 확인 중…',
   microphone: '마이크 권한을 확인하세요',
-  unreachable: '확인 실패. 다시 시도하세요.',
+  unreachable: '음성 서비스에 연결할 수 없습니다. 다시 시도하세요.',
 };
