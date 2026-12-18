@@ -122,7 +122,7 @@ let pendingOpenTarget: DesktopOpenTarget | null = parseOpenTargetArgs(initialArg
 
 const timing = startupTiming();
 const cacheDir = cacheDirectory(profile, app.getVersion());
-const warmProfile = existsSync(path.join(profile, 'Preferences'));
+const warmProfile = existsSync(path.join(profile, 'Preferences')), hadStorage = warmProfile || existsSync(path.join(profile, 'Local Storage'));
 const isCandidate = Boolean(candidate) || updateChannel !== 'stable';
 const isolatedHome = resolveIsolatedDesktopHome(desktopEnvironment);
 const tracker = app.isPackaged ? createDesktopTracker(appRoot, app.getVersion(), isolatedHome) : undefined;
@@ -280,7 +280,7 @@ const recovery = desktopRecovery({
   tracker, diagnostics, Window: BrowserWindow, dialogs: dialog, manager: sidecar,
   locale: currentLocale, shuttingDown: () => startupFailed || shutdown.active,
   rendererGone: reason => { health?.rendererGone(reason); },
-  prepareStorage: async (url, ses) => sidecar.apiToken ? (await import('./renderer-storage.ts')).migrateRendererStorage(ses, url, warmProfile, sidecar.preferredPort) : undefined,
+  prepareStorage: async (url, ses) => sidecar.apiToken ? (await import('./renderer-storage.ts')).migrateRendererStorage(ses, url, hadStorage, sidecar.preferredPort) : undefined,
   publish: url => { sidecarAppUrl = url; },
   ready() {
     diagnostics.logger.log('main', 'info', 'window_loaded');
