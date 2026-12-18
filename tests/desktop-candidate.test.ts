@@ -21,6 +21,15 @@ function matrix(overrides: Record<string, string> = {}) {
   return JSON.parse(output.trim().replace(/^matrix=/, '')).include;
 }
 
+test('all packaged desktop jobs disable telemetry before running installers and smoke tests', () => {
+  const install = parse(readFileSync(new URL('../.github/workflows/desktop-install-check.yml', import.meta.url), 'utf8'));
+  const ci = parse(readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
+  const linux = ci.jobs.core.steps.find((step: { name?: string }) => step.name === 'Start the packaged Linux desktop');
+  for (const env of [pkg.env, workflow.jobs.release_package.env, install.jobs.verify.env, linux?.env]) {
+    assert.partialDeepStrictEqual(env, { OPENTV_TELEMETRY: '0', DO_NOT_TRACK: '1' });
+  }
+});
+
 test('automatic updates isolate test APIs and require signed release builds', () => {
   const { inputs } = workflow.on.workflow_dispatch;
   const step = validate.steps.find((s: { id?: string }) => s.id === 'channel');

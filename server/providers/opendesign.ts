@@ -4,7 +4,10 @@ import type { OpenDesignVideoOptions } from './opendesign-video-options.ts';
 import { amrHeaders } from './amr-request.ts';
 import { contentPolicyCategory } from '../../shared/content-policy.ts';
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginError, type AuthStage } from '../../shared/account-login.ts';
-import { loginFields, type PendingLoginState, type Reauthorization, reauthSatisfied, verifyKeptRuntime, VelaLoginProgress } from './vela-login.ts';
+import {
+  loginFields, type PendingLoginState, readLoginOutput, type Reauthorization,
+  reauthSatisfied, terminateLoginTree, verifyKeptRuntime, VelaLoginProgress,
+} from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
 import { readVelaProfile, resolveLegacyVelaIdentity, type VelaProfile } from './vela-profile.ts';
@@ -15,7 +18,6 @@ import { API_ENV, desktopEnvironment, endpoints } from '../../shared/api-environ
 import { downloadVideoContent, isUnconfirmedVideoTask, markPendingVideoOrder, mediaPollDelay, NEEDS_RECONCILIATION, submitImageWithRecovery, videoPollState, type VideoPollState } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
-import { execFileSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -778,7 +780,7 @@ function resolveHomeDir(): string {
   return envHome?.trim() || os.homedir();
 }
 
-function sharedOpenDesignCredentialsDir(): string {
+export function sharedOpenDesignCredentialsDir(): string {
   const home = resolveHomeDir();
   if (process.platform === 'darwin') {
     return path.join(home, 'Library', 'Application Support', 'OpenDesign', 'account', 'credentials');
@@ -814,7 +816,7 @@ function isolatedVelaHome() {
   if (!desktopEnvironment && process.env.OPENTV_DESKTOP_APP === '1') return process.env.AMR_HOME;
 }
 
-function buildVelaEnv(amrHome = isolatedVelaHome()): NodeJS.ProcessEnv {
+export function buildVelaEnv(amrHome = isolatedVelaHome()): NodeJS.ProcessEnv {
   // Keep loopback fixtures on the same upstream as the source provider.
   const { profileName, apiUrl, linkUrl } = resolveAmrProfile();
   const pin = desktopEnvironment || profileName !== 'prod';
@@ -834,7 +836,7 @@ function readVelaConfigAt(dir: string, strict = false) {
   return readVelaProfile(dir, resolveAmrProfile(), strict);
 }
 
-const desktopAccount = desktopSecrets ? new DesktopAccount<VelaProfile>(
+export const desktopAccount = desktopSecrets ? new DesktopAccount<VelaProfile>(
   desktopAccountDir(),
   desktopSecrets,
 ) : undefined;
@@ -1139,17 +1141,21 @@ export async function getOpenDesignBearer(options?: GetAccountStatusOptions, exp
   };
 }
 
+class SupersededRefresh extends MissingProviderCredentialsError {}
+
 export async function getAccountStatus(
   forceRefresh = false,
   options?: GetAccountStatusOptions,
 ): Promise<AccountStatus> {
   const bound = workflowAccount.getStore();
   if (bound && !forceRefresh) return (await bound()).status;
+  // Only reads started after a successful exit and credential handoff can finish that login.
+  const onVerified = pendingLogin?.onVerified;
   const request = ++statusRequest;
   const selectionKey = buildSelectionKey(options);
   if (
     !forceRefresh &&
-    cachedStatus &&
+    cachedStatus && !cachedStatus.status.loginPending &&
     (!cachedStatus.status.signedIn || cachedStatus.token) &&
     cachedStatus.selectionKey === selectionKey &&
     Date.now() - cachedStatus.fetchedAt < ACCOUNT_CACHE_TTL_MS &&
@@ -1270,13 +1276,13 @@ export async function getAccountStatus(
   const current = await resolveActiveCredentials();
   const prevStatus = cachedStatus;
   if (token !== (current.profile?.pendingLogin ? undefined : nonEmptyString(current.profile?.controlKey))) {
-    throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
+    throw new SupersededRefresh('OpenDesign account changed during refresh.');
   }
   if (request < appliedStatusRequest) {
     if (prevStatus && prevStatus.selectionKey === selectionKey && prevStatus.tokenHash === nextTokenHash) {
       return prevStatus.status;
     }
-    throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
+    throw new SupersededRefresh('OpenDesign account changed during refresh.');
   }
   appliedStatusRequest = request;
   if (reauthPending && reauthPending === reauth && !reauthRequired) reauth = undefined;
@@ -1311,6 +1317,7 @@ export async function getAccountStatus(
     apiUrl,
     selectionKey,
   };
+  if (signedIn) onVerified?.(nextTokenHash);
   return status;
 }
 
@@ -1318,22 +1325,6 @@ export async function getAccountStatus(
 export function authorizationUrl(value?: string): string | undefined {
   const profile = resolveAmrProfile();
   return safeAuthorizationUrl(value, profile.profileName === 'prod' ? undefined : new URL(profile.loginUrl).origin);
-}
-
-// The npm launcher spawns a native vela process. Stop both before the parent exits.
-function terminateLoginTree(child: ChildProcess): void {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-  try {
-    if (process.platform === 'win32') {
-      execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-        windowsHide: true, stdio: 'ignore', timeout: 3000,
-      });
-    } else {
-      process.kill(-child.pid, 'SIGKILL');
-    }
-  } catch {
-    child.kill('SIGKILL');
-  }
 }
 
 let loginGeneration = 0;
@@ -1411,6 +1402,11 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     finishOnce('cancelled', 'cancelled');
     return current;
   }
+  if (pendingLogin?.exited) {
+    // Never reuse a dead child's URL. Its desktop handoff may still be saving credentials.
+    await pendingLogin.settled;
+    return generation === loginGeneration ? beginLogin(options) : current;
+  }
   if (pendingLogin) return { ...current, ...loginFields(pendingLogin) };
   lastLoginError = undefined;
   const bin = await resolveVelaBinary();
@@ -1451,7 +1447,10 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
 
   const initialUrl = Promise.withResolvers<void>();
   const cleanup = Promise.withResolvers<void>();
+  const settled = Promise.withResolvers<void>();
   const state: PendingLoginState = {
+    get exited() { return child.exitCode !== null || child.signalCode !== null; },
+    settled: settled.promise,
     id: randomUUID(),
     progress,
     cleanup: cleanup.promise,
@@ -1472,6 +1471,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     clearTimeout(expiry);
     if (pendingLogin === state) pendingLogin = null;
     initialUrl.resolve();
+    settled.resolve();
     if (!state.error) return; // Keep the verified account cached for SSE readers.
     // A connector exit alone cannot revive the same rejected credentials.
     const previous = rejectedCatalog;
@@ -1479,35 +1479,8 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     if (previous?.confirmed) rejectedCatalog = previous;
   }
 
-  // Parse complete lines, including frames after the URL. Never publish a
-  // partially received URL or mix interleaved stdout and stderr chunks.
-  function readOutput(stream: NodeJS.ReadableStream) {
-    let tail = '';
-    let labeled = false;
-    function readLine(line: string) {
-      if (pendingLogin !== state) return;
-      progress.read(line, attemptId);
-      if (state.authUrl || line.startsWith('OPEN_DESIGN_AMR_AUTH_STAGE')) return;
-      const label = /^Open this URL to continue:\s*/i;
-      if (label.test(line)) {
-        labeled = true;
-        line = line.replace(label, '');
-      }
-      if (!line) return;
-      const url = /^https:\/\/[^\s"'<>]+$/i.test(line) && authorizationUrl(line);
-      if (url) {
-        state.authUrl = url;
-        initialUrl.resolve();
-      } else if (labeled) state.stop('invalid_authorization_url');
-    }
-    stream.setEncoding('utf8');
-    stream.on('data', chunk => {
-      const lines = (tail + chunk).split('\n');
-      tail = lines.pop()!.slice(-16_384);
-      for (const line of lines) readLine(line.trim());
-    });
-    stream.on('end', () => readLine(tail.trim()));
-  }
+  const readOutput = (stream: NodeJS.ReadableStream) =>
+    readLoginOutput(stream, state, attemptId, authorizationUrl, initialUrl.resolve);
   if (child.stdout) readOutput(child.stdout);
   if (child.stderr) readOutput(child.stderr);
   child.stdin?.end();
@@ -1535,14 +1508,32 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     }
     if (pendingLogin !== state) return;
     if (code !== 0) return state.stop(progress.exitError(code, signal));
-    const { profile: kept } = reauth ? await resolveActiveCredentials().catch(() => ({ profile: null })) : { profile: null };
-    if (reauth && kept) await verifyKeptRuntime(reauth, kept, hashToken(nonEmptyString(kept.runtimeKey)), resolveAmrProfile().linkUrl);
-    const after = await getAccountStatus(true, options?.accountScope).catch(() => null);
+    const retry = reauth;
+    const { profile: kept } = await resolveActiveCredentials().catch(() => ({ profile: null }));
+    const loginTokenHash = hashToken(nonEmptyString(kept?.controlKey));
     if (pendingLogin !== state) return;
-    if (!after?.signedIn) return state.stop(reauth ? 'invalid_state' : 'credential_persist_error');  // Kept rejected credentials.
-    release();
-    emitEvent({ type: 'account:updated' });
-    finishOnce('success');
+    if (retry && kept) await verifyKeptRuntime(retry, kept, hashToken(nonEmptyString(kept.runtimeKey)), resolveAmrProfile().linkUrl);
+    if (pendingLogin !== state) return;
+    // A poll may commit a verified account before this refresh finishes fetching billing.
+    state.onVerified = tokenHash => {
+      if (pendingLogin !== state) return;
+      release();
+      if (tokenHash !== loginTokenHash) return finishOnce('cancelled', 'cancelled');
+      emitEvent({ type: 'account:updated' });
+      finishOnce('success');
+    };
+    try {
+      const after = await getAccountStatus(true, options?.accountScope);
+      if (after.signedIn) return; // The committing read already called onVerified.
+    } catch (error) {
+      if (pendingLogin !== state) return;
+      if (error instanceof SupersededRefresh) {
+        // Preserve the cache and in-flight reads belonging to the newer account or workspace.
+        release();
+        return finishOnce('cancelled', 'cancelled');
+      }
+    }
+    state.stop(reauth ? 'invalid_state' : 'credential_persist_error');
   });
 
   child.once('error', (err: NodeJS.ErrnoException) => {
@@ -1560,6 +1551,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     waitAbort.abort();
   }
 
+  if (pendingLogin === state && state.exited) await state.settled;
   if (options?.requireAuthUrl && !state.authUrl) state.stop('timeout');
   if (pendingLogin === state) return { ...current, ...loginFields(state) };
   if (state.error) return { ...current, error: state.error, loginError: state.error };
