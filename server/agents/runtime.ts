@@ -47,6 +47,7 @@ import {
 } from '../../shared/agent-utils.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
 import { requiresSpecializedModel } from '../../shared/account-models.ts';
+import { listNativeModels } from './model-catalog.ts';
 import { isModelAvailable, NODE_RESOLUTIONS } from '../../shared/model-capabilities.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
@@ -114,15 +115,11 @@ import {
   type ProviderAdapterCallbacks,
 } from './adapters.ts';
 import {
-  agentInvocation,
-  discoverLocalAgents,
-  getBuiltinAgentDef,
-  resolveAgentIdAlias,
-  resolveDiscoveredAgentBinary,
+  agentInvocation, discoverLocalAgents, getBuiltinAgentDef, resolveAgentIdAlias, resolveDiscoveredAgentBinary,
 } from './discovery.ts';
 import { AgentSettingsConflict, compactDecisions, resolveTurnDecisions } from './turn-decisions.ts';
 import { canvasWrites, computeStructuralCanvasRevision, TurnGuard } from './turn-guard.ts';
-import { nativeModelSummary, portraitChecks, summarizeNode } from './model-context.ts';
+import { portraitChecks, summarizeNode } from './model-context.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 import { resolveTrackingBillingRoute, type TrackingBillingRoute } from '../../shared/tracking-config.ts';
@@ -205,6 +202,7 @@ function conversationKey(session: AgentSession): string {
 }
 
 export interface AgentRuntimeDeps {
+  autoDetect?: () => boolean;
   projectStore: ProjectStore;
   providers?: ProviderService;
   executor?: WorkflowExecutor;
@@ -1312,6 +1310,7 @@ export function buildAcpMcpServers(options: BuildAcpMcpServersOptions): AcpMcpSe
 type DeletedNode = { canvasId: string; node: CanvasNode; edges: CanvasEdge[] };
 
 export class AgentRuntime {
+  private readonly autoDetect: () => boolean;
   readonly projectStore: ProjectStore;
   readonly providers: ProviderService;
   readonly templateStore: TemplateStore;
@@ -1360,6 +1359,7 @@ export class AgentRuntime {
   }
 
   constructor(deps: AgentRuntimeDeps) {
+    this.autoDetect = deps.autoDetect ?? (() => true);
     this.projectStore = deps.projectStore;
     this.providers = deps.providers ?? getProviderService();
     this.templateStore = deps.templateStore ?? new TemplateStore();
@@ -2100,6 +2100,7 @@ ${modeHint}
 
 模型渠道路由规范:
 ${channelModelGuidance}
+用户明确指定的模型和渠道优先。新建节点时，优先使用列表中符合任务要求且可用的 isUserDefault: true 模型。列表顺序不代表推荐程度。遇到精简列表时，用 query 查询目标模型的参数再判断兼容性。
 
 执行与排版规范:
 - 分别传入 providerId 和目录中的原始 model ID，不要拼接供应商前缀。若工具返回 blockedNodes，请说明缺少的能力并提示选择可用模型。
@@ -2929,20 +2930,12 @@ ${choiceHint}
         return { result: { files } };
       }
       case 'list_models': {
+        const models = await listNativeModels(this.providers, args);
         const providerId = typeof args.providerId === 'string' ? args.providerId : undefined;
-        const models = (
-          await this.providers.listModels({
-            providerId,
-            modality: args.modality as any,
-            query: typeof args.query === 'string' ? args.query : undefined,
-          })
-        ).filter(isModelAvailable);
         if (providerId && args.modality === 'audio' && !models.length && !args.query) {
           return { result: { models: [], reason: `Provider "${providerId}" 没有可用的 TTS 模型，请先确认配音渠道。` } };
         }
-        return {
-          result: models.slice(0, 30).map(nativeModelSummary),
-        };
+        return { result: models };
       }
       case 'get_canvas': {
         const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
@@ -3987,7 +3980,9 @@ ${choiceHint}
     localImagePaths: string[] = [],
   ): Promise<void> {
     const canonicalAgentId = resolveAgentIdAlias(session.agentId);
-    const bin = await resolveDiscoveredAgentBinary(canonicalAgentId);
+    const bin = await resolveDiscoveredAgentBinary(canonicalAgentId, this.autoDetect);
+    const selectedAgent = async () => (await discoverLocalAgents(this.autoDetect() ? {} : { only: canonicalAgentId }))
+      .find(agent => agent.id === canonicalAgentId);
     if (!bin) {
       throw new Error(`未检测到本地 CLI "${canonicalAgentId}"，请确认已安装并在 PATH 中，或切换为 ${BRAND.displayName} 原生智能体。`);
     }
@@ -4045,7 +4040,7 @@ ${choiceHint}
     // Hermes' one-shot interface works without an ACP server. DSH reads the
     // selected model from a Cordis patch, not the prompt's context header.
     if (canonicalAgentId === 'hermes' || canonicalAgentId === 'dsh') {
-      const agentInfo = (await discoverLocalAgents()).find(a => a.id === canonicalAgentId);
+      const agentInfo = await selectedAgent();
       if (switchedModel) {
         await callbacks.onModelResolved?.(switchedModel);
       } else if (effectiveNonDefaultModel && agentInfo?.models.length &&
@@ -4253,8 +4248,7 @@ ${choiceHint}
       return;
     }
 
-    const localAgents = await discoverLocalAgents().catch(() => []);
-    const customInfo = localAgents.find((a) => a.id === canonicalAgentId);
+    const customInfo = await selectedAgent().catch(() => undefined);
     await runCliFallbackAdapter({
       agentDef,
       bin,

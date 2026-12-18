@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AMPHION_LIVE_MODEL_DIR, AMPHION_LIVE_MODEL_SPEC } from './amphion-live.ts';
 import { buildExternalAgentEnv } from './agents/environment.ts';
-import { currentRegistrySignal, spawnManaged, stopChild, withJobSignal } from './child-processes.ts';
+import { currentJobSignal, currentRegistrySignal, spawnManaged, stopChild, withJobSignal } from './child-processes.ts';
 import pins from '../shared/local-models.json' with { type: 'json' };
 import { downloadModel, expectedBytes, modelAvailable, modelInstalled, modelState, modelProgress, modelTransport, removeModelFiles, reserveModelUse, stopModelVerification, verifiedModel, type ModelLocation } from './local-model-weights.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
@@ -389,7 +389,7 @@ export async function startLocalModelDownload(
     transport = await modelTransport(buildExternalAgentEnv());
     const [mirror, { bytes: initialBytes }] = await Promise.all([resolveBestMirror(transport.fetch, signal), modelProgress(spec)]);
 
-    // Abort cleanly if the user paused or deleted this model while mirror probing was in flight.
+    currentJobSignal()?.throwIfAborted();
     if (activeDownloads.get(id) !== record || record.state !== 'downloading') {
       return { ok: true, mirrorLabel: mirror.label };
     }

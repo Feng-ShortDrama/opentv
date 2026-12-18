@@ -17,6 +17,7 @@ async function checkServer(check, limits) {
     const binding = { exports: {} };
     process.dlopen(binding, join(process.cwd(), 'app-server', 'desktop-tools.dll'));
     strictEqual(binding.exports.jobBound, true);
+    strictEqual(typeof binding.exports.restrictDirectory, 'function');
     strictEqual(typeof binding.exports.registryPath(), 'string');
   }
   const { startServer } = await import(process.argv[1]);

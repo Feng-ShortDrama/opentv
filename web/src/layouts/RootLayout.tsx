@@ -30,7 +30,7 @@ import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/path
 import { useDocumentMeta } from '../seo/useDocumentMeta';
 import { BillingNotice } from '../components/common/BillingNotice';
 import { markCanvasPendingTemplateLayout } from '../components/canvas/useTemplateAutoLayout';
-import { ACCOUNT_CHANGE_KEY, confirmCanvasLeave, useAppStore, type HomeTab } from '../store/useAppStore';
+import { ACCOUNT_CHANGE_KEY, confirmCanvasLeave, isCanvasDraftChecking, useAppStore, type HomeTab } from '../store/useAppStore';
 import { useRuntimeConfig } from '../store/useRuntimeConfig';
 import { useI18n } from '../store/useI18n';
 import { templateMediaMessage } from '../i18n/template-media';
@@ -66,6 +66,14 @@ export function RootLayout() {
   const modal = useAppStore((s) => s.modal);
   const confirmation = useAppStore(s => s.confirmation);
   const toasts = useAppStore((s) => s.toasts);
+  const checkingDraft = useAppStore(s => s.route === 'workspace' && isCanvasDraftChecking(s));
+  const [showDraftNotice, setShowDraftNotice] = useState(false);
+  useEffect(() => {
+    if (!checkingDraft) return setShowDraftNotice(false);
+    const timer = window.setTimeout(() => setShowDraftNotice(true), 300);
+    return () => window.clearTimeout(timer);
+  }, [checkingDraft]);
+  const draftNotice = checkingDraft && showDraftNotice;
   const canLogin = useAppStore(s => s.canLogin);
   const t = useI18n();
   const sessionExpired = useAppStore((s) => s.sessionExpired && s.accountStatus?.signedIn);
@@ -109,6 +117,7 @@ export function RootLayout() {
   const bundleDragDepthRef = useRef(0);
 
   const hosted = Boolean(use(PortalContainer));
+  const voiceEnabled = useAppStore(s => s.runtimeConfig.killSwitches?.openSkydive !== false);
   useRuntimeConfig(hosted);
   const hostChrome = !hosted && isHostChromeMode();
 
@@ -322,7 +331,7 @@ export function RootLayout() {
         }
       }
 
-      if (route !== 'workspace' || isEditable || !isMod) return;
+      if (route !== 'workspace' || isEditable || !isMod || isCanvasDraftChecking(useAppStore.getState())) return;
       if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         undo();
@@ -530,14 +539,18 @@ export function RootLayout() {
           <LazyUpdateReadyNotice key={updateReady.version} update={updateReady} />
         </Suspense>
       )}
-      {!hosted && <VoiceEntry />}
+      {!hosted && voiceEnabled && <VoiceEntry />}
 
-      {toasts.length > 0 && (
+      {(draftNotice || toasts.length > 0) && (
         <div
           className="otv-toast-stack"
           role="region"
           aria-label={locale === 'zh-CN' ? '通知消息' : 'Notifications'}
         >
+          {draftNotice && (
+            <Alert className="otv-toast" compact variant="info" role="status" data-testid="canvas-draft-checking"
+              description={t.canvasDraft.checking} />
+          )}
           {toasts.map((toast) => (
             <Alert
               key={toast.id}

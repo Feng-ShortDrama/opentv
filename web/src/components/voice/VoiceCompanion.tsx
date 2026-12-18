@@ -7,7 +7,7 @@ import { getHost } from '../../host';
 import { getTranslations } from '../../i18n';
 import { canTryStreaming, connectStreamingAsr, encodeWav16k, SAMPLE_RATE_TARGET, openVoiceCapture, useVoiceInput } from './useVoiceInput';
 import { buildWorkspacePath, homeTabToPath } from '../../router/paths';
-import { canOpenExport, canvasKey, useAppStore } from '../../store/useAppStore';
+import { canOpenExport, canvasKey, isCanvasDraftChecking, useAppStore } from '../../store/useAppStore';
 import {
   captureFrameAndThumb,
   captureFrameAndThumbFromDataUrl,
@@ -18,6 +18,7 @@ import {
   type FreefallModelOption,
   type GuideAnnotation,
 } from './freefallClient';
+import { useVoiceMedia } from './useVoiceMedia';
 import { FreefallOverlay } from './FreefallOverlay';
 import { createDelegateQueue, resampleToInt16, startAmphionLiveSession, type AmphionLiveHandle, type DelegateQueue } from './amphionLiveClient';
 import { captureDesktopWindowDataUrl, OpenSkydiveCursorSvg, sendDesktopCursorOverlay } from './OpenSkydiveCursorSvg';
@@ -184,6 +185,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
   const amphionRef = useRef<AmphionLiveHandle | null>(null);
   const delegateQueueRef = useRef<DelegateQueue | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const { capture, stopScreen, screenStreamRef, screenVideoRef, stopAudio } = useVoiceMedia();
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const micDesiredRef = useRef(false);
   const chunksRef = useRef<Float32Array[]>([]);
@@ -226,8 +228,6 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
   const yieldedRef = useRef(false);
   const freefallAbortRef = useRef<AbortController | null>(null);
   const guideClearTimerRef = useRef<number | null>(null);
-  const screenStreamRef = useRef<MediaStream | null>(null);
-  const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const lastClickedElRef = useRef<HTMLElement | null>(null);
   const incompleteClauseRef = useRef(false);
   const executedClauseCountRef = useRef(0);
@@ -403,7 +403,11 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       }
 
       for (const action of actions) {
+        // Opening a project can change the draft scope. Check after navigation as well as between actions.
+        if (['canvas.addNode', 'canvas.updateNodePrompt', 'canvas.runNode', 'canvas.runWorkflow'].includes(action.type)
+            && !await ensureWorkspaceCanvas()) return;
         const state = useAppStore.getState();
+        if (isCanvasDraftChecking(state) && (action.type.startsWith('canvas.') || action.type === 'ui.clickText')) return;
         const resolveActiveSessionId = (s: ReturnType<typeof useAppStore.getState>, pid: string, cid?: string | null) =>
           (cid ? s.activeSessionId[canvasKey(pid, cid)] : undefined) || s.activeSessionId[pid];
 
@@ -444,6 +448,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
               flyCursorTo('[data-testid="agent-composer-send-btn"]', action.label || '发送指令给 Agent');
             }
             const nextState = useAppStore.getState();
+            if (isCanvasDraftChecking(nextState)) return;
             const activeSid = resolveActiveSessionId(nextState, target.projectId, target.canvasId);
             // Omit modelId/agentId so agentSend.ts resolves the workspace's guaranteed-available default model.
             const ok = await nextState.sendAgentMessage(target.projectId, activeSid, {
@@ -466,14 +471,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             break;
           }
           case 'canvas.addNode': {
-            await ensureWorkspaceCanvas();
             const nodeType = action.nodeType || 'video';
-            const created = useAppStore.getState().addNode(nodeType, {
-              ...(action.prompt ? { data: { prompt: action.prompt } } : {}),
-            });
-            if (created?.id) {
-              useAppStore.getState().requestFocusNode(created.id);
-            }
+            const created = state.addNode(nodeType, action.prompt ? { data: { prompt: action.prompt } } : {});
+            if (created?.id) state.requestFocusNode(created.id);
             flyCursorTo('.react-flow__pane', action.label || `新建 ${nodeType} 节点`);
             break;
           }
@@ -504,51 +504,46 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             break;
           }
           case 'canvas.updateNodePrompt': {
-            await ensureWorkspaceCanvas();
-            const cur = useAppStore.getState();
-            const canvas = cur.getActiveCanvas();
+            const canvas = state.getActiveCanvas();
             const targetNode =
               (action.nodeId && canvas?.nodes.find((n) => n.id === action.nodeId)) ||
-              (cur.selectedNodeId && canvas?.nodes.find((n) => n.id === cur.selectedNodeId)) ||
-              (cur.selectedNodeIds[0] && canvas?.nodes.find((n) => n.id === cur.selectedNodeIds[0])) ||
+              (state.selectedNodeId && canvas?.nodes.find((n) => n.id === state.selectedNodeId)) ||
+              (state.selectedNodeIds[0] && canvas?.nodes.find((n) => n.id === state.selectedNodeIds[0])) ||
               canvas?.nodes[0];
             if (!targetNode || !action.prompt?.trim()) break;
             watchRef.current.targetNodeId = targetNode.id;
-            cur.selectNode(targetNode.id);
-            cur.updateNode(targetNode.id, { prompt: action.prompt.trim() }, true, true);
+            state.selectNode(targetNode.id);
+            state.updateNode(targetNode.id, { prompt: action.prompt.trim() }, true, true);
             flyCursorTo(
               `.react-flow__node[data-id="${targetNode.id}"]`,
               action.label || (action.autoRun ? '填提示词并生成' : '更新提示词'),
             );
             if (action.autoRun) {
               await new Promise((r) => window.setTimeout(r, 120));
-              await useAppStore.getState().runNode(targetNode.id).catch(() => undefined);
+              const current = useAppStore.getState();
+              if (!isCanvasDraftChecking(current)) await current.runNode(targetNode.id).catch(() => undefined);
             }
             break;
           }
           case 'canvas.runNode': {
-            await ensureWorkspaceCanvas();
-            const cur = useAppStore.getState();
-            const canvas = cur.getActiveCanvas();
+            const canvas = state.getActiveCanvas();
             const targetNode =
               (action.nodeId && canvas?.nodes.find((n) => n.id === action.nodeId)) ||
-              (cur.selectedNodeId && canvas?.nodes.find((n) => n.id === cur.selectedNodeId)) ||
-              (cur.selectedNodeIds[0] && canvas?.nodes.find((n) => n.id === cur.selectedNodeIds[0])) ||
+              (state.selectedNodeId && canvas?.nodes.find((n) => n.id === state.selectedNodeId)) ||
+              (state.selectedNodeIds[0] && canvas?.nodes.find((n) => n.id === state.selectedNodeIds[0])) ||
               canvas?.nodes[0];
             if (!targetNode) break;
             watchRef.current.targetNodeId = targetNode.id;
-            cur.selectNode(targetNode.id);
+            state.selectNode(targetNode.id);
             flyCursorTo(`.react-flow__node[data-id="${targetNode.id}"]`, action.label || '运行当前节点');
-            await cur.runNode(targetNode.id).catch(() => undefined);
+            await state.runNode(targetNode.id).catch(() => undefined);
             break;
           }
           case 'canvas.runWorkflow': {
-            await ensureWorkspaceCanvas();
-            const cur = useAppStore.getState();
-            const ids = (cur.getActiveCanvas()?.nodes || []).map((n) => n.id);
+            const ids = (state.getActiveCanvas()?.nodes || []).map((n) => n.id);
             flyCursorTo('.otv-canvas-bottom-bar', action.label || '运行工作流');
             if (ids.length > 0) {
-              await cur.runWorkflow({ nodeIds: ids }).catch(() => undefined);
+              await state.runWorkflow({ nodeIds: ids }).catch(() => undefined);
             }
             break;
           }
@@ -924,18 +919,15 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       return true;
     }
     try {
-      const displayOpts = {
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 5 } },
-        audio: false,
-        preferCurrentTab: true,
-      } as DisplayMediaStreamOptions;
-      const stream = await navigator.mediaDevices.getDisplayMedia(displayOpts);
+      const stream = await capture(true);
+      if (!stream) return false;
       const video = document.createElement('video');
       video.srcObject = stream;
       video.muted = true;
       video.playsInline = true;
       await video.play();
       await waitUntil(() => video.videoWidth > 0 && video.videoHeight > 0, 1500, 30);
+      if (screenStreamRef.current !== stream) return false;
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
         screenStreamRef.current = null;
         screenVideoRef.current = null;
@@ -943,18 +935,18 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
         setControlMode('bridge');
         setEouStatus(skT.screenShareEnded);
       });
-      screenStreamRef.current = stream;
       screenVideoRef.current = video;
       setScreenReady(true);
       return true;
     } catch {
+      stopScreen();
       setScreenReady(false);
       setControlMode('bridge');
       setEouStatus(skT.screenShareDenied);
       useAppStore.getState().pushToast(skT.screenShareDenied, 'info');
       return false;
     }
-  }, [skT]);
+  }, [skT, capture, stopScreen, screenStreamRef, screenVideoRef]);
 
   const captureViewportJpeg = useCallback(async (): Promise<string | null> => {
     const video = screenVideoRef.current;
@@ -969,14 +961,14 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       }
     }
     return captureDesktopWindowDataUrl();
-  }, []);
+  }, [screenVideoRef]);
 
   const captureScreenFrameAndThumb = useCallback(async () => {
     const fromVideo = captureFrameAndThumb(screenVideoRef.current, 800, 450, 0.72);
     if (fromVideo) return fromVideo;
     const shot = await captureDesktopWindowDataUrl();
     return shot ? captureFrameAndThumbFromDataUrl(shot, 800, 450, 0.72) : null;
-  }, []);
+  }, [screenVideoRef]);
 
   // Helper: write text cleanly into either a rich contenteditable editor (e.g. PromptMentionEditor) or native input/textarea.
   const writeTextToElement = useCallback((el: HTMLElement | null, text: string) => {
@@ -1189,6 +1181,8 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
         return;
       }
 
+      const state = useAppStore.getState();
+      if (state.activeProjectId && isCanvasDraftChecking(state)) return;
       // Element Table commands (#N): deterministic, 0ms miss, verifies element is still live.
       if (cmd.verb === 'el_click' && cmd.elementId != null) {
         const el = elementMap.get(cmd.elementId);
@@ -1732,14 +1726,12 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
         setPhase(micDesiredRef.current ? 'listening' : 'idle');
       }
     },
-    [armWatcher, ensureScreenCapture, resolveCommandAnnotation, runSingleFreefallCommand],
+    [armWatcher, backendStatus?.visionModels, ensureScreenCapture, isZh, locale, resolveCommandAnnotation, runSingleFreefallCommand, screenVideoRef],
   );
 
   const toggleControlMode = useCallback(async () => {
     if (controlMode === 'dexter') {
-      screenStreamRef.current?.getTracks().forEach((t) => t.stop());
-      screenStreamRef.current = null;
-      screenVideoRef.current = null;
+      stopScreen();
       setScreenReady(false);
       setControlMode('bridge');
       writeOpenSkydivePrefs({ screenControl: false });
@@ -1752,7 +1744,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       writeOpenSkydivePrefs({ screenControl: true });
       setEouStatus(skT.screenControlOn);
     }
-  }, [controlMode, ensureScreenCapture, skT]);
+  }, [controlMode, ensureScreenCapture, skT, stopScreen]);
 
   const submitTurn = useCallback(
     async (transcript: string, isFinalPause: boolean, localOnly = false): Promise<boolean> => {
@@ -1892,10 +1884,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       void audioCtxRef.current.close().catch(() => undefined);
       audioCtxRef.current = null;
     }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
+    stopAudio();
+    streamRef.current?.getTracks().forEach(track => track.stop());
+    streamRef.current = null;
     chunksRef.current = [];
     preRollRef.current = [];
     browserAccumRef.current = '';
@@ -1911,7 +1902,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     setPhase('idle');
     setLevels([4, 6, 8, 5, 7, 5, 4]);
     setEouStatus('已停止收音 · 点击「一键连麦」或按 ⌥Space');
-  }, [cancelSpeculative, cancelStart, clearBrowserTimers, setMicNotice]);
+  }, [cancelSpeculative, cancelStart, clearBrowserTimers, setMicNotice, stopAudio]);
 
   const transcribeCurrentBuffer = useCallback(async (purpose: 'speech' | 'polish' = 'speech'): Promise<{ text: string; ms: number } | null> => {
     const ctx = audioCtxRef.current;
@@ -1925,7 +1916,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       if (purpose === 'polish') return null;
       stopMic();
       setLiveTranscript('');
-      setMicNotice('model');
+      setMicNotice('unreachable');
       return null;
     }
     if (!res.ok) return { text: '', ms: 0 };
@@ -1934,14 +1925,12 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
 
   const startWaveformVisualizer = useCallback(async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      const stream = await capture();
+      if (!stream) return;
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx();
       const source = ctx.createMediaStreamSource(stream);
       const processor = ctx.createScriptProcessor(2048, 1, 1);
-      streamRef.current = stream;
       audioCtxRef.current = ctx;
       processor.onaudioprocess = (ev) => {
         const input = ev.inputBuffer.getChannelData(0);
@@ -1964,7 +1953,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     } catch {
       // Waveform is optional when using browser speech recognition.
     }
-  }, []);
+  }, [capture]);
 
   const startBrowserStt = useCallback(async () => {
     const Ctor = getSpeechRecognitionCtor();
@@ -2558,7 +2547,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
         if (wsRef.current !== ws) return;
         stopMic();
         setLiveTranscript('');
-        setMicNotice(status.sensevoiceReady || status.whisperReady ? 'unreachable' : 'model');
+        setMicNotice('unreachable');
       };
       processor.onaudioprocess = (ev) => {
         if (ctx !== audioCtxRef.current || speakingTtsRef.current) return;
@@ -2628,10 +2617,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
         setMicNotice('microphone');
         return;
       }
-      if (!status.sensevoiceReady && !status.whisperReady) {
-        setMicNotice('model');
-        return;
-      }
+      if (!status.sensevoiceReady && !status.whisperReady) return setMicNotice('unreachable');
       await startWhisperStt(signal);
       if (!signal.aborted) setSttEngine('local');
     }
@@ -2644,7 +2630,6 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     stopMic,
     submitTurn,
     transcribeCurrentBuffer,
-    tryExecuteFinishedClauses,
   ]);
 
   // Stay bidirectionally synced with SettingsCenter -> OpenSkydive.
@@ -2710,7 +2695,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       } else if (status.sensevoiceReady || status.whisperReady) {
         await startWhisperStt(signal);
         if (!signal.aborted && sttEngine === 'stream') setSttEngine('local');
-      } else setMicNotice('model');
+      } else setMicNotice('unreachable');
     });
   }, [browserSttAvailable, checkVoiceInput, setMicNotice, startAmphionDuplex, startBrowserStt, startStreamingAsr, startWhisperStt, sttEngine]);
 
@@ -2785,7 +2770,11 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isZh, micActive, pendingMic, pendingConfirm, pillCollapsed, pillHidden, startMic, stopMic]);
 
-  useEffect(() => stopMic, [stopMic]);
+  useEffect(() => () => {
+    yieldedRef.current = true;
+    freefallAbortRef.current?.abort();
+    stopMic();
+  }, [stopMic]);
 
   // Deliver the first shortcut once, after StrictMode's setup/cleanup cycle.
   useEffect(() => { onMounted(true); }, [onMounted]);
@@ -2984,7 +2973,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
               </span>
               <span className="otv-sk-orb-ring" />
             </span>
-            <span className="otv-sk-meta" role={needsModel ? 'status' : undefined}>
+            <span className="otv-sk-meta" role={micNotice && micNotice !== 'checking' ? 'status' : undefined}>
               <span className="otv-sk-meta-top">
                 <span className="otv-sk-phase">{needsModel ? voiceCopy.model : phase === 'idle' ? 'OpenSkydive' : phaseLabel}</span>
                 {micOn && <span className="otv-sk-sensor is-mic" title={isZh ? '麦克风收音中' : 'Microphone active'} />}
@@ -3119,7 +3108,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
                   setGuideAnnotations([]);
                 }}
               >
-                {isZh ? '取消' : 'Cancel'}
+                {t.app.cancel}
               </Button>
             </div>
           </div>

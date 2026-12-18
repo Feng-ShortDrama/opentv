@@ -17,6 +17,31 @@ export function nativeWindowMocks(startup, sender, setApplicationMenu) {
 export function nativeWindowTests(desktopFixture) {
   const tick = () => new Promise(resolve => setImmediate(resolve));
 
+  test('local exports use the current Save As title without overriding the suggested filename', async t => {
+    const { event: { sender }, window, setSystemLocale } = await desktopFixture(t, 'win32', false);
+    const source = 'http://localhost/api/projects/id/assets/file?path=assets%2Fvideos%2Ffinal-123.mp4';
+    const titles = [];
+    function download(url, owner = sender) {
+      sender.session.emit('will-download', {}, {
+        getURL: () => url,
+        setSaveDialogOptions(options) {
+          assert.deepEqual(Object.keys(options), ['title']);
+          titles.push(options.title);
+        },
+      }, owner);
+    }
+    download(source);
+    setSystemLocale('zh-CN');
+    download(source);
+    download(source, {});
+    download(source.replace('localhost', 'example.invalid'));
+    sender.mainFrame.url = 'https://example.invalid';
+    download(source);
+    assert.deepEqual(titles, ['Save As', '另存为']);
+    window.emit('closed');
+    assert.equal(sender.session.listenerCount('will-download'), 0);
+  });
+
   test('first window import coalesces activation and text menu loading ignores blank or stale targets', async t => {
     const loads = [];
     const warnings = [];

@@ -10,7 +10,7 @@ The [manual workflow](../.github/workflows/desktop-signed-config.yml) signs the 
 
 1. Have the release owner verify an offline Ed25519 root public key for each channel. Use independent roots and unique operational keys and key IDs. OpenMotion v1 certificates do not restrict what an operational key may sign.
 2. Pin the reviewed base64 SPKI DER **public** keys in [runtime-config-roots.json](../desktop/config/runtime-config-roots.json) before building. Keep private keys out of this repository and the client. Changing roots requires another build. A null pin disables fetching and cache use for that channel. Invalid pins fail the build.
-3. The existing `OPENTV_API_ENV=test` build uses `test.json` even after an account environment switch. A Prod build uses `stable.json`. Source servers, development shells and hosted mounts do not start a reader. The test config path is public and fixed. Test API mode still forbids the production skill mirror.
+3. Builds with `OPENTV_UPDATE_CHANNEL=test` use `test.json`, including builds that use the production API. Test API builds also use `test.json` with updates disabled or after an account environment switch. Production API builds with stable or disabled updates use `stable.json`. Source servers, development shells and hosted mounts do not start a reader. The test config path is public and fixed. Test API mode still forbids the production skill mirror.
 4. Use a time-bounded root-signed operational certificate and a strictly increasing positive safe integer `sequence` per channel, including renewals and reversions. No runtime setting can change the root or URL.
 
 ## Offline key ceremony
@@ -98,6 +98,12 @@ This example shows only the signed payload. All switches are optional and the va
     "communityContentReady": false,
     "hostedSkillsCatalogEnabled": true
   },
+  "killSwitches": {
+    "openSkydive": true,
+    "localAgentsAutoDetect": true,
+    "localH3Install": true,
+    "autoUpdateDownload": true
+  },
   "notices": []
 }
 ```
@@ -107,14 +113,39 @@ This example shows only the signed payload. All switches are optional and the va
 - The signature covers the entire payload, including future fields. The cache retains that signed body for verification on restart. Only known fields reach the runtime configuration. Older clients ignore additional payload, feature flag and notice properties, including origins, commands and URLs. Validate the complete intended schema before signing to catch typos.
 - Clients reject future `issuedAt` timestamps for both envelopes and revocations. Allow for slow clocks by dating issuance up to five minutes before publication, keeping envelope issuance within the certificate window. This does not extend either expiry.
 - Pricing off hides the page, wallet, upgrade and checkout links and blocks sidecar wallet requests. Existing Prism content and source policies remain in place. Community readiness controls Academy and Challenge. Disabling hosted skills takes precedence over hosted preferences and caches.
-- Up to three plain-text notices replace the promotion even if it was dismissed. Each requires `en` with optional `zh`, 1–240 characters per language. No markup or link actions are interpreted. Other locales use English. Optional `minAppVersion` and `recommendedMinVersion` accept numeric `major.minor.patch` values and are reserved for the updater. They have no enforcement effect here.
+- Up to three plain-text notices replace the promotion even if it was dismissed. Each requires `en` with optional `zh`, 1–240 characters per language. No markup or link actions are interpreted. Other locales use English. Optional `minAppVersion` and `recommendedMinVersion` accept numeric `major.minor.patch` values.
+
+## Emergency controls (0.1.5 and later)
+
+Only an explicit boolean `false` disables a module. An omitted key or `true` permits the ordinary local behavior, including user opt-outs and platform restrictions. Each payload replaces the previous policy. No settings or host files need migration from 0.1.2 or 0.1.3. Older builds ignore these new controls.
+
+| Key under `killSwitches` | Effect of `false` |
+| --- | --- |
+| `openSkydive` | Reject new voice, control and model requests, stop managed local voice processes and deny new native capture permissions. The renderer hides the companion and settings and releases existing media tracks when it reads the change. Stop and cancel remain available. |
+| `localAgentsAutoDetect` | Skip startup MCP auto-connect and host sync, full Agent discovery, inspection endpoints and custom Agent registration. Preserve host configuration, explicit MCP setup, existing external connections and explicitly selected Agent turns. Startup integration work waits for the initial refresh without blocking the sidecar listener. |
+| `localH3Install` | Block new sidecar H3 setup and connection, including setup via MCP and the embedded agent. During the first refresh HTTP requests wait and synchronous MCP or embedded setup requests can be retried after it completes. Cancel cancellable setup. Status, logs, stop, cancel and existing provider data remain available. Independent external processes stay under their owner's control. |
+| `autoUpdateDownload` | Keep background checks metadata-only and cancel active automatic transfers. Users can still check explicitly and choose to download an eligible update. Already staged valid packages keep their ordinary install checks. |
+
+The packaged sidecar sends verified changes and expiry to Electron through its child IPC channel. The main process stores the latest snapshot and enforces media permissions immediately. It loads the updater after the window opens or on a manual check, applying that snapshot before scheduling or checking.
+
+- Below `minAppVersion`, the client shows a dismissible upgrade reminder. **Later** or Escape keeps the workspace open and silences background reminders for that minimum until relaunch or a change to the floor. Manual checks remain available. Offline, failed, stale, unsupported and rollout-excluded checks offer no immediate upgrade. An eligible offer can enable a download, and only a staged compatible package and an idle service enable restart. Busy jobs and unsaved work retain their safeguards.
+- A package below the signed minimum cannot be staged. On macOS, a ZIP already handed to Squirrel after final revalidation cannot be withdrawn. The next launch evaluates the newer floor. The update feed's separate `minVersion` requirement still uses the mandatory flow.
+- An unmet `recommendedMinVersion` triggers an ordinary check. A prerelease ranks below the matching final release. Development builds and builds without an update channel retain their disabled updater.
+
+### Incident procedure
+
+1. Identify the affected channel and verify the current public envelope and sequence. Preserve all unrelated controls, notices and cumulative revocations. Record the prior payload for recovery.
+2. Set only the affected key to `false` in the reviewed channel payload. For an upgrade reminder, first confirm a compatible, verified installer is available for each supported platform at the channel's manual URL. Set `minAppVersion` to that fixed version. Use `recommendedMinVersion` alone for an advisory check.
+3. Follow **Sign, verify and publish** above, including the reviewed PR, dry run, approval and publish dispatch. Obtain the required production approvals before any live change. Check the public signature, channel, higher sequence and expiry. The polling interval starts to matter only after publication.
+4. On an affected packaged build, read `GET /api/runtime-config` at the local origin in the runtime manifest. Confirm the exact switch or floor and verify the affected action is blocked or the upgrade reminder appears. Confirm that Later leaves the workspace usable. Recheck a minimized client and restart offline before expiry. Clients that are offline cannot learn a new policy.
+5. When the incident is resolved, restore the affected values or remove the floor in a reviewed **higher sequence** through the same process. Verify recovery, including a restart for startup-only host integration. Renew before expiry if containment is still needed. Never clear client caches to force a rollback.
 
 ## Recovery and checks
 
-Startup re-verifies `<OpenTV home>/signed-config/{channel}.json` locally and serves the snapshot or defaults immediately. After listening, the sidecar refreshes in the background and every 30 minutes, with a five-minute throttle on focus and visibility changes. Requests use a five-second timeout, no redirects, a 64 KiB response limit and cache revalidation. The renderer receives the current snapshot at bootstrap and reads `GET /api/runtime-config` locally every 30 seconds while visible. Only `?wake=1` requests a throttled refresh.
+Startup re-verifies `<OpenTV home>/signed-config/{channel}.json` locally and serves the snapshot or defaults immediately. After listening, the sidecar refreshes in the background and every two minutes, with a one-minute throttle on focus and visibility changes. Requests use a five-second timeout, no redirects, a 64 KiB response limit and cache revalidation. The renderer receives the current snapshot at bootstrap and reads `GET /api/runtime-config` locally every 30 seconds, including while hidden (subject to OS timer throttling). Only `?wake=1` requests a throttled refresh.
 
 Before the first publication, HTTP 404 is a silent refresh failure. A fresh install starts with the built-in defaults without waiting for the network or retrying immediately. The regular background schedule and wake throttle still apply.
 
 Network or verification failures retain the last verified snapshot until the earlier of certificate or envelope expiry. Expiry or key revocation restores defaults. The per-channel sequence and revoked IDs survive atomic cache replacement. Replacing or deleting all local state can reset these protections. Restore a known policy using a higher signed sequence.
 
-Run `npm run build` and `node --experimental-strip-types --test tests/runtime-config.test.ts tests/sign-desktop-config.test.ts` with `CHROME_PATH` set for the browser case. Tests use ephemeral keys and simulated responses. On an approved signed test package, check the channel and snapshot using the origin in `~/.opentv/runtime.json`. With an approved test fixture, verify the banner, direct `/pricing` navigation, and `GET /api/skills` source. Restart offline before expiry, then wake after five minutes with a newer fixture and verify changes without a restart. Leave checkout untouched.
+Run `npm run build` and `node --experimental-strip-types --test tests/runtime-config.test.ts tests/sign-desktop-config.test.ts` with `CHROME_PATH` set for the browser case. Tests use ephemeral keys and simulated responses. On an approved signed test package, check the channel and snapshot using the origin in `~/.opentv/runtime.json`. With an approved test fixture, verify the banner, direct `/pricing` navigation, and `GET /api/skills` source. Restart offline before expiry, then wake after one minute with a newer fixture and verify changes without a restart. Leave checkout untouched.

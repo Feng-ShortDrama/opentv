@@ -2,37 +2,7 @@ import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import type { CanvasDocument } from '../shared/types.ts';
-
-function canvasFixture(id = 'a', revision = 'r0') {
-  return {
-    projectId: 'p', id, revision, name: id, nodes: [], edges: [],
-    createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
-    viewport: { x: 0, y: 0, zoom: 1 }, consistencyLock: { locked: false, characterIds: [] },
-  } satisfies CanvasDocument;
-}
-
-function sessionFixture(id = 's', canvasId = 'a', modelId = 'model') {
-  return { id, projectId: 'p', canvasId, agentId: 'codex', modelId, messages: [] };
-}
-
-async function loadUi(t: TestContext) {
-  const vite = await createTestViteModuleLoader(t);
-  Object.assign(globalThis, {
-    document: { documentElement: { setAttribute() {}, style: {} } },
-    window: { matchMedia: () => ({ matches: false }), setTimeout, clearTimeout },
-  });
-  const { useAppStore: store, initializeStore } = await vite.ssrLoadModule('/src/store/useAppStore.ts');
-  const mount = initializeStore({ get: () => null, set() {} });
-  t.after(async () => {
-    await mount.dispose();
-    Reflect.deleteProperty(globalThis, 'document');
-    Reflect.deleteProperty(globalThis, 'window');
-  });
-
-  const { api, ApiError } = await vite.ssrLoadModule('/src/api/client.ts');
-  const { canvasSaves } = await vite.ssrLoadModule('/src/store/canvasSaves.ts');
-  return { store, api, ApiError, canvasSaves, vite, mount };
-}
+import { canvasFixture, loadUi, sessionFixture } from './helpers/agent-context-fixture.ts';
 
 test('agent turns wait for edits on the canvas chosen at send time', async (t) => {
   const { store, api, ApiError } = await loadUi(t);
@@ -282,10 +252,10 @@ test('OPEND-7245: node and workflow toasts localize a 403 plan rejection in both
   const { store, api, ApiError } = await loadUi(t);
   const canvas = { ...canvasFixture(), nodes: [{ id: 'shot', type: 'video', data: { prompt: 'Rain' } }] };
   const messages: string[] = [];
-  store.setState({
-    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
-    pushToast: (message: string) => messages.push(message),
-  });
+  Object.assign(window, { __OPENTV_DESKTOP__: { canvasDrafts: async () => ({}) } });
+  store.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
+    projects: [{ id: 'p', rootDir: '/films' }], accountStatus: { signedIn: false },
+    pushToast: (message: string) => messages.push(message) });
   api.saveCanvas = async (_: string, doc: unknown) => doc;
   api.runNode = api.runWorkflow = async () => {
     throw new ApiError('HTTP 403: {"error":"raw upstream body"}', 403, { billing: { code: 'tier_limit_exceeded' } });
@@ -1403,4 +1373,120 @@ test('removing text while an attachment remains keeps the original edited draft'
   tracking.filesChanged('local', '', 1);
   assert.equal(tracking.id('local'), id);
   assert.equal(tracking.edit('local', 'again', 1), undefined);
+});
+
+test('deleting a custom Agent removes it locally when the discovery endpoint is disabled', async t => {
+  const { store, api } = await loadUi(t);
+  const retained = { id: 'codex', installed: true };
+  const removed = { id: 'example', isCustom: true, installed: true };
+  store.setState({
+    localAgents: [retained], allLocalAgents: [retained, removed], customAgents: [removed],
+    runtimeConfig: { ...store.getState().runtimeConfig, killSwitches: { localAgentsAutoDetect: false } },
+  });
+  api.listLocalAgents = async () => { throw new Error('Temporarily disabled'); };
+  api.deleteCustomAgent = async () => { throw new Error('failed'); };
+  await assert.rejects(store.getState().deleteCustomAgent(removed.id), /failed/);
+  assert.deepEqual(store.getState().customAgents, [removed]);
+  const disabled = store.getState().runtimeConfig;
+  store.setState({ runtimeConfig: { ...disabled, killSwitches: {} } });
+  const late = Promise.withResolvers<unknown[]>();
+  const started = Promise.withResolvers<void>();
+  api.listLocalAgents = () => { started.resolve(); return late.promise; };
+  const scanning = store.getState().refreshAgents(true);
+  await started.promise;
+  api.listLocalAgents = async () => { throw new Error('Temporarily disabled'); };
+  store.setState({ runtimeConfig: disabled });
+  api.deleteCustomAgent = async () => {};
+  await store.getState().deleteCustomAgent(removed.id);
+  late.resolve([retained, removed]);
+  assert.equal(await scanning, false);
+  assert.deepEqual(store.getState().customAgents, []);
+  assert.deepEqual(store.getState().allLocalAgents, [retained]);
+  assert.deepEqual(store.getState().localAgents, [retained]);
+});
+
+test('disabled discovery preserves cached probe state and skips selection checks', async t => {
+  const { store, api, ApiError } = await loadUi(t);
+  const agent = { id: 'codex', installed: true, probeState: 'unchecked' };
+  let probes = 0;
+  const notices: unknown[] = [];
+  const started = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<void>();
+  api.inspectAgent = async () => { probes++; started.resolve(); return result.promise; };
+  store.setState({ localAgents: [agent], allLocalAgents: [agent], pushToast: (message: unknown) => notices.push(message) });
+  const pending = store.getState().inspectLocalAgent('codex');
+  await started.promise;
+  store.setState({ runtimeConfig: { ...store.getState().runtimeConfig, killSwitches: { localAgentsAutoDetect: false } } });
+  result.reject(new Error('Temporarily disabled'));
+  assert.equal(await pending, null);
+  assert.equal(await store.getState().inspectLocalAgent('codex'), null);
+  assert.equal(probes, 1);
+  store.setState({ runtimeConfig: { ...store.getState().runtimeConfig, killSwitches: {} } });
+  api.inspectAgent = async () => { throw new ApiError('Temporarily disabled', 503); };
+  assert.equal(await store.getState().inspectLocalAgent('codex'), null);
+  assert.deepEqual(notices, []);
+  assert.deepEqual(store.getState().allLocalAgents, [agent]);
+});
+
+test('a cold start without discovery keeps the saved CLI model for a new turn only for its own agent', async t => {
+  const { store, api, vite } = await loadUi(t);
+  const { setupModelId } = await vite.ssrLoadModule('/src/store/agentSend.ts');
+  const config = store.getState().runtimeConfig;
+  store.setState({
+    userSettings: { defaultAgent: { agentId: 'codex', modelId: 'model' } },
+    localAgents: [], modelsLoaded: true, modelsStatus: 'ready',
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvasFixture() },
+    pushToast() {}, refreshProjectAssets: async () => {},
+  });
+  const homeModel = (agentId: string) => setupModelId(store.getState(), { kind: 'home-launch', agentId });
+  assert.equal(homeModel('codex'), '');
+  store.setState({ runtimeConfig: { ...config, killSwitches: { localAgentsAutoDetect: false } } });
+  assert.equal(homeModel('claude'), '');
+  assert.equal(homeModel('codex'), 'model');
+  store.setState({ runtimeConfig: config, restoringAgents: true });
+  assert.equal(homeModel('codex'), 'model');
+  api.listLocalAgents = async () => [{ id: 'codex', models: ['model'] }];
+  assert.equal(await store.getState().refreshAgents(), true);
+  assert.equal(store.getState().restoringAgents, false);
+  store.setState({ localAgents: [], runtimeConfig: { ...config, killSwitches: { localAgentsAutoDetect: false } } });
+  const created: string[] = [];
+  api.createAgentSession = async (_: string, opts: { agentId: string; modelId: string }) => {
+    created.push(opts.agentId, opts.modelId);
+    return sessionFixture();
+  };
+  api.sendAgentMessage = async () => sessionFixture();
+  await store.getState().sendAgentMessage('p', undefined, { canvasId: 'a', content: 'hello', modelId: 'model' });
+  assert.deepEqual(created, ['codex', 'model']);
+});
+
+test('a rejected rescan reports failure before the renderer receives the disabled discovery policy', async t => {
+  const { store, api, ApiError } = await loadUi(t);
+  const cached = [{ id: 'codex' }];
+  store.setState({ allLocalAgents: cached });
+  api.listLocalAgents = async () => { throw new ApiError('Temporarily disabled', 503); };
+  assert.equal(await store.getState().refreshAgents(true), false);
+  assert.equal(store.getState().allLocalAgents, cached);
+  api.listLocalAgents = async () => [];
+  assert.equal(await store.getState().refreshAgents(true), true);
+  assert.deepEqual(store.getState().allLocalAgents, []);
+});
+
+test('custom CLI model edits keep saved models and skip rescanning when discovery is disabled', async t => {
+  const { store } = await loadUi(t);
+  const config = store.getState().runtimeConfig;
+  const edits: unknown[] = [];
+  let scans = 0;
+  store.setState({
+    runtimeConfig: { ...config, killSwitches: { localAgentsAutoDetect: false } },
+    userSettings: { customAgentModels: { codex: ['old'] } },
+    updateUserSettings: async (patch: unknown) => { edits.push(patch); },
+    refreshAgents: async () => { scans++; return true; },
+  });
+  await store.getState().addCustomAgentModel('codex', 'old');
+  await store.getState().addCustomAgentModel('codex', ' new ');
+  assert.deepEqual(edits, [{ customAgentModels: { codex: ['old', 'new'] } }]);
+  assert.equal(scans, 0);
+  store.setState({ runtimeConfig: config });
+  await store.getState().addCustomAgentModel('codex', 'other');
+  assert.equal(scans, 1);
 });

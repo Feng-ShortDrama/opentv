@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { BRAND } from '../shared/brand.ts';
 import { withTraceSampling } from './providers/amr-request.ts';
 import { prepareDesktopEnvironment } from './desktop-tools.ts';
@@ -5,9 +6,10 @@ import { sessionProfile } from './mcp/session.ts';
 import { validateLoopbackMcpEndpoint } from './mcp/endpoint.ts';
 import { apiSession, listenerOrigin, matchesToken, mcpSession, sessionToken } from './local-auth.ts';
 import { GenerationTrace } from './generation-tracking.ts';
+import { waitForProxyOrAbort } from '../shared/desktop-startup.ts';
 import { deferDesktopNetwork, installDesktopNetwork } from './desktop-proxy.ts';
 import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
-import { ChildProcessRegistry } from './child-processes.ts';
+import { ChildProcessRegistry, withJobSignal } from './child-processes.ts';
 import { ArchiveTooLarge, receiveArchive } from './projects/archive-upload.ts';
 import { fileValidator } from './file-cache.ts';
 import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
@@ -15,7 +17,7 @@ import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
 import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket } from './request-guard.ts';
 import { monitorDesktopStalls, monitorHeap, watchDesktopParent } from './desktop-watchdog.ts';
 import { rechargeRoutes } from './recharge.ts';
-import { desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
+import { desktopPolicy, desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
 import { mountLazyVoice } from './lazy-voice.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
@@ -88,16 +90,14 @@ import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-
 import type { CreateSessionInput, UpdateAgentSessionPatch } from '../shared/agent-session-utils.ts';
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
-import { installManagedCliShim, shouldSyncCliShimOnStartup } from './mcp/cli-shim.ts';
+import { managedSessionRecovery, syncStartupIntegrations, waitForStartupMcpReady } from './mcp/startup.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport, type StdioMcpTransportConfig } from './mcp/doctor.ts';
 import {
-  bootstrapDetectedMcpHosts,
   inspectMcpHostStatuses,
   McpSetupError,
   OPENTV_INSTALLER_APP_VERSION,
   resolveExternalNodeRuntime,
   setupMcpHost,
-  shouldAutoConnectMcpOnStartup,
   syncInstalledMcpHosts,
   uninstallMcpHost,
 } from './mcp/hosts.ts';
@@ -143,7 +143,7 @@ import { ProjectSchemaError } from './projects/schema.ts';
 import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
-import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3, stopLocalH3 } from './providers/h3-install.ts';
+import { cancelLocalH3, getLocalH3LaunchStatus, setLocalH3InstallPolicy, startLocalH3, stopLocalH3 } from './providers/h3-install.ts';
 import { buildH3NcnnConnectMeta } from './providers/h3-ncnn.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
@@ -347,12 +347,19 @@ export async function createServer(
   };
   const providers = options.configPath ? new ProviderService(options.configPath) : getProviderService();
 
+  let initialPolicy: Promise<void> | undefined;
+  const autoDetect = () => !initialPolicy && config().killSwitches?.localAgentsAutoDetect !== false;
+  const h3Enabled = () => !initialPolicy && config().killSwitches?.localH3Install !== false;
+  if (runtime) setLocalH3InstallPolicy(providers, h3Enabled);
+  const unavailable = (c: Context) => c.json({ error: 'Temporarily disabled' }, 503, { 'Cache-Control': 'no-store' });
+
   const tracker = new OpenTvTracker({
-    configFilePath: providers.configPath,
-    configDir: path.dirname(providers.configPath),
-    getUserId: getCachedAccountUserId,
-    ...options.tracking,
+    configFilePath: providers.configPath, configDir: path.dirname(providers.configPath),
+    getUserId: getCachedAccountUserId, ...options.tracking,
   });
+  const readPublicOrigin = () => process.env.OPENTV_PUBLIC_ORIGIN?.trim().replace(/\/+$/, '');
+  const isDirectLoopback = (req: Request) => !['x-forwarded-for', 'x-forwarded-host', 'forwarded'].some((h) => req.headers.has(h));
+  const isLocalStudio = (c: Context) => !options.canAccessProject && !/^https?:\/\//i.test(readPublicOrigin() ?? '') && !!localRequestPort(c.req.raw, peerSocket(c)) && isDirectLoopback(c.req.raw);
 
   // Capture only the validated, consented identity at submission. A queued
   // turn may run after the user has switched accounts or left the page.
@@ -403,19 +410,8 @@ export async function createServer(
   let startupMcpReady: Promise<void> = Promise.resolve();
   let failedMcpHosts: string[] = [];
   let newMcpHosts: string[] = [];
-  const waitForStartupMcpReady = async (timeoutMs = 2_000): Promise<void> => {
-    let waitTimer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      startupMcpReady,
-      new Promise<void>((resolve) => {
-        waitTimer = setTimeout(resolve, timeoutMs);
-        waitTimer.unref?.();
-      }),
-    ]).finally(() => {
-      if (waitTimer) clearTimeout(waitTimer);
-    });
-  };
   const agentRuntime = new AgentRuntime({
+    autoDetect,
     projectStore: store,
     providers,
     executor,
@@ -437,7 +433,7 @@ export async function createServer(
   if (mcpToken) app.use('/mcp', mcpSession(mcpToken));
   // Also covers /api/opentv and the independently mounted billing and remake routes.
   app.use(standaloneApiPrefix + '/*', guardApiRequests(!!options.canAccessProject, options.trustedOrigins));
-  const { afterProxy, markPending, proxyPending } = deferDesktopNetwork(app, options.initialProxy, () => http.signal);
+  const { markPending, proxyPending } = deferDesktopNetwork(app, options.initialProxy, () => http.signal);
   const api = new Hono();
 
   // Capture sanitized HTTP 4xx/5xx telemetry into the in-memory diagnostics ring buffer.
@@ -575,9 +571,7 @@ export async function createServer(
   });
 
   api.get('/tracking/config', (c) => {
-    return c.json(tracker.getBrowserRuntimeConfig(), 200, {
-      'Cache-Control': 'no-store',
-    });
+    return c.json(tracker.getBrowserRuntimeConfig({ includeDeviceId: isLocalStudio(c), request: c.req.raw }), 200, { 'Cache-Control': 'no-store' });
   });
 
   const allowed = (c: Context, id: string) => options.canAccessProject?.(c.req.raw, id) ?? true;
@@ -683,6 +677,11 @@ export async function createServer(
 
   // ==================== PROJECTS ====================
 
+  // A locked keychain must not hold up the canvas. Let any migration finish in the background.
+  const startupDraftScope = (c: Context) => !options.canAccessProject && c.req.header('X-OpenTV-Draft-Scope') === '1'
+    ? Promise.race([providers.getCanvasDraftScope(), delay(400, undefined, { ref: false })]).catch(() => undefined)
+    : undefined;
+
   api.get('/projects', async (c) => {
     const warnings = new Set<string>();
     const projects = await store.listProjects((message) => warnings.add(message));
@@ -709,12 +708,8 @@ export async function createServer(
           aspectRatio: body.aspectRatio,
         })
       : await store.createProject({
-          id: body.id,
-          name: body.name || '未命名创作项目',
-          kind: body.kind,
-          aspectRatio: body.aspectRatio,
-          description: body.description,
-          tags: body.tags,
+          id: body.id, name: body.name || '未命名创作项目', kind: body.kind,
+          aspectRatio: body.aspectRatio, description: body.description, tags: body.tags,
         });
 
     if (body.initialPrompt?.trim() && result.canvas.nodes.length === 0) {
@@ -750,7 +745,7 @@ export async function createServer(
       ctx: extractRequestTrackingContext(c.req.raw),
     });
 
-    return c.json({ ...result, project: clientProject(result.project) }, 201);
+    return c.json({ ...result, project: clientProject(result.project), draftScope: await startupDraftScope(c) }, 201);
   }));
 
   api.post('/projects/link', async (c) => {
@@ -834,13 +829,11 @@ export async function createServer(
   });
 
   api.get('/projects/:id', async (c) => {
-    const projectId = c.req.param('id');
-    const project = await store.getProject(projectId);
+    const project = await store.getProject(c.req.param('id'));
     await store.readAssetIndex(project.rootDir);
     const canvases = await store.readCanvases(project, c.req.query('includeAllCanvases') === '1');
-    const activeCanvas =
-      canvases.find((cv) => cv.id === project.activeCanvasId) ?? canvases[0];
-    return c.json({ project: clientProject(project), canvases, activeCanvas });
+    const activeCanvas = canvases.find(cv => cv.id === project.activeCanvasId) ?? canvases[0];
+    return c.json({ project: clientProject(project), canvases, activeCanvas, draftScope: await startupDraftScope(c) }, 200, { 'Cache-Control': 'no-store' });
   });
 
   const handleProjectUpdate = async (c: { req: { param: (k: string) => string; json: () => Promise<unknown> }; json: (d: unknown) => Response }) => {
@@ -2276,7 +2269,7 @@ export async function createServer(
 
   api.get('/jobs/:jid/download', (c) => {
     const job = scopedJob(c, c.req.param('jid'));
-    return job ? jobs.download(job, c.req.header('range')) : c.notFound();
+    return job ? jobs.download(job, c.req.raw) : c.notFound();
   });
 
   api.post('/jobs/:jid/cancel', (c) => {
@@ -2684,6 +2677,8 @@ export async function createServer(
   });
 
   api.post('/local-h3/connect', async (c) => {
+    await initialPolicy;
+    if (!h3Enabled()) return unavailable(c);
     const body = (await c.req.json().catch(() => ({}))) as { baseUrl?: string; engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'h3-ncnn'; roughMode?: number };
     const report = await runLocalH3Doctor(REPO_ROOT, { refresh: true });
     const engine = body.engine ?? report.activeEngine ?? (report.recommendedEngine !== 'cloud-fallback' ? report.recommendedEngine : 'freevideo');
@@ -2694,6 +2689,7 @@ export async function createServer(
     const baseUrl = engine === 'h3c'
       ? report.services.find((item) => item.engine === 'h3c')?.endpoint
       : ncnnMeta ? ncnnMeta.baseUrl : body.baseUrl?.trim() || report.activeEndpoint || DEFAULT_LOCAL_H3_URL;
+    if (!h3Enabled()) return unavailable(c);
     const provider = await providers.upsertProvider({
       id: 'local-minimax-h3', kind: 'local-video', name: 'Local MiniMax H3 (Free)', enabled: true, baseUrl,
       defaultVideoModel: 'local/minimax-h3-fl2va', defaultImageModel: 'local/minimax-h3-image', notes: ncnnMeta?.notes ?? `engine=${engine}`,
@@ -2702,6 +2698,8 @@ export async function createServer(
   });
 
   api.post('/local-h3/start', async (c) => {
+    await initialPolicy;
+    if (!h3Enabled()) return unavailable(c);
     try {
       const raw = await c.req.text();
       return c.json(startLocalH3(providers, raw.trim() ? JSON.parse(raw) : {}));
@@ -2783,7 +2781,7 @@ export async function createServer(
   async function handleDiagnosticsExport(c: Context, clientPayload?: unknown) {
     const [media, agents, sculta, catalogStatus] = await Promise.all([
       getMediaToolStatus(),
-      discoverLocalAgents({ refresh: false }),
+      autoDetect() ? discoverLocalAgents({ refresh: false }) : [],
       import('./media/sculta.ts').then(m => m.getScultaStatus()).catch(() => null),
       templateStore.getCatalogStatus().catch(() => null),
     ]);
@@ -2851,15 +2849,18 @@ export async function createServer(
   }
 
   api.get('/agents', async (c) => {
+    await initialPolicy;
+    if (!autoDetect()) return unavailable(c);
     const refresh = c.req.query('refresh') === 'true';
     const agents = await discoverLocalAgents({ refresh });
     return c.json({ agents: await Promise.all(agents.map(withSwitchedModel)) });
   });
 
   api.post('/agents/custom', async (c) => {
-    const body = (await c.req.json()) as LocalAgentInfo & {
-      argsTemplate?: string[];
-    };
+    await initialPolicy;
+    if (!autoDetect()) return unavailable(c);
+    const body = (await c.req.json()) as LocalAgentInfo & { argsTemplate?: string[] };
+    if (!autoDetect()) return unavailable(c);
     const agents = await saveCustomAgent({
       id: body.id,
       label: body.label,
@@ -2868,7 +2869,7 @@ export async function createServer(
       models: body.models,
       supportsMcp: body.supportsMcp,
       description: body.description,
-    });
+    }, autoDetect);
     const saved = agents.find((a) => a.id === body.id) ?? body;
     return c.json({ agent: saved, agents });
   });
@@ -2879,6 +2880,8 @@ export async function createServer(
   });
 
   api.post('/agents/:id/inspect', async (c) => {
+    await initialPolicy;
+    if (!autoDetect()) return unavailable(c);
     const agent = await observeConnection(tracker, c.req.raw, 'inspect', () => inspectLocalAgent(c.req.param('id'), { signal: c.req.raw.signal }),
       info => info.installed && info.auth !== 'missing' && !info.discoveryError);
     return c.json({ agent: await withSwitchedModel(agent) });
@@ -3396,7 +3399,8 @@ export async function createServer(
   });
 
   api.get('/mcp/config', async (c) => {
-    await (mcpToken ? startupMcpReady : waitForStartupMcpReady());
+    if (shouldWriteRuntimeState) await initialPolicy;
+    await (mcpToken ? startupMcpReady : waitForStartupMcpReady(startupMcpReady));
     const origin = mcpToken ? currentBaseUrl : resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const { listMcpResourceCatalogAsync } = await import('./mcp/tools.ts');
     const { getClientConfigs } = await import('./mcp/http.ts');
@@ -3583,7 +3587,17 @@ export async function createServer(
   });
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
-  const { stopLocalModelProcesses, asrWsUrl } = mountLazyVoice(app, providers, process.env);
+  // Keep the transcribe handler after the API wildcard so the guard sees its registered route last.
+  let voiceWork = new AbortController();
+  const voice = standaloneApiPrefix + '/voice-companion';
+  app.use(voice + '/*', async (c, next) => {
+    await initialPolicy;
+    if (c.req.path === voice + '/local-models/cancel' || c.req.path === voice + '/local-models/stop') return next();
+    if (config().killSwitches?.openSkydive === false) return unavailable(c);
+    return withJobSignal(voiceWork.signal, next);
+  });
+  const legacy = desktopApp && apiToken ? await (await import('./legacy-voice.ts')).legacyVoice(providers.configPath, env) : undefined;
+  const { stopLocalModelProcesses, asrWsUrl } = mountLazyVoice(app, providers, process.env, legacy);
 
   const watchCreatedProject = async (projectId: string) => {
     if (options.enableWatcher !== false) {
@@ -3634,7 +3648,7 @@ export async function createServer(
     const indexPath = path.join(webDistDir, 'index.html');
     const hasDist = existsSync(webDistDir);
 
-    const publicOrigin = process.env.OPENTV_PUBLIC_ORIGIN?.trim().replace(/\/+$/, '');
+    const publicOrigin = readPublicOrigin();
     const hasPublicOrigin = Boolean(publicOrigin && /^https?:\/\//i.test(publicOrigin));
 
     if (hasDist) {
@@ -3723,9 +3737,8 @@ export async function createServer(
       }
       throw err;
     }
-    const trackingConfig = tracker.getBrowserRuntimeConfig();
-    const localStudio = !options.canAccessProject && !hasPublicOrigin
-      && !!localRequestPort(c.req.raw, peerSocket(c));
+    const localStudio = !options.canAccessProject && !hasPublicOrigin && !!localRequestPort(c.req.raw, peerSocket(c));
+    const trackingConfig = tracker.getBrowserRuntimeConfig({ includeDeviceId: localStudio && isDirectLoopback(c.req.raw), request: c.req.raw });
     const dshEmbed = c.req.query('hostChrome') === '1' && localStudio;
     noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(
       html, trackingConfig.tracert?.endpoint, dshEmbed, localStudio ? asrWsUrl : undefined,
@@ -3772,18 +3785,26 @@ export async function createServer(
       server.once('listening', onListening);
       server.listen(targetPort, targetHost);
     });
-    afterProxy(http.signal, () => runtime?.start());
+    const recoverSessions = managedSessionRecovery(desktopApp && shouldWriteRuntimeState, http.signal, autoDetect,
+      mcpHostOptions, failed => { failedMcpHosts = failed; });
+    const startPolicy = () => http.signal.aborted ? undefined : runtime?.start(snapshot => {
+      desktopPolicy(snapshot);
+      startupMcpReady = recoverSessions(startupMcpReady, snapshot.killSwitches?.localAgentsAutoDetect === false);
+      if (snapshot.killSwitches?.localH3Install === false) cancelLocalH3(providers);
+      if (snapshot.killSwitches?.openSkydive === false) {
+        voiceWork.abort(); voiceWork = new AbortController();
+        void stopLocalModelProcesses().catch(() => console.warn('Could not stop local voice models'));
+      }
+    });
+    initialPolicy = options.initialProxy ? waitForProxyOrAbort(options.initialProxy, http.signal).then(startPolicy) : startPolicy();
+    const policyReady = Promise.resolve(initialPolicy).then(() => { initialPolicy = undefined; });
     if (shouldWriteRuntimeState) {
       const desktopAppPath = process.env.OPENTV_DESKTOP_APP_PATH?.trim() || undefined;
       await writeRuntimeState(
         {
-          pid: process.pid,
-          port: actualPort,
-          host: targetHost,
-          origin: currentBaseUrl,
+          pid: process.pid, port: actualPort, host: targetHost, origin: currentBaseUrl,
           mcpUrl: `${currentBaseUrl}/mcp`,
-          projectsDir: store.projectsRoot,
-          version: OPENTV_INSTALLER_APP_VERSION,
+          projectsDir: store.projectsRoot, version: OPENTV_INSTALLER_APP_VERSION,
           startedAt: new Date().toISOString(),
           desktop, instance, apiToken, mcpToken, mcpProfile: mcpToken ? sessionProfile(undefined, env) : undefined,
           managedBy: desktopApp ? 'desktop-sidecar' : 'server',
@@ -3791,40 +3812,12 @@ export async function createServer(
         },
         runtimeStatePath,
       ).catch(() => console.warn('Cannot publish private Studio runtime state'));
-      const mcpStartupOptions = mcpHostOptions();
-      startupMcpReady = (async () => {
-        if (shouldAutoConnectMcpOnStartup()) {
-          await observeConnection(tracker, undefined, 'auto_connect', () => bootstrapDetectedMcpHosts({
-            ...mcpStartupOptions,
-            endpoint: localMcpUrl(targetHost, actualPort),
-          }), value => value.failedHosts?.length ? false : value.connectedHosts.length ? true : undefined).then(result => {
-            newMcpHosts = result.connectedHosts;
-            failedMcpHosts = result.failedHosts ?? [];
-          }).catch((error) => {
-            console.warn('[opentv-mcp] Startup auto-connect skipped:', error instanceof Error ? error.message : String(error));
-          });
-        }
-        await syncInstalledMcpHosts(mcpStartupOptions).then(result => {
-          failedMcpHosts.push(...result.failedHosts ?? []);
-        }).catch((error) => {
-          console.warn(
-            '[opentv-mcp] Startup host sync skipped:',
-            error instanceof Error ? error.message : String(error),
-          );
-        });
-        if (shouldSyncCliShimOnStartup({ repoRoot: REPO_ROOT })) {
-          await installManagedCliShim({
-            repoRoot: REPO_ROOT, startup: true,
-            projectsDir: store.projectsRoot,
-            desktopAppPath,
-          }).catch((error) => {
-            console.warn(
-              '[opentv-cli] Startup CLI shim sync skipped:',
-              error instanceof Error ? error.message : String(error),
-            );
-          });
-        }
-      })();
+      startupMcpReady = policyReady.then(() => syncStartupIntegrations({
+        ...mcpHostOptions(),
+        endpoint: localMcpUrl(targetHost, actualPort), desktopAppPath, tracker, autoDetect, signal: http.signal,
+      })).then(result => {
+        ({ connected: newMcpHosts, failed: failedMcpHosts } = result);
+      });
     }
     if (desktopApp) void maintenance.start().catch(() => console.warn('Startup maintenance incomplete'));
     return { port: actualPort, url: currentBaseUrl };
@@ -3842,7 +3835,7 @@ export async function createServer(
     cancelLocalH3(providers);
     const clearState = shouldWriteRuntimeState && clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
     const results = await Promise.allSettled([closeWatcher, clearState, cancelPendingLogin(), runtime?.close(), stopLocalModelProcesses(),
-      children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady()]);
+      children.close(), jobs.close(stopped), agentRuntime.close(), waitForStartupMcpReady(startupMcpReady)]);
     await providers.drainWrites();
     await tracker.shutdown(Math.max(1, Math.ceil(deadline - performance.now())));
     for (const result of results) if (result.status === 'rejected') throw result.reason;

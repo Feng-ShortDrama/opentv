@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs, { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -9,6 +10,36 @@ import { searchDirs } from '../server/toolchain.ts';
 import { startDesktopTools } from '../server/desktop-tools.ts';
 
 const desktop = { OPENTV_DESKTOP_APP: '1', OPENTV_PARENT_PID: '123' };
+
+test('the supervised sidecar fails closed when the native directory ACL is denied', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'private sidecar '));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // Both the native binding and the platform check are process-wide. Exercise
+  // the actual loader in isolation, including sidecars with an empty PATH.
+  execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { readdir } from 'node:fs/promises';
+    import path from 'node:path';
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const { startDesktopTools } = await import('./server/desktop-tools.ts');
+    const { preparePrivateDirectory, writePrivateConfig } = await import('./server/providers/private-config.ts');
+    const dir = process.argv[1];
+    const calls = [];
+    let allowed = false;
+    process.dlopen = binding => {
+      binding.exports = { jobBound: true, restrictDirectory(directory) {
+        calls.push(directory);
+        return allowed;
+      } };
+    };
+    startDesktopTools({ OPENTV_DESKTOP_APP: '1', OPENTV_PARENT_PID: String(process.ppid), PATH: '' }, 'win32');
+    await assert.rejects(writePrivateConfig(path.join(dir, 'config.json'), '{}'), /Cannot restrict access/);
+    assert.deepEqual(await readdir(dir), []);
+    allowed = true;
+    await preparePrivateDirectory(dir);
+    assert.deepEqual(calls, [path.toNamespacedPath(dir), path.toNamespacedPath(dir)]);
+  `, dir], { cwd: path.resolve(import.meta.dirname, '..') });
+});
 
 test('Windows binds before startup and refreshes the two registry paths on lookup only in the sidecar', () => {
   const home = 'C:\\Users\\a b';

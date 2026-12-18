@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { launchPackaged } from './launch.mjs';
 import {
   backgroundCheck, baselineInfo, canUseMacDialogs, chooseDialog, macUpgradeMode, stageMacUpdate,
-  stageUpdate, stagedInstaller, verifyShipIt, waitForUpgradeExit,
+  stageUpdate, stagedInstaller, verifyShipIt, waitForUpgradeExit, windowsInstalledVersion,
 } from './upgrade-driver.mjs';
 import { serveUpdate, versionParts } from './feed.mjs';
 import { alive } from './fixture.mjs';
@@ -49,9 +49,12 @@ async function windowAction(action, pid) {
 }
 
 function installedVersion(bundle = target.root) {
-  if (win) return execFileSync('pwsh', ['-NoProfile', '-Command',
-    '(Get-Item -LiteralPath $env:CHECK_EXE).VersionInfo.ProductVersion'],
-  { env: { ...env, CHECK_EXE: target.executable }, encoding: 'utf8' }).trim();
+  if (win) {
+    const info = execFileSync('pwsh', ['-NoProfile', '-Command',
+      '(Get-Item -LiteralPath $env:CHECK_EXE -ErrorAction Stop).VersionInfo | Select-Object ProductVersion, FileVersion | ConvertTo-Json -Compress'],
+    { env: { ...env, CHECK_EXE: target.executable }, encoding: 'utf8' });
+    return windowsInstalledVersion(JSON.parse(info));
+  }
   return execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', join(bundle, 'Contents/Info.plist')],
     { encoding: 'utf8' }).trim();
 }

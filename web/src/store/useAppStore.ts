@@ -548,6 +548,10 @@ function applyThemeToDom(theme: ThemeMode, root?: HTMLElement) {
   }
 }
 
+export function isCanvasDraftChecking(s: AppState) {
+  return s.standalone && !s.bootstrapped && !s.accountStatus && !s.startupDraftScope;
+}
+
 export function canvasKey(projectId: string, canvasId: string): string {
   return `${projectId}:${canvasId}`;
 }
@@ -760,6 +764,7 @@ export interface AppState extends ConfirmationState {
   locale: Locale;
   languagePreference: LanguagePreference;
   bootstrapped: boolean;
+  startupDraftScope?: string;
   projectsLoaded: boolean;
   health: HealthResponse | null;
   route: 'home' | 'workspace' | 'settings';
@@ -801,6 +806,7 @@ export interface AppState extends ConfirmationState {
   billing: BillingSummary;
   standalone: boolean;
   runtimeConfig: RuntimeConfig;
+  restoringAgents?: boolean;
   canLogin: boolean;
   canLogout: boolean;
   modelDefaults: Record<string, string>;
@@ -1004,7 +1010,7 @@ export interface AppState extends ConfirmationState {
   selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
   loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string; inlineError?: boolean }) => Promise<boolean>;
   logoutOpenDesign: () => Promise<void>;
-  refreshAgents: (refresh?: boolean) => Promise<void>;
+  refreshAgents: (refresh?: boolean) => Promise<boolean>;
   addCustomAgent: (agent: LocalAgentInfo) => Promise<void>;
   deleteCustomAgent: (agentId: string) => Promise<void>;
   refreshMcpConfig: (reason?: 'boot' | 'recovered') => Promise<void>;
@@ -1411,6 +1417,7 @@ function createAppStore(
 
   let bootstrapPromise: Promise<void> | null = null;
   let localBootstrap: Promise<void>;
+  const needsDraftScope = (s: AppState) => !mountedBuild && !host && !s.accountStatus && !s.bootstrapped;
   let workspaceNavSeq = 0;
   let templatesRequest = 0;
   const takeSelectionSeqByNode = new Map<string, number>();
@@ -1961,11 +1968,10 @@ function createAppStore(
   },
 
   syncHomeRoute: (homeTab) => {
-    workspaceNavSeq += 1;
     const state = get();
-    if (state.route === 'home' && state.homeTab === homeTab && state.activeProjectId === null) {
-      return;
-    }
+    // The lazy home shell can mount while a startup deep link is already opening.
+    if (state.route === 'home' && state.homeTab === homeTab && state.activeProjectId === null) return;
+    workspaceNavSeq += 1;
     set({ route: 'home', homeTab, activeProjectId: null });
   },
 
@@ -1993,7 +1999,7 @@ function createAppStore(
     const navSeq = ++workspaceNavSeq;
     set({ syncState: 'syncing' });
     try {
-      const { project, canvases, activeCanvas } = await api.getProject(projectId);
+      const { project, canvases, activeCanvas, draftScope } = await api.getProject(projectId, needsDraftScope(get()));
       if (navSeq !== workspaceNavSeq) {
         return { ok: false, stale: true };
       }
@@ -2003,14 +2009,8 @@ function createAppStore(
       let targetCanvasId = canvasId ?? fallbackCanvasId;
 
       const canvasMap = { ...get().canvases };
-      if (canvases) {
-        for (const c of canvases) {
-          canvasMap[canvasKey(projectId, c.id)] = c;
-        }
-      }
-      if (activeCanvas) {
-        canvasMap[canvasKey(projectId, activeCanvas.id)] = activeCanvas;
-      }
+      for (const c of canvases ?? []) canvasMap[canvasKey(projectId, c.id)] = c;
+      if (activeCanvas) canvasMap[canvasKey(projectId, activeCanvas.id)] = activeCanvas;
 
       if (!canvases?.some(doc => doc.id === targetCanvasId) && activeCanvas?.id !== targetCanvasId) {
         try {
@@ -2040,6 +2040,7 @@ function createAppStore(
         if (canvasMap[key]) rememberCanvasBase(undefined, canvasMap[key]);
         return {
           route: 'workspace',
+          startupDraftScope: draftScope,
           projects: state.projects.some((p) => p.id === project.id)
             ? state.projects.map((p) => (p.id === project.id ? project : p))
             : [project, ...state.projects],
@@ -2119,21 +2120,20 @@ function createAppStore(
   createProject: async (input) => {
     const lifetime = accountLifetime;
     workspaceNavSeq += 1;
-    const { project, canvas } = await api.createProject({
+    const { project, canvas, draftScope } = await api.createProject({
       name: input.name,
       kind: input.kind ?? 'short-drama',
       aspectRatio: input.aspectRatio ?? get().defaultAspectRatio,
       description: input.description,
       initialPrompt: input.initialPrompt, draftId: input.draftId,
-    });
+    }, needsDraftScope(get()));
 
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
 
     set((state) => ({
+      startupDraftScope: draftScope,
       projects: [project, ...state.projects.filter((p) => p.id !== project.id)],
-      openProjectIds: state.openProjectIds.includes(project.id)
-        ? state.openProjectIds
-        : [...state.openProjectIds, project.id],
+      openProjectIds: state.openProjectIds.includes(project.id) ? state.openProjectIds : [...state.openProjectIds, project.id],
       activeProjectId: project.id,
       activeCanvasId: targetCanvasId,
       viewMode: 'canvas',
@@ -3994,15 +3994,9 @@ function createAppStore(
 
   refreshAgents: async (refresh) => {
     try {
-      const discovered = await api.listLocalAgents(refresh);
-      set({
-        localAgents: selectableAgents(discovered),
-        allLocalAgents: discovered,
-        customAgents: discovered.filter(a => a.isCustom),
-      });
-    } catch {
-      // ignore
-    }
+      const { refreshAgents } = await import('./agentInspect');
+      return await refreshAgents(store, selectableAgents, refresh);
+    } catch { return false; }
   },
 
   addCustomAgent: async (agent) => {
@@ -4011,8 +4005,8 @@ function createAppStore(
   },
 
   deleteCustomAgent: async (agentId) => {
-    await api.deleteCustomAgent(agentId);
-    await get().refreshAgents(true);
+    const { deleteCustomAgent } = await import('./agentInspect');
+    await deleteCustomAgent(store, agentId);
   },
 
   refreshMcpConfig: async (reason) => {
@@ -4090,7 +4084,7 @@ function createAppStore(
       );
       return false;
     }
-    const defaultModels = { ...get().userSettings.defaultModels, [model.modality]: model.id };
+    const defaultModels = { [model.modality]: model.id };
     try {
       const version = permissionVersion;
       const userSettings = settingsSnapshot(await api.updateSettings({ defaultModels }), version);
@@ -4163,15 +4157,8 @@ function createAppStore(
   },
 
   addCustomAgentModel: async (agentId, modelId) => {
-    const trimmed = modelId.trim();
-    if (!trimmed) return;
-    const prevMap = get().userSettings.customAgentModels ?? {};
-    const prevList = prevMap[agentId] ?? [];
-    if (prevList.includes(trimmed)) return;
-    await get().updateUserSettings({
-      customAgentModels: { ...prevMap, [agentId]: [...prevList, trimmed] },
-    });
-    await get().refreshAgents(true);
+    const { addCustomAgentModel } = await import('./agentInspect');
+    await addCustomAgentModel(store, agentId, modelId);
   },
 
   syncSettingsRoute: (section) => {
