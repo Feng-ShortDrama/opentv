@@ -1,6 +1,8 @@
 /* Seedance 2.6 homepage dynamic launch banner (royal-cobalt prism stage + single looping video). */
 .otv-sd26-wrap {
   position: relative;
+  z-index: 0;
+  isolation: isolate;
   width: 100%;
   min-width: 0;
 }
