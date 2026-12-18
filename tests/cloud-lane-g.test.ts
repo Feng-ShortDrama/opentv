@@ -163,7 +163,7 @@ test('Lane G PostgreSQL 16', { skip: port === undefined && 'set OPENTV_LANE_G_PG
     assert.equal((await db.query('SELECT * FROM tv_jobs')).rowCount, 0);
   });
 
-  await t.test('confirmed generation reuses Pilot jobs and media worker receives scoped clip IDs', async () => {
+  await t.test('confirmed generation, subtitle validation and scoped render status after queue eviction', async t => {
     const graph = { nodes: [{ id: 'shot', type: 'video', data: { model: 'fixture',
       outputAssets: [{ id: 'clip', kind: 'video' }] } }] };
     await db.query("UPDATE tv_canvases SET graph=$2 WHERE workspace_id=$1 AND canvas_id='canvas'", [team, graph]);
@@ -183,9 +183,17 @@ test('Lane G PostgreSQL 16', { skip: port === undefined && 'set OPENTV_LANE_G_PG
     const bus = { save: async (_ws: string, _run: string, p: Plan) => { plan = p; }, load: async () => plan,
       enqueue: queue, client: { publish: async () => 1 } } as unknown as Transport;
     const add = t.mock.fn(async (_kind: string, _job: MediaJob) => undefined);
+    const outputs = { video: { assetId: 'result' } };
+    const task = (workspaceId: string, projectId: string) => ({ data: { workspaceId, projectId }, returnvalue: { outputs } });
+    let retained: ReturnType<typeof task> | undefined;
+    const getJob = t.mock.fn(async (_id: string) => retained);
     const router = new Hono<CloudEnv>();
     router.use('*', requireWorkspace(db, api));
-    jobs(router, db, bus, { add } as unknown as Queue<MediaJob>);
+    router.onError((error, c) => {
+      if ('status' in error && error.status === 422 && 'code' in error) return c.json({ error: error.code }, 422);
+      throw error;
+    });
+    jobs(router, db, bus, { add, getJob } as unknown as Queue<MediaJob>);
     const submit = (action: string, body: unknown) => router.request('/' + story.id + '/' + action, {
       method: 'POST', headers: { [workspaceHeader]: team, cookie: sessionCookie + '=' + credentials.get(team),
         'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -198,10 +206,44 @@ test('Lane G PostgreSQL 16', { skip: port === undefined && 'set OPENTV_LANE_G_PG
     assert.equal(plan?.sessionHash, digest(credentials.get(team)!));
     await db.query(`UPDATE tv_canvases SET graph=graph || '{"changed":true}' WHERE workspace_id=$1`, [team]);
     assert.equal((await start()).status, 402);
+    const cue = { id: 'cue', startMs: -1, endMs: 500, text: 'Opening' };
+    story.nodes[0].subtitles = [cue];
+    const saved = await json('/stories/' + story.id, 'PUT', story);
+    const rejected = await submit('render-videos', {});
+    assert.equal(rejected.status, 422);
+    assert.deepEqual(await rejected.json(), { error: 'invalid_subtitles' });
+    assert.equal(add.mock.callCount(), 0);
+    assert.equal((await db.query('SELECT 1 FROM tv_jobs WHERE workspace_id=$1 AND node_id=$2',
+      [team, 'interactive/' + story.id])).rowCount, 0);
+    saved.story.nodes[0].subtitles[0].startMs = 0;
+    await json('/stories/' + story.id, 'PUT', saved.story);
     const render = await submit('render-videos', {});
     assert.equal(render.status, 202);
-    assert.deepEqual(add.mock.calls[0].arguments[1], { workspaceId: team, projectId: 'project', jobId: (await render.json()).jobId,
-      kind: 'stitch', clips: ['clip'], subtitles: [] });
+    const { jobId } = await render.json();
+    assert.deepEqual(add.mock.calls[0].arguments[1], { workspaceId: team, projectId: 'project', jobId,
+      kind: 'stitch', clips: ['clip'], subtitles: [{ start: 0, end: 500, text: 'Opening' }] });
+
+    await db.query("UPDATE tv_jobs SET status='succeeded' WHERE workspace_id=$1 AND job_id=$2", [team, jobId]);
+    const status = (id: string = jobId, ws = team) => router.request('/' + story.id + '/render-videos/' + id, {
+      headers: { [workspaceHeader]: ws, cookie: sessionCookie + '=' + credentials.get(ws) },
+    });
+    assert.equal((await status('confirmed')).status, 404);
+    await db.query(`INSERT INTO tv_interactive_stories SELECT $1,project_id,story_id,draft
+      FROM tv_interactive_stories WHERE workspace_id=$2 AND story_id=$3`, [other, team, story.id]);
+    t.after(async () => {
+      await db.query('DELETE FROM tv_interactive_stories WHERE workspace_id=$1 AND story_id=$2', [other, story.id]);
+    });
+    assert.equal((await status(jobId, other)).status, 404);
+    assert.equal(getJob.mock.callCount(), 0);
+    const expired = await status();
+    assert.equal(expired.status, 200);
+    assert.deepEqual(await expired.json(), { jobId, status: 'succeeded' });
+    retained = task(other, 'project');
+    assert.equal((await status()).status, 404);
+    retained = task(team, 'another-project');
+    assert.equal((await status()).status, 404);
+    retained = task(team, 'project');
+    assert.deepEqual(await (await status()).json(), { jobId, status: 'succeeded', outputs });
   });
 
   await t.test('edit branches, choices and variables, validate, simulate, reject stale writes and isolate tenants', async () => {

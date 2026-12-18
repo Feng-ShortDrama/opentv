@@ -126,7 +126,7 @@ export function jobs(app: Hono<CloudEnv>, db: Pool, gen?: Transport, media?: Que
         offset += n.media.durationMs;
         return cues;
       });
-      if (subtitles.length > 5000 || subtitles.some(s => s.end <= s.start || s.text.length > 4096))
+      if (subtitles.length > 5000 || subtitles.some(s => s.start < 0 || s.end <= s.start || s.text.length > 4096))
         fail(422, 'invalid_subtitles');
       await resolveMedia(tx, workspaceId, story, true);
       const target = await canvas(tx, workspaceId, projectId, story.sourceCanvasId);
@@ -153,7 +153,8 @@ export function jobs(app: Hono<CloudEnv>, db: Pool, gen?: Transport, media?: Que
       [workspace(c), id, story.projectId, 'interactive/' + story.id]);
     if (!job) return c.notFound();
     const task = await queue().getJob(id);
-    if (task?.data.workspaceId !== workspace(c) || task.data.projectId !== story.projectId) return c.notFound();
+    if (!task) return c.json({ jobId: id, status: job.status });
+    if (task.data.workspaceId !== workspace(c) || task.data.projectId !== story.projectId) return c.notFound();
     return c.json({ jobId: id, status: job.status, outputs: task.returnvalue?.outputs });
   });
 }
