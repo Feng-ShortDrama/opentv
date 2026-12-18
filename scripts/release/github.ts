@@ -44,9 +44,9 @@ export async function completeRelease(release: Release, files: string, origin?: 
   return manifest;
 }
 
-export function installerNotes(body: string | null, manifest: Manifest) {
-  const keep = installerOnlyRelease(manifest) ? installerNames(manifest) : undefined;
-  const checksums = manifest.files.filter(f => keep ? keep.has(f.name) : f.platform).sort((a, b) => a.name.localeCompare(b.name))
+export function installerNotes(body: string | null, manifest: Manifest, retained?: ReadonlySet<string>) {
+  const checksums = manifest.files.filter(f => f.platform && (!retained || retained.has(f.name)))
+    .sort((a, b) => a.name.localeCompare(b.name))
     .map(f => f.sha256 + '  ' + f.name).join('\n');
   // Also update the hand-written checksum blocks in older bilingual notes.
   const section = /^(#{1,6} SHA-256)[ \t]*\n+```(?:text)?\n(?:[a-f0-9]{64} [ *][\w.-]+\n)+```[ \t]*$/gim;
@@ -81,11 +81,14 @@ export function updateNotes(before: Release, manifest: Manifest, request = api) 
       new Set(current.assets.map(a => a.id)).size !== current.assets.length)) {
     throw new Error('Cannot clean up invalid asset IDs');
   }
-  const body = installerNotes(current.body, manifest);
+  const locked = before.immutable !== false || current.immutable !== false;
+  // Locked assets can include optional installers. Keep their checksums in the notes too.
+  const retained = locked ? new Set(current.assets.map(asset => asset.name)) : keep;
+  const body = installerNotes(current.body, manifest, retained);
   if (body !== (current.body ?? '').replaceAll('\r\n', '\n')) {
     request(path, 'PATCH', JSON.stringify({ body }));
   }
-  if (remove.length && (before.immutable !== false || current.immutable !== false)) {
+  if (remove.length && locked) {
     console.warn('::warning::GitHub release assets are locked or mutability is unknown. Skipping cleanup.');
     return;
   }

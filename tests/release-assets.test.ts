@@ -12,15 +12,15 @@ import { checkPublishedAssets } from '../scripts/release/published-assets.ts';
 import { publish } from '../scripts/release/r2.ts';
 import { existingChannel, githubRelease, temp } from './helpers/release-archive.ts';
 
-function stableArchive() {
-  const state = existingChannel('OpenTV', 'stable', '0.1.4', false, true);
+function stableArchive(linux = false) {
+  const state = existingChannel('OpenTV', 'stable', '0.1.4', linux, true);
   const { manifest, objects } = state;
   const release = githubRelease(manifest);
   const digest = manifest.files.find(f => f.name === sums)!.sha256;
   release.body = `<!-- opentv-upgrade candidate=1 attempt=1 baseline=2 sha=${'a'.repeat(40)} sums=${digest} draft=3 -->`;
   for (const pair of compatPayloadPairs(manifest)) objects.set(pair.compatKey, objects.get(pair.sourceKey)!);
   const retained = release.assets.filter(a => /\.(dmg|exe)$/.test(a.name));
-  assert.equal(release.assets.length, 14);
+  assert.equal(release.assets.length, linux ? 15 : 14);
   assert.equal(retained.length, 3);
   return { ...state, release, retained };
 }
@@ -138,5 +138,24 @@ test('dry runs, rollbacks, incomplete syncs and failed public checks never reach
     });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /require a verified R2 sync/);
+  }
+});
+
+test('installer checksums follow the assets retained when GitHub locks cleanup or omits mutability', () => {
+  for (const immutable of [true, undefined, false]) {
+    const { manifest, release, retained } = stableArchive(true);
+    const linux = release.assets.find(a => a.name.endsWith('.AppImage'))!;
+    const current = { ...release, immutable };
+    const deleted: string[] = [];
+    updateNotes(release, manifest, (path, method, input) => {
+      if (method === 'PATCH') current.body = JSON.parse(input!).body;
+      if (method === 'DELETE') deleted.push(path);
+      return JSON.stringify(current);
+    });
+    const checksum = (a: typeof linux) => current.body!.includes(a.digest.slice(7) + '  ' + a.name);
+    assert.ok(retained.every(checksum));
+    assert.equal(checksum(linux), immutable !== false);
+    if (immutable === false) assert.ok(deleted.includes('assets/' + linux.id));
+    else assert.deepEqual(deleted, []);
   }
 });
