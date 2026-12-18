@@ -28,16 +28,33 @@ interface MirrorSource {
   fetch: typeof fetch;
 }
 
+async function sameSite(mirror: URL, target: URL) {
+  const { getDomain } = await import('tldts');
+  // Keep tenants of private suffixes (e.g. github.io) separate, and never
+  // treat two IP addresses or single-label hosts as sharing a domain.
+  const options = { allowPrivateDomains: true, extractHostname: false };
+  const domain = getDomain(mirror.hostname, options);
+  return domain !== null && domain === getDomain(target.hostname, options);
+}
+
 async function request(url: URL, offset: number, signal: AbortSignal, source?: MirrorSource) {
   const mirror = url.hostname === 'hf-mirror.com';
+  // Auto-selected Hub mirrors also pass a source. Only a custom endpoint
+  // may delegate to one storage origin on its own site for this transfer.
+  const custom = url.origin === source?.origin && !hosts.has(url.hostname) && !mirrorHosts.has(url.hostname);
+  let storageOrigin: string | undefined;
   for (let redirects = 0; redirects <= 5; redirects++) {
     const configured = url.origin === source?.origin;
-    if (url.protocol !== 'https:' || url.username || url.password ||
-        (!configured && (url.port || !(hosts.has(url.hostname) || (mirror && mirrorHosts.has(url.hostname)))))) {
+    const listed = hosts.has(url.hostname) || (mirror && mirrorHosts.has(url.hostname));
+    const trusted = configured || (!url.port && (listed || url.origin === storageOrigin));
+    // Built-in GitHub and Hub downloads use signed CDN redirects. Never accept
+    // query strings on initial URLs or anywhere in a custom mirror chain.
+    if (!trusted || url.protocol !== 'https:' || url.username || url.password || url.href.includes('#') ||
+        ((!redirects || custom) && url.href.includes('?'))) {
       throw new H3NetworkError('Untrusted H3 download origin');
     }
     const response = await (source?.fetch ?? fetch)(url, {
-      signal, redirect: 'manual',
+      signal, redirect: 'manual', credentials: 'omit',
       headers: { 'Accept-Encoding': 'identity', ...(offset ? { Range: `bytes=${offset}-` } : {}) },
     }).catch((cause) => {
       signal.throwIfAborted();
@@ -48,7 +65,11 @@ async function request(url: URL, offset: number, signal: AbortSignal, source?: M
     const location = response.headers.get('location');
     if (!location) throw new H3NetworkError('Missing H3 redirect location');
     if (!URL.canParse(location, url)) throw new H3NetworkError('Invalid H3 redirect');
-    url = new URL(location, url);
+    const next = new URL(location, url);
+    if (custom && configured && !storageOrigin && next.hostname !== url.hostname && await sameSite(url, next)) {
+      storageOrigin = next.origin;
+    }
+    url = next;
   }
   throw new H3NetworkError('Too many H3 redirects');
 }
