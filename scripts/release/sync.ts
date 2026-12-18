@@ -149,7 +149,7 @@ switch (process.argv[2]) {
     staged = partial(percentage);
     if (defaulted) {
       summary(live == null
-        ? `Starting the stable rollout at ${stableStartPercentage}%.`
+        ? `Planned stable rollout: ${stableStartPercentage}%. Upload will verify the rollout against R2.`
         : `Keeping the live rollout of ${tag} (${JSON.stringify(percentage ?? 100)}). Pass a percentage to change it.`);
     }
     if (latestRelease) {
@@ -189,7 +189,7 @@ switch (process.argv[2]) {
     const manifest: Manifest = JSON.parse(readFileSync(latest, 'utf8'));
     const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
     const { status, pointersUpdated } = await publish(manifest, dir, r2Store(BUCKET, ENDPOINT), env.LATEST_RELEASE === 'true',
-      percentage, env.MIN_VERSION, promoting => checkPromotion(manifest, release.id, repo, undefined, promoting),
+      requested, env.MIN_VERSION, promoting => checkPromotion(manifest, release.id, repo, undefined, promoting),
       () => pendingPromotion(manifest, release.id, repo));
     recordSyncAction(dir);
     summary(`R2 synchronized. ${status}.`);

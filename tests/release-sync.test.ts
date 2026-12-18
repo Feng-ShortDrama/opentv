@@ -505,7 +505,10 @@ sha512: def==
         writeFileSync(path, JSON.stringify(manifest));
         return 'current';
       }
-      if (feeds.has(key)) return 'old-feed';
+      if (feeds.has(key)) {
+        writeFileSync(path, feeds.get(key)!);
+        return 'old-feed';
+      }
     },
     put(key, path, etag, headers) {
       events.push(key);

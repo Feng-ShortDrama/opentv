@@ -54,10 +54,10 @@ on:
         description: Windows percentage (0-100)
         type: string
       staging_percentage:
-        description: Updater rollout percentage (1-100). New stable and test releases default to 100%. Blank preserves active stable rollouts on retry.
+        description: Rollout (1-100). New stable and test releases default to 100%. Blank keeps confirmed stable percentages on ordinary retries. With feeds_only, blank promotes to 100%.
         type: string
       feeds_only:
-        description: Adjust active rollout or promote both feeds and all download links at 100%
+        description: Blank percentages promote to 100% and switch download links. Enter percentages to stay staged.
         default: false
         type: boolean
       rollback_to:

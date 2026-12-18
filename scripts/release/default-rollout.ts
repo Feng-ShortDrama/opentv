@@ -11,7 +11,7 @@ export const stableStartPercentage = 100;
 const file = 'start-rollout.json';
 
 /**
- * The rollout the public updater feeds serve for `version`: 100 when full,
+ * The rollout the updater feeds serve for `version`: 100 when full,
  * a percentage or per-OS percentages while staged, and null when neither feed
  * serves the version yet.
  */
@@ -35,12 +35,12 @@ export function liveRollout(version: string, feeds: { mac?: string; windows?: st
     mac = read('latest-mac.yml', feeds.mac);
     windows = read('latest.yml', feeds.windows);
   } catch (error) {
-    throw new Error(`Cannot read the live rollout from the public updater feeds (${error instanceof Error ? error.message : String(error)}). ` +
+    throw new Error(`Cannot read the live rollout from the updater feeds (${error instanceof Error ? error.message : String(error)}). ` +
       'Pass staging_percentage explicitly.', { cause: error });
   }
   if (mac === undefined && windows === undefined) return null;
   if (mac === undefined || windows === undefined) {
-    throw new Error(`The public updater feeds disagree about ${version}. Pass staging_percentage explicitly.`);
+    throw new Error(`The updater feeds disagree about ${version}. Pass staging_percentage explicitly.`);
   }
   // Scalars are 1-100 only. A paused 0% rollout stays per-OS, as rollout() parses it.
   return mac === windows && mac > 0 ? mac : { mac, windows };
