@@ -1003,11 +1003,9 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       const cliDir = await makeTempDir('opentv-cli-utm-');
       const cliCfgPath = path.join(cliDir, 'custom-config.json');
       const cliBaseEnv: NodeJS.ProcessEnv = { ...process.env };
-      delete cliBaseEnv.NODE_TEST_CONTEXT;
-      delete cliBaseEnv.NODE_ENV;
-      delete cliBaseEnv.CI;
-      delete cliBaseEnv.OPENTV_TELEMETRY;
-      delete cliBaseEnv.DO_NOT_TRACK;
+      for (const key of ['NODE_TEST_CONTEXT', 'NODE_ENV', 'CI', 'OPENTV_TEST_MODE', 'TEST_WORKER_INDEX', 'PLAYWRIGHT_TEST', 'PLAYWRIGHT_WORKER_INDEX', 'PW_TEST_SOURCE_TRANSFORM', 'OPENTV_TELEMETRY', 'DO_NOT_TRACK']) {
+        delete cliBaseEnv[key];
+      }
       cliBaseEnv.HOME = cliHome;
       cliBaseEnv.OPENTV_CONFIG_PATH = cliCfgPath;
 
@@ -2725,7 +2723,7 @@ exec sleep 30`);
       assert.equal(customPageView?.properties?.work_id, expectedCustomWorkId);
       assert.equal(customExplicitClick?.properties?.work_id, expectedCustomWorkId);
       assert.equal(customRouteClick?.properties?.work_id, expectedCustomWorkId);
-
+      assert.doesNotMatch(JSON.stringify(collector.batches), /imported-client-drama|Custom Join Test/);
       await page.goto(`${url}/settings/privacy`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
       const usageSwitch = '[data-testid="telemetry-toggle"]';
       await page.waitForSelector(usageSwitch, { timeout: 10_000 });
