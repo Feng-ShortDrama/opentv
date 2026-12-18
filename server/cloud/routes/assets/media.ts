@@ -39,8 +39,10 @@ export async function file(c: Context<CloudEnv>, db: Pool, media?: Media) {
   return target ? c.redirect(target.url) : c.body(null, 404);
 }
 
+const internalProjectId = 'adapt-studio';
+
 export async function assetFile(c: Context<CloudEnv>, db: Pool, project: string, asset?: string) {
-  if (!asset) return c.body(null, 404);
+  if (!asset || project === internalProjectId) return c.body(null, 404);
   const { rows } = await db.query<Media>(`SELECT a.blob_sha256, a.remote_cdn_url, b.size_bytes::text
     FROM tv_project_assets a LEFT JOIN tv_workspace_blobs b
     ON b.workspace_id = a.workspace_id AND b.sha256 = a.blob_sha256
@@ -49,9 +51,10 @@ export async function assetFile(c: Context<CloudEnv>, db: Pool, project: string,
 }
 
 export async function listAssets(db: Pool, workspace: string, project?: string) {
+  if (project === internalProjectId) return [];
   const { rows } = await db.query(`SELECT project_id AS "projectId", asset_id AS "assetId",
     blob_sha256 AS "blobSha256", remote_cdn_url AS "remoteCdnUrl" FROM tv_project_assets
-    WHERE workspace_id = $1 AND ($2::text IS NULL OR project_id = $2) ORDER BY project_id, asset_id`,
-    [workspace, project]);
+    WHERE workspace_id = $1 AND project_id <> $3 AND ($2::text IS NULL OR project_id = $2) ORDER BY project_id, asset_id`,
+    [workspace, project ?? null, internalProjectId]);
   return rows;
 }

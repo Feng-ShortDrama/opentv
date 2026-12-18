@@ -23,6 +23,7 @@ export function assets(db: Pool, storage: Storage) {
     const { projectId, assetIds } = await body(c, z.object({
       projectId: name, assetIds: z.array(name).min(1).max(100),
     }));
+    if (projectId === 'adapt-studio') return c.notFound();
     const { rows } = await db.query<Media & { asset_id: string }>(`SELECT asset_id, blob_sha256, remote_cdn_url
       FROM tv_project_assets WHERE workspace_id = $1 AND project_id = $2 AND asset_id = ANY($3::text[])`,
       [workspaceId, projectId, assetIds]);

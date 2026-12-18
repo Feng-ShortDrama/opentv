@@ -296,6 +296,15 @@ test('PG16, Redis, MinIO and cloud HTTP gates', async t => {
   assert.equal((await fetch(base + '/3d/sculta/health', { headers })).status, 200);
   assert.equal((await fetch(base + '/pilot/status', { headers })).status, 200);
   assert.equal((await fetch(base + '/quotes/q', { headers })).status, 200);
+  await db.query("INSERT INTO tv_projects VALUES ('ws','adapt-studio','member','AdaptStudio') ON CONFLICT DO NOTHING");
+  await db.query("INSERT INTO tv_project_assets VALUES ('ws','adapt-studio','frame-1',$1,NULL)", [sha]);
+  const projList = await (await fetch(base + '/projects', { headers })).json();
+  assert.equal(projList.projects.some((p: { id: string }) => p.id === 'adapt-studio'), false);
+  assert.equal((await fetch(base + '/projects/adapt-studio', { headers })).status, 404);
+  assert.equal((await fetch(base + '/projects/adapt-studio', { method: 'DELETE', headers })).status, 404);
+  const assetList = await (await fetch(base + '/assets', { headers })).json();
+  assert.equal(assetList.assets.some((a: { projectId: string }) => a.projectId === 'adapt-studio'), false);
+  assert.equal((await fetch(base + '/assets/adapt-studio/frame-1', { headers })).status, 404);
   const signed = new URL(redirect.headers.get('location')!);
   const ttl = Number(signed.searchParams.get('X-Amz-Expires'));
   assert.ok(ttl >= 900);
