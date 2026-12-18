@@ -1112,7 +1112,7 @@ export interface AppState extends ConfirmationState {
   setCanvasToolMode: (mode: CanvasToolMode) => void;
   setCanvasInputMode: (mode: CanvasInputMode) => void;
   setCanvasScrollbarMode: (mode: CanvasScrollbarMode) => void;
-  openPricingPage: (hookId: 'sidebar_pricing' | 'home_banner_pricing' | 'canvas_header_pricing', viaLink?: boolean) => void;
+  openPricingPage: (hookId: 'sidebar_pricing' | 'home_banner_pricing' | 'home_campaign_pricing' | 'canvas_header_pricing', viaLink?: boolean) => void;
   openModal: (
     kind: Exclude<NonNullable<ModalState>['kind'], 'missing-assets'>,
     section?: string,
@@ -4736,7 +4736,7 @@ function createAppStore(
 
   openPricingPage: (hookId, viaLink = false) => {
     if (!showPricing(get())) return;
-    const area = hookId === 'sidebar_pricing' ? 'sidebar' : hookId === 'home_banner_pricing' ? 'home_banner' : 'canvas_header';
+    const area = hookId === 'sidebar_pricing' ? 'sidebar' : hookId === 'canvas_header_pricing' ? 'canvas_header' : hookId === 'home_campaign_pricing' ? 'home_campaign' : 'home_banner';
     trackUiClick(area, 'open_pricing', { hook_id: hookId, nav_target: 'pricing' });
     // NavLink owns link navigation, including modified clicks and new tabs.
     if (!viaLink) navigateApp(homeTabToPath('pricing'));

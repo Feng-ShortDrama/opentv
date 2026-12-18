@@ -1,0 +1,14 @@
+.otv-campaign-copy {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  background: var(--otv-grad-banner);
+  color: var(--otv-banner-text);
+}
+.otv-campaign-copy p { margin: 0; }
+.otv-campaign-copy p:first-child { font-size: var(--od-text-heading); font-weight: 600; }
+.otv-campaign-copy p + p { margin-top: var(--od-space-12); }
+.otv-announcement[data-campaign] .otv-announcement-copy {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}

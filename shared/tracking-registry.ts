@@ -50,6 +50,7 @@ export const DESKTOP_UPDATE_PROMPT = { tier: 'utility' } as const;
  */
 export const UI_VIEW_REGISTRY = {
   desktop_update: { prompt: DESKTOP_UPDATE_PROMPT },
+  home_campaign: { modal: { tier: 'core' } },
   home_banner: {
     promo_banner: { tier: 'core' },
   },
@@ -143,6 +144,10 @@ export const UI_CLICK_REGISTRY = {
     open_shortcuts: { tier: 'utility', navTarget: 'modal' },
     open_feedback: { tier: 'core', navTarget: 'settings' },
     open_help: { tier: 'utility', navTarget: 'modal' },
+  },
+  home_campaign: {
+    open_pricing: { tier: 'core', navTarget: 'pricing' },
+    dismiss: { tier: 'utility', navTarget: 'none' },
   },
   home_banner: {
     open_pricing: { tier: 'core', navTarget: 'modal' },

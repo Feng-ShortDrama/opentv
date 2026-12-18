@@ -661,7 +661,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(resolveTrackingPage('/pricing'), 'pricing');
     for (const [file, hook] of [
       ['home/HomeShell', 'sidebar_pricing'],
-      ['chrome/ProjectTabBar', 'home_banner_pricing'],
+      ['chrome/ProjectTabBar', 'home_banner_pricing'], ['chrome/ProjectTabBar', 'home_campaign_pricing'],
       ['chrome/GlobalAccountMenu', 'canvas_header_pricing'],
     ]) {
       const component = await source(`components/${file}.tsx`);

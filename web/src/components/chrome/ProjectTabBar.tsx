@@ -32,6 +32,8 @@ import { canOpenPricingPage } from '../billing/Billing';
 import { CommunityChat } from '../common/CommunityChat';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { GlobalAccountMenu } from './GlobalAccountMenu';
+import { HomeCampaignDialog } from './HomeCampaignDialog';
+import { useHomePlacements } from './useHomePlacements';
 import { useProjectActions } from './ProjectActions';
 
 const compactStars = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
@@ -103,9 +105,8 @@ export function ProjectTabBar() {
   const navigate = useNavigate();
 
   const notices = useAppStore(s => s.runtimeConfig.notices);
-  const showAnnouncement = useAppStore(s =>
-    !s.announcementDismissed && s.runtimeConfig.featureFlags.pricingPageEnabled && !notices.length);
-  const hasBanner = showAnnouncement || notices.length > 0;
+  const promotionEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled) && !notices.length;
+  const announcementDismissed = useAppStore(s => s.announcementDismissed);
   const dismissAnnouncement = useAppStore((s) => s.dismissAnnouncement);
   const homeTab = pathToHomeTab(location.pathname);
   const isHome = homeTab === 'home';
@@ -122,11 +123,15 @@ export function ProjectTabBar() {
   const standalone = useAppStore(s => s.standalone);
   const hasPricingPage = pricing && !inPortal && canOpenPricingPage(standalone);
 
+  const busyWithModal = useAppStore(s => Boolean(s.modal));
+  const campaign = useHomePlacements(isHome && promotionEnabled && hasPricingPage, locale, !busyWithModal);
+  const showAnnouncement = promotionEnabled && (Boolean(campaign.banner) || !announcementDismissed);
+  const hasBanner = showAnnouncement || notices.length > 0;
   const parsedWorkspace = parseWorkspacePath(location.pathname);
   const windowInsets = useWindowInsets();
   useElementViewed(
     showAnnouncement,
-    showAnnouncement ? 'home_banner:promo' : null,
+    showAnnouncement ? campaign.banner?.id ?? 'home_banner:promo' : null,
     'home_banner',
     'promo_banner',
     { hook_id: 'home_banner_pricing' },
@@ -329,10 +334,14 @@ export function ProjectTabBar() {
           </div>
         </aside>
       )}
+      {campaign.modal && (
+        <HomeCampaignDialog item={campaign.modal} onClose={campaign.close}
+          onPricing={() => openPricingPage('home_campaign_pricing')} />
+      )}
       {showAnnouncement && (
-        <aside className="otv-announcement" style={windowInsets}>
+        <aside className="otv-announcement" data-campaign={campaign.banner?.id} ref={campaign.banner ? observeNoticeHeight : undefined} style={windowInsets}>
           <div className="otv-announcement-content">
-            <span className="otv-announcement-copy">{t.home.announcement}</span>
+            <span className="otv-announcement-copy">{campaign.banner?.label ?? t.home.announcement}</span>
             <Button
               type="button"
               variant="ghost"
@@ -345,7 +354,7 @@ export function ProjectTabBar() {
                 openModal('pricing', undefined, 'home_banner_pricing');
               }}
             >
-              {t.home.viewModels}
+              {campaign.banner?.cta ?? t.home.viewModels}
               <RiArrowRightLine size={13} aria-hidden="true" />
             </Button>
           </div>
@@ -355,7 +364,8 @@ export function ProjectTabBar() {
             size="xs"
             onClick={() => {
               trackUiClick('home_banner', 'dismiss');
-              dismissAnnouncement();
+              if (campaign.banner) campaign.dismiss();
+              else dismissAnnouncement();
             }}
             aria-label={t.home.dismissBanner}
             data-testid="dismiss-banner"
