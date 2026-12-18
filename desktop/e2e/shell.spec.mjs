@@ -1,3 +1,4 @@
+import { telemetryOff } from '../scripts/smoke-telemetry.mjs';
 import { BRAND } from '../../shared/brand.ts';
 import { findFreePort } from '../src/sidecar-ports.ts';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -210,7 +211,7 @@ if (candidate) test('candidate restarts with isolated preferences in both direct
   const prod = join(desktop.env.OPENTV_HOME, 'desktop-candidate/prod/config.json');
   await first.switchEnvironment('prod');
   await mkdir(dirname(prod), { recursive: true });
-  await writeFile(prod, JSON.stringify({ settings: { locale: 'zh-CN', telemetryEnabled: false } }));
+  await writeFile(prod, JSON.stringify({ settings: { locale: 'zh-CN', ...telemetryOff } }));
   const switched = await desktop.start();
   await expect(switched.ui('api-environment-badge')).toHaveCount(0);
   await checkLocale(switched, true);
