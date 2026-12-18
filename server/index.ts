@@ -89,7 +89,7 @@ import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-
 import type { CreateSessionInput, UpdateAgentSessionPatch } from '../shared/agent-session-utils.ts';
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
-import { syncStartupIntegrations, waitForStartupMcpReady } from './mcp/startup.ts';
+import { managedSessionRecovery, syncStartupIntegrations, waitForStartupMcpReady } from './mcp/startup.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport, type StdioMcpTransportConfig } from './mcp/doctor.ts';
 import {
   inspectMcpHostStatuses,
@@ -3597,7 +3597,8 @@ export async function createServer(
     if (config().killSwitches?.openSkydive === false) return unavailable(c);
     return withJobSignal(voiceWork.signal, next);
   });
-  const { stopLocalModelProcesses, asrWsUrl } = mountLazyVoice(app, providers, process.env);
+  const legacy = desktopApp && apiToken ? await (await import('./legacy-voice.ts')).legacyVoice(providers.configPath, env) : undefined;
+  const { stopLocalModelProcesses, asrWsUrl } = mountLazyVoice(app, providers, process.env, legacy);
 
   const watchCreatedProject = async (projectId: string) => {
     if (options.enableWatcher !== false) {
@@ -3786,8 +3787,11 @@ export async function createServer(
       server.once('listening', onListening);
       server.listen(targetPort, targetHost);
     });
+    const recoverSessions = managedSessionRecovery(desktopApp && shouldWriteRuntimeState, http.signal, autoDetect,
+      mcpHostOptions, failed => { failedMcpHosts = failed; });
     const startPolicy = () => http.signal.aborted ? undefined : runtime?.start(snapshot => {
       desktopPolicy(snapshot);
+      startupMcpReady = recoverSessions(startupMcpReady, snapshot.killSwitches?.localAgentsAutoDetect === false);
       if (snapshot.killSwitches?.localH3Install === false) cancelLocalH3(providers);
       if (snapshot.killSwitches?.openSkydive === false) {
         voiceWork.abort(); voiceWork = new AbortController();
@@ -3800,13 +3804,9 @@ export async function createServer(
       const desktopAppPath = process.env.OPENTV_DESKTOP_APP_PATH?.trim() || undefined;
       await writeRuntimeState(
         {
-          pid: process.pid,
-          port: actualPort,
-          host: targetHost,
-          origin: currentBaseUrl,
+          pid: process.pid, port: actualPort, host: targetHost, origin: currentBaseUrl,
           mcpUrl: `${currentBaseUrl}/mcp`,
-          projectsDir: store.projectsRoot,
-          version: OPENTV_INSTALLER_APP_VERSION,
+          projectsDir: store.projectsRoot, version: OPENTV_INSTALLER_APP_VERSION,
           startedAt: new Date().toISOString(),
           desktop, instance, apiToken, mcpToken, mcpProfile: mcpToken ? sessionProfile(undefined, env) : undefined,
           managedBy: desktopApp ? 'desktop-sidecar' : 'server',

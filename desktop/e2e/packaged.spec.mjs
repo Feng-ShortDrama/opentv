@@ -156,3 +156,22 @@ test('startup MCP failures identify the host and allow a sync retry with no conn
   expect(entry.headers?.Authorization === 'Bearer ' + runtime.mcpToken).toBe(true);
   await stop();
 });
+
+test('MCP settings copy authenticated HTTP configuration without rendering credentials', async ({ desktop }) => {
+  const { page, origin, stop } = await desktop.start();
+  await page.goto(origin + '/settings/mcp');
+  const row = page.locator('.otv-sc-row').filter({ hasText: 'Streamable HTTP Endpoint' });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async value => { window.copiedConfig = value; } } });
+  });
+  await row.locator('button').click();
+  expect(await page.evaluate(() => {
+    if (!window.copiedConfig?.startsWith('{')) return false;
+    const entry = JSON.parse(window.copiedConfig).mcpServers.opentv;
+    return entry.url === location.origin + '/mcp' && /^Bearer [\w-]+$/.test(entry.headers?.Authorization);
+  })).toBe(true);
+  await page.getByRole('tab', { name: /ChatGPT/ }).click();
+  expect(await page.evaluate(() => !document.body.innerText.includes(
+    JSON.parse(window.copiedConfig).mcpServers.opentv.headers.Authorization.slice(7)))).toBe(true);
+  await stop();
+});

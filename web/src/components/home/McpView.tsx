@@ -1,3 +1,4 @@
+import { mcpConfigPreview } from '../../utils/mcpConfigPreview';
 import { BRAND, MAC_APP_NAME } from '@shared/brand';
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { formatUserError } from '../../utils/errorDisplay';
@@ -336,10 +337,7 @@ export function McpView() {
       setCopiedId(id);
       schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     } else {
-      pushToast(
-        isZh ? '自动复制失败，请手动选中文本复制' : 'Clipboard unavailable — please select and copy manually',
-        'error',
-      );
+      pushToast(t.plugins.copyFailed, 'error');
     }
   };
 
@@ -1186,7 +1184,7 @@ export function McpView() {
                     />
                   )}
 
-                  {isManualOnly && <pre className="otv-code-block">{activeConfigText}</pre>}
+                  {isManualOnly && <pre className="otv-code-block">{mcpConfigPreview(activeConfigText)}</pre>}
 
                   {/* Single Clean 1-Line Verification Prompt */}
                   <div className="otv-mcp-verify-block">
@@ -1335,7 +1333,7 @@ export function McpView() {
                         <div className="otv-mcp-field-label">
                           {activeClient.format.toUpperCase()}
                         </div>
-                        <pre className="otv-code-block">{activeConfigText}</pre>
+                        <pre className="otv-code-block">{mcpConfigPreview(activeConfigText)}</pre>
                       </div>
                     )}
 
@@ -1350,9 +1348,10 @@ export function McpView() {
                             size="xs"
                             className="otv-mcp-copy-btn"
                             icon={copiedId === 'endpoint' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
-                            onClick={() => void copyText('endpoint', endpointUrl)}
+                            disabled={!activeClient.httpConfigText}
+                            onClick={() => activeClient.httpConfigText && void copyText('endpoint', activeClient.httpConfigText)}
                           >
-                            <span>{copiedId === 'endpoint' ? t.app.copied : t.app.copy}</span>
+                            <span>{copiedId === 'endpoint' ? t.app.copied : t.plugins.copyConfig}</span>
                           </Button>
                         </div>
                       </div>

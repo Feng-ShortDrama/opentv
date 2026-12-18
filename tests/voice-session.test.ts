@@ -194,3 +194,46 @@ test('only an explicit duplex preference enables the shared AmphionLive health, 
   assert.equal((await status()).amphionLiveReady, false);
   assert.deepEqual(hits, ['/custom/healthz']);
 });
+
+test('legacy desktop voice probes send no user data and require per-service confirmation', async t => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { legacyVoice } = await import('../server/legacy-voice.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'legacy-voice-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'config.json');
+  let running = true;
+  const probes: string[] = [];
+  const probe = async (url: string, init?: RequestInit) => {
+    assert.equal(init?.method, 'HEAD');
+    assert.ok(!init?.body && !init?.headers);
+    probes.push(url);
+    if (!running || new URL(url).port !== '8081') throw new Error('offline');
+    return new Response(null, { status: 405 });
+  };
+  const load = () => legacyVoice(file, {}, probe);
+  const service = await load();
+  assert.equal(probes.length, 0);
+  assert.equal(service.env.OPENTV_VOICE_SENSEVOICE_URL, undefined);
+  const check = await service.update({ action: 'check' });
+  assert.equal(probes.length, 6);
+  assert.ok(probes.every(url => /^http:\/\/127\.0\.0\.1:808[0-5]\//.test(url)));
+  assert.deepEqual(check?.map(s => s.id), ['sensevoice']);
+  assert.equal((await load()).env.OPENTV_VOICE_SENSEVOICE_URL, undefined);
+  assert.equal(await service.update({ action: 'enable', id: 'http://other.invalid' }), null);
+  assert.equal(await service.update({ action: 'enable', id: 'whisper' }), null);
+  await service.update({ action: 'enable', id: 'sensevoice' });
+  const confirmed = await load();
+  assert.equal(confirmed.env.OPENTV_VOICE_SENSEVOICE_URL, 'http://127.0.0.1:8081/v1/audio/transcriptions');
+  assert.equal(confirmed.env.OPENTV_VOICE_WHISPER_URL, undefined);
+  const override = { OPENTV_VOICE_SENSEVOICE_URL: 'https://example.invalid' };
+  assert.equal((await legacyVoice(file, override, probe)).env.OPENTV_VOICE_SENSEVOICE_URL, override.OPENTV_VOICE_SENSEVOICE_URL);
+  running = false;
+  const offline = await confirmed.update({ action: 'check' });
+  assert.equal(offline?.[0].online, false);
+  assert.equal(offline?.[0].enabled, true);
+  await confirmed.update({ action: 'disable', id: 'sensevoice' });
+  assert.equal((await load()).env.OPENTV_VOICE_SENSEVOICE_URL, undefined);
+  assert.deepEqual(await confirmed.update({ action: 'check' }), []);
+});
