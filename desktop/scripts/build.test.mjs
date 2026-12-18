@@ -406,6 +406,13 @@ test('desktop notices cover both production locks and embedded license texts', (
   assert.ok(text.includes('@earendil-works/pi-coding-agent@1.10.0'));
   assert.match(text, /lightningcss-wasm@1\.33\.0 \(MPL-2\.0\)\s+Mozilla Public License Version 2\.0/);
   assert.match(text, /napi-wasm@1\.1\.3 \(MIT\)\s+MIT License\s+Copyright \(c\) Devon Govett/);
+  assert.match(text, /pg-types@2\.2\.0 \(MIT\)\s+The MIT License \(MIT\)\s+Copyright \(c\) 2014 Brian M\. Carlson/);
+  assert.match(text, /pgpass@1\.0\.5 \(MIT\)\s+Copyright \(c\) 2013-2016 Hannes Hörl/);
+  const prebuild = `@msgpackr-extract/msgpackr-extract-${process.platform}-${process.arch}`;
+  const version = require('msgpackr-extract/package.json').optionalDependencies[prebuild];
+  if (version) {
+    assert.ok(text.includes(`${prebuild}@${version} (MIT)\n\nMIT License\n\nCopyright (c) 2020 Kris Zyp`));
+  }
   assert.ok(text.includes('Copyright (c) Vladimir Krivosheev'));
   assert.ok(text.includes('Copyright (c) 2013 Julian Gruber'));
   assert.ok(text.includes('Jean-loup Gailly and Mark Adler'));

@@ -27,9 +27,19 @@ function licenseText(dir, pkg) {
     return read(join(dir, '../core/LICENSE'));
   }
   if (pkg.name === 'ignore' && pkg.license === 'MIT') return read(join(dir, 'LICENSE-MIT'));
-  if (pkg.name === 'isarray') {
-    const text = read(join(dir, 'README.md')).split('## License')[1]?.trim();
-    if (!text) throw new Error('Missing isarray README license');
+  // The platform tarballs contain only the prebuild. Its matching parent ships the MIT text.
+  if (pkg.name.startsWith('@msgpackr-extract/msgpackr-extract-') && pkg.version === '3.0.7' && pkg.license === 'MIT') {
+    const parent = join(dir, '../../msgpackr-extract');
+    const manifest = JSON.parse(read(join(parent, 'package.json')));
+    if (manifest.version === pkg.version && manifest.license === pkg.license &&
+        manifest.optionalDependencies?.[pkg.name] === pkg.version) {
+      return read(join(parent, 'LICENSE'));
+    }
+  }
+  if (pkg.name === 'isarray' || (pkg.license === 'MIT' &&
+      ['pg-types@2.2.0', 'pgpass@1.0.5'].includes(`${pkg.name}@${pkg.version}`))) {
+    const text = read(join(dir, 'README.md')).split(/^## License\r?$/im)[1]?.trim();
+    if (!text?.includes('Permission is hereby granted')) throw new Error(`Missing ${pkg.name} README license`);
     return text;
   }
   if (pkg.name === 'lazy-val' && pkg.version === '1.0.5' && pkg.license === 'MIT') {
