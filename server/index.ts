@@ -141,7 +141,7 @@ import {
 } from './projects/store.ts';
 import { loadGraphModels, normalizeCanvasMedia } from './projects/account-models.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
-import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
+import { injectPrismBootstrapIntoHtml, type PrismTemplateCatalog, type PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
 import { cancelLocalH3, getLocalH3LaunchStatus, setLocalH3InstallPolicy, startLocalH3, stopLocalH3 } from './providers/h3-install.ts';
@@ -3729,7 +3729,7 @@ export async function createServer(
     // Bootstrap the same public snapshot before the first route or promo can mount.
     if (runtime) html = html.replace('<html ', `<html data-runtime-config="${encodeURIComponent(JSON.stringify(config()))}" `);
     html = injectUiPreferencesIntoHtml(markPending(html), uiPreferencesBootstrap);
-    html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), trackingConfig);
+    html = injectTrackingRuntimeConfigIntoHtml(injectPrismBootstrapIntoHtml(withApiEnvironment(html), undefined, templateStore.prismCatalog.mode === 'off'), trackingConfig);
     return new Response(html, {
       status: 200,
       headers: noStoreHtmlHeaders,

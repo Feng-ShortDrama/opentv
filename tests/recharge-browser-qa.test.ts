@@ -698,6 +698,7 @@ test('QA #7839698184, #7839698505, and bonusOverrides / custom validation UI saf
     await page.setRequestInterception(true);
     let remoteMode: 'console' | 'direct' = 'console';
     let configCalls = 0;
+    const configQueries: string[] = [];
     page.on('request', req => {
       const target = new URL(req.url());
       const respond = (data: unknown, status = 200) =>
@@ -707,6 +708,7 @@ test('QA #7839698184, #7839698505, and bonusOverrides / custom validation UI saf
       if (target.pathname === '/api/models') return void respond({ models: [] });
       if (target.pathname === '/api/pricing/config') {
         configCalls += 1;
+        configQueries.push(target.search);
         return void respond({ ...buildFallbackPricingConfig('prod', 'en'), source: 'prism', checkoutMode: remoteMode });
       }
       if (target.pathname === '/api/account/status') {
@@ -737,9 +739,22 @@ test('QA #7839698184, #7839698505, and bonusOverrides / custom validation UI saf
       } });
     });
 
-    await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+    // Cold start on / makes 0 /api/pricing/config calls until Pricing mounts, and SPA remount keeps console without refresh=true.
+    await page.goto(url + '/?lang=en', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="nav-pricing"]');
+    assert.equal(configCalls, 0);
+    await page.click('[data-testid="nav-pricing"]');
     await page.waitForFunction(() =>
       document.querySelector('.tv-packs article:nth-child(1) .tv-pay')?.textContent === 'Open top-up window');
+    assert.equal(configCalls, 1);
+    assert.equal(configQueries[0]?.includes('refresh=true'), false);
+    await page.click('[data-testid="nav-home"]');
+    await page.waitForSelector('[data-testid="home-view"]');
+    await page.click('[data-testid="nav-pricing"]');
+    await page.waitForSelector('.tv-packs article:nth-child(1) .tv-pay');
+    assert.equal(await page.$eval('.tv-packs article:nth-child(1) .tv-pay', el => el.textContent), 'Open top-up window');
+    assert.equal(configCalls, 2);
+    assert.equal(configQueries[1]?.includes('refresh=true'), false);
 
     // Remote switches console -> direct while page stays open; click $20 -> Stripe opens AND button immediately flips to "Top up $20".
     remoteMode = 'direct';

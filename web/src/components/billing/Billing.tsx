@@ -76,13 +76,8 @@ function useWallet() {
   const workspaceId = account?.workspaceId;
   const [result, setResult] = useState<{ scope: string; wallet?: Wallet; issue?: WalletIssue }>();
   const [bonusOverrides, setBonusOverrides] = useState<{ scope: string; workspaceId: string; byAmount: Record<number, number> }>();
-  const {
-    pricingConfigVersion,
-    cmsConfig,
-    cmsReady,
-    bumpPricingConfig,
-    syncObservedCheckoutMode,
-  } = useManagedPricingCms(locale, enabled);
+  const { pricingConfigVersion, cmsConfig, cmsReady, mountPricingSurface, bumpPricingConfig, syncObservedCheckoutMode } =
+    useManagedPricingCms(locale, enabled);
   const [pending, setPending] = useState<number | 'custom' | 'login'>();
   const [pendingRecharge, setPendingRecharge] = useState<PendingRecharge>();
   const [refreshing, setRefreshing] = useState(false);
@@ -767,7 +762,7 @@ function useWallet() {
   }
   return {
     wallet, workspaceId, busy: pending !== undefined || !enabled || loggingIn, pending, checkout, signIn, locale, t, signedIn, stale, issue,
-    pendingRecharge, clearPendingRecharge: () => setPendingRecharge(undefined), pricingConfigVersion, cmsConfig, cmsReady,
+    pendingRecharge, clearPendingRecharge: () => setPendingRecharge(undefined), pricingConfigVersion, cmsConfig, cmsReady, mountPricingSurface,
     refreshing, refresh: () => {
       bumpPricingConfig();
       const pendingRefresh = polling.current?.refresh({ force: true, reconcile: true });
@@ -795,5 +790,7 @@ export function useDisplayedWallet() {
 export function useBilling() {
   const billing = useContext(Billing);
   if (!billing) throw Error('Missing BillingProvider');
+  const { mountPricingSurface } = billing;
+  useEffect(() => mountPricingSurface(), [mountPricingSurface]);
   return billing;
 }

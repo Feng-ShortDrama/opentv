@@ -6,7 +6,7 @@ import {
   type PricingCheckoutMode,
   type RepeatBonusTier,
 } from '@shared/prism-pricing';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '../../api/transport';
 import { createTrackingEntryId } from '../../tracking/tracert';
 import { repeatPercent } from './bonus';
@@ -129,6 +129,7 @@ export function createUsePricingCms(preview: boolean) {
     locale: string,
     refreshToken = 0,
     enabled = true,
+    reloadToken = 0,
   ): { config: OpenTvPricingCmsConfig; ready: boolean } {
     const [loaded, setLoaded] = useState<{ locale: string; config: OpenTvPricingCmsConfig }>();
     const [settledLocale, setSettledLocale] = useState<string>();
@@ -155,7 +156,7 @@ export function createUsePricingCms(preview: boolean) {
           if (!controller.signal.aborted) setSettledLocale(locale);
         });
       return () => controller.abort();
-    }, [locale, refreshToken, enabled]);
+    }, [locale, refreshToken, enabled, reloadToken]);
     const fallbackConfig = useMemo(() => buildFallbackPricingConfig('prod', locale), [locale]);
     return {
       config: loaded?.locale === locale ? loaded.config : fallbackConfig,
@@ -167,9 +168,14 @@ export function createUsePricingCms(preview: boolean) {
 export function createUseManagedPricingCms(preview: boolean) {
   const usePricingCms = createUsePricingCms(preview);
   return function useManagedPricingCms(locale: string, enabled: boolean) {
+    const [activated, setActivated] = useState(preview);
+    const [mountedSurfaces, setMountedSurfaces] = useState(0);
+    const activatedRef = useRef(preview);
     const [version, setVersion] = useState(0);
+    const [reloadToken, setReloadToken] = useState(0);
     const [observedMode, setObservedMode] = useState<{ baseConfig: OpenTvPricingCmsConfig; mode: PricingCheckoutMode }>();
-    const { config: rawCmsConfig, ready: cmsReady } = usePricingCms(locale, version, enabled || preview);
+    const activeEnabled = (enabled && activated) || preview;
+    const { config: rawCmsConfig, ready: cmsReady } = usePricingCms(locale, version, activeEnabled, reloadToken);
     const rawCmsConfigRef = useRef(rawCmsConfig);
     rawCmsConfigRef.current = rawCmsConfig;
     const cmsConfig = useMemo(() => (
@@ -179,8 +185,30 @@ export function createUseManagedPricingCms(preview: boolean) {
     ), [rawCmsConfig, observedMode]);
     const cmsConfigRef = useRef(cmsConfig);
     cmsConfigRef.current = cmsConfig;
-    const bumpPricingConfig = () => setVersion(v => v + 1);
+    const ensureActivated = () => {
+      if (!activatedRef.current) {
+        activatedRef.current = true;
+        setActivated(true);
+      }
+    };
+    const mountPricingSurface = useCallback(() => {
+      setMountedSurfaces(count => count + 1);
+      if (!activatedRef.current) {
+        activatedRef.current = true;
+        setActivated(true);
+      } else {
+        setReloadToken(token => token + 1);
+      }
+      return () => {
+        setMountedSurfaces(count => Math.max(0, count - 1));
+      };
+    }, []);
+    const bumpPricingConfig = () => {
+      ensureActivated();
+      setVersion(v => v + 1);
+    };
     const syncObservedCheckoutMode = (mode: PricingCheckoutMode) => {
+      ensureActivated();
       if (cmsConfigRef.current.checkoutMode === mode) return;
       const baseConfig = rawCmsConfigRef.current;
       if (baseConfig.checkoutMode === mode) {
@@ -192,7 +220,7 @@ export function createUseManagedPricingCms(preview: boolean) {
     };
     const lastFocusRefreshRef = useRef(0);
     useEffect(() => {
-      if (!enabled || preview) return;
+      if (!enabled || preview || mountedSurfaces <= 0) return;
       lastFocusRefreshRef.current = Date.now();
       const maybeRefreshCms = () => {
         if (document.visibilityState !== 'visible') return;
@@ -207,11 +235,12 @@ export function createUseManagedPricingCms(preview: boolean) {
         window.removeEventListener('focus', maybeRefreshCms);
         document.removeEventListener('visibilitychange', maybeRefreshCms);
       };
-    }, [enabled]);
+    }, [enabled, mountedSurfaces]);
     return {
       pricingConfigVersion: version,
       cmsConfig,
       cmsReady,
+      mountPricingSurface,
       bumpPricingConfig,
       syncObservedCheckoutMode,
     };
