@@ -10,14 +10,16 @@ import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 // Chromium itself will read the current entries for each candidate below.
 async function legacyPorts(profile: string, preferred: number) {
   const dir = path.join(profile, 'Local Storage', 'leveldb');
-  const files = await readdir(dir).catch(error => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  });
+  // fail-open: directory access is optional, even when Chromium locks the database.
+  const files = await readdir(dir).catch(() => []);
   // LocalStorage metadata is keyed by META:<origin>. Its first protobuf
   // field is the last write time (varint microseconds), so an older origin
   // must not win a conflict merely because it sorts first in the same file.
+  // Stable sorting preserves the configured port's priority among ties,
+  // even if compaction leaves no visible key or timestamp for that port.
   const modified = new Map<string, number>();
+  const configured = String(preferred);
+  if (preferred > 0 && preferred <= 65535) modified.set(configured, 0);
   for (const file of files.filter(f => /^\d+\.(log|ldb)$/.test(f))) {
     let tail = '';
     try {
@@ -32,17 +34,17 @@ async function legacyPorts(profile: string, preferred: number) {
         }
         tail = data.slice(-48);
       }
-    } catch (error) {
-      // A compaction can retire a file during the scan.
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    } catch {
+      // fail-open: a locked or retired file must not discard other hints or block startup.
+      continue;
     }
   }
   // Bound the number of speculative renderer navigations. Ports missed by
   // the scan can still contribute their keys the next time they are used.
-  const ports = new Set([...modified].sort((a, b) => b[1] - a[1]).slice(0, 32).map(([port]) => port));
-  if (preferred > 0 && preferred <= 65535) ports.add(String(preferred));
-  ports.add(String(DEFAULT_OPENTV_PORT));
-  return ports;
+  const fallback = String(DEFAULT_OPENTV_PORT);
+  if (!modified.has(fallback)) modified.set(fallback, 0);
+  const ranked = [...modified].sort((a, b) => b[1] - a[1]);
+  return new Map(ranked.filter(([port], i) => i < 32 || port === configured || port === fallback));
 }
 
 // Chromium keys localStorage by port. The marker only stores port numbers,
@@ -80,8 +82,9 @@ export async function migrateRendererStorage(session: Session, url: string, hadS
   // Avoid another renderer on the cold path, including a first-ever custom port.
   if (!record && !hadStorage) return save('v2:' + target.port);
 
-  const ports = known ? new Set([old]) : await legacyPorts(profile, preferred);
+  const ports = known ? new Map([[old, 0]]) : await legacyPorts(profile, preferred);
   ports.delete(target.port);
+  if (!ports.size) return save('v2:' + target.port);
   const view = new WebContentsView({ webPreferences: { session, sandbox: true, nodeIntegration: false, backgroundThrottling: false } });
   const page = view.webContents;
   async function blank(base: string) {
@@ -89,21 +92,32 @@ export async function migrateRendererStorage(session: Session, url: string, hadS
     if (await page.executeJavaScript('origin') !== base) throw new Error('Unexpected storage origin');
   }
   try {
-    const values = new Map<string, string>();
-    const sources = [];
-    for (const port of ports) {
-      const origin = 'http://127.0.0.1:' + port;
+    const read = async (origin: string): Promise<[string, string][]> => {
       await blank(origin);
-      const entries: [string, string][] = await page.executeJavaScript('Object.entries(localStorage)');
+      return page.executeJavaScript('Object.entries(localStorage)');
+    };
+    const values = new Map<string, string>(known ? [] : await read(target.origin));
+    const selectedTime = new Map<string, number>();
+    const sources = [];
+    for (const [port, stamp] of ports) {
+      const entries = await read('http://127.0.0.1:' + port);
       if (!entries.length) continue;
+      let conflict = false;
       for (const [key, value] of entries) {
-        if (!values.has(key)) values.set(key, value);
+        if (!values.has(key)) {
+          values.set(key, value);
+          selectedTime.set(key, stamp);
+        } else if (values.get(key) !== value && (!stamp || (selectedTime.get(key) ?? 0) <= stamp)) {
+          // Priority chooses what to display, but only a strictly newer
+          // timestamp permits discarding a different value on another port.
+          conflict = true;
+        }
       }
-      sources.push(port);
+      if (!conflict) sources.push(port);
     }
     // On first upgrade, keep existing target preferences and fill gaps only.
-    // After that, the last active port always wins conflicts. In v2, migrated
-    // ports are empty, so target-only keys must be previously unseen data.
+    // After that, the last active port always wins conflicts. In v2,
+    // preserve keys from ports that could not be fully migrated.
     // Numeric v1 markers are authoritative even for deleted keys.
     // Write before pruning, so failed writes never clear the target or commit
     // a new marker. The intact source can be retried.

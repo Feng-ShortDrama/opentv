@@ -368,6 +368,7 @@ test('same-port retry retires a committed source before accepting a deletion', a
   desktop.env.OPENTV_PORT = previous;
   const back = await desktop.start();
   await expect(back.ui('home-composer-input')).toHaveValue('');
+  expect(new Map(await rendererEntries(back)).has('legacy.preference')).toBe(false);
   await back.stop();
 });
 
