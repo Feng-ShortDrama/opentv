@@ -60,11 +60,11 @@ async function persist(db: Pool, order: Order, response: Response, services?: Se
   const { task_id: id = order.task_id, status } = await response.json();
   if (typeof id !== 'string' || !id || id === '.' || id === '..' || (order.task_id && order.task_id !== id)) return;
   const state = status === 'expired' ? 'failed' : status === 'canceled' ? 'cancelled' : status ?? 'queued';
-  if (['succeeded','failed','cancelled'].includes(state)) {
+  if (['succeeded', 'failed', 'cancelled'].includes(state)) {
     await finish(db, order, state, id, services);
     return;
   }
-  if (!['queued','running'].includes(state)) return;
+  if (!['queued', 'running'].includes(state)) return;
 
   // Keep a late task ID even if cancel raced the POST. Never revive a cancelled job.
   await db.query(`WITH locked AS (
@@ -83,60 +83,161 @@ async function persist(db: Pool, order: Order, response: Response, services?: Se
   if (services && !order.task_id) await advance(db, services.bus, order.workspaceId, order.run_id);
 }
 
+function parseRetryAfterSeconds(header: string | null): number {
+  if (!header) return 30;
+  const parsed = Number(header);
+  if (Number.isFinite(parsed) && parsed > 0) return Math.min(300, Math.max(5, Math.ceil(parsed)));
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) {
+    const delta = Math.ceil((dateMs - Date.now()) / 1000);
+    if (delta > 0) return Math.min(300, Math.max(5, delta));
+  }
+  return 30;
+}
+
 export interface Submission extends Ticket {
   orderSeq: string;
   body: string;
+  batchId?: string;
+  quoteId?: string;
+  executionId?: string;
+  authUserId?: string;
+  retryReason?: 'user_confirmed_regenerate';
 }
 
-async function send(db: Pool, api: Amr, order: Order, body: string, services?: Services) {
+export interface SubmitOutcome {
+  jobId: string;
+  submitted: boolean;
+  deduplicated?: boolean;
+  rejected?: 'quote_invalid' | 'membership_revoked' | 'upstream_rejected';
+  retryAfterSec?: number;
+}
+
+async function send(db: Pool, api: Amr, order: Order, body: string, services?: Services): Promise<number | SubmitOutcome | undefined> {
   const response = await api.submit(order, order.idempotency_key, body);
-  if ([400,401,402,403,422].includes(response.status)) {
+  if ([400, 401, 402, 403, 422].includes(response.status)) {
     await response.body?.cancel();
     await finish(db, order, 'failed', null, services);
-    return;
+    return services ? undefined : { jobId: order.job_id, submitted: false, rejected: 'upstream_rejected' };
   }
-  if (response.status === 429 && services) {
+  if (response.status === 429) {
     const retry = response.headers.get('retry-after');
-    const data = await response.json();
-    // Only this explicit pre-billing rejection permits another POST with the same key.
-    if ((data?.error?.code ?? data?.code) !== 'video_concurrency_limit_exceeded') return;
-    const seconds = Number(retry) || (Date.parse(retry ?? '') - Date.now()) / 1000 || 30;
-    const delay = Math.max(1000, Math.ceil(seconds * 1000));
-    const { workspaceId: ws, job_id: job } = order;
-    const next = await transaction(db, async cx => {
-      const { rows: [row] } = await cx.query(`UPDATE tv_jobs SET status=CASE WHEN status='cancelling'
-        THEN 'cancelled' ELSE 'queued' END WHERE workspace_id=$1 AND job_id=$2
-        AND status IN ('submitting','cancelling') RETURNING status`, [ws, job]);
-      if (row) await cx.query(`UPDATE tv_video_orders SET status=$2,inspect_at=now()+$3*interval '1 ms'
-        WHERE idempotency_key=$1`, [order.idempotency_key, row.status, delay]);
-      return row?.status;
+    if (services) {
+      let data: { error?: { code?: string }; code?: string } | undefined;
+      try {
+        data = await response.json();
+      } catch (error) {
+        // fail-open: empty or non-JSON 429 body is treated as unaccepted without a concurrency code.
+        void error;
+      }
+      // Only this explicit pre-billing rejection permits another POST with the same key.
+      if ((data?.error?.code ?? data?.code) !== 'video_concurrency_limit_exceeded') return undefined;
+      const seconds = Number(retry) || (Date.parse(retry ?? '') - Date.now()) / 1000 || 30;
+      const delay = Math.max(1000, Math.ceil(seconds * 1000));
+      const { workspaceId: ws, job_id: job } = order;
+      const next = await transaction(db, async cx => {
+        const { rows: [row] } = await cx.query(`UPDATE tv_jobs SET status=CASE WHEN status='cancelling'
+          THEN 'cancelled' ELSE 'queued' END WHERE workspace_id=$1 AND job_id=$2
+          AND status IN ('submitting','cancelling') RETURNING status`, [ws, job]);
+        if (row) await cx.query(`UPDATE tv_video_orders SET status=$2,inspect_at=now()+$3*interval '1 ms'
+          WHERE idempotency_key=$1`, [order.idempotency_key, row.status, delay]);
+        return row?.status;
+      });
+      await services.bus.release(ws, job);
+      await advance(db, services.bus, ws, order.run_id);
+      if (next === 'queued') return delay;
+      return undefined;
+    }
+    const retryAfterSec = parseRetryAfterSeconds(retry);
+    await response.body?.cancel();
+    await transaction(db, async cx => {
+      await cx.query(
+        `UPDATE tv_video_orders SET status='failed' WHERE idempotency_key=$1 AND status='submitting'`,
+        [order.idempotency_key],
+      );
+      await cx.query(
+        `UPDATE tv_jobs SET status='queued' WHERE workspace_id=$1 AND job_id=$2 AND status='submitting'`,
+        [order.workspaceId, order.job_id],
+      );
     });
-    await services.bus.release(ws, job);
-    await advance(db, services.bus, ws, order.run_id);
-    if (next === 'queued') return delay;
-    return;
+    return { jobId: order.job_id, submitted: false, retryAfterSec };
   }
   await persist(db, order, response, services);
+  return services ? undefined : { jobId: order.job_id, submitted: true };
 }
 
 // Low-level submission for previously persisted jobs. BullMQ tickets always use dispatch below.
-export async function submitVideo(db: Pool, api: Amr, input: Submission) {
-  const { workspaceId: ws, jobId, orderSeq, body } = input;
+export async function submitVideo(db: Pool, api: Amr, input: Submission): Promise<SubmitOutcome> {
+  const { workspaceId: ws, jobId, orderSeq, body, batchId, quoteId, executionId, authUserId, retryReason } = input;
+  const bodySha = digest(body);
+
+  if (executionId || quoteId) {
+    const quoteRes = await db.query<{
+      auth_user_id: string | null;
+      input_fingerprint: string | null;
+      member_id: string;
+    }>(
+      `SELECT auth_user_id, input_fingerprint, member_id FROM tv_quote_confirmations
+       WHERE workspace_id = $1
+         AND ($2::text IS NULL OR execution_id = $2)
+         AND ($3::text IS NULL OR quote_id = $3)
+         AND revoked_at IS NULL AND expires_at > now()`,
+      [ws, executionId ?? null, quoteId ?? null],
+    );
+    const quote = quoteRes.rows[0];
+    if (!quote || (quote.input_fingerprint && quote.input_fingerprint !== bodySha)) {
+      await db.query(
+        `UPDATE tv_jobs SET status = 'failed' WHERE workspace_id = $1 AND job_id = $2 AND status IN ('queued','submitting')`,
+        [ws, jobId],
+      );
+      return { jobId, submitted: false, rejected: 'quote_invalid' };
+    }
+    const verifyUser = authUserId ?? quote.auth_user_id;
+    if (verifyUser) {
+      const liveActor = await api.membership(verifyUser, ws);
+      if (!liveActor || !liveActor.writable || liveActor.memberId !== quote.member_id) {
+        await db.query(
+          `UPDATE tv_jobs SET status = 'failed' WHERE workspace_id = $1 AND job_id = $2 AND status IN ('queued','submitting')`,
+          [ws, jobId],
+        );
+        return { jobId, submitted: false, rejected: 'membership_revoked' };
+      }
+    }
+  } else if (authUserId) {
+    const liveActor = await api.membership(authUserId, ws);
+    if (!liveActor || !liveActor.writable) {
+      await db.query(
+        `UPDATE tv_jobs SET status = 'failed' WHERE workspace_id = $1 AND job_id = $2 AND status IN ('queued','submitting')`,
+        [ws, jobId],
+      );
+      return { jobId, submitted: false, rejected: 'membership_revoked' };
+    }
+  }
+
   const key = orderKey(ws, jobId, orderSeq);
   const order = await transaction(db, async cx => {
     const result = await cx.query(`SELECT 1 FROM tv_jobs
       WHERE workspace_id=$1 AND job_id=$2 AND status IN ('queued','submitting') FOR UPDATE`, [ws, jobId]);
     if (!result.rowCount) return;
     const { rows } = await cx.query<Order>(`WITH inserted AS (
-      INSERT INTO tv_video_orders(workspace_id,job_id,order_seq,idempotency_key,request_body_sha256)
-      VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING *
+      INSERT INTO tv_video_orders(
+        workspace_id, job_id, project_id, canvas_id, node_id, order_seq,
+        idempotency_key, request_body_sha256, batch_id, quote_id, execution_id, retry_reason
+      )
+      SELECT j.workspace_id, j.job_id, r.project_id, r.canvas_id, j.node_id, $3,
+             $4, $5, $6, $7, $8, $9
+      FROM tv_jobs j
+      JOIN tv_dag_runs r ON r.workspace_id = j.workspace_id AND r.run_id = j.run_id
+      WHERE j.workspace_id=$1 AND j.job_id=$2
+      ON CONFLICT DO NOTHING RETURNING *
     ) SELECT ${columns} FROM inserted o JOIN tv_jobs j USING (workspace_id,job_id)`,
-    [ws, jobId, orderSeq, key, digest(body)]);
+    [ws, jobId, orderSeq, key, bodySha, batchId ?? null, quoteId ?? null, executionId ?? null, retryReason ?? null]);
     if (rows.length) await cx.query("UPDATE tv_jobs SET status='submitting' WHERE workspace_id=$1 AND job_id=$2", [ws, jobId]);
     return rows[0];
   });
-  if (order) await send(db, api, order, body);
-  return jobId;
+  if (!order) return { jobId, submitted: false, deduplicated: true };
+  const outcome = await send(db, api, order, body);
+  return (outcome && typeof outcome === 'object') ? outcome : { jobId, submitted: true };
 }
 
 export async function dispatch(db: Pool, api: Amr, services: Services, ticket: Ticket) {
@@ -180,11 +281,12 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
     // A duplicate delivery must not free a slot owned by an in-flight submission.
     const current = await db.query('SELECT status FROM tv_jobs WHERE workspace_id=$1 AND job_id=$2', [ws, jobId]);
     if (current.rows[0]?.status === 'queued') await finish(db, order, 'failed', null, services);
-    else if (!['submitting','running','cancelling'].includes(current.rows[0]?.status)) await bus.release(ws, jobId);
+    else if (!['submitting', 'running', 'cancelling'].includes(current.rows[0]?.status)) await bus.release(ws, jobId);
     return;
   }
   order.status = 'submitting';
-  return send(db, api, order, step.body, services);
+  const delay = await send(db, api, order, step.body, services);
+  return typeof delay === 'number' ? delay : undefined;
 }
 
 export async function inspectDue(db: Pool, api: Amr, services?: Services, pollOnly = false) {

@@ -21,7 +21,8 @@ export async function start(db: Pool, bus: Transport, actor: WorkspaceActor, inp
   const run = digest(JSON.stringify([ws, quoteId]));
   const result = await transaction(db, async cx => {
     const quote = await cx.query(`SELECT 1 FROM tv_quote_confirmations WHERE workspace_id=$1
-      AND project_id=$2 AND quote_id=$3 AND member_id=$4 AND confirmed_at<=now() AND expires_at>now()
+      AND project_id=$2 AND quote_id=$3 AND member_id=$4 AND revoked_at IS NULL
+      AND confirmed_at<=now() AND expires_at>now()
       FOR UPDATE`, [ws, project, quoteId, memberId]);
     if (!quote.rowCount) return { error: 'Quote confirmation required', code: 402 } as const;
     const prior = await cx.query<JobView>(jobView + ' AND j.run_id=$2', [ws, run]);
@@ -59,8 +60,8 @@ export async function start(db: Pool, bus: Transport, actor: WorkspaceActor, inp
       const orderSeq = String(++seq);
       await cx.query(`INSERT INTO tv_jobs(workspace_id,job_id,run_id,node_id,amr_workspace_member_id,amr_workspace_role)
         VALUES ($1,$2,$3,$4,$5,$6)`, [ws, id, run, step.nodeId, memberId, role]);
-      await cx.query(`INSERT INTO tv_video_orders(workspace_id,job_id,order_seq,idempotency_key,request_body_sha256,status,inspect_at)
-        VALUES ($1,$2,$3,$4,$5,'queued',now())`, [ws, id, orderSeq, orderKey(ws, id, orderSeq), digest(step.body)]);
+      await cx.query(`INSERT INTO tv_video_orders(workspace_id,job_id,project_id,canvas_id,node_id,order_seq,idempotency_key,request_body_sha256,quote_id,status,inspect_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',now())`, [ws, id, project, canvas, step.nodeId, orderSeq, orderKey(ws, id, orderSeq), digest(step.body), quoteId]);
     }
     await bus.save(ws, run, { steps, sessionHash });
     return { jobs: (await cx.query<JobView>(jobView + ' AND j.run_id=$2', [ws, run])).rows };

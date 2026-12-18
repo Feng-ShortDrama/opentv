@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { createServer } from 'node:http';
 import test, { type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import * as oidc from 'openid-client';
 import { Pool } from 'pg';
 import { cloudApp } from '../server/cloud/routes/index.ts';
+import { safeReturnTo } from '../server/cloud/auth/oidc.ts';
 import { inspectDue } from '../server/cloud/workers/gen/orders.ts';
 import { amr, digest } from '../server/cloud/auth/amr.ts';
 import { blobKey, storage } from '../server/cloud/storage/index.ts';
@@ -161,4 +165,137 @@ test('inspection reports a failed request only after the sibling receipt is pers
   });
   await assert.rejects(inspectDue(db, api), /AMR timeout/);
   assert.deepEqual(writes, [['key', 'accepted', 'queued', 'submitting']]);
+});
+
+test('cancelling order persists recovered task_id without leaving cancelling state', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  const rows = [
+    { ...actor, task_id: null, idempotency_key: 'cancel-key', request_body_sha256: digest('body'), status: 'cancelling' },
+  ];
+  const writes: Array<{ sql: string; params?: unknown[] }> = [];
+  t.mock.method(db, 'query', async (sql: string, params?: unknown[]) => {
+    if (params) writes.push({ sql, params });
+    return { rows };
+  });
+  const api = amr(env, async () => Response.json({ task_id: 'remote-123', status: 'queued' }));
+  assert.equal(await inspectDue(db, api), 1);
+  assert.equal(writes.length, 1);
+  assert.match(writes[0].sql, /SET task_id\s*=\s*\$2/);
+  assert.deepEqual(writes[0].params?.slice(0, 2), ['cancel-key', 'remote-123']);
+});
+
+function signHs256Jwt(payload: Record<string, unknown>, secret: string) {
+  const encode = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const header = encode({ alg: 'HS256', typ: 'JWT' });
+  const body = encode(payload);
+  const sig = createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url');
+  return `${header}.${body}.${sig}`;
+}
+
+test('OIDC callback verifies HS256 ID token, supports deep-link returnTo, no-default-workspace, and account switch', async t => {
+  assert.equal(safeReturnTo('/projects/p1?tab=canvas#n1'), '/projects/p1?tab=canvas#n1');
+  assert.equal(safeReturnTo('//evil.example/phish'), '/');
+  assert.equal(safeReturnTo('https://evil.example/phish'), '/');
+
+  const clientId = 'opentv-web';
+  const clientSecret = 'hs256-test-client-secret-32-chars!';
+  let currentNonce = '';
+  let useBadSig = false;
+  let issuerUrl = '';
+
+  const idp = createServer((req, res) => {
+    const reqUrl = new URL(req.url ?? '/', issuerUrl);
+    if (reqUrl.pathname === '/.well-known/openid-configuration') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        issuer: issuerUrl,
+        authorization_endpoint: issuerUrl + '/authorize',
+        token_endpoint: issuerUrl + '/token',
+        id_token_signing_alg_values_supported: ['HS256'],
+        response_types_supported: ['code'],
+        subject_types_supported: ['public'],
+      }));
+      return;
+    }
+    if (reqUrl.pathname === '/token' && req.method === 'POST') {
+      const now = Math.floor(Date.now() / 1000);
+      const idToken = signHs256Jwt({
+        iss: issuerUrl,
+        sub: 'auth-user-1',
+        aud: clientId,
+        nonce: currentNonce,
+        iat: now,
+        exp: now + 300,
+      }, useBadSig ? 'wrong-secret' : clientSecret);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ access_token: 'at', token_type: 'Bearer', id_token: idToken }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>(resolve => idp.listen(0, '127.0.0.1', resolve));
+  t.after(() => { idp.close(); });
+  const addr = idp.address();
+  assert.ok(addr && typeof addr !== 'string');
+  issuerUrl = `http://127.0.0.1:${addr.port}`;
+
+  const db = new Pool();
+  const store = storage({ S3_BUCKET: 'fixture', S3_REGION: 'us-east-1' });
+  t.after(() => db.end());
+  t.after(() => store.client.destroy());
+  const queries: Array<{ sql: string; params?: unknown[] }> = [];
+  t.mock.method(db, 'query', async (sql: string, params?: unknown[]) => {
+    queries.push({ sql, params });
+    return { rows: [] };
+  });
+
+  const api = amr(env, async () => Response.json({
+    authUserId: 'auth-user-1',
+    appUserId: 'app-user-1',
+    status: 'active',
+    active: true,
+    workspace: null,
+  }));
+
+  const app = cloudApp(db, api, store, {
+    APP_PUBLIC_ORIGIN: 'https://app.invalid',
+    INTERACTIVE_PREVIEW_PUBLIC_ORIGIN: 'https://preview.invalid',
+    OIDC_CLIENT_ID: clientId,
+    OIDC_CLIENT_SECRET: clientSecret,
+    OIDC_ISSUER: issuerUrl,
+    OIDC_CALLBACK_URL: 'https://app.invalid/auth/callback',
+    SESSION_SECRET: 'a'.repeat(32),
+  }, { execute: [oidc.allowInsecureRequests] });
+
+  // 1. Valid HS256 login without workspaceId + deep link returnTo + account switch (prior session revoked)
+  const loginRes = await app.request('/auth/login?returnTo=%2Fprojects%2Fp1%3Ftab%3D1', { headers: { host: 'app.invalid' } });
+  assert.equal(loginRes.status, 302);
+  const authLocation = new URL(loginRes.headers.get('location')!);
+  currentNonce = authLocation.searchParams.get('nonce')!;
+  const state = authLocation.searchParams.get('state')!;
+  const txSetCookie = loginRes.headers.get('set-cookie')!.split(';')[0];
+
+  const cbRes = await app.request(`/auth/callback?code=ok&state=${encodeURIComponent(state)}`, {
+    headers: { host: 'app.invalid', cookie: `${txSetCookie}; __Host-opentv=old-session-secret` },
+  });
+  assert.equal(cbRes.status, 302);
+  assert.equal(cbRes.headers.get('location'), '/projects/p1?tab=1');
+  assert.match(cbRes.headers.get('set-cookie') ?? '', /__Host-opentv=/);
+  assert.ok(queries.some(q => /UPDATE tv_auth_sessions SET revoked_at/.test(q.sql)));
+  const insertCall = queries.find(q => /INSERT INTO tv_auth_sessions/.test(q.sql));
+  assert.ok(insertCall);
+  assert.equal(insertCall.params?.[3], null);
+
+  // 2. Tampered HS256 signature must be rejected (403, not 503)
+  useBadSig = true;
+  const login2 = await app.request('/auth/login', { headers: { host: 'app.invalid' } });
+  const loc2 = new URL(login2.headers.get('location')!);
+  currentNonce = loc2.searchParams.get('nonce')!;
+  const tx2 = login2.headers.get('set-cookie')!.split(';')[0];
+  const cb2 = await app.request(`/auth/callback?code=ok&state=${encodeURIComponent(loc2.searchParams.get('state')!)}`, {
+    headers: { host: 'app.invalid', cookie: tx2 },
+  });
+  assert.equal(cb2.status, 403);
 });

@@ -195,7 +195,9 @@ test('Lane B PostgreSQL 16 and Redis containers', { skip: !settings.enabled, tim
     const api = apiWith(() => { count++; return Response.json({ task_id: 'accepted', status: 'running' }); });
     const ids = await Promise.all(['1','2'].map(orderSeq =>
       submitVideo(db, api, { workspaceId: ws, jobId: 'job', orderSeq, body: '{}' })));
-    assert.deepEqual(ids, ['job','job']);
+    assert.deepEqual(ids.map(r => r.jobId), ['job', 'job']);
+    assert.equal(ids.filter(r => r.submitted).length, 1);
+    assert.equal(ids.filter(r => r.deduplicated).length, 1);
     assert.equal(count, 1);
     await db.query("UPDATE tv_video_orders SET inspect_at=now()+interval '1 day' WHERE job_id='job'");
   });

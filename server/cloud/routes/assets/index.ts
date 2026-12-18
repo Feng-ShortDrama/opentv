@@ -1,18 +1,48 @@
-import { Hono } from 'hono';
+import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
-import type { CloudEnv } from '../../auth/session.ts';
-import { blobKey, type Storage } from '../../storage/index.ts';
+import { z } from 'zod';
+import type { Storage } from '../../storage/index.ts';
+import { body, digest, name, router } from '../projects/common.ts';
+import { assetFile, listAssets, signed, stores, type Media } from './media.ts';
+import { scheduleCleanup } from './objects.ts';
+import { uploads } from './uploads.ts';
 
 export function assets(db: Pool, storage: Storage) {
-  // Hono dispatches HEAD through GET. Branch before signing or redirecting.
-  return new Hono<CloudEnv>().get('/:project/:asset', async c => {
+  const app = router();
+  const current = stores.get(db);
+  if (current && current !== storage) throw new Error('Pool already bound to another storage client');
+  if (!current) {
+    stores.set(db, storage);
+    scheduleCleanup(db, storage);
+  }
+  app.route('/uploads', uploads(db, storage));
+  app.get('/', async c => c.json({ assets: await listAssets(db, c.get('actor').workspaceId) }));
+
+  app.post('/sign', async c => {
     const { workspaceId } = c.get('actor');
-    const { rows } = await db.query(`SELECT blob_sha256 FROM tv_project_assets
-      WHERE workspace_id = $1 AND project_id = $2 AND asset_id = $3`,
-      [workspaceId, c.req.param('project'), c.req.param('asset')]);
-    if (!rows[0]?.blob_sha256) return c.body(null, 404);
-    const key = blobKey(workspaceId, rows[0].blob_sha256);
-    if (c.req.method === 'HEAD') return c.body(null, await storage.exists(key) ? 200 : 404);
-    return c.redirect(await storage.signGet(key));
+    const { projectId, assetIds } = await body(c, z.object({
+      projectId: name, assetIds: z.array(name).min(1).max(100),
+    }));
+    const { rows } = await db.query<Media & { asset_id: string }>(`SELECT asset_id, blob_sha256, remote_cdn_url
+      FROM tv_project_assets WHERE workspace_id = $1 AND project_id = $2 AND asset_id = ANY($3::text[])`,
+      [workspaceId, projectId, assetIds]);
+    if (rows.length !== new Set(assetIds).size) return c.notFound();
+    const entries = await Promise.all(rows.map(async row =>
+      [row.asset_id, await signed(storage, workspaceId, row)] as const));
+    if (entries.some(([, value]) => !value)) return c.notFound();
+    return c.json({ urls: Object.fromEntries(entries) });
   });
+
+  app.post('/adapt-sources', async c => {
+    const { blobSha256 } = await body(c, z.object({ blobSha256: digest }));
+    const sourceId = randomUUID();
+    const { rowCount } = await db.query(`INSERT INTO tv_adapt_sources(workspace_id, source_id, blob_sha256)
+      SELECT workspace_id, $2, sha256 FROM tv_workspace_blobs WHERE workspace_id = $1 AND sha256 = $3`,
+      [c.get('actor').workspaceId, sourceId, blobSha256]);
+    return rowCount ? c.json({ sourceId, blobSha256 }, 201) : c.notFound();
+  });
+
+  app.on('GET', ['/:project/:asset', '/:project/:asset/file', '/:project/:asset/thumb'],
+    c => assetFile(c, db, c.req.param('project'), c.req.param('asset')));
+  return app;
 }
