@@ -122,6 +122,20 @@ test('Windows driver handles empty hives, synchronous NSIS results and staged in
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
+test('Windows upgrade distinguishes the installed baseline, candidate and prerelease', async () => {
+  const { windowsInstalledVersion } = await import('./upgrade-driver.mjs');
+  const read = (ProductVersion, FileVersion) => windowsInstalledVersion({ ProductVersion, FileVersion });
+  assert.equal(read('0.1.3.0', '0.1.3'), '0.1.3');
+  assert.equal(read('0.1.4.0', '0.1.4'), '0.1.4');
+  assert.equal(read('0.1.4.0', '0.1.4-test.2'), '0.1.4-test.2');
+  assert.equal(read('1.2.0', '1.2.0.0'), '1.2.0');
+  assert.equal(read('1.2.0.0', '1.2.0-test.0'), '1.2.0-test.0');
+  assert.throws(() => read('0.1.3.0', '0.1.4'));
+  assert.throws(() => read('0.1.4.1', '0.1.4'));
+  assert.throws(() => read('0.1.4.0.0', '0.1.4'));
+  assert.throws(() => read('0.1.4-test.2', '0.1.4'));
+});
+
 test('installed upgrade uses Chromium for both launches and never needs a main-process debugger', async () => {
   const source = await readFile(new URL('./upgrade.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /_electron|app\.evaluate|firstWindow|--inspect/);
