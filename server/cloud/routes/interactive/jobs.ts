@@ -120,14 +120,17 @@ export function jobs(app: Hono<CloudEnv>, db: Pool, gen?: Transport, media?: Que
       if (!clips.length || clips.length > 60) fail(422, 'invalid_clip_count');
       let offset = 0;
       const subtitles = selected.flatMap(n => {
-        const cues = (n.subtitles ?? []).map(cue => ({
-          start: Math.round(offset + cue.startMs), end: Math.round(offset + cue.endMs), text: cue.text,
-        }));
+        const cues = (n.subtitles ?? []).map(({ startMs, endMs, text }) => {
+          if (startMs < 0 || endMs <= startMs || text.length > 4096) fail(422, 'invalid_subtitles');
+          const start = Math.round(offset + startMs);
+          const end = Math.round(offset + endMs);
+          if (end <= start) fail(422, 'invalid_subtitles');
+          return { start, end, text };
+        });
         offset += n.media.durationMs;
         return cues;
       });
-      if (subtitles.length > 5000 || subtitles.some(s => s.start < 0 || s.end <= s.start || s.text.length > 4096))
-        fail(422, 'invalid_subtitles');
+      if (subtitles.length > 5000) fail(422, 'invalid_subtitles');
       await resolveMedia(tx, workspaceId, story, true);
       const target = await canvas(tx, workspaceId, projectId, story.sourceCanvasId);
       await tx.query(`INSERT INTO tv_dag_runs(workspace_id,project_id,canvas_id,run_id,revision)

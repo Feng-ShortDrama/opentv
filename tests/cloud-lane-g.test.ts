@@ -206,22 +206,43 @@ test('Lane G PostgreSQL 16', { skip: port === undefined && 'set OPENTV_LANE_G_PG
     assert.equal(plan?.sessionHash, digest(credentials.get(team)!));
     await db.query(`UPDATE tv_canvases SET graph=graph || '{"changed":true}' WHERE workspace_id=$1`, [team]);
     assert.equal((await start()).status, 402);
-    const cue = { id: 'cue', startMs: -1, endMs: 500, text: 'Opening' };
-    story.nodes[0].subtitles = [cue];
-    const saved = await json('/stories/' + story.id, 'PUT', story);
-    const rejected = await submit('render-videos', {});
-    assert.equal(rejected.status, 422);
-    assert.deepEqual(await rejected.json(), { error: 'invalid_subtitles' });
-    assert.equal(add.mock.callCount(), 0);
-    assert.equal((await db.query('SELECT 1 FROM tv_jobs WHERE workspace_id=$1 AND node_id=$2',
-      [team, 'interactive/' + story.id])).rowCount, 0);
-    saved.story.nodes[0].subtitles[0].startMs = 0;
-    await json('/stories/' + story.id, 'PUT', saved.story);
-    const render = await submit('render-videos', {});
+
+    let draft: Story = story;
+    const first = draft.nodes[0];
+    draft.nodes.push({ ...first, id: 'shot-2', code: '02' });
+    first.role = 'main';
+    delete first.ending;
+    first.nextNodeId = 'shot-2';
+    first.media = { ...first.media, durationMs: 2000 };
+    const cue = { id: 'cue', startMs: 0, endMs: 500, text: 'Opening' };
+    async function renderCue(index: number, subtitle: typeof cue) {
+      draft.nodes.forEach((node, i) => { node.subtitles = i === index ? [subtitle] : []; });
+      draft = (await json('/stories/' + story.id, 'PUT', draft)).story;
+      return submit('render-videos', {});
+    }
+    const counts = async () => (await db.query(`SELECT
+      (SELECT count(*) FROM tv_dag_runs WHERE workspace_id=$1) AS runs,
+      (SELECT count(*) FROM tv_jobs WHERE workspace_id=$1) AS jobs`, [team])).rows[0];
+    const before = await counts();
+    for (const [index, subtitle] of [
+      [0, { ...cue, startMs: -1 }],
+      [1, { ...cue, startMs: -1 }],
+      [1, { ...cue, endMs: 0 }],
+      [1, { ...cue, endMs: 0.1 }],
+      [1, { ...cue, text: 'x'.repeat(4097) }],
+    ] as const) {
+      const rejected = await renderCue(index, subtitle);
+      assert.equal(rejected.status, 422, 'invalid subtitle on clip ' + (index + 1));
+      assert.deepEqual(await rejected.json(), { error: 'invalid_subtitles' });
+      assert.deepEqual(await counts(), before);
+      assert.equal(add.mock.callCount(), 0);
+    }
+    const render = await renderCue(1, cue);
     assert.equal(render.status, 202);
     const { jobId } = await render.json();
+    assert.equal(add.mock.callCount(), 1);
     assert.deepEqual(add.mock.calls[0].arguments[1], { workspaceId: team, projectId: 'project', jobId,
-      kind: 'stitch', clips: ['clip'], subtitles: [{ start: 0, end: 500, text: 'Opening' }] });
+      kind: 'stitch', clips: ['clip', 'clip'], subtitles: [{ start: 2000, end: 2500, text: 'Opening' }] });
 
     await db.query("UPDATE tv_jobs SET status='succeeded' WHERE workspace_id=$1 AND job_id=$2", [team, jobId]);
     const status = (id: string = jobId, ws = team) => router.request('/' + story.id + '/render-videos/' + id, {
