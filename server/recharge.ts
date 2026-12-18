@@ -486,6 +486,10 @@ export function rechargeRoutes(
         }
         return { kind: 'response', res: c.json({ error: 'order_conflict' }, 409) };
       }
+      if (cancelRes.status === 503 && readStringField(cancelRes.errorData, 'error') === 'desktop_recharge_disabled') {
+        resetPricingCmsCache();
+        throw rechargeHttpError(503, 'wallet_unavailable', 'Direct recharge disabled');
+      }
       if (cancelRes.networkError) {
         throw Object.assign(new Error('Cancel unavailable'), { status: cancelSignal.aborted ? 504 : 502 });
       }
@@ -493,7 +497,9 @@ export function rechargeRoutes(
     };
 
     const mappedLocale = mapCheckoutLocale(parsed.data.locale);
-    const createDirectOrder = async (opClientId: string): Promise<{ kind: 'ok'; data: unknown } | { kind: 'response'; res: Response }> => {
+    const createDirectOrder = async (
+      opClientId: string,
+    ): Promise<{ kind: 'ok'; data: unknown } | { kind: 'terminal_unpaid'; operationId: string } | { kind: 'response'; res: Response }> => {
       const createSignal = AbortSignal.timeout(DIRECT_RECHARGE_TIMEOUT_MS);
       const createRes = await fetchOpenDesignJson(
         `${apiUrl}/api/v1/workspaces/${wsSegment}/billing/desktop-recharges`,
@@ -530,9 +536,19 @@ export function rechargeRoutes(
         }
         return { kind: 'response', res: c.json({ error: 'order_conflict' }, 409) };
       }
-      if (createRes.status === 503 && readStringField(createRes.errorData, 'error') === 'desktop_recharge_disabled') {
-        resetPricingCmsCache();
-        throw rechargeHttpError(503, 'wallet_unavailable', 'Direct recharge disabled');
+      if (createRes.status === 503) {
+        if (readStringField(createRes.errorData, 'error') === 'desktop_recharge_disabled') {
+          resetPricingCmsCache();
+          throw rechargeHttpError(503, 'wallet_unavailable', 'Direct recharge disabled');
+        }
+        // Self-heal terminal creation failures (e.g. checkoutCreateState='failed' returning 503 with operation).
+        const failedOp =
+          createRes.errorData && typeof createRes.errorData === 'object' && 'operation' in createRes.errorData
+            ? rechargeStatusOperation.safeParse((createRes.errorData as { operation?: unknown }).operation)
+            : null;
+        if (failedOp?.success && (failedOp.data.paymentStatus === 'failed' || failedOp.data.paymentStatus === 'expired')) {
+          return { kind: 'terminal_unpaid', operationId: failedOp.data.operationId };
+        }
       }
       if (createRes.status === 400) return { kind: 'response', res: c.json({ error: 'invalid_selection' }, 400) };
       if (createRes.networkError) {
@@ -562,6 +578,21 @@ export function rechargeRoutes(
       });
     };
 
+    const rotateAndCreateDirectOrder = async (deadOpId: string) => {
+      const cancelOutcome = await cancelOperation(deadOpId);
+      if (cancelOutcome.kind === 'response') return cancelOutcome.res;
+      const freshClientOperationId = randomUUID();
+      if (requestedClientOpId) {
+        rememberRotatedClientOp(wallet.workspaceId, requestedClientOpId, freshClientOperationId);
+      }
+      const retryOutcome = await createDirectOrder(freshClientOperationId);
+      if (retryOutcome.kind === 'response') return retryOutcome.res;
+      if (retryOutcome.kind === 'terminal_unpaid') {
+        throw rechargeHttpError(503, 'wallet_unavailable', 'Direct recharge unavailable');
+      }
+      return finalizeDirectCheckout(retryOutcome.data, freshClientOperationId);
+    };
+
     if (prevOpId) {
       const cancelOutcome = await cancelOperation(prevOpId);
       if (cancelOutcome.kind === 'response') return cancelOutcome.res;
@@ -569,6 +600,9 @@ export function rechargeRoutes(
 
     const createOutcome = await createDirectOrder(effectiveClientOpId);
     if (createOutcome.kind === 'response') return createOutcome.res;
+    if (createOutcome.kind === 'terminal_unpaid') {
+      return rotateAndCreateDirectOrder(createOutcome.operationId);
+    }
 
     // Security invariant: if checkoutUrl is present (non-nullish), strictly validate it as a Stripe URL.
     const rawCheckoutUrl =
@@ -626,16 +660,7 @@ export function rechargeRoutes(
     }
 
     if (paymentStatus === 'failed' || paymentStatus === 'expired') {
-      const cancelOutcome = await cancelOperation(opId);
-      if (cancelOutcome.kind === 'response') return cancelOutcome.res;
-      const freshClientOperationId = randomUUID();
-      const retryOutcome = await createDirectOrder(freshClientOperationId);
-      if (retryOutcome.kind === 'response') return retryOutcome.res;
-      const finalized = await finalizeDirectCheckout(retryOutcome.data, freshClientOperationId);
-      if (finalized.status === 200 && requestedClientOpId) {
-        rememberRotatedClientOp(wallet.workspaceId, requestedClientOpId, freshClientOperationId);
-      }
-      return finalized;
+      return rotateAndCreateDirectOrder(opId);
     }
 
     if (paymentStatus === 'awaiting_payment' || paymentStatus === 'created' || paymentStatus === 'unknown') {

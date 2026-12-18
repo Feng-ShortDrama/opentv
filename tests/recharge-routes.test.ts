@@ -1167,3 +1167,106 @@ test('seam closure: handles missing checkoutUrl by paymentStatus, remaps rotated
   });
   assert.equal(createBodies.length, 1);
 });
+
+test('self-heals 503 creation-failed deadlock via clientOperationId rotation and preserves rotated id across timeout retries', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-self-heal-503-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pendingStorePath = path.join(dir, 'pending-recharge.json');
+
+  const current = {
+    workspaceId: 'A', activeWorkspaceId: 'A', workspaceMemberId: 'member', workspaceName: 'Team A',
+    role: 'owner', lifecycleState: 'active', permissions: { canManageBilling: true },
+  };
+  const snapshot = {
+    ...current,
+    plan: { tier: 'free' },
+    permissions: { canRecharge: true },
+    apiWallet: { enabled: true, balanceUsd: '10.0000' },
+  };
+
+  const OP_FRESH = '66666666-7777-4888-9999-aaaaaaaaaaa1';
+  const createBodies: Array<Record<string, unknown>> = [];
+  const calls: string[] = [];
+  let createQueue: Array<{ status: number; body: Record<string, unknown> } | 'network_error'> = [];
+  let cancelResponse: { status: number; body: Record<string, unknown> } = { status: 200, body: { status: 'already_expired' } };
+
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    const req = new Request(url, init);
+    const pathname = new URL(url).pathname;
+    calls.push(`${req.method} ${pathname}`);
+    if (pathname.endsWith('/current')) return Response.json(current);
+    if (pathname.endsWith('/billing/snapshot')) return Response.json(snapshot);
+    if (pathname.endsWith('/cancel')) return Response.json(cancelResponse.body, { status: cancelResponse.status });
+    if (pathname.endsWith('/billing/desktop-recharges') && req.method === 'POST') {
+      createBodies.push(await req.json() as Record<string, unknown>);
+      const next = createQueue.shift();
+      assert.ok(next, 'Unexpected POST /desktop-recharges call');
+      if (next === 'network_error') throw new TypeError('network timeout');
+      return Response.json(next.body, { status: next.status });
+    }
+    throw new Error('Unexpected fetch: ' + url);
+  });
+
+  const app = rechargeRoutes(
+    async () => ({ signedIn: true, accountScope: 'scope', workspaceId: 'A', userId: 'user-owner-1' }),
+    async () => ({ apiUrl: OPENDESIGN_API_URL, token: 'mock-control', userId: 'user-owner-1' }),
+    async () => 'direct',
+    { pendingStorePath },
+  );
+  const headers = { 'X-OpenTV-Account-Scope': 'scope', 'Content-Type': 'application/json' };
+
+  // 1. AMR returns 503 with operation.paymentStatus='failed' (checkoutCreateState='failed') -> rotates and succeeds in 1 click.
+  createQueue = [
+    { status: 503, body: { error: 'billing_unavailable', operation: { operationId: OP_ID_1, paymentStatus: 'failed', entitlementStatus: 'not_started' } } },
+    { status: 200, body: { operation: { operationId: OP_FRESH }, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_healed_503' } },
+  ];
+  const healed = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(healed.status, 200);
+  assert.deepEqual(await healed.json(), {
+    mode: 'direct',
+    operationId: OP_FRESH,
+    checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_healed_503',
+  });
+  assert.equal(createBodies.length, 2);
+  assert.equal(createBodies[0]?.clientOperationId, CLIENT_OP_1);
+  assert.notEqual(createBodies[1]?.clientOperationId, CLIENT_OP_1);
+
+  // 2. If rotated retry fails with a network timeout, next retry with original CLIENT_OP_2 reuses the pre-recorded rotated ID.
+  await rm(pendingStorePath, { force: true });
+  createBodies.length = 0;
+  createQueue = [
+    { status: 503, body: { error: 'billing_unavailable', operation: { operationId: OP_ID_2, paymentStatus: 'failed', entitlementStatus: 'not_started' } } },
+    'network_error',
+    { status: 200, body: { operation: { operationId: OP_FRESH }, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_healed_after_timeout' } },
+  ];
+  const timedOut = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 40, clientOperationId: CLIENT_OP_2 }),
+  });
+  assert.equal(timedOut.status, 502);
+  const rotatedId = String(createBodies[1]?.clientOperationId);
+  assert.notEqual(rotatedId, CLIENT_OP_2);
+
+  const retried = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 40, clientOperationId: CLIENT_OP_2 }),
+  });
+  assert.equal(retried.status, 200);
+  assert.equal(createBodies[2]?.clientOperationId, rotatedId);
+
+  // 3. Cancel returning 503 desktop_recharge_disabled surfaces 503 wallet_unavailable cleanly.
+  cancelResponse = { status: 503, body: { error: 'desktop_recharge_disabled' } };
+  const disabledCancel = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 100, previousOperationId: OP_FRESH, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(disabledCancel.status, 503);
+  assert.deepEqual(await disabledCancel.json(), { error: 'wallet_unavailable' });
+});

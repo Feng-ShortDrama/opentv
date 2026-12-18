@@ -569,6 +569,7 @@ function useWallet() {
           return 'unavailable';
         }
         if (res.status === 429) return 'rateLimited';
+        if (res.status === 503) setPricingConfigVersion(v => v + 1);
         return 'unavailable';
       }
       stage = 'response';
