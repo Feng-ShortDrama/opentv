@@ -1,4 +1,4 @@
-import { confirmedWaiver } from '../../shared/tv-membership.ts';
+import { confirmedMediaQuote } from '../../shared/media-estimate.ts';
 import { draftScope } from '../../shared/canvas-drafts.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import type { OpenDesignVideoOptions } from './opendesign-video-options.ts';
@@ -2262,11 +2262,12 @@ async function fillFixedLitePrice(model: ModelDescriptor, auth: { apiUrl: string
   const video = model.modality === 'video';
   const duration = video ? durations?.[0] : 1;
   if (!duration || (video && durations?.length !== 1)) return;
-  const cost = await fetchExactMediaUsd(auth, {
-    model: stripProviderPrefix(model.id), resolution, ...(video ? { duration } : { size: resolution }),
-  });
-  if (!cost || typeof cost !== 'number') return;
-  model.priceUsd = cost / duration;
+  const cost = await fetchExactMediaUsd(
+    auth, { model: stripProviderPrefix(model.id), resolution, ...(video ? { duration } : { size: resolution }) }, undefined, true,
+  );
+  const amount = typeof cost === 'number' ? cost : cost?.costUsd;
+  if (!amount || amount <= 0) return;
+  model.priceUsd = amount / duration;
   model.priceUnit = video ? 'second' : 'image';
   model.priceUsdByResolution = { [resolution.toLowerCase()]: model.priceUsd };
   model.priceLabel = 'OpenDesign Cloud';
@@ -2275,7 +2276,7 @@ async function fillFixedLitePrice(model: ModelDescriptor, auth: { apiUrl: string
 export async function fetchExactMediaUsd(
   auth: { apiUrl: string; token: string; workspaceId?: string },
   spec: { model: string; resolution: string } & Record<string, unknown>,
-  expectedScope?: string,
+  expectedScope?: string, requireExact = false,
 ) {
   if (!auth.workspaceId || (expectedScope && cachedStatus?.status.accountScope !== expectedScope)) return;
   try {
@@ -2289,8 +2290,7 @@ export async function fetchExactMediaUsd(
     if (response.status !== 200) return;
     const raw = await response.json();
     if (expectedScope && cachedStatus?.status.accountScope !== expectedScope) return;
-    if (raw.credits === 0) return confirmedWaiver(raw, auth.workspaceId, spec.model, Date.now());
-    if (raw.exact === true && !raw.range && Number.isSafeInteger(raw.credits) && raw.credits > 0) return raw.credits / CREDITS_PER_USD;
+    return confirmedMediaQuote(raw, auth.workspaceId, spec.model, Date.now(), CREDITS_PER_USD, requireExact);
   } catch {
     return;
   }

@@ -1,32 +1,23 @@
 import { useEffect, useState } from 'react';
+import { buildMediaEstimateRequest, isVideoConditionedEstimate } from '@shared/media-estimate';
 import { computeEstimatedCostUsd, isLiteModelId, quoteModelGenerationCostUsd } from '@shared/model-presets';
 import { isLocalCodingAgentModel } from '@shared/local-agent-models';
-import { normalizeImageMode, resolveCanvasVideoMode } from '@shared/node-validation';
 import type { CanvasDocument, CanvasNode, ModelDescriptor } from '@shared/types';
 import { tvMembership } from '@/i18n/tvMembership';
 import { apiFetch } from '@/api/transport';
 import { useAppStore } from '@/store/useAppStore';
 import { canQuoteAudioModel } from './nodeModelAvailability';
 
-function estimateBody(node: CanvasNode, model: ModelDescriptor, canvas?: CanvasDocument, projectRatio?: string) {
-  if ((model.priceUnit && node.type !== 'video') || isLiteModelId(model.id)) return;
-  const { resolution, durationSec, generateAudio, aspectRatio, mode, inputAssets } = node.data;
-  if (!resolution) return;
-  const hasMedia = inputAssets?.length || canvas?.edges.some(edge => edge.target === node.id &&
-    canvas.nodes.some(source => source.id === edge.source && ['image', 'video', 'stage3d', 'editor'].includes(source.type)));
-  if (hasMedia && !(node.type === 'video' && mode === 'text-to-video')) return;
-  const spec = { model: model.id, resolution, aspectRatio: aspectRatio ?? projectRatio ?? '9:16' };
-  if (node.type === 'video' && durationSec && resolveCanvasVideoMode(canvas, node) === 'text-to-video') {
-    return JSON.stringify({ ...spec, duration: durationSec, generateAudio: generateAudio ?? false });
-  }
-  if (node.type === 'image' && normalizeImageMode(mode, model.id) === 'text-to-image') return JSON.stringify(spec);
-}
-
 function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, canvas?: CanvasDocument) {
   const scope = useAppStore(state => state.accountStatus?.accountScope);
+  const projectId = useAppStore(state => state.activeProjectId);
   const ratio = useAppStore(state => state.getActiveProject()?.aspectRatio);
-  const body = model && estimateBody(node, model, canvas, ratio);
-  const [quote, setQuote] = useState<{ scope: string; body: string; costUsd: number; concurrency?: number; until?: number }>();
+  const assets = useAppStore(state => (projectId ? state.projectAssets[projectId] : undefined));
+  const request = model && buildMediaEstimateRequest(node, model, canvas, ratio, assets);
+  const body = request && JSON.stringify(request);
+  const [quote, setQuote] = useState<{
+    scope: string; body: string; costUsd: number; waived?: boolean; concurrency?: number; until?: number;
+  }>();
   const [nonce, retry] = useState(0);
   // Keep a matching quote during refresh, but never past its actual expiry,
   // even when the next request hangs. Timer setup must stay outside state updaters.
@@ -60,12 +51,24 @@ function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, 
         }
         const { costUsd, concurrency, expiresAt } = await response.json();
         if (controller.signal.aborted) return;
-        const until = Date.parse(expiresAt);
-        if (costUsd === 0 && Number.isSafeInteger(concurrency) && concurrency > 0 && until > Date.now()) {
-          setQuote({ scope, body, costUsd, concurrency, until });
+        const until = typeof expiresAt === 'string' ? Date.parse(expiresAt) : Number.NaN;
+        const validConcurrency = concurrency === undefined
+          ? undefined
+          : Number.isSafeInteger(concurrency) && concurrency > 0 ? concurrency : null;
+        if (costUsd === 0 && validConcurrency !== null && until > Date.now()) {
+          setQuote({ scope, body, costUsd: 0, waived: true, ...(validConcurrency ? { concurrency: validConcurrency } : {}), until });
           expiry = window.setTimeout(() => retry(n => n + 1), Math.min(until - Date.now(), 60000));
-        } else if (Number.isFinite(costUsd) && costUsd > 0) setQuote({ scope, body, costUsd });
-        else setQuote(undefined);
+        } else if (Number.isFinite(costUsd) && costUsd > 0) {
+          if (expiresAt !== undefined && !(until > Date.now())) {
+            setQuote(undefined);
+            return;
+          }
+          const nextUntil = Number.isFinite(until) ? until : undefined;
+          setQuote({ scope, body, costUsd, ...(nextUntil ? { until: nextUntil } : {}) });
+          if (nextUntil) expiry = window.setTimeout(() => retry(n => n + 1), Math.min(nextUntil - Date.now(), 60000));
+        } else {
+          setQuote(undefined);
+        }
       } catch {
         if (!controller.signal.aborted) setQuote(undefined);
       }
@@ -107,7 +110,12 @@ export function useDockCostLabel({
   if ((cloud && (!catalogReady || !model)) || (lite && model && !isLiteModelId(model.id))) return '';
   const { durationSec, resolution, batchCount } = node.data;
   const count = Math.max(1, Math.min(4, Math.round(batchCount ?? 1)));
-  if (online?.concurrency) return (count > 1 ? text.costEach : text.cost) + ' $0 · ' + text.concurrent(online.concurrency);
+  if (online?.waived) {
+    const prefix = count > 1 ? text.costEach : text.cost;
+    return online.concurrency ? prefix + ' $0 · ' + text.concurrent(online.concurrency) : prefix + ' $0';
+  }
+  // Never fall back to catalog per-output-second rates when a cloud video-conditioned node has no live estimate.
+  if (cloud && !lite && !online && isVideoConditionedEstimate(node, canvas)) return '';
   const unitCost = model
     ? online?.costUsd ?? quoteModelGenerationCostUsd(model, { durationSec, resolution, charCount: promptLength })
     : modelId && computeEstimatedCostUsd(modelId, { durationSec });

@@ -152,11 +152,15 @@ export function campaignRate(offer: PlanOption | undefined, quote: ComparisonQuo
 export function confirmedWaiver(raw: unknown, workspaceId: string, model: string, now: number) {
   const parsed = z.object({
     exact: z.literal(true), credits: z.literal(0), range: z.literal(false).optional(),
-    waiver_applied: z.literal(true), quote_expires_at: time, max_concurrent_tasks: z.number().int().positive(),
+    waiver_applied: z.literal(true), quote_expires_at: time, max_concurrent_tasks: z.number().int().positive().nullish(),
     workspace_id: id, model: id,
   }).safeParse(raw);
   if (!parsed.success) return;
   const q = parsed.data;
   if (q.workspace_id !== workspaceId || q.model !== model || Date.parse(q.quote_expires_at) <= now) return;
-  return { costUsd: 0 as const, concurrency: q.max_concurrent_tasks, expiresAt: q.quote_expires_at };
+  return {
+    costUsd: 0 as const,
+    ...(q.max_concurrent_tasks ? { concurrency: q.max_concurrent_tasks } : {}),
+    expiresAt: q.quote_expires_at,
+  };
 }
