@@ -572,7 +572,7 @@ test('resolver source must accompany the installers and participate in release c
   await assert.rejects(build(), /Missing resolver-sources/);
   const resolverSources = join(arm.path, '..', '..', 'resolver-sources.tar');
   writeFileSync(resolverSources, 'archive');
-  await assemble(source, output, { ...options, resolverSources });
+  await assemble(source, output, { ...options, resolverSources: () => resolverSources });
   assert.equal(readFileSync(join(output, 'resolver-sources.tar'), 'utf8'), 'archive');
   assert.ok(readFileSync(join(output, 'SHA256SUMS.txt'), 'utf8').includes(
     createHash('sha256').update('archive').digest('hex') + '  resolver-sources.tar'));

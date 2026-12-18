@@ -33,7 +33,7 @@ async function checkUpdate(dir: string, name: string, version: string, payload: 
   return { primary, releaseDate: update.releaseDate };
 }
 
-type Options = { tag: string; prerelease: boolean; dryRun: boolean; resolverSources?: string };
+type Options = { tag: string; prerelease: boolean; dryRun: boolean; resolverSources?: () => string };
 
 export async function assemble(source: string, output: string, { tag, prerelease, dryRun, resolverSources }: Options) {
   const version = versionOf(tag);
@@ -97,11 +97,11 @@ export async function assemble(source: string, output: string, { tag, prerelease
       }
       // Historical candidates did not ship the resolver. Never publish a new
       // candidate that declares it without the matching source download.
-      if (bom.components.some((item: { name: string }) => item.name === 'yt-dlp')) {
-        if (!resolverSources || !lstatSync(resolverSources).isFile() || !lstatSync(resolverSources).size) {
-          throw new Error('Missing resolver-sources.tar');
-        }
-        assets.set('resolver-sources.tar', resolverSources);
+      if (!assets.has('resolver-sources.tar') && bom.components.some((item: { name: string }) => item.name === 'yt-dlp')) {
+        const archive = resolverSources?.();
+        const stat = archive && lstatSync(archive);
+        if (!archive || !stat || !stat.isFile() || !stat.size) throw new Error('Missing resolver-sources.tar');
+        assets.set('resolver-sources.tar', archive);
       }
     }
 
