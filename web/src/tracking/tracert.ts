@@ -72,8 +72,6 @@ interface QueuedEvent {
 interface TrackingEventDraftLike {
   readonly identity?: { sessionId?: string | null };
   readonly context: {
-    readonly custom?: Record<string, unknown>;
-    readonly attribution?: Record<string, unknown>;
     readonly page?: {
       readonly path?: string;
       readonly canonical_path?: string;
@@ -478,7 +476,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
   const targetTracert = cfg.tracert;
   initPromise = (async () => {
     try {
-      const { createWebLens, syncTracertPlugin, observeFrames, sampleFps } = await runOptionalImport(load);
+      const { createWebLens, syncTracertPlugin, observeFrames, sampleFps, pageFields, trackingQueue } = await runOptionalImport(load);
       if (!shouldCollectNow()) {
         bootQueue = [];
         return null;
@@ -539,7 +537,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
             spmPre: false,
           },
           extraConfig: {
-            queueStorage: surface === 'desktop' ? 'localStorage' : 'sessionStorage',
+            queueStorage: trackingQueue(surface, targetTracert),
             beforeSend(draft: TrackingEventDraftLike) {
               // Tracert updates local identity before this hook. Its separate
               // identify envelope has no event by design and is not a capture.
@@ -573,22 +571,21 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
                 locale: currentLocale,
                 ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
               });
+              const fields = pageFields(page, pathname, currentLocale, targetTracert.spmA, rawProps);
               const sessionId = desktopSession ?? parseTrackingUuid(draft.identity?.sessionId);
               return {
                 ...draft,
                 context: {
                   ...draft.context,
-                  page: { ...page, locale: currentLocale },
+                  page: fields.page,
                   custom: {
-                    ...draft.context.custom,
+                    app: OPENTV_PRODUCT,
                     ...(installId ? { install_id: installId } : {}),
                     ...(sessionId ? { tracert_session_id: sessionId } : {}),
                   },
-                  ...(utmContext ? { attribution: sanitizeTrackingProperties({
-                    ...draft.context.attribution, ...utmContext,
-                  }) } : {}),
+                  attribution: sanitizeTrackingProperties(utmContext ?? {}),
                 },
-                properties: cleaned,
+                properties: { ...cleaned, ...fields.properties },
               };
             },
           },

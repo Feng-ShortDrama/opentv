@@ -59,7 +59,8 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 ### 隐私开关、防污染门禁与标识符脱敏
 
 1. **用户开关**：设置中心「隐私与数据」的「使用统计」控制 Tracert（`userSettings.telemetryEnabled`），「基础诊断」独立控制桌面 Sentry（`userSettings.diagnosticsEnabled`）。两项均关闭时停止全部遥测。新安装沿用开启默认值。0.1.2 / 0.1.3 配置缺失诊断字段时继承旧开关，新客户端切换使用统计时只提交该开关及 `usageOnly: true`，服务端保留磁盘中的最新诊断授权。旧客户端单独提交 `telemetryEnabled: false` 仍撤销两项。
-   - 关闭使用统计后：浏览器立即调用 `lensClient.setConsent('denied')` 清空内存队列与 outbox，并**立即清除 `localStorage['opentv.tracking.first_touch']` 与 `sessionStorage['opentv.tracking.session_utm']`**，同时站内出站转化链接退化为不带 `od_entry_id` / `utm_*` 的干净 URL；服务端同步销毁 `TracertNode`；长驻 Stdio MCP 检测到 `config.json` 中的授权撤回后自动停报。
+   - 关闭使用统计后：浏览器立即调用 `lensClient.setConsent('denied')` 清空内存队列与 outbox，并**立即清除 `localStorage['opentv.tracking.first_touch']` 与 `sessionStorage['opentv.tracking.session_utm']`**，同时站内出站转化链接退化为不带 `od_entry_id` / `utm_*` 的干净 URL；服务端同步销毁 `TracertNode`；长驻 Stdio MCP 在下一次采集、排空队列或实际发送前检测撤回并丢弃待发队列。
+   - 桌面主进程、sidecar、CLI 和 MCP 共用 Node 发送检查。定时发送、批量发送、失败重试、`flush` 和 `shutdown` 都复核授权。设置从开启变为关闭时，本地 `config.json` 的 `telemetryRevocation` 计数加一。即使空闲进程在下一次操作时看到的已是重新开启的状态，也会销毁旧队列。计数不随事件上报。撤回前已经发出的请求无法收回。
    - 服务端用文件标识、大小、修改时间和状态变更时间共同判断配置是否变化。连续写入的修改时间相同时，也要识别文件替换和配置损坏。
    - 若启动期拉取 `/api/settings` 失败、本地 `config.json` 损坏或任一遥测授权字段类型错误，均 **fail-closed（不采集、不写 `localStorage`/`sessionStorage`/`tracking-identity.json`、不覆写已有 `denied` 决定）**。
 2. **DNT / GPC 联动**：浏览器检测到 `navigator.doNotTrack === '1'` 或 `navigator.globalPrivacyControl === true` 时暂停前端采集、清除/禁写 UTM 存储、退化出站链接为干净 URL、锁定使用统计开关（桌面基础诊断仍可单独撤销），并向 API 附带 `X-OpenTV-DNT: 1`；服务端识别 `DNT: 1`、`Sec-GPC: 1`、`X-OpenTV-DNT: 1` 并跳过对应请求的上报。
@@ -71,8 +72,10 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
    - 仅显式指定 `forceAllowInTests: true` 且上报环境为 `test` 的自动化测试可联调。单独指定站点 ID 不能绕过隔离。浏览器识别到 `navigator.webdriver=true` 且尚未确认上报环境为 `test` 时，按 DNT 处理，禁用 SDK 并随 API 请求发送 `X-OpenTV-DNT: 1`，登录终态等关联事件同步停报。自动化标志本身不清除已存归因，仍按用户授权、DNT 和 GPC 决定是否清除。
    - 本地 E2E/演示脚本（`scripts/browser-e2e.mjs`、`scripts/run-dramas.ts`）显式传入 `tracking: { spmA: null }`，防止污染 `prod` 数仓。
 4. **字段脱敏与自由命名白名单红线**：
+   - Web 和桌面渲染器在 SDK 入队前先从事件自身的路径推导 `work_id`、`page` 和 `scene`，再用受控路由模板重建页面字段。未知路径归入 `/other`，不复制挂载前缀、主机、查询串、片段、标题、文件名或来源 URL。独立版文档使用 `strict-origin`，包括同源采集请求在内的 HTTP `Referer` 最多携带源。经校验的 UTM 和外部来源域名仍按第 5 节处理。
+   - SDK 恢复本地待发记录时不会重跑发送钩子。初始化前检查当前站点和环境的 Tracert v1 队列，丢弃页面字段不符合模板的旧记录。无法检查存储时仅使用内存队列。
    - 前后端统一经过 [`sanitizeTrackingProperties`](../shared/tracking-config.ts) 递归过滤，**严禁采集**以下敏感键名（忽略大小写）：
-     `prompt`, `prompts`, `systemPrompt`, `negativePrompt`, `dialogue`, `dialogueText`, `script`, `content`, `message`, `apiKey`, `token`, `accessToken`, `secret`, `password`, `email`, `authorization`, `cookie`, `rootDir`, `filePath`, `absPath`, `stderr`, `stdout`。
+     `prompt`, `prompts`, `systemPrompt`, `negativePrompt`, `dialogue`, `dialogueText`, `script`, `content`, `message`, `apiKey`, `token`, `accessToken`, `secret`, `password`, `email`, `authorization`, `cookie`, `rootDir`, `filePath`, `absPath`, `fileName`, `projectName`, `projectId`, `canvasId`, `url`, `path`, `referrer`, `title`, `stderr`, `stdout`。
      （注：UTM 字段 `utm_content` / `first_utm_content` / `session_utm_content` 使用独立前缀键名，均通过正则白名单校验且不会被 `content` 精确黑名单误删。）
    - **`work_id` 匿名化（`toTrackingWorkId`）**：系统生成的标准 ID（`proj-<8hex>` / `linked-<8hex>`）原样透传；外部自定义或带可读目录名的项目 ID 统一经确定性双路 FNV-1a 哈希归一化为 `work_<16hex>`，杜绝项目名/目录名泄露同时保持前后端精确 Join。
    - **自由命名字段归一**：自定义供应商 ID 不上报。生成终态的 `model_provider` 可按已解析的供应商类型映射到白名单值，无法映射的 `model_provider` / `provider_id` 归一为 `custom_byok`；自定义 BYOK 模型 `model` / `model_id` 在自定义/兼容供应商下归一为 `custom_model`；非官方/用户自建模板 `template_id` 归一为 `custom`；MCP 宿主 ID 非白名单归一为 `other`；对话反馈原因 `reason_tags` 仅允许标准枚举白名单，绝不上报用户自由填写的 `note` 原文。
@@ -142,6 +145,8 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `release_channel` | `string` | 稳定更新包为 `stable`，测试渠道或关闭更新的桌面包为 `candidate`，独立运行的服务端和 MCP 为 `standalone`。候选包切到 Prod API 后仍为 `candidate` | `context.custom.release_channel` / `properties.release_channel` |
 | `os_version` | `string` | 操作系统内核版本，仅取 `os.release()` 开头至多四段数字，无法解析时为 `unknown`，不传构建后缀 | `context.custom.os_version` / `context.device.os_version` / `properties.os_version` |
 | `page` | `string` | **全浏览器事件自动注入**（含自动 `page_view` / `page_engagement` / `page_performance` 与全部自定义事件，空值和非法值按事件自身路径、规范路径、当前路由依次回退，无法识别时用 `other`），17 值闭集：`home \| projects \| canvas \| storyboard \| interactive \| featured \| remake \| academy \| challenge \| skills \| assets \| mcp \| plugins \| pricing \| usage \| settings \| other` | `properties.page` |
+| 页面路由 | `string` | 所有浏览器事件使用相同模板。工作区取 `/projects/:id/canvas/:cid`、`/projects/:id/storyboard/:cid`、`/projects/:id/interactive/:cid`，设置取 `/settings/:section`，首页取 `/`，其余已知页面保留固定路由。原绝对 URL 改为相对模板，省略 `host`、`title`、`referrer`。保留 `instance_id`、`view_id` 与语言 | `context.page.id`、`name`、`path`、`canonical_path`、`url` |
+| 导航与页面位置 | `string` | 软导航性能事件的前后路径分别取对应模板。自动浏览和离开事件的 `spm_b` 取页面模板，`spm` 取站点编号、点号与该模板（如 `9./projects/:id/canvas/:cid`）。按 `properties.page` 分组的口径不变 | `properties.from_path`、`to_path`（如有）、`spm_b`、`spm` |
 | `scene` | `string` | 可选，多子页路由自动注入的受控子场景（如设置中心 `/settings/models` → `'providers'`、`/settings/feedback` → `'help'`，白名单闭集） | `properties.scene` |
 | `ui_tier` | `string` | **注册表自动注入**（仅 `element_viewed` / `element_clicked`），3 级信号分层：`core`（核心创作/商业化/转化/反馈） \| `navigation`（导航/抽屉/标签切换/入口路由） \| `utility`（画布微操作：撤销/缩放/平移/布局/小地图/折叠/主题语言），供 BI 大盘一键降噪 | `properties.ui_tier` |
 | `nav_target` | `string` | 可选（点击跳转去向，优先取注册表默认值或动态路由目标）：`page` 枚举 \| `'modal'` \| `'drawer'` \| `'popover'` \| `'external'` \| `'none'` | `properties.nav_target` |
@@ -454,7 +459,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 npm run typecheck
 npm run lint:ui
 npm run build
-node --experimental-strip-types --test --test-reporter=spec tests/tracert-tracking.test.ts
+node --experimental-strip-types --test --test-reporter=spec tests/tracert-tracking.test.ts tests/tracking-privacy.test.ts
 npm --prefix desktop run test:updates
 ```
 

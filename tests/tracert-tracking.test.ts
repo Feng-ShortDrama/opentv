@@ -2725,7 +2725,7 @@ exec sleep 30`);
       assert.equal(customPageView?.properties?.work_id, expectedCustomWorkId);
       assert.equal(customExplicitClick?.properties?.work_id, expectedCustomWorkId);
       assert.equal(customRouteClick?.properties?.work_id, expectedCustomWorkId);
-
+      assert.doesNotMatch(JSON.stringify(collector.batches), /imported-client-drama|Custom Join Test/);
       await page.goto(`${url}/settings/privacy`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
       const usageSwitch = '[data-testid="telemetry-toggle"]';
       await page.waitForSelector(usageSwitch, { timeout: 10_000 });

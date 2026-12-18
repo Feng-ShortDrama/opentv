@@ -1025,16 +1025,12 @@ export class ProviderService {
           return null;
         }
       }
-      const nextSources = unreadable
-        ? {}
-        : { ...sanitizeUiPreferenceSources(cfg.uiPreferenceSources, prevUiPrefs) };
+      const nextSources = unreadable ? {} : { ...sanitizeUiPreferenceSources(cfg.uiPreferenceSources, prevUiPrefs) };
       const nextUiPrefs: PersistedUiPreferences = { ...prevUiPrefs };
       for (const key of UI_PREFERENCE_KEYS) {
         const incoming = patchUiPrefs[key];
         if (incoming === undefined) continue;
-        if (uiPreferenceSource === 'migrated' && prevUiPrefs[key] !== undefined) {
-          continue;
-        }
+        if (uiPreferenceSource === 'migrated' && prevUiPrefs[key] !== undefined) continue;
         (nextUiPrefs as Record<string, unknown>)[key] = incoming;
         nextSources[key] = uiPreferenceSource;
       }
@@ -1074,6 +1070,10 @@ export class ProviderService {
       nextSettings = merged;
       const cleanedSources = sanitizeUiPreferenceSources(nextSources, nextUiPrefs);
       const nextConfig: OpenTvConfigFile = { ...cfg, settings: merged };
+      // Let idle CLI/MCP processes detect an intervening opt-out even after a new grant.
+      if (prior.telemetryEnabled && !merged.telemetryEnabled) {
+        nextConfig.telemetryRevocation = (Number.isSafeInteger(cfg.telemetryRevocation) ? Number(cfg.telemetryRevocation) : 0) + 1;
+      }
       if (patchUiPrefs.locale && uiPreferenceSource === 'explicit') delete nextConfig.desktopLocaleDefault;
       if (Object.keys(cleanedSources).length > 0) nextConfig.uiPreferenceSources = cleanedSources;
       else delete nextConfig.uiPreferenceSources;
