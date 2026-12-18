@@ -100,6 +100,8 @@ function providerCoversNodeType(
   ) {
     return false;
   }
+  // ImagineArt has no audio models either.
+  if (nodeType === 'audio' && provider.kind === 'imagineart') return false;
   return true;
 }
 

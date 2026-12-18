@@ -592,12 +592,12 @@ function sanitizeProviderForClient(provider: ProviderConfig): ProviderConfig {
   };
 }
 
-function buildDefaultProviders(): ProviderConfig[] {
+function buildDefaultProviders(env = process.env): ProviderConfig[] {
   loadLocalEnvOnce();
   const atlasKey = process.env.ATLASCLOUD_API_KEY?.trim() || '';
   const falKey = process.env.FAL_API_KEY?.trim() || '';
   const waveKey = process.env.WAVESPEED_API_KEY?.trim() || '';
-  const imagineKey = process.env.IMAGINE_API_KEY?.trim() || '';
+  const imagineKey = env.IMAGINE_API_KEY?.trim() || '';
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim() || '';
   const openAiKey = process.env.OPENAI_API_KEY?.trim() || '';
   const geminiKey = process.env.GEMINI_API_KEY?.trim() || '';
@@ -657,8 +657,7 @@ function buildDefaultProviders(): ProviderConfig[] {
       baseUrl: DEFAULT_IMAGINEART_BASE_URL,
       ...(imagineKey ? { apiKey: imagineKey } : {}),
       defaultImageModel: 'imagineart:imagineart-2.0',
-      defaultVideoModel: 'imagineart:imagineart-frame-1.0',
-      notes: 'ImagineArt image and avatar video models, plus partner models (Kling, Seedance, Nano Banana) through one key.',
+      notes: 'ImagineArt image and video models, plus partner models (Kling, Seedance, Nano Banana) through one key.',
       updatedAt: now,
     },
     {
@@ -758,7 +757,9 @@ const MODEL_CATALOG_CACHE_TTL_MS = 30_000;
 // Known incompatibilities are preflight failures. Marking a request as dispatched
 // before these checks would leave the node waiting for a job that never existed.
 function checkProviderSupport(provider: ProviderConfig, modality: ModelModality, modelId = '') {
-  const unsupported = provider.kind === 'local-video'
+  const unsupported = provider.kind === 'imagineart'
+    ? modality === 'text' || modality === 'audio'
+    : provider.kind === 'local-video'
     ? modality === 'audio' || modality === 'text' || (modality === 'image' && detectLocalVideoEngine(provider) === 'h3c')
     : provider.kind === 'openai-compatible' && modality === 'video'
       && !isArkVideoModel(provider.id, provider.baseUrl ?? '', modelId);
@@ -2101,6 +2102,7 @@ export class ProviderService {
     }
 
     if (resolvedId.startsWith('imagineart:')) {
+      if (pinned?.kind !== 'imagineart') checkSavedKey(providers, 'imagineart');
       const provider = pinned?.kind === 'imagineart' ? pinned : pickProvider('imagineart', 'imagineart');
       if (!provider?.apiKey?.trim()) throw new MissingProviderCredentialsError('ImagineArt API key is missing.');
       if (provider) {
@@ -3029,6 +3031,8 @@ export class ProviderService {
         modality: 'image',
         prompt: req.prompt,
         image: req.referenceImages?.[0],
+        aspectRatio: req.aspectRatio,
+        resolution: req.resolution,
         extraParams: req.extraParams,
         baseUrl: provider.baseUrl,
         signal: req.signal,
@@ -3268,6 +3272,12 @@ export class ProviderService {
         modality: 'video',
         prompt: req.prompt,
         image,
+        lastImage: req.lastImage,
+        audio: req.audio,
+        aspectRatio: req.aspectRatio,
+        resolution: req.resolution,
+        duration: req.duration,
+        generateAudio: req.generateAudio,
         extraParams: req.extraParams,
         baseUrl: provider.baseUrl,
         signal: req.signal,
