@@ -43,7 +43,7 @@ function fixture() {
     },
     providers: {
       listModels: async () => [{ ...videoModel, id: 'opendesign:another' }, videoModel],
-      getUserSettings: async () => ({ defaultModels: { video: videoModel.id } }),
+      getConfiguredModelDefaults: async () => ({ video: videoModel.id }),
       listProviders: async () => [],
       mediaCatalog: async () => () => ({ entry: videoModel }),
       resolveNodeModelBinding: async (input: Record<string, unknown>) => {

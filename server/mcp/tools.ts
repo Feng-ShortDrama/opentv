@@ -2343,7 +2343,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         );
       }
       if (deps.projectScope) models = models.filter(isModelAvailable);
-      const defaults = (await deps.providers.getUserSettings()).defaultModels;
+      const defaults = await deps.providers.getConfiguredModelDefaults();
       const ranked = rankAgentModels(models, defaults);
       const totalCount = models.length;
       const availableCount = models.filter(isModelAvailable).length;

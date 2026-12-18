@@ -47,7 +47,7 @@ import {
 } from '../../shared/agent-utils.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
 import { requiresSpecializedModel } from '../../shared/account-models.ts';
-import { rankAgentModels } from './model-catalog.ts';
+import { listNativeModels } from './model-catalog.ts';
 import { isModelAvailable, NODE_RESOLUTIONS } from '../../shared/model-capabilities.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
@@ -119,7 +119,7 @@ import {
 } from './discovery.ts';
 import { AgentSettingsConflict, compactDecisions, resolveTurnDecisions } from './turn-decisions.ts';
 import { canvasWrites, computeStructuralCanvasRevision, TurnGuard } from './turn-guard.ts';
-import { nativeModelSummary, portraitChecks, summarizeNode } from './model-context.ts';
+import { portraitChecks, summarizeNode } from './model-context.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 import { resolveTrackingBillingRoute, type TrackingBillingRoute } from '../../shared/tracking-config.ts';
@@ -2930,24 +2930,12 @@ ${choiceHint}
         return { result: { files } };
       }
       case 'list_models': {
+        const models = await listNativeModels(this.providers, args);
         const providerId = typeof args.providerId === 'string' ? args.providerId : undefined;
-        const models = (
-          await this.providers.listModels({
-            providerId,
-            modality: args.modality as any,
-            query: typeof args.query === 'string' ? args.query : undefined,
-          })
-        ).filter(isModelAvailable);
         if (providerId && args.modality === 'audio' && !models.length && !args.query) {
           return { result: { models: [], reason: `Provider "${providerId}" 没有可用的 TTS 模型，请先确认配音渠道。` } };
         }
-        const ranked = rankAgentModels(models, (await this.providers.getUserSettings()).defaultModels);
-        return {
-          result: ranked.slice(0, 30).map((m) => ({
-            ...nativeModelSummary(m),
-            isUserDefault: m.isUserDefault,
-          })),
-        };
+        return { result: models };
       }
       case 'get_canvas': {
         const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);

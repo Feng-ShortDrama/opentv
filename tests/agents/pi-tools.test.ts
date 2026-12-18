@@ -643,3 +643,27 @@ test('director sees all 11 image choices and the saved default before paging int
   assert.equal(filtered.models[0].id, ids[0]);
   assert.ok(!filtered.models[0].isUserDefault);
 });
+
+test('director distinguishes automatic AtlasCloud presets from a deliberate choice in a mixed catalog', async t => {
+  const { deps, ctx, tool } = await fixture(t);
+  const { providers } = deps;
+  const preset = (await providers.getUserSettings()).defaultModels!.image!;
+  const cloud = 'opendesign:nano-banana-3';
+  const models = [cloud, preset].map((id, index) => ({
+    id, name: id, modality: 'image', providerId: index ? 'atlascloud' : 'opendesign-account', available: true,
+  }));
+  t.mock.method(providers, 'listModels', async () => models);
+  const list = async () => JSON.parse(text(await tool('list_models').execute({ modality: 'image' }, ctx))).models;
+  await providers.updateUserSettings({ defaultResolution: '1080p' });
+  assert.equal((await list())[0].id, cloud);
+  const legacy = (await providers.getUserSettings()).defaultModels!;
+  await providers.updateUserSettings({ defaultModels: { ...legacy, video: 'opendesign:custom' } });
+  assert.equal((await list()).some((m: { isUserDefault?: boolean }) => m.isUserDefault), false);
+  await providers.updateUserSettings({ defaultModels: { image: preset } });
+  const selected = (await list())[0];
+  assert.equal(selected.id, preset);
+  assert.equal(selected.isUserDefault, true);
+  assert.equal((await providers.getConfiguredModelDefaults()).video, 'opendesign:custom');
+  await providers.updateUserSettings({ defaultModels: { image: cloud } });
+  assert.equal((await list())[0].id, cloud);
+});
