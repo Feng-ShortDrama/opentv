@@ -318,10 +318,11 @@ async function main({ argv, env: hostEnv }: Pick<NodeJS.Process, 'argv' | 'env'>
       SESSION_SECRET: randomBytes(24).toString('hex'),
     };
 
+    const { s3AccessKey: accessKeyId, s3SecretKey: secretAccessKey } = infra;
     const store = storage(env, {
       endpoint: infra.s3Endpoint,
       forcePathStyle: true,
-      credentials: { accessKeyId: infra.s3AccessKey, secretAccessKey: infra.s3SecretKey },
+      credentials: { accessKeyId, secretAccessKey },
     });
     cleanups.push(() => store.client.destroy());
 

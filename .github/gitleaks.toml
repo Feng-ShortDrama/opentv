@@ -26,3 +26,11 @@ targetRules = ["generic-api-key"]
 paths = ['''(^|/)tests/tracking-device-and-guards\.test\.ts$''']
 regexTarget = "secret"
 regexes = ['''^SECRET-OS-HW-UUID-99887766$''']
+
+[[allowlists]]
+description = "Property access expression infra.s3SecretKey in earlier PR commit of scripts/dev-platform.ts"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)scripts/dev-platform\.ts$''']
+regexTarget = "secret"
+regexes = ['''^infra\.s3SecretKey$''']
