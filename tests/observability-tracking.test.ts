@@ -147,6 +147,7 @@ test('adaptation preview and full generation preserve distinct click IDs across 
   }));
   const canvas = { id: 'story', revision: 'v1', nodes, edges: [] };
   let submissions = 0;
+  let polled = 0;
   const base = url + '/api/projects/fixture/canvases/story';
   await page.setRequestInterception(true);
   page.on('request', req => {
@@ -157,8 +158,16 @@ test('adaptation preview and full generation preserve distinct click IDs across 
       workflow: { projectId: 'fixture', canvasId: 'story', runId: 'r1', characters: [], scenes: [], shots, aspectRatio: '9:16' },
       activeRunId: 'r1', runs: [],
     });
-    if (req.url() === base + '/run') submissions++;
-    if (req.url() === base || req.url() === base + '/run') return reply({ canvas });
+    if (req.url() === base) return reply({ canvas });
+    if (req.url() === base + '/run') {
+      const jobId = 'batch-' + (++submissions);
+      return reply({ jobId, job: { id: jobId, projectId: 'fixture', canvasId: 'story', kind: 'workflow', status: 'running' } });
+    }
+    if (req.url().startsWith(url + '/api/jobs/batch-')) {
+      polled++;
+      const job = { id: 'batch-' + submissions, projectId: 'fixture', canvasId: 'story', kind: 'workflow', status: 'completed' };
+      return reply({ job, result: { canvas, job } });
+    }
     if (req.method() === 'POST' && req.url() !== collector.url) return req.abort();
     return new URL(req.url()).hostname === '127.0.0.1' ? req.continue() : req.abort();
   });
@@ -186,6 +195,8 @@ test('adaptation preview and full generation preserve distinct click IDs across 
   const blocked = () => collector.events.filter(e => e.event === 'creation_blocked');
   await waitForCondition(() => blocked().length > 0, 12000);
   assert.equal(submissions, 2);
+  assert.equal(polled, 2);
+  assert.ok(!collector.events.some(e => e.event === 'submission_issue'));
   assert.equal(blocked().length, 1);
   assert.partialDeepStrictEqual(blocked()[0].properties, { stage: 'full', error_category: 'busy', disposition: 'blocked' });
   const action = blocked()[0].properties?.action_id;
