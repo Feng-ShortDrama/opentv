@@ -43,6 +43,7 @@
   },
   "scripts": {
     "dev": "concurrently -n server,web -c cyan,magenta \"node --experimental-strip-types server/index.ts --dev\" \"vite --config web/vite.config.ts\"",
+    "dev:platform": "node --experimental-strip-types scripts/dev-platform.ts",
     "dev:server": "node --experimental-strip-types server/index.ts --dev",
     "dev:web": "vite --config web/vite.config.ts",
     "start": "node --experimental-strip-types server/index.ts",
