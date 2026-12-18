@@ -15,6 +15,7 @@ import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import type { WorkflowTemplate } from '@shared/types';
+import { cloudEnabled } from '@/api/cloud';
 import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
@@ -427,19 +428,23 @@ export const AllToolsDrawer: React.FC = () => {
           keywords: '3d director stage mannequin blocking 导演台 虚拟片场',
           onClick: openNewDirector3D,
         },
-        {
-          id: 'sculta-3d',
-          title: isZh ? '3D 建模工作室' : '3D Modeling Studio',
-          desc: isZh
-            ? '编辑建模代码，导出 GLB 模型和四视图'
-            : 'Edit modeling code and export a GLB model and four views',
-          icon: <RiCodeSSlashLine size={16} aria-hidden="true" />,
-          keywords: 'sculta 3d rust glb code 参数化 建模',
-          onClick: () => {
-            openModal('sculta-3d');
-            closeIfFloating();
-          },
-        },
+        ...(cloudEnabled('Sculta3D')
+          ? [
+              {
+                id: 'sculta-3d',
+                title: isZh ? '3D 建模工作室' : '3D Modeling Studio',
+                desc: isZh
+                  ? '编辑建模代码，导出 GLB 模型和四视图'
+                  : 'Edit modeling code and export a GLB model and four views',
+                icon: <RiCodeSSlashLine size={16} aria-hidden="true" />,
+                keywords: 'sculta 3d rust glb code 参数化 建模',
+                onClick: () => {
+                  openModal('sculta-3d');
+                  closeIfFloating();
+                },
+              },
+            ]
+          : []),
         {
           id: 'stage3d-v2v',
           title: isZh ? '3D 运镜白模重绘 (V2V)' : '3D Camera Blockout (V2V)',

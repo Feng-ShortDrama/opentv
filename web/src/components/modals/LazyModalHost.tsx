@@ -1,4 +1,5 @@
 import { useNavigate } from 'react-router';
+import { cloudEnabled } from '../../api/cloud';
 import { useAppStore } from '../../store/useAppStore';
 import { lazyWithRetry } from '../../utils/lazyWithRetry';
 import { LazyBoundary } from '../common/RouteBoundary';
@@ -79,7 +80,7 @@ export function LazyModalHost() {
       {modal.kind === 'shortcuts' && <ShortcutsModal />}
       {modal.kind === 'help' && <HelpModal />}
       {modal.kind === 'link-folder' && <LinkFolderModal />}
-      {modal.kind === 'sculta-3d' && (
+      {modal.kind === 'sculta-3d' && cloudEnabled('Sculta3D') && (
         <ScultaStudioModal initialAssetPath={modal.initialAssetPath} />
       )}
       {modal.kind === 'provider-setup' && (

@@ -369,3 +369,32 @@ test('PAT management is project scoped, read-only by default, and never sends a 
   await api.revokeCredential('p', credentials[0].credentialId);
   assert.deepEqual(calls, ['POST /projects/p/mcp-tokens', 'GET /projects/p/mcp-tokens', 'DELETE /projects/p/mcp-tokens/test']);
 });
+
+test('OPEND-7818: sculta-3d modal is blocked when Sculta3D feature is missing or false in cloud mode', async t => {
+  const vite = await createTestViteModuleLoader(t);
+  Object.assign(globalThis, {
+    document: { documentElement: { setAttribute() {}, style: {} } },
+    window: { matchMedia: () => ({ matches: false }), setTimeout, clearTimeout },
+  });
+  const cloud = await vite.ssrLoadModule('/src/api/cloud.ts');
+  const { useAppStore, initializeStore } = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  const store = initializeStore({ get: () => null, set() {} });
+  t.after(async () => {
+    cloud.switchWorkspace();
+    await store.dispose();
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+
+  cloud.switchWorkspace('one');
+  useAppStore.getState().openModal('sculta-3d');
+  assert.equal(useAppStore.getState().modal.kind, 'none');
+
+  cloud.cloudScope()!.features = { ...cloudFeatures, Sculta3D: false };
+  useAppStore.getState().openModal('sculta-3d');
+  assert.equal(useAppStore.getState().modal.kind, 'none');
+
+  cloud.cloudScope()!.features = { ...cloudFeatures, Sculta3D: true };
+  useAppStore.getState().openModal('sculta-3d', 'assets/stage.glb');
+  assert.deepEqual(useAppStore.getState().modal, { kind: 'sculta-3d', initialAssetPath: 'assets/stage.glb' });
+});

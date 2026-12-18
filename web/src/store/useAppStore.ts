@@ -1,4 +1,4 @@
-import { cloudScope, isCloud, subscribeWorkspace } from '../api/cloud';
+import { cloudEnabled, cloudScope, isCloud, subscribeWorkspace } from '../api/cloud';
 import { createConfirmationRequest, type ConfirmationState } from './appConfirmation';
 import { BRAND } from '../../../shared/brand.ts';
 import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
@@ -4746,6 +4746,7 @@ function createAppStore(
       if (!canOpenExport(get())) return;
       set({ modal: { kind: 'export', tab: section === 'bundle' ? 'bundle' : 'video' } });
     } else if (kind === 'sculta-3d') {
+      if (!cloudEnabled('Sculta3D')) return;
       set({ modal: { kind: 'sculta-3d', initialAssetPath: section } });
     } else if (kind === 'director-3d') {
       set({ modal: { kind: 'director-3d', nodeId: section ?? '' } });
