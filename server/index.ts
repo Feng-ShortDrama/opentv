@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { BRAND } from '../shared/brand.ts';
 import { withTraceSampling } from './providers/amr-request.ts';
 import { prepareDesktopEnvironment } from './desktop-tools.ts';
@@ -353,11 +354,12 @@ export async function createServer(
   const unavailable = (c: Context) => c.json({ error: 'Temporarily disabled' }, 503, { 'Cache-Control': 'no-store' });
 
   const tracker = new OpenTvTracker({
-    configFilePath: providers.configPath,
-    configDir: path.dirname(providers.configPath),
-    getUserId: getCachedAccountUserId,
-    ...options.tracking,
+    configFilePath: providers.configPath, configDir: path.dirname(providers.configPath),
+    getUserId: getCachedAccountUserId, ...options.tracking,
   });
+  const readPublicOrigin = () => process.env.OPENTV_PUBLIC_ORIGIN?.trim().replace(/\/+$/, '');
+  const isDirectLoopback = (req: Request) => !['x-forwarded-for', 'x-forwarded-host', 'forwarded'].some((h) => req.headers.has(h));
+  const isLocalStudio = (c: Context) => !options.canAccessProject && !/^https?:\/\//i.test(readPublicOrigin() ?? '') && !!localRequestPort(c.req.raw, peerSocket(c)) && isDirectLoopback(c.req.raw);
 
   // Capture only the validated, consented identity at submission. A queued
   // turn may run after the user has switched accounts or left the page.
@@ -569,9 +571,7 @@ export async function createServer(
   });
 
   api.get('/tracking/config', (c) => {
-    return c.json(tracker.getBrowserRuntimeConfig(), 200, {
-      'Cache-Control': 'no-store',
-    });
+    return c.json(tracker.getBrowserRuntimeConfig({ includeDeviceId: isLocalStudio(c), request: c.req.raw }), 200, { 'Cache-Control': 'no-store' });
   });
 
   const allowed = (c: Context, id: string) => options.canAccessProject?.(c.req.raw, id) ?? true;
@@ -677,6 +677,11 @@ export async function createServer(
 
   // ==================== PROJECTS ====================
 
+  // A locked keychain must not hold up the canvas. Let any migration finish in the background.
+  const startupDraftScope = (c: Context) => !options.canAccessProject && c.req.header('X-OpenTV-Draft-Scope') === '1'
+    ? Promise.race([providers.getCanvasDraftScope(), delay(400, undefined, { ref: false })]).catch(() => undefined)
+    : undefined;
+
   api.get('/projects', async (c) => {
     const warnings = new Set<string>();
     const projects = await store.listProjects((message) => warnings.add(message));
@@ -703,12 +708,8 @@ export async function createServer(
           aspectRatio: body.aspectRatio,
         })
       : await store.createProject({
-          id: body.id,
-          name: body.name || '未命名创作项目',
-          kind: body.kind,
-          aspectRatio: body.aspectRatio,
-          description: body.description,
-          tags: body.tags,
+          id: body.id, name: body.name || '未命名创作项目', kind: body.kind,
+          aspectRatio: body.aspectRatio, description: body.description, tags: body.tags,
         });
 
     if (body.initialPrompt?.trim() && result.canvas.nodes.length === 0) {
@@ -744,7 +745,7 @@ export async function createServer(
       ctx: extractRequestTrackingContext(c.req.raw),
     });
 
-    return c.json({ ...result, project: clientProject(result.project) }, 201);
+    return c.json({ ...result, project: clientProject(result.project), draftScope: await startupDraftScope(c) }, 201);
   }));
 
   api.post('/projects/link', async (c) => {
@@ -828,13 +829,11 @@ export async function createServer(
   });
 
   api.get('/projects/:id', async (c) => {
-    const projectId = c.req.param('id');
-    const project = await store.getProject(projectId);
+    const project = await store.getProject(c.req.param('id'));
     await store.readAssetIndex(project.rootDir);
     const canvases = await store.readCanvases(project, c.req.query('includeAllCanvases') === '1');
-    const activeCanvas =
-      canvases.find((cv) => cv.id === project.activeCanvasId) ?? canvases[0];
-    return c.json({ project: clientProject(project), canvases, activeCanvas });
+    const activeCanvas = canvases.find(cv => cv.id === project.activeCanvasId) ?? canvases[0];
+    return c.json({ project: clientProject(project), canvases, activeCanvas, draftScope: await startupDraftScope(c) }, 200, { 'Cache-Control': 'no-store' });
   });
 
   const handleProjectUpdate = async (c: { req: { param: (k: string) => string; json: () => Promise<unknown> }; json: (d: unknown) => Response }) => {
@@ -2270,7 +2269,7 @@ export async function createServer(
 
   api.get('/jobs/:jid/download', (c) => {
     const job = scopedJob(c, c.req.param('jid'));
-    return job ? jobs.download(job, c.req.header('range')) : c.notFound();
+    return job ? jobs.download(job, c.req.raw) : c.notFound();
   });
 
   api.post('/jobs/:jid/cancel', (c) => {
@@ -3649,7 +3648,7 @@ export async function createServer(
     const indexPath = path.join(webDistDir, 'index.html');
     const hasDist = existsSync(webDistDir);
 
-    const publicOrigin = process.env.OPENTV_PUBLIC_ORIGIN?.trim().replace(/\/+$/, '');
+    const publicOrigin = readPublicOrigin();
     const hasPublicOrigin = Boolean(publicOrigin && /^https?:\/\//i.test(publicOrigin));
 
     if (hasDist) {
@@ -3738,9 +3737,8 @@ export async function createServer(
       }
       throw err;
     }
-    const trackingConfig = tracker.getBrowserRuntimeConfig();
-    const localStudio = !options.canAccessProject && !hasPublicOrigin
-      && !!localRequestPort(c.req.raw, peerSocket(c));
+    const localStudio = !options.canAccessProject && !hasPublicOrigin && !!localRequestPort(c.req.raw, peerSocket(c));
+    const trackingConfig = tracker.getBrowserRuntimeConfig({ includeDeviceId: localStudio && isDirectLoopback(c.req.raw), request: c.req.raw });
     const dshEmbed = c.req.query('hostChrome') === '1' && localStudio;
     noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(
       html, trackingConfig.tracert?.endpoint, dshEmbed, localStudio ? asrWsUrl : undefined,
@@ -3837,7 +3835,7 @@ export async function createServer(
     cancelLocalH3(providers);
     const clearState = shouldWriteRuntimeState && clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
     const results = await Promise.allSettled([closeWatcher, clearState, cancelPendingLogin(), runtime?.close(), stopLocalModelProcesses(),
-      children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady(startupMcpReady)]);
+      children.close(), jobs.close(stopped), agentRuntime.close(), waitForStartupMcpReady(startupMcpReady)]);
     await providers.drainWrites();
     await tracker.shutdown(Math.max(1, Math.ceil(deadline - performance.now())));
     for (const result of results) if (result.status === 'rejected') throw result.reason;
