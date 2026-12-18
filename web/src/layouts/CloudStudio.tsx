@@ -9,12 +9,11 @@ import { useAppStore } from '../store/useAppStore';
 export function CloudStudio() {
   const { pathname } = useLocation();
   const target = parseWorkspacePath(pathname);
-  const project = useAppStore(s => s.activeProjectId);
   const handleAppEvent = useAppStore(s => s.handleAppEvent);
 
   useEffect(() => subscribeEvents((event: AppEvent) => {
     handleAppEvent(event);
-  }, target?.projectId ?? project), [handleAppEvent, project, target?.projectId]);
+  }), [handleAppEvent]);
 
   const disabled = /^\/(settings|plugins|pricing|usage|skills|academy|challenge)(\/|$)/.test(pathname) ||
     (pathname === '/remake' && !cloudEnabled('AdaptStudio')) ||

@@ -419,9 +419,10 @@ test('cloud mount keeps a single stream through navigation and clears the old wo
       { id: workspace, name: 'Film-' + workspace, createdAt: '2026-01-01' },
     ] });
     if (url.endsWith('/mcp-tokens')) return Response.json({ credentials: [] });
-    if (url.endsWith('/projects/one')) return Response.json({
-      project: { id: 'one', name: 'Film-one', createdAt: '2026-01-01' },
-    });
+    if (url.endsWith('/projects/one') || url.endsWith('/projects/two')) {
+      const id = url.endsWith('/two') ? 'two' : 'one';
+      return Response.json({ project: { id, name: 'Film-' + id, createdAt: '2026-01-01' } });
+    }
     const canvas = { id: 'c', revision: '1', graph: {}, nodePositions: {} };
     if (url.endsWith('/canvases')) return Response.json({ canvases: [canvas] });
     if (url.endsWith('/canvases/c')) return Response.json(canvas);
@@ -431,24 +432,20 @@ test('cloud mount keeps a single stream through navigation and clears the old wo
   const el = window.document.body.appendChild(window.document.createElement('div'));
   const handle = await mount(el, host.context());
   try {
-    await waitFor(() => el.querySelector('.otv-cloud-actions'));
-    assert.equal(el.querySelectorAll('.otv-home-sidebar,.otv-row1,[data-testid="home-composer-input"]').length, 0);
-    assert.equal(el.querySelectorAll('.otv-cloud-actions button').length, 6);
-    el.querySelector('.otv-cloud-nav button[aria-expanded]').click();
-    await waitFor(() => el.querySelector('.otv-cloud-thread'));
-    (await waitFor(() => el.querySelector('a.otv-recent-project'))).click();
-    await waitFor(() => el.querySelector('.otv-workspace'));
-    assert.ok(el.querySelector('.otv-cloud-thread'));
-    assert.equal(el.querySelectorAll('.otv-row1,.otv-home-sidebar,[data-agent-open="true"]').length, 0);
-    assert.deepEqual(opened, ['one']);
-    el.querySelector('.otv-cloud-nav button:last-child').click();
-    await waitFor(() => el.querySelector('option')?.textContent === 'Film-one');
-    assert.ok(el.querySelector('.otv-cloud-thread'));
+    await waitFor(() => el.querySelector('[data-testid="home-composer-input"]'));
+    assert.ok(el.querySelector('.otv-home-sidebar'));
+    assert.equal(el.querySelectorAll('.otv-cloud-nav,.otv-cloud-actions,.otv-sidebar-footer,.otv-row1').length, 0);
+    (await waitFor(() => el.querySelector('[data-testid="nav-mcp"]'))).click();
+    await waitFor(() => el.querySelector('.otv-mcp-host-name')?.textContent === 'Film-one');
     assert.deepEqual(opened, ['one']);
     host.state.account = account('two');
     host.emit('session@1', 'accountChanged', host.state.account);
-    await waitFor(() => el.querySelector('option')?.textContent === 'Film-two');
-    assert.equal(el.querySelector('.otv-cloud-thread'), null);
+    await waitFor(() => el.querySelector('.otv-mcp-host-name')?.textContent === 'Film-two');
+    assert.deepEqual(opened, ['one', 'two']);
+    el.querySelector('[data-testid="nav-home"]').click();
+    (await waitFor(() => el.querySelector('a.otv-recent-project'))).click();
+    await waitFor(() => el.querySelector('.otv-workspace'));
+    assert.equal(el.querySelectorAll('.otv-row1,.otv-home-sidebar,[data-agent-open="true"]').length, 0);
     assert.deepEqual(opened, ['one', 'two']);
     assert.equal(streams.size, 1);
     assert.ok(calls.every(({ workspace }) => workspace));
