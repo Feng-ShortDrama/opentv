@@ -356,19 +356,31 @@ test('same-port retry retires a committed source before accepting a deletion', a
   const active = new URL(first.origin).port;
   const previous = active === '41730' ? '41731' : '41730';
   await first.ui('home-composer-input').fill('new custom');
+  // Native appData can survive across tests. Model the committed copy on
+  // both origins explicitly instead of assuming the active one lacks this key.
+  const storageId = { securityOrigin: first.origin, isLocalStorage: true };
+  const key = 'legacy.preference';
+  const client = await first.page.context().newCDPSession(first.page);
+  await client.send('DOMStorage.setDOMStorageItem', { storageId, key, value: 'keep' });
   const profile = await seedLegacyStorage(first, previous, 'old draft');
   await first.stop();
   // Simulate interruption after the target write and before source cleanup.
   await writeFile(join(profile, 'renderer-port'), `v2:${active}:${previous}`);
   desktop.env.OPENTV_PORT = active;
   const retry = await desktop.start();
+  expect(retry.origin).toBe(first.origin);
   await expect(retry.ui('home-composer-input')).toHaveValue('new custom');
+  expect(await rendererEntries(retry)).toContainEqual([key, 'keep']);
+  const retryClient = await retry.page.context().newCDPSession(retry.page);
+  await retryClient.send('DOMStorage.removeDOMStorageItem', { storageId, key });
+  expect(new Map(await rendererEntries(retry)).has(key)).toBe(false);
   await retry.ui('home-composer-input').fill('');
   await retry.stop();
   desktop.env.OPENTV_PORT = previous;
   const back = await desktop.start();
+  expect(new URL(back.origin).port).toBe(previous);
   await expect(back.ui('home-composer-input')).toHaveValue('');
-  expect(new Map(await rendererEntries(back)).has('legacy.preference')).toBe(false);
+  expect(new Map(await rendererEntries(back)).has(key)).toBe(false);
   await back.stop();
 });
 
