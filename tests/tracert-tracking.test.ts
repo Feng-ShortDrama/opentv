@@ -289,7 +289,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     await utimes(dump, new Date(now - 5000), new Date(now - 5000));
     await start().recovered;
     assert.partialDeepStrictEqual(facts[4], { status: 'crashed', process_role: 'unknown', session_duration_ms: 5000 });
-    assert.equal(facts[4].release_channel, 'candidate');
+    assert.partialDeepStrictEqual(facts[4], { release_channel: 'candidate', current_version: '0.1.3-test.3' });
     await utimes(dump, 1, 1);
     const nested = path.join(dir, 'Crashpad', 'upload-candidate-prod', 'pending');
     await mkdir(nested, { recursive: true });
