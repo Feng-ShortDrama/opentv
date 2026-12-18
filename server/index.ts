@@ -2270,7 +2270,7 @@ export async function createServer(
 
   api.get('/jobs/:jid/download', (c) => {
     const job = scopedJob(c, c.req.param('jid'));
-    return job ? jobs.download(job, c.req.header('range')) : c.notFound();
+    return job ? jobs.download(job, c.req.raw) : c.notFound();
   });
 
   api.post('/jobs/:jid/cancel', (c) => {
@@ -3837,7 +3837,7 @@ export async function createServer(
     cancelLocalH3(providers);
     const clearState = shouldWriteRuntimeState && clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
     const results = await Promise.allSettled([closeWatcher, clearState, cancelPendingLogin(), runtime?.close(), stopLocalModelProcesses(),
-      children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady(startupMcpReady)]);
+      children.close(), jobs.close(stopped), agentRuntime.close(), waitForStartupMcpReady(startupMcpReady)]);
     await providers.drainWrites();
     await tracker.shutdown(Math.max(1, Math.ceil(deadline - performance.now())));
     for (const result of results) if (result.status === 'rejected') throw result.reason;

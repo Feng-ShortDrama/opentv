@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { testHttpShutdown } from './helpers/http-shutdown.ts';
 import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +14,6 @@ import { ApiError, abortJobRequests, pollJob } from '../web/src/api/job-poll.ts'
 import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from './fixtures/server.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
-import { eventBus } from '../server/events.ts';
 import { rendererPolicy } from '../server/renderer-policy.ts';
 import { standaloneApiPrefix } from '../shared/api-prefix.ts';
 import {
@@ -717,31 +715,6 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       assert.deepEqual(await covers('.otv-media-stage img', 3), projects);
     }
   });
-
-  async function eventServer(initialProxy?: Promise<void>) {
-    const dir = await makeTempDir('opentv-sse-shutdown-');
-    return createServer({
-      port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
-      initialProxy, configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
-      enableWatcher: false, writeRuntimeState: false,
-    });
-  }
-
-  it('immediately releases an event subscription if the client already aborted', async () => {
-    const handle = await eventServer();
-    const initial = eventBus.subscriberCount;
-    const response = await handle.app.request(`${standaloneApiPrefix}/events`, { signal: AbortSignal.abort() });
-    try {
-      assert.equal(response.status, 200);
-      assert.equal(eventBus.subscriberCount, initial);
-      assert.match(await response.text(), /event: connected/);
-    } finally {
-      if (!response.bodyUsed) await response.body?.cancel();
-      await handle.close();
-    }
-  });
-
-  testHttpShutdown(eventServer);
 
   it('filters sibling subtitles and opens only the chosen asset preview (OPEND-7326)', async context => {
     const chrome = resolveChromeBinary();

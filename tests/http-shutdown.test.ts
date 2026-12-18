@@ -1,17 +1,45 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { open, readFile } from 'node:fs/promises';
+import { mkdtemp, open, readdir, readFile, rm } from 'node:fs/promises';
 import { createServer as createHttpServer, get } from 'node:http';
 import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { it } from 'node:test';
-import { httpShutdown } from '../../server/http-shutdown.ts';
-import { hostedApiPrefix, standaloneApiPrefix } from '../../shared/api-prefix.ts';
-import { pollJob } from '../../web/src/api/job-poll.ts';
-import type { createServer } from '../fixtures/server.ts';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { httpShutdown } from '../server/http-shutdown.ts';
+import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
+import { pollJob } from '../web/src/api/job-poll.ts';
+import { eventBus } from '../server/events.ts';
+import { createServer } from './fixtures/server.ts';
 
-export function testHttpShutdown(eventServer: (initialProxy?: Promise<void>) => ReturnType<typeof createServer>) {
+describe('HTTP shutdown', () => {
+  let dir: string;
+  beforeEach(async () => { dir = await mkdtemp(path.join(tmpdir(), 'opentv-http-shutdown-')); });
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+
+  async function eventServer(initialProxy?: Promise<void>) {
+    return createServer({
+      port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
+      initialProxy, configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
+      jobLimits: { tempRoot: dir }, enableWatcher: false, writeRuntimeState: false,
+    });
+  }
+
+  it('immediately releases an event subscription if the client already aborted', async () => {
+    const handle = await eventServer();
+    const initial = eventBus.subscriberCount;
+    const response = await handle.app.request(`${standaloneApiPrefix}/events`, { signal: AbortSignal.abort() });
+    try {
+      assert.equal(response.status, 200);
+      assert.equal(eventBus.subscriberCount, initial);
+      assert.match(await response.text(), /event: connected/);
+    } finally {
+      if (!response.bodyUsed) await response.body?.cancel();
+      await handle.close();
+    }
+  });
+
   it('drains preconnects and partial headers and resets shutdown on the next listen', { timeout: 5000 }, async t => {
     const handle = await eventServer();
     const { port } = await handle.listen();
@@ -37,6 +65,36 @@ export function testHttpShutdown(eventServer: (initialProxy?: Promise<void>) => 
     assert.match(await stream.text(), /event: connected/);
   });
 
+  const archives = async () => (await readdir(dir)).filter(name => name.startsWith('opentv-export-'));
+
+  async function exportZip(url: string, projectId: string, signal: AbortSignal) {
+    const { downloadUrl } = await pollJob<{ downloadUrl: string }>(
+      async (path, init) => (await fetch(url + '/api' + path, init)).json(),
+      `/projects/${projectId}/export`, { method: 'POST', signal },
+    );
+    assert.equal((await archives()).length, 1);
+    return downloadUrl;
+  }
+
+  it('keeps a completed ZIP available to a download accepted just before shutdown', { timeout: 10_000 }, async t => {
+    const handle = await eventServer();
+    t.after(() => handle.close());
+    const { project } = await handle.store.createProject({ name: 'Accepted ZIP' });
+    const { url } = await handle.listen();
+    const endpoint = await exportZip(url, project.id, t.signal);
+    // Close after the HTTP guard admitted the GET, before the route looks up the archive.
+    const getJob = handle.executor.getJob.bind(handle.executor);
+    t.mock.method(handle.executor, 'getJob', (id: string) => {
+      void handle.close();
+      return getJob(id);
+    });
+    const response = await fetch(url + endpoint);
+    assert.equal(response.status, 200);
+    assert.equal((await response.arrayBuffer()).byteLength, Number(response.headers.get('content-length')));
+    await handle.close();
+    assert.deepEqual(await archives(), []);
+  });
+
   for (const kind of ['media Range', 'completed ZIP export']) {
     it(`finishes a progressing ${kind} download during shutdown`, { timeout: 20_000 }, async t => {
       const handle = await eventServer();
@@ -53,10 +111,18 @@ export function testHttpShutdown(eventServer: (initialProxy?: Promise<void>) => 
       } finally { await file.close(); }
       const { url } = await handle.listen();
       const endpoint = range ? `/api/projects/${project.id}/assets/file?path=${asset}`
-        : (await pollJob<{ downloadUrl: string }>(
-          async (path, init) => (await fetch(url + '/api' + path, init)).json(),
-          `/projects/${project.id}/export`, { method: 'POST', signal: t.signal },
-        )).downloadUrl;
+        : await exportZip(url, project.id, t.signal);
+      if (!range) {
+        const head = await fetch(url + endpoint, { method: 'HEAD' });
+        assert.equal(head.status, 200);
+        assert.equal(head.body, null);
+        // Hold another reader open until the stalled socket is cancelled.
+        const stalled = get(url + endpoint);
+        t.after(() => { stalled.destroy(); });
+        const [paused] = await once(stalled, 'response');
+        assert.equal(paused.statusCode, 200);
+        paused.pause();
+      }
       const request = get(url + endpoint, { headers: range ? { Range: 'bytes=0-' } : {} });
       t.after(() => { request.destroy(); });
       const [response] = await once(request, 'response');
@@ -79,6 +145,7 @@ export function testHttpShutdown(eventServer: (initialProxy?: Promise<void>) => 
       await Promise.all([handle.close(), closed]);
       assert.equal(bytes, expected);
       assert.equal(response.complete, true);
+      assert.deepEqual(await archives(), []);
     });
   }
 
@@ -101,8 +168,38 @@ export function testHttpShutdown(eventServer: (initialProxy?: Promise<void>) => 
     await once(response, 'data');
     const start = performance.now();
     await http.close();
-    assert.ok(performance.now() - start >= 2900);
+    const elapsed = performance.now() - start;
+    assert.ok(elapsed >= 2900 && elapsed < 3500, `shutdown took ${elapsed} ms`);
     assert.equal(response.complete, false);
+  });
+
+  it('does not credit bytes from the previous GET to a pipelined download', { timeout: 5000 }, async t => {
+    const server = createHttpServer();
+    const http = httpShutdown(server);
+    server.listen(0, '127.0.0.1');
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const client = connect(address.port, '127.0.0.1');
+    t.after(() => { client.destroy(); });
+    client.resume();
+    const first = once(server, 'request');
+    const request = 'GET / HTTP/1.1\r\nHost: localhost\r\n\r\n';
+    client.write(request);
+    const [incoming, head] = await first;
+    const second = once(server, 'request');
+    client.write(request);
+    const [, next] = await second;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const closing = http.close();
+    const flushed = once(head, 'finish');
+    head.end('first');
+    await flushed;
+    next.write('second');
+    t.mock.timers.tick(300);
+    assert.equal(incoming.socket.destroyed, true);
+    await closing;
   });
 
   it('drains a paused media Range response', { timeout: 2500 }, async t => {
@@ -256,4 +353,4 @@ export function testHttpShutdown(eventServer: (initialProxy?: Promise<void>) => 
   it('stops the sidecar with an external MCP event stream still open', async () => {
     await assertShutdownWithStreams(await eventServer(), ['/mcp']);
   });
-}
+});
