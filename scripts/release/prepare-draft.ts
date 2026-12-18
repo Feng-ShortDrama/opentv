@@ -7,9 +7,10 @@ import { resolveGitHubRepository } from '../../shared/brand.ts';
 import { assemble } from './assemble.ts';
 import { releaseTarget, requireTagRules, tagCommit } from './tag.ts';
 import { githubApi, publishedNotes, releaseNotes } from './draft-notes.ts';
-import { sha256, sums, versionOf } from './manifest.ts';
+import { sha256, sums, versionOf, type Manifest } from './manifest.ts';
 import { compareVersions } from '../../shared/desktop-version.ts';
 import { installerKey } from './installer-key.ts';
+import { checkPublishedAssets, installerOnlyRelease, marker } from './published-assets.ts';
 import type { Release } from './github.ts';
 import { driverError, driverStep, requireUpgradeDriver } from './check-upgrade-driver.ts';
 import { checkSignedPackages, requireJobs, requireMainCI, releaseApi, type Api, type Job, type Run } from './evidence.ts';
@@ -69,16 +70,12 @@ function checkReleaseEvidence(candidate: Run, stage: 'prerelease' | 'stable' | '
   return baseline;
 }
 
-// The release body survives manual publication and staged promotion without
-// adding an asset to the installed updater's checksummed file set.
-const marker = '<!-- opentv-upgrade ';
 const evidenceHash = (record: string) => createHash('sha256').update(record).digest('hex');
-type Promotion = { channel: string; version: string; tag: string; revokedVersions?: string[]; files: { name: string; sha256: string }[] };
 
 // latest.json is committed before aliases. A retry is still a promotion
 // until the same release has also become GitHub Latest.
-export function pendingPromotion(manifest: Promotion, releaseId: number, repo: string, api = releaseApi(repo)) {
-  if (manifest.channel !== 'stable' || compareVersions(manifest.version, '0.1.4') < 0) return false;
+export function pendingPromotion(manifest: Manifest, releaseId: number, repo: string, api = releaseApi(repo)) {
+  if (!installerOnlyRelease(manifest)) return false;
   const latest: Release = JSON.parse(api('releases/latest'));
   if (latest.id === releaseId) return false;
   // An interrupted rollback already revoked the newer release in latest.json.
@@ -87,20 +84,12 @@ export function pendingPromotion(manifest: Promotion, releaseId: number, repo: s
   return !(manifest.revokedVersions?.includes(previous) && compareVersions(previous, manifest.version) > 0);
 }
 
-export function checkPromotion(manifest: Promotion, releaseId: number, repo: string, api = releaseApi(repo), promoting = true) {
-  if (manifest.channel !== 'stable' || compareVersions(manifest.version, '0.1.4') < 0) return;
+export function checkPromotion(manifest: Manifest, releaseId: number, repo: string, api = releaseApi(repo), promoting = true) {
+  if (!installerOnlyRelease(manifest)) return;
   // A staged rollout or a long upload can outlive a change on GitHub.
   const release: Release = JSON.parse(api(`releases/${releaseId}`));
-  if (release.id !== releaseId || release.tag_name !== manifest.tag || release.draft || release.prerelease ||
-      release.assets.length !== manifest.files.length || !manifest.files.every(file =>
-        release.assets.some(asset => asset.name === file.name && asset.digest === 'sha256:' + file.sha256))) {
-    throw new Error('Published GitHub assets no longer match the verified release manifest');
-  }
-  const parts = release.body?.split(marker);
-  const match = parts?.length === 2 &&
-    /^candidate=([1-9]\d*) attempt=([1-9]\d*) baseline=([1-9]\d*) sha=([a-f0-9]{40}) sums=([a-f0-9]{64}) draft=([1-9]\d*) -->/.exec(parts[1]);
-  if (!match) throw new Error('Missing or invalid stable upgrade evidence in release notes');
-  const [record, id, attempt, baseline, sha, digest, draftId] = match;
+  if (release.id !== releaseId) throw new Error('Published GitHub release ID mismatch');
+  const [record, id, attempt, baseline, sha, , draftId] = checkPublishedAssets(manifest, release)!;
   // Release notes and assets are editable. Only trust a matching record from
   // the tag release workflow, which can still be running its reusable sync job.
   const draft: Run = JSON.parse(api(`actions/runs/${draftId}`));
@@ -114,7 +103,6 @@ export function checkPromotion(manifest: Promotion, releaseId: number, repo: str
   }
   const run: Run = JSON.parse(api(`actions/runs/${id}`));
   if (candidateCommit(run, repo, id) !== sha || run.head_branch !== manifest.tag || String(run.run_attempt) !== attempt ||
-      manifest.files.find(file => file.name === sums)?.sha256 !== digest ||
       tagCommit(manifest.tag, api) !== sha) {
     throw new Error('Upgrade evidence does not match the candidate build, tag or checksums');
   }
@@ -182,7 +170,7 @@ if (import.meta.main) {
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `evidence=${evidenceHash(record)}\n`);
   }
   const summary = [`### ${tag} from candidate ${id} at ${sha}`, '', '```', checksums.trim(), '```', '',
-    'Keep all GitHub assets for installed clients.', ''].join('\n');
+    'Keep all GitHub assets until R2 sync and public verification succeed.', ''].join('\n');
   console.log(summary);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summary);
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `sha=${sha}\n`);

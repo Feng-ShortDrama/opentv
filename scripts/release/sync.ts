@@ -10,6 +10,7 @@ import { completeRelease, moveLatest, promotionTarget, repo, rollbackTag, update
 import { releaseTarget } from './tag.ts';
 import { inspectRelease, versionOf, type Manifest } from './manifest.ts';
 import { checkPromotion, pendingPromotion } from './prepare-draft.ts';
+import { checkPublishedAssets, installerOnlyRelease } from './published-assets.ts';
 import { updatePointers } from './pointers.ts';
 import { downloadPublic, latestKey, publish, r2Store } from './r2.ts';
 
@@ -105,6 +106,8 @@ switch (process.argv[2]) {
         // A same-version withdrawal can also finish an interrupted publication.
         if (promoting || (sameVersion && pendingPromotion(candidate, target.id, repo))) {
           checkPromotion(candidate, target.id, repo);
+        } else {
+          checkPublishedAssets(candidate, target);
         }
       },
     }, dryRun ? undefined : r2Store(env.BUCKET!, env.ENDPOINT!));
@@ -168,7 +171,7 @@ switch (process.argv[2]) {
       showVersionedCopies(manifest);
       summary('Skipping channel pointers because GitHub has a newer release.');
     }
-    summary('Keep every GitHub asset for existing clients.');
+    if (installerOnlyRelease(manifest)) summary('After R2 verification GitHub will retain the three installers.');
     if (dryRun) summary('Dry run — GitHub changes, R2 writes and Feishu delivery skipped.');
     break;
   }
@@ -195,11 +198,13 @@ switch (process.argv[2]) {
     break;
   }
   case 'notes': {
-    if (dryRun || env.SYNCED !== 'true' || env.POINTERS_ONLY === 'true') {
-      throw new Error('GitHub notes require a successful full sync');
+    if (dryRun || env.SYNCED !== 'true' || env.VERIFIED !== 'success' || env.ROLLBACK_TO) {
+      throw new Error('GitHub notes require a verified R2 sync');
     }
-    updateNotes(JSON.parse(readFileSync(snapshot, 'utf8')), JSON.parse(readFileSync(latest, 'utf8')));
-    summary('GitHub installer checksums and assets are up to date.');
+    const manifest: Manifest = JSON.parse(readFileSync(latest, 'utf8'));
+    if (env.POINTERS_ONLY === 'true' && !installerOnlyRelease(manifest)) break;
+    updateNotes(JSON.parse(readFileSync(snapshot, 'utf8')), manifest);
+    summary('GitHub installer checksums are up to date.');
     break;
   }
   case 'card': {
