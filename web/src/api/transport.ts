@@ -1,5 +1,5 @@
-import { readHomePlacements } from './homePlacements';
-import type { Locale } from '../i18n/locale';
+import { readHomePlacements } from './homePlacements.ts';
+import type { Locale } from '../i18n/locale.ts';
 import { BRAND } from '../../../shared/brand.ts';
 import { productApiPrefix, type AuthFailure, type SessionAccount } from '@opendesignai/contracts';
 import { shellFetch, type ShellSdk } from '@opendesignai/shell-sdk';
