@@ -103,4 +103,4 @@ export interface SpeechRecognitionLike {
 
 export type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 export type CompanionPhase = 'idle' | 'listening' | 'waiting_eou' | 'acting';
-export type SttEngine = 'stream' | 'local' | 'browser';
+export type SttEngine = 'duplex' | 'stream' | 'local' | 'browser';

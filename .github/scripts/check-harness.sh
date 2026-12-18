@@ -1,7 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-base=$1
+unverified() {
+  echo "::error::Harness unverified. $1"
+  echo "Harness unverified. $1" >> "$GITHUB_STEP_SUMMARY" || true
+  exit 2
+}
+
+base=${1:-}
+# A first push or manual dispatch has no previous tip. Do not silently
+# substitute the last commit for a potentially multi-commit change.
+if [[ -z "$base" || "$base" == 0000000000000000000000000000000000000000 ]]; then
+  base="refs/remotes/origin/${DEFAULT_BRANCH:-main}"
+fi
+# verify compares from the merge base, which can be HEAD itself on main.
+if ! ancestor=$(git merge-base HEAD "$base" 2>/dev/null) || [[ "$ancestor" == "$(git rev-parse HEAD)" ]]; then
+  unverified "No usable comparison base. Fetch the previous tip or run against a branch with a distinct merge base."
+fi
+if [[ "$base" == refs/remotes/origin/* ]]; then
+  base=$ancestor
+fi
+
 report="$RUNNER_TEMP/harness.json"
 status=0
 # Default verify lints changed JS/TS and runs the size and baseline ratchets.
@@ -10,29 +29,29 @@ timeout -k 5s 120s node_modules/.bin/od-harness verify --base "$base" --format j
   > "$report" 2> "$report.stderr" || status=$?
 
 # Never interpret diagnostics or filenames as workflow commands.
-token=$(cat /proc/sys/kernel/random/uuid)
+token=$(node -p 'crypto.randomUUID()') || unverified "Node.js could not start."
 echo "::stop-commands::$token"
 cat "$report" "$report.stderr" || true
 printf '\n::%s::\n' "$token"
 
-unavailable() {
-  echo "::warning::Harness unavailable. See the verification log."
-  echo "Harness unavailable. See the verification log." >> "$GITHUB_STEP_SUMMARY" || true
-  exit 0
-}
-
-if (( status == 0 )); then
-  jq -e '.exitCode == 0 and .ok == true' "$report" >/dev/null || unavailable
-  exit 0
-fi
-# Exit 1 with a structured finding is a policy failure. Exit 2, launch
-# errors, timeouts and incomplete reports indicate unavailable tooling.
-if (( status != 1 )) || ! jq -e '
-  .exitCode == 1 and .ok == false and
-  any(.diagnostics[]; .severity != "notice" and (.kind | type == "string"))
-' "$report" >/dev/null; then
-  unavailable
-fi
+# alpha.1 can fail before emitting JSON. Keep requiring a matching report
+# for 0/1 with alpha.2's exit contract. Exit 2 never requires a report.
+case "$status" in
+  0)
+    jq -se 'length == 1 and (.[0] | .exitCode == 0 and .ok == true)' "$report" >/dev/null ||
+      unverified "od-harness returned an invalid success report. See the verification log."
+    exit 0
+    ;;
+  1)
+    jq -se 'length == 1 and (.[0] |
+      .exitCode == 1 and .ok == false and
+      any(.diagnostics[]; .severity != "notice" and (.kind | type == "string"))
+    )' "$report" >/dev/null ||
+      unverified "od-harness failed without a valid findings report. See the verification log."
+    ;;
+  2) unverified "od-harness could not complete verification (exit 2). See the verification log." ;;
+  *) unverified "od-harness failed to start or finish (exit $status). See the verification log." ;;
+esac
 
 # One-time adoption of the debt already on main. Pin both Git blobs so
 # even a single extra suppression cannot ride along with this transition.

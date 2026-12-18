@@ -33,6 +33,7 @@ export function LocalAgentsSection() {
   const userSettings = useAppStore((s) => s.userSettings);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const refreshAgents = useAppStore((s) => s.refreshAgents);
+  const discoveryDisabled = useAppStore(s => s.runtimeConfig.killSwitches?.localAgentsAutoDetect === false);
   const inspectLocalAgent = useAppStore((s) => s.inspectLocalAgent);
   const cancelInspectLocalAgent = useAppStore((s) => s.cancelInspectLocalAgent);
   const addCustomAgent = useAppStore((s) => s.addCustomAgent);
@@ -102,9 +103,7 @@ export function LocalAgentsSection() {
         : '')
     : '';
 
-  const activeAgentModelItems = useMemo(() => {
-    return getAgentModelItems(activeAgent ?? undefined);
-  }, [activeAgent]);
+  const activeAgentModelItems = useMemo(() => getAgentModelItems(activeAgent ?? undefined), [activeAgent]);
 
   const filteredAgentModels = useMemo(() => {
     if (!activeAgent) return [];
@@ -143,7 +142,8 @@ export function LocalAgentsSection() {
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await refreshAgents(true);
+      if (!await refreshAgents(true)) return;
+      if (useAppStore.getState().runtimeConfig.killSwitches?.localAgentsAutoDetect === false) return;
       pushToast(probeCopy.toastRescanned, 'success');
     } finally {
       setRefreshing(false);
@@ -289,7 +289,7 @@ export function LocalAgentsSection() {
               type="button"
               variant="ghost"
               size="xs"
-              data-testid="local-agents-rescan-btn"
+              disabled={discoveryDisabled} data-testid="local-agents-rescan-btn"
               title={probeCopy.rescanTooltip}
               aria-label={probeCopy.rescanTooltip}
               icon={<RiRadarLine size={12} aria-hidden="true" />}
@@ -325,7 +325,7 @@ export function LocalAgentsSection() {
                   setSelectedId(agent.id);
                   setModelQuery('');
                   setAddingModel(false);
-                  if (agent.installed && agent.probeState === 'unchecked') {
+                  if (!discoveryDisabled && agent.installed && agent.probeState === 'unchecked') {
                     void inspectSingle(agent.id, true);
                   }
                 }}
@@ -345,7 +345,7 @@ export function LocalAgentsSection() {
             size="sm"
             className="w-full"
             icon={<RiAddLine size={14} aria-hidden="true" />}
-            onClick={() => setCreating(true)}
+            disabled={discoveryDisabled} onClick={() => setCreating(true)}
           >
             <span>{isZh ? '添加自定义 Agent' : 'Add custom Agent'}</span>
           </Button>
@@ -368,9 +368,7 @@ export function LocalAgentsSection() {
               <div className="otv-sc-page-header">
                 <h2 className="otv-sc-page-title">{isZh ? '添加自定义本机 Agent' : 'Add custom Local Agent'}</h2>
                 <p className="otv-sc-page-desc">
-                  {isZh
-                    ? '绑定本机任意支持命令行的 AI Agent，OpenDesign TV 会通过本地进程和 MCP 与其协作。'
-                    : 'Register any CLI-based Agent installed on this computer to drive OpenDesign TV canvases via MCP.'}
+                  {probeCopy.registerHint}
                 </p>
               </div>
               <div className="otv-sc-card">
@@ -421,7 +419,7 @@ export function LocalAgentsSection() {
                       type="button"
                       variant="primary"
                       size="sm"
-                      onClick={() => void handleAddCustomAgent()}
+                      disabled={discoveryDisabled} onClick={() => void handleAddCustomAgent()}
                     >
                       {isZh ? '保存 Agent' : 'Save Agent'}
                     </Button>
@@ -513,7 +511,7 @@ export function LocalAgentsSection() {
                         size="sm"
                         data-testid="local-agent-recheck-btn"
                         loading={inspecting}
-                        disabled={inspecting}
+                        disabled={discoveryDisabled || inspecting}
                         icon={inspecting ? undefined : <RiRadarLine size={13} aria-hidden="true" />}
                         onClick={() => void handleInspectActive()}
                       >
@@ -575,7 +573,7 @@ export function LocalAgentsSection() {
                           size="sm"
                           data-testid="local-agent-manual-check-btn"
                           loading={inspecting}
-                          disabled={inspecting}
+                          disabled={discoveryDisabled || inspecting}
                           icon={inspecting ? undefined : <RiCrosshairLine size={13} aria-hidden="true" />}
                           onClick={() => void handleInspectActive()}
                         >
@@ -600,7 +598,7 @@ export function LocalAgentsSection() {
                       size="sm"
                       data-testid="local-agent-inspect-btn"
                       loading={inspecting}
-                      disabled={inspecting || !activeAgent.installed}
+                      disabled={discoveryDisabled || inspecting || !activeAgent.installed}
                       icon={inspecting ? undefined : <RiCrosshairLine size={13} aria-hidden="true" />}
                       onClick={() => void handleInspectActive()}
                     >
@@ -610,7 +608,7 @@ export function LocalAgentsSection() {
                       type="button"
                       variant="secondary"
                       size="sm"
-                      loading={refreshing}
+                      disabled={discoveryDisabled} loading={refreshing}
                       icon={refreshing ? undefined : <RiRadarLine size={13} aria-hidden="true" />}
                       onClick={() => void handleRefresh()}
                     >

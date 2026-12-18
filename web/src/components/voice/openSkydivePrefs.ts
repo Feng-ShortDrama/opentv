@@ -2,7 +2,7 @@
 // and SettingsCenter -> OpenSkydive page continuously synchronized.
 
 export type OpenSkydiveMode = 'drive' | 'guide' | 'dry-run';
-export type OpenSkydiveSttEngine = 'stream' | 'local' | 'browser';
+export type OpenSkydiveSttEngine = 'duplex' | 'stream' | 'local' | 'browser';
 
 export interface VisionModelOption {
   spec: string;
@@ -43,11 +43,11 @@ const KEY_COLLAPSED = 'otv_openskydive_collapsed';
 const KEY_HIDDEN = 'otv_openskydive_hidden';
 
 function readPrefItem(key: string): string | null {
-  return window.localStorage.getItem(key);
+  return voiceStorage().getItem(key);
 }
 
 function writePrefItem(key: string, value: string): void {
-  window.localStorage.setItem(key, value);
+  voiceStorage().setItem(key, value);
 }
 
 export function readOpenSkydivePrefs(): OpenSkydivePrefs {
@@ -62,7 +62,8 @@ export function readOpenSkydivePrefs(): OpenSkydivePrefs {
       customLocalUrl:
         readPrefItem(KEY_LOCAL_URL) || 'http://127.0.0.1:11434/v1/chat/completions',
       mode: modeRaw === 'guide' || modeRaw === 'dry-run' ? modeRaw : 'drive',
-      sttEngine: sttRaw === 'local' || sttRaw === 'browser' ? sttRaw : 'stream',
+      sttEngine:
+        sttRaw === 'duplex' || sttRaw === 'local' || sttRaw === 'browser' ? sttRaw : 'stream',
       ttsOn: ttsRaw === null ? true : ttsRaw !== '0',
       screenControl: screenControlRaw === null ? true : screenControlRaw !== '0',
       // Default to compact floating orb at bottom-right so the top navigation bar is never obstructed.
@@ -94,7 +95,8 @@ export function writeOpenSkydivePrefs(patch: Partial<OpenSkydivePrefs>): OpenSky
     if (patch.collapsed !== undefined) writePrefItem(KEY_COLLAPSED, patch.collapsed ? '1' : '0');
     if (patch.hidden !== undefined) writePrefItem(KEY_HIDDEN, patch.hidden ? '1' : '0');
   } catch {
-    // fail-open: ignore storage write failures in restricted environments.
+    // fail-open: avoid echoing stale values over a session-only expansion.
+    return readOpenSkydivePrefs();
   }
   const next = readOpenSkydivePrefs();
   window.dispatchEvent(new CustomEvent<OpenSkydivePrefs>(OPENSKYDIVE_PREFS_EVENT, { detail: next }));
@@ -141,4 +143,9 @@ export function formatShortVisionLabel(spec: string, models: VisionModelOption[]
     return parts[parts.length - 1] || spec;
   }
   return spec.split(':').pop() || spec;
+}
+
+// Keep the original unprefixed keys, including the pre-rename position.
+export function voiceStorage() {
+  return window.localStorage;
 }

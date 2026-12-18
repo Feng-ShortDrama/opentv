@@ -225,7 +225,7 @@
       "count": 6
     },
     "od/no-swallowed-catch": {
-      "count": 8
+      "count": 6
     }
   },
   "desktop/src/memory-sampler.ts": {
@@ -238,7 +238,7 @@
       "count": 1
     },
     "od/no-swallowed-catch": {
-      "count": 2
+      "count": 1
     }
   },
   "desktop/src/permissionGuide.ts": {
@@ -306,7 +306,7 @@
       "count": 1
     },
     "od/no-swallowed-catch": {
-      "count": 2
+      "count": 1
     }
   },
   "desktop/src/sidecar-process.ts": {
@@ -329,16 +329,6 @@
     }
   },
   "desktop/src/sidecarSupervisor.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "desktop/src/startup.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "desktop/src/storage.ts": {
     "od/no-swallowed-catch": {
       "count": 1
     }
@@ -948,7 +938,7 @@
       "count": 7
     },
     "od/no-process-env": {
-      "count": 18
+      "count": 17
     },
     "od/no-swallowed-catch": {
       "count": 41
@@ -1042,7 +1032,7 @@
   },
   "server/media/ffmpeg.ts": {
     "od/no-process-env": {
-      "count": 2
+      "count": 1
     },
     "od/no-swallowed-catch": {
       "count": 4
@@ -1308,9 +1298,6 @@
     "od/no-error-message-match": {
       "count": 1
     },
-    "od/no-raw-fetch": {
-      "count": 2
-    },
     "od/no-swallowed-catch": {
       "count": 1
     }
@@ -1337,7 +1324,7 @@
       "count": 21
     },
     "od/no-raw-fetch": {
-      "count": 12
+      "count": 2
     },
     "od/no-swallowed-catch": {
       "count": 26
@@ -1354,7 +1341,7 @@
       "count": 58
     },
     "od/no-process-env": {
-      "count": 12
+      "count": 11
     },
     "od/no-swallowed-catch": {
       "count": 6
@@ -1575,10 +1562,10 @@
   },
   "server/tracking.ts": {
     "od/no-process-env": {
-      "count": 5
+      "count": 4
     },
     "od/no-swallowed-catch": {
-      "count": 4
+      "count": 2
     }
   },
   "server/voice-companion.ts": {
@@ -1827,7 +1814,7 @@
       "count": 12
     },
     "od/no-error-message-match": {
-      "count": 28
+      "count": 14
     },
     "od/no-locale-branch": {
       "count": 1
@@ -2378,7 +2365,7 @@
   },
   "tests/openskydive-browser.test.ts": {
     "od/no-process-env": {
-      "count": 3
+      "count": 2
     },
     "od/no-raw-storage": {
       "count": 2
@@ -2871,10 +2858,10 @@
       "count": 5
     },
     "od/no-cjk-literal": {
-      "count": 206
+      "count": 200
     },
     "od/no-locale-branch": {
-      "count": 201
+      "count": 195
     },
     "react-hooks/exhaustive-deps": {
       "count": 3
@@ -2999,10 +2986,10 @@
   },
   "web/src/components/canvas/nodes/Stage3DNode.tsx": {
     "od/no-cjk-literal": {
-      "count": 26
+      "count": 24
     },
     "od/no-locale-branch": {
-      "count": 18
+      "count": 16
     },
     "unicorn/no-useless-spread": {
       "count": 2
@@ -3171,10 +3158,10 @@
   },
   "web/src/components/drawers/AssetLibraryDrawer.tsx": {
     "od/no-cjk-literal": {
-      "count": 42
+      "count": 41
     },
     "od/no-locale-branch": {
-      "count": 33
+      "count": 32
     },
     "od/no-raw-fetch": {
       "count": 1
@@ -3348,7 +3335,7 @@
   },
   "web/src/components/modals/ExportModal.tsx": {
     "od/no-cjk-literal": {
-      "count": 65
+      "count": 63
     },
     "od/no-raw-storage": {
       "count": 2
@@ -3580,10 +3567,10 @@
       "count": 2
     },
     "od/no-cjk-literal": {
-      "count": 181
+      "count": 180
     },
     "od/no-locale-branch": {
-      "count": 167
+      "count": 166
     },
     "od/no-swallowed-catch": {
       "count": 1
@@ -3653,25 +3640,22 @@
       "count": 11
     },
     "od/no-cjk-literal": {
-      "count": 195
+      "count": 181
     },
     "od/no-locale-branch": {
-      "count": 73
+      "count": 67
     },
     "od/no-raw-fetch": {
       "count": 11
     },
-    "od/no-raw-storage": {
-      "count": 9
-    },
     "od/no-swallowed-catch": {
-      "count": 29
+      "count": 25
     },
     "od/no-window-bus": {
       "count": 6
     },
     "react-hooks/exhaustive-deps": {
-      "count": 7
+      "count": 6
     },
     "unicorn/no-useless-spread": {
       "count": 1
@@ -3682,9 +3666,6 @@
       "count": 1
     },
     "od/no-raw-storage": {
-      "count": 14
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     },
     "od/no-window-bus": {
@@ -3707,10 +3688,10 @@
   },
   "web/src/components/workbenches/director3d/Director3DWorkbench.tsx": {
     "od/no-cjk-literal": {
-      "count": 168
+      "count": 164
     },
     "od/no-locale-branch": {
-      "count": 150
+      "count": 146
     },
     "od/no-swallowed-catch": {
       "count": 1
@@ -3829,10 +3810,10 @@
   },
   "web/src/main.tsx": {
     "od/no-cjk-literal": {
-      "count": 2
+      "count": 1
     },
     "od/no-locale-branch": {
-      "count": 2
+      "count": 1
     },
     "od/no-window-bus": {
       "count": 2
@@ -3901,7 +3882,7 @@
       "count": 2
     },
     "od/no-cjk-literal": {
-      "count": 51
+      "count": 50
     },
     "od/no-error-message-match": {
       "count": 1
@@ -3942,7 +3923,7 @@
       "count": 2
     },
     "od/no-swallowed-catch": {
-      "count": 19
+      "count": 16
     },
     "unicorn/no-useless-fallback-in-spread": {
       "count": 1

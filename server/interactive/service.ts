@@ -4,6 +4,7 @@ import path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { z } from 'zod';
 import { buildAssetUrl, isSafeRelativeAssetPath, localAssetLocation } from '../../shared/asset-urls.ts';
+import { workflowTemplateToInteractiveMeta } from '../../shared/interactive-cms.ts';
 import {
   applyMediaSwap, autoLayoutStoryNodes, fixOutOfBoundsEvents, parseScriptToStory, revertMediaSwap,
 } from '../../shared/interactive-engine.ts';
@@ -18,6 +19,8 @@ import { simulateInteractiveStory, validateInteractiveStory } from '../../shared
 import type { CanvasDocument, CanvasNode, ScriptShot } from '../../shared/types.ts';
 import { classifyDiagnosticError } from '../diagnostics.ts';
 import { isCanonicalProjectId, type ProjectStore, readJsonFile, writeJsonAtomic } from '../projects/store.ts';
+import type { TemplateStore } from '../projects/templates.ts';
+import { instantiateInteractiveTemplateBundle } from './cms-bundles.ts';
 import { importExternalStoryManifest } from './importers.ts';
 import {
   batchGenerateStoryMedia, generateInteractiveNodeMedia, linkStoryNodeToCanvas, readStoryCanvas, syncStoryNodeFromCanvas,
@@ -345,15 +348,50 @@ async function canvasNodes(store: ProjectStore, canvas: CanvasDocument) {
 export class InteractiveStoryService {
   private readonly store: ProjectStore;
   private readonly providers?: InteractiveMediaProviders;
+  private readonly templateStore?: TemplateStore;
   private readonly queues = new Map<string, Promise<void>>();
 
-  constructor(store: ProjectStore, providers?: InteractiveMediaProviders) {
+  constructor(store: ProjectStore, providers?: InteractiveMediaProviders, templateStore?: TemplateStore) {
     this.store = store;
     this.providers = providers;
+    this.templateStore = templateStore;
   }
 
-  listTemplates(): InteractiveTemplateMeta[] {
-    return INTERACTIVE_TEMPLATES;
+  async listTemplatesWithStatus(opts: { locale?: string; refresh?: boolean } = {}): Promise<{
+    templates: InteractiveTemplateMeta[];
+    syncError: string | null;
+  }> {
+    if (!this.templateStore) {
+      return { templates: [...INTERACTIVE_TEMPLATES], syncError: null };
+    }
+    const { templates: cmsCards, syncError } = await this.templateStore
+      .listInteractiveTemplatesWithStatus({ locale: opts.locale, refresh: opts.refresh })
+      .catch((error) => {
+        // fail-open: fall back to bundled built-in interactive templates if CMS lookup fails.
+        return {
+          templates: [],
+          syncError: error instanceof Error ? error.message : String(error),
+        };
+      });
+    const merged: InteractiveTemplateMeta[] = [];
+    const seen = new Set<string>();
+    for (const card of cmsCards) {
+      const meta = workflowTemplateToInteractiveMeta(card, opts.locale);
+      if (seen.has(meta.id)) continue;
+      seen.add(meta.id);
+      merged.push(meta);
+    }
+    for (const builtin of INTERACTIVE_TEMPLATES) {
+      if (seen.has(builtin.id)) continue;
+      seen.add(builtin.id);
+      merged.push(builtin);
+    }
+    return { templates: merged, syncError };
+  }
+
+  async listTemplates(opts: { locale?: string; refresh?: boolean } = {}): Promise<InteractiveTemplateMeta[]> {
+    const { templates } = await this.listTemplatesWithStatus(opts);
+    return templates;
   }
 
   private async file(projectId: string, storyId: string, create = false) {
@@ -448,9 +486,46 @@ export class InteractiveStoryService {
     return { story, validation: validateInteractiveStory(story) };
   }
 
-  async createStory(projectId: string, input: z.infer<typeof createSchema>) {
+  async createStory(projectId: string, input: z.infer<typeof createSchema>, signal?: AbortSignal) {
     const { mode, title, templateId, scriptText, sourceCanvasId, aspectRatio, renderVideos } = createSchema.parse(input);
     const options = { projectId, title, sourceCanvasId, aspectRatio, storyId: `story-${randomUUID()}` };
+    if (mode === 'template' && templateId && this.templateStore) {
+      const cmsTemplate = await this.templateStore.getInteractiveTemplate(templateId).catch(() => {
+        // fail-open: fall back to built-in interactive templates if CMS lookup fails.
+        return undefined;
+      });
+      if (cmsTemplate?.bundleSha256) {
+        await this.store.resolveProjectRoot(projectIdSchema.parse(projectId)).catch(projectLookupFailed);
+        const bundleCatalog = this.templateStore.interactivePrismCatalog ?? this.templateStore.prismCatalog;
+        const zipBytes = await bundleCatalog.downloadVerifiedBundle(cmsTemplate, signal);
+        signal?.throwIfAborted();
+        const unpacked = await instantiateInteractiveTemplateBundle(this.store, projectId, zipBytes, {
+          templateId: cmsTemplate.id,
+          storyId: options.storyId,
+          titleOverride: title,
+          aspectRatioOverride: aspectRatio,
+          sourceCanvasId,
+          signal,
+        });
+        let savedBundle: Awaited<ReturnType<InteractiveStoryService['saveStory']>>;
+        try {
+          signal?.throwIfAborted();
+          savedBundle = await this.saveStory(projectId, unpacked.story);
+        } catch (error) {
+          await unpacked.cleanup();
+          throw error;
+        }
+        if (renderVideos === true) {
+          try {
+            const rendered = await this.renderStoryVideos(projectId, savedBundle.story.id);
+            return { story: rendered.story, validation: rendered.validation };
+          } catch (error) {
+            console.warn('[interactive] automatic CMS template video synthesis skipped:', error instanceof Error ? error.message : String(error));
+          }
+        }
+        return savedBundle;
+      }
+    }
     let story: InteractiveStoryDocument;
     if (mode === 'template') {
       const template = templateId ?? INTERACTIVE_TEMPLATES.find(item => item.featured)?.id;

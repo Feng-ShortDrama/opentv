@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { searchDirs } from '../toolchain.ts';
 import { buildExternalAgentEnv } from './environment.ts';
 import { ensureMacOsIsolatedKeychain } from './macos-isolated-keychain.ts';
@@ -88,7 +89,7 @@ export const BUILTIN_LOCAL_AGENTS: BuiltinAgentDef[] = [
     defaultModels: ['default', 'deepseek-flash', 'deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash', 'deepseek-v4.1', 'deepseek-chat', 'deepseek-v4-pro'],
     description: 'DeepSeek Harness CLI (`dsh --profile headless`) with Cordis plugin & MCP support.',
     website: 'https://github.com/deepseek-ai/dsh',
-    loginHint: 'Set DEEPSEEK_API_KEY in the environment that launches OpenDesign TV',
+    loginHint: `Set DEEPSEEK_API_KEY in the environment that launches ${BRAND.displayName}`,
   },
   {
     id: 'claude',
@@ -531,9 +532,7 @@ export async function resolveCliBinary(bin: string, aliases: string[] = []): Pro
 
   for (const name of names) {
     const envOverride = process.env[`${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_BIN`];
-    if (envOverride && (await isExecutableFile(envOverride))) {
-      return envOverride;
-    }
+    if (envOverride && (await isExecutableFile(envOverride))) return envOverride;
     if (path.isAbsolute(name) && (await isExecutableFile(name))) {
       return name;
     }
@@ -2172,17 +2171,18 @@ function mergeCustomUserModels(info: LocalAgentInfo, customModelsByAgent: Record
   return { ...info, models: mergedIds, modelItems: mergedItems };
 }
 
-async function buildAgentSnapshot(): Promise<LocalAgentInfo[]> {
+async function buildAgentSnapshot(only?: string): Promise<LocalAgentInfo[]> {
   const [customDefs, userSettings, diskCache] = await Promise.all([
     readCustomAgentsFromConfig(),
     getProviderService().getUserSettings().catch(() => ({})),
     readDiskCache(),
   ]);
+  const builtins = only ? BUILTIN_LOCAL_AGENTS.filter(def => def.id === only) : BUILTIN_LOCAL_AGENTS;
   const [builtinResults, customResults] = await Promise.all([
-    Promise.all(BUILTIN_LOCAL_AGENTS.map((def) => trackDiscovery(probeBuiltinAgent(def, false, diskCache[def.id])))),
+    Promise.all(builtins.map((def) => trackDiscovery(probeBuiltinAgent(def, false, diskCache[def.id])))),
     Promise.all(
       customDefs
-        .filter((c) => c && c.id && c.bin)
+        .filter((c) => c && c.id && c.bin && (!only || c.id === only))
         .map((custom) => trackDiscovery(probeCustomAgent(custom, false, diskCache[custom.id]))),
     ),
   ]);
@@ -2194,7 +2194,6 @@ async function buildAgentSnapshot(): Promise<LocalAgentInfo[]> {
 
   const binMap = new Map<string, string>();
   const agents: LocalAgentInfo[] = [];
-
   for (const item of [...builtinResults, ...customResults]) {
     agents.push(mergeCustomUserModels(item.info, customModelsByAgent));
     if (item.binPath) {
@@ -2203,11 +2202,12 @@ async function buildAgentSnapshot(): Promise<LocalAgentInfo[]> {
   }
 
   agents.sort((a, b) => Number(b.installed) - Number(a.installed));
-  cachedAgents = { fetchedAt: Date.now(), agents, binMap };
+  if (!only) cachedAgents = { fetchedAt: Date.now(), agents, binMap };
   return agents;
 }
 
-export async function discoverLocalAgents(options: { refresh?: boolean } = {}): Promise<LocalAgentInfo[]> {
+export async function discoverLocalAgents(options: { refresh?: boolean; only?: string } = {}): Promise<LocalAgentInfo[]> {
+  if (options.only) return buildAgentSnapshot(options.only);
   if (options.refresh === true) {
     if (!inFlightRefresh) {
       const refreshRun = buildAgentSnapshot().finally(() => {
@@ -2316,31 +2316,30 @@ export async function inspectLocalAgent(
   });
 }
 
-export async function resolveDiscoveredAgentBinary(agentId: string): Promise<string | null> {
+export async function resolveDiscoveredAgentBinary(agentId: string, autoDetect = () => true): Promise<string | null> {
   const resolvedId = resolveAgentIdAlias(agentId);
   const cachedHit = cachedAgents?.binMap.get(resolvedId);
-  if (cachedHit && cachedAgents && Date.now() - cachedAgents.fetchedAt < MEMORY_CACHE_TTL_MS) {
-    return cachedHit;
-  }
+  const fresh = cachedAgents && Date.now() - cachedAgents.fetchedAt < MEMORY_CACHE_TTL_MS;
+  if (cachedHit && fresh) return cachedHit;
   // Fast-path builtin CLI resolution (~1ms) instead of blocking the turn on a full 29-CLI scan.
   const builtinDef = getBuiltinAgentDef(resolvedId);
-  if (builtinDef) {
-    const direct = await resolveCliBinary(builtinDef.bin, builtinDef.binAliases).catch(() => null);
-    if (direct) {
-      if (cachedAgents) cachedAgents.binMap.set(resolvedId, direct);
-      return direct;
-    }
+  const direct = builtinDef && await resolveCliBinary(builtinDef.bin, builtinDef.binAliases).catch(() => null);
+  if (direct) {
+    cachedAgents?.binMap.set(resolvedId, direct);
+    return direct;
   }
-  if (!cachedAgents || Date.now() - cachedAgents.fetchedAt >= MEMORY_CACHE_TTL_MS) {
-    await discoverLocalAgents({ refresh: false });
+  if (!autoDetect()) {
+    const custom = (await readCustomAgentsFromConfig()).find(agent => agent.id === resolvedId);
+    return custom ? resolveCliBinary(custom.bin) : null;
   }
+  if (!fresh) await discoverLocalAgents({ refresh: false });
   return cachedAgents?.binMap.get(resolvedId) ?? null;
 }
 
-export async function saveCustomAgent(agent: CustomAgentConfig): Promise<LocalAgentInfo[]> {
+export async function saveCustomAgent(agent: CustomAgentConfig, autoDetect = () => true): Promise<LocalAgentInfo[]> {
   await getProviderService().saveCustomAgent(agent);
   clearAgentDiscoveryCache();
-  return discoverLocalAgents({ refresh: true });
+  return autoDetect() ? discoverLocalAgents({ refresh: true }) : [];
 }
 
 export async function deleteCustomAgent(id: string): Promise<boolean> {

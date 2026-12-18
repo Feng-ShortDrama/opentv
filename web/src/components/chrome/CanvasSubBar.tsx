@@ -1,5 +1,6 @@
 import { ExportJobActions, exportStage } from '../common/ExportJobActions';
 import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
+import { BRAND } from '@shared/brand';
 import { mediaLimitMessage } from '@shared/media-limit';
 import type { WorkflowJob } from '@shared/types';
 import { formatQueuedReason, pendingOrderNotice, queueCopy, videoOrders } from '../../i18n/video-orders';
@@ -24,13 +25,7 @@ import RiStopFill from 'open-design-ui/icons/stop-fill';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
-import {
-  Dropdown,
-  DropdownContent,
-  DropdownItem,
-  DropdownSeparator,
-  DropdownTrigger,
-} from 'open-design-ui/dropdown';
+import { Dropdown, DropdownContent, DropdownItem, DropdownSeparator, DropdownTrigger } from 'open-design-ui/dropdown';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useLocation, useNavigate } from 'react-router';
@@ -72,7 +67,7 @@ const jobBadge: Partial<Record<WorkflowJob['status'], string>> = {
   running: 'otv-badge-cyan', completed: 'otv-badge-success', error: 'otv-badge-danger',
 };
 
-export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
+export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome?: boolean; inert?: boolean }) {
   const t = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
@@ -309,7 +304,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   return (
     <div
       ref={setRow2El}
-      className="otv-row2"
+      className="otv-row2" inert={inert}
       data-testid="canvas-sub-bar"
       data-host-chrome={hostChrome ? 'true' : undefined}
       data-popover-open={anyPopoverOpen ? 'true' : undefined}
@@ -320,10 +315,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         {!hostChrome && (
         <div
           className="otv-brand-emblem"
-          title="OpenDesign TV Studio"
+          title={`${BRAND.displayName} Studio`}
           style={{ padding: 0, border: 'none', background: 'transparent', color: 'var(--otv-text-1)' }}
         >
-          <OpenTvMark size={24} decorative={false} title="OpenDesign TV" style={{ display: 'block' }} />
+          <OpenTvMark size={24} decorative={false} title={BRAND.displayName} style={{ display: 'block' }} />
         </div>
         )}
 
@@ -714,7 +709,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 <div>{order.workspaceId || videoCopy.original} · {order.taskId}</div>
                 <div>
                   {order.status === 'pending' ? pendingOrderNotice(videoCopy, order.waitTimedOut) : videoCopy.ready}
-                  {order.actualCostUsd !== undefined && ` · $${order.actualCostUsd}`}
+                  {order.actualCostUsd !== undefined && ` · $${order.actualCostUsd}`}{order.supersededBy && ` · ${videoCopy.superseded}`}
                 </div>
                 <Button
                   type="button"

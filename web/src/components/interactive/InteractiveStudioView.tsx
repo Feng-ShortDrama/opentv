@@ -31,8 +31,8 @@ import { getStoryNodeProductionStage } from '@shared/interactive-engine';
 import { INTERACTIVE_TEMPLATES } from '@shared/interactive-templates';
 import { validateInteractiveStory } from '@shared/interactive-validator';
 import type {
-  InteractiveExportOptions, InteractiveStoryDocument, InteractiveStorySummary, MediaSwapReport,
-  PlaySessionState, SimulationResult, StoryNodeGenerateRequest, StoryVariableMap, ValidationReport,
+  InteractiveExportOptions, InteractiveStoryDocument, InteractiveStorySummary, InteractiveTemplateMeta,
+  MediaSwapReport, PlaySessionState, SimulationResult, StoryNodeGenerateRequest, StoryVariableMap, ValidationReport,
 } from '@shared/interactive-types';
 import { interactiveApi, InteractiveExportBlockedError } from '@/api/interactive';
 import { PortalContainer } from '@/productRoot';
@@ -129,6 +129,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
   const portalContainer = use(PortalContainer);
   const canvas = canvasId || activeCanvasId || undefined;
   const [stories, setStories] = useState<InteractiveStorySummary[]>([]);
+  const [templates, setTemplates] = useState<InteractiveTemplateMeta[]>(INTERACTIVE_TEMPLATES);
   const [story, setStory] = useState<Story | null>(null);
   const [loading, setLoading] = useState(true);
   const [reload, setReload] = useState(0);
@@ -158,7 +159,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
   const mounted = useRef(true);
   const generationAbort = useRef<AbortController | null>(null);
   const validation = useMemo(() => story && validateInteractiveStory(story, { strictMedia: true }), [story]);
-  const featured = INTERACTIVE_TEMPLATES.find(item => item.featured) ?? INTERACTIVE_TEMPLATES[0];
+  const featured = templates.find(item => item.featured) ?? templates[0];
   const saveKey = `interactive:${projectId}:${story?.id}`;
   const stages = story?.nodes.map(getStoryNodeProductionStage) ?? [];
   const storyboardCount = stages.filter(stage => stage !== 'draft').length;
@@ -170,6 +171,17 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
     if (saves.hasUnsavedChanges(key)) throw new Error(studio.unsavedEdits);
   });
   const selectStartNode = useEffectEvent((id: string) => setSelected(id));
+
+  useEffect(() => {
+    let cancelled = false;
+    interactiveApi.listTemplates({ locale }).then(result => {
+      if (!cancelled && result.templates.length > 0) setTemplates(result.templates);
+    }).catch(() => {
+      // fail-open: keep bundled built-in interactive templates if catalog fetch fails.
+      return undefined;
+    });
+    return () => { cancelled = true; };
+  }, [locale]);
 
   useEffect(() => {
     let cancelled = false;
@@ -574,7 +586,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
                       {studio.fromTemplate}
                     </DropdownSubTrigger>
                     <DropdownContent container={portalContainer} placement="right-start" positionerClassName="otv-od-positioner">
-                      {INTERACTIVE_TEMPLATES.map(template => (
+                      {templates.map(template => (
                         <DropdownItem key={template.id} onClick={() => create({ mode: 'template', templateId: template.id })}>
                           {template.title}
                         </DropdownItem>
@@ -704,7 +716,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
           {importCanvas}
           {importJson}
           <Button data-testid="studio-create-featured" disabled={busy} onClick={() => create({ mode: 'template', templateId: featured.id })}>
-            {studio.tryFeatured}
+            {studio.tryFeatured(featured.title)}
           </Button>
           {blank}
           <Divider />

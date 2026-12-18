@@ -24,7 +24,7 @@ export function guardRenderer(win: BrowserWindow, options: {
   active: () => boolean;
   locale: () => NativeLocale;
   afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
-  hung: () => void;
+  hung: (since: number) => void;
   reload: () => void;
   crashed: (reason: string, exitCode: number, pause: boolean) => void;
 }) {
@@ -51,13 +51,14 @@ export function guardRenderer(win: BrowserWindow, options: {
   function promptIfHung() {
     if (timeout || !active()) return;
     const attempt = generation;
+    const since = Date.now();
     timeout = setTimeout(async () => {
       timeout = undefined;
       if (!active()) return;
       // A previous dialog may outlive a responsive → unresponsive transition.
       if (prompting) return promptIfHung();
       prompting = true;
-      options.hung();
+      options.hung(since);
       const t = nativeStrings[options.locale()];
       try {
         const { response } = await options.dialogs.showMessageBox(win, {

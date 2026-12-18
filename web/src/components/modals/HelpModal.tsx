@@ -1,3 +1,4 @@
+import { ModalDialog, ModalTitle } from './ModalDialog';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiQuestionLine from 'open-design-ui/icons/question-line';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -11,12 +12,11 @@ export function HelpModal() {
   const closeModal = useAppStore((s) => s.closeModal);
 
   return (
-    <div className="otv-modal-backdrop" onClick={closeModal}>
-      <div className="otv-modal otv-modal-sm" onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onDismiss={closeModal} className="otv-modal otv-modal-sm">
         <div className="otv-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
             <RiQuestionLine size={16} />
-            <h2 className="otv-modal-title">{t.modals.helpTitle}</h2>
+            <ModalTitle className="otv-modal-title">{t.modals.helpTitle}</ModalTitle>
           </div>
           <IconButton
             type="button"
@@ -56,7 +56,6 @@ export function HelpModal() {
         <div className="otv-modal-footer">
           <CommunityChat />
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

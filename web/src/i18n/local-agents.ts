@@ -1,7 +1,10 @@
+import { BRAND } from '../../../shared/brand.ts';
 import type { LocalAgentProbeState } from '../../../shared/types.ts';
 
 export interface LocalAgentProbeCopy {
   checking: string;
+  cancelled: string;
+  failed: string;
   cancel: string;
   retryCheck: string;
   recheck: string;
@@ -9,6 +12,7 @@ export interface LocalAgentProbeCopy {
   rescanTooltip: string;
   lastCheckFailed: string;
   signInTitle: string;
+  registerHint: string;
   signInHint: string;
   statusLabel: Record<LocalAgentProbeState | 'not_installed', string>;
   authStatusLabel: Record<LocalAgentProbeState | 'not_installed', string>;
@@ -22,6 +26,8 @@ export interface LocalAgentProbeCopy {
 const COPY: Record<'zh-CN' | 'en-US', LocalAgentProbeCopy> = {
   'zh-CN': {
     checking: '检测中…',
+    cancelled: '已取消检测，可随时手动重试。',
+    failed: '检查 Agent 失败',
     cancel: '取消',
     retryCheck: '手动重试',
     recheck: '重新检测',
@@ -29,7 +35,8 @@ const COPY: Record<'zh-CN' | 'en-US', LocalAgentProbeCopy> = {
     rescanTooltip: '重新扫描安装情况',
     lastCheckFailed: '上次检测失败，已停止自动重试。',
     signInTitle: '2 · 登录态',
-    signInHint: '在 Agent 自己的终端或客户端完成登录。OpenDesign TV 不会复制或保存你的登录凭据。',
+    registerHint: `绑定本机任意支持命令行的 AI Agent，${BRAND.displayName} 会通过本地进程和 MCP 与其协作。`,
+    signInHint: `在 Agent 自己的终端或客户端完成登录。${BRAND.displayName} 不会复制或保存你的登录凭据。`,
     statusLabel: {
       ready: '已就绪',
       unchecked: '已安装 · 未检测',
@@ -52,6 +59,8 @@ const COPY: Record<'zh-CN' | 'en-US', LocalAgentProbeCopy> = {
   },
   'en-US': {
     checking: 'Checking…',
+    cancelled: 'Agent check was cancelled. Retry manually when ready.',
+    failed: 'Failed to inspect Agent',
     cancel: 'Cancel',
     retryCheck: 'Retry check',
     recheck: 'Check again',
@@ -59,7 +68,8 @@ const COPY: Record<'zh-CN' | 'en-US', LocalAgentProbeCopy> = {
     rescanTooltip: 'Rescan installed Agents',
     lastCheckFailed: 'Last check failed. Automatic retries are paused.',
     signInTitle: '2 · Sign in',
-    signInHint: "Sign in inside the Agent's own terminal. OpenDesign TV never copies your login credentials.",
+    registerHint: `Register any CLI-based Agent installed on this computer to drive ${BRAND.displayName} canvases via MCP.`,
+    signInHint: `Sign in inside the Agent's own terminal. ${BRAND.displayName} never copies your login credentials.`,
     statusLabel: {
       ready: 'Ready',
       unchecked: 'Installed · Not checked',

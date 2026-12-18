@@ -134,7 +134,15 @@ export const interactiveApi = {
   syncNodeFromCanvas,
   renderInteractiveVideos,
   importInteractiveManifest,
-  listTemplates: () => json<{ templates: InteractiveTemplateMeta[] }>('/interactive/templates'),
+  listTemplates: (opts?: { locale?: string; refresh?: boolean }) => {
+    const params = new URLSearchParams();
+    if (opts?.locale) params.set('locale', opts.locale);
+    if (opts?.refresh) params.set('refresh', '1');
+    const query = params.toString();
+    return json<{ templates: InteractiveTemplateMeta[]; syncError?: string | null }>(
+      `/interactive/templates${query ? `?${query}` : ''}`,
+    );
+  },
   listAllStories: () => json<StoryList>('/interactive/stories'),
   listProjectStories: (projectId: string) => json<StoryList>(collection(projectId)),
   createStory: (projectId: string, body: CreateOptions) => json<StoryMutationResponse>(collection(projectId), 'POST', body),

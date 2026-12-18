@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -12,7 +13,7 @@ export async function verifyBundledH3(signal?: AbortSignal) {
   const options = { timeout: 10_000, signal };
   const { stderr } = await run('/usr/bin/codesign', ['-dv', '--verbose=4', process.execPath], options);
   const team = /^TeamIdentifier=([A-Z0-9]{10})$/m.exec(stderr)?.[1];
-  if (!team) throw new Error('A signed OpenDesign TV build is required for bundled h3.c');
+  if (!team) throw new Error(`A signed ${BRAND.displayName} build is required for bundled h3.c`);
   await run('/usr/bin/codesign', ['--verify', '--strict', '-R',
     `=anchor apple generic and certificate leaf[subject.OU] = "${team}"`, bundledH3], options);
 }

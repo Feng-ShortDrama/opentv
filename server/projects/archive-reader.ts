@@ -1,6 +1,8 @@
+import { BRAND } from '../../shared/brand.ts';
 import { MAX_ARCHIVE_BYTES } from '../../shared/project-archive.ts';
 import { createWriteStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
+import path from 'node:path';
 import { Transform } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
@@ -9,6 +11,14 @@ import { fromBufferPromise, openPromise, type Entry, type ZipFile } from 'yauzl'
 
 export { MAX_ARCHIVE_BYTES };
 const MAX_METADATA_BYTES = 32 * 1024 * 1024;
+
+export function isSafeArchiveRelativePath(rel: string): boolean {
+  if (!rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
+    return false;
+  }
+  const parts = rel.split('/');
+  return parts.every((part) => part !== '' && part !== '.' && part !== '..');
+}
 
 export async function withArchive<T>(source: Buffer | string, read: (zip: ZipFile) => Promise<T>) {
   const size = typeof source === 'string' ? (await stat(source)).size : source.length;
@@ -43,24 +53,39 @@ export async function archiveEntries(zip: ZipFile) {
         entry.fileName.split('/').some(p => p === '__MACOSX' || p === '.DS_Store')) continue;
     entries.push(entry);
   }
-  if (!entries.length) throw new Error('Invalid OpenDesign TV archive: no files found');
-  const prefix = entries.some(e => e.fileName === 'project.json') ? '' : entries[0].fileName.split('/')[0] + '/';
+  if (!entries.length) throw new Error(`Invalid ${BRAND.displayName} archive: no files found`);
+  const prefix = projectPrefix(entries);
   const files = new Map<string, Entry>();
   for (const entry of entries) {
-    if (!entry.fileName.startsWith(prefix)) throw new Error('Invalid OpenDesign TV archive: missing project.json');
-    const name = entry.fileName.slice(prefix.length);
+    // Hand-made bundles can carry a loose README beside the project folder.
+    // It is still path-checked below but never extracted.
+    const loose = prefix && !entry.fileName.includes('/');
+    if (!loose && !entry.fileName.startsWith(prefix)) throw new Error(`Invalid ${BRAND.displayName} archive: missing project.json`);
+    const name = loose ? entry.fileName : entry.fileName.slice(prefix.length);
     // Old uploads could end in a dot. Allow it only on an asset leaf, keeping
     // the original path for references but rejecting Windows aliases in either order.
     const target = name.startsWith('assets/') && name.endsWith('.') ? name.slice(0, -1) : name;
-    if (files.has(target) || files.has(target + '.') || /[:\0]/.test(target) ||
+    if ((!loose && (files.has(target) || files.has(target + '.'))) || /[:\0]/.test(target) ||
         target.split('/').some(p => !p || /[. ]$/.test(p))) {
       throw new Error('Unsafe path in archive: ' + name);
     }
     // Only this project may populate its URL-keyed cache, never an imported bundle.
-    if (/^assets\/\.template-media(?:\/|$)/i.test(target)) continue;
+    if (loose || /^assets\/\.template-media(?:\/|$)/i.test(target)) continue;
     files.set(name, entry);
   }
   return files;
+}
+
+function projectPrefix(entries: Entry[]) {
+  if (entries.some(e => e.fileName === 'project.json')) return '';
+  const folders = [...new Set(entries.filter(e => /^[^/]+\/project\.json$/.test(e.fileName))
+    .map(e => e.fileName.slice(0, -'project.json'.length)))];
+  if (folders.length > 1) {
+    // Folder names stay out: they are unbounded and could match other UI error rules.
+    // "Invalid" keeps it a 400 validation error; the UI catalog explains it.
+    throw new Error(`Invalid archive: contains ${folders.length} project folders. Import one project at a time.`);
+  }
+  return folders[0] ?? entries[0].fileName.split('/')[0] + '/';
 }
 
 export async function readDocument(zip: ZipFile, entry: Entry) {
