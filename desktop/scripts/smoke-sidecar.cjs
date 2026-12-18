@@ -41,7 +41,8 @@ async function checkServer(check, limits, expectedVersion) {
     const version = execFileSync(join(process.cwd(), 'app-server', 'resolver', resolver),
       ['--ignore-config', '--no-plugin-dirs', '--version'], { encoding: 'utf8', timeout: 30_000 }).trim();
     strictEqual(version, expectedVersion);
-    const tools = await fetch(server.url + '/api/remake/capabilities', { headers, signal: AbortSignal.timeout(5000) });
+    // Unlike health, capabilities also waits for the provider catalogs on cold start.
+    const tools = await fetch(server.url + '/api/remake/capabilities', { headers, signal: AbortSignal.timeout(20_000) });
     strictEqual(tools.status, 200);
     const { capabilities } = await tools.json();
     strictEqual(capabilities.ytDlpAvailable, true);
