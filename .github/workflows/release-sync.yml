@@ -176,11 +176,12 @@ jobs:
           FULL: ${{ steps.upload.outputs.full }}
         run: node scripts/release/verify-public.ts
 
-      - name: Refresh installer checksums without deleting GitHub assets
-        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && steps.verify.outcome == 'success'
+      - name: Refresh installer checksums and retain stable installers after verification
+        if: env.DRY_RUN == 'false' && env.ROLLBACK_TO == '' && steps.upload.outputs.synced == 'true' && steps.verify.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           SYNCED: ${{ steps.upload.outputs.synced }}
+          VERIFIED: ${{ steps.verify.outcome }}
         run: node scripts/release/sync.ts notes
 
       - name: Preview unsigned Feishu card

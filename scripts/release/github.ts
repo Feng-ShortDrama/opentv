@@ -3,6 +3,7 @@ import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveGitHubRepository } from '../../shared/brand.ts';
 import { channelOf, inspectRelease, plan, readChecksums, sha256, sums, verify, type Manifest } from './manifest.ts';
+import { checkPublishedAssets, installerNames, installerOnlyRelease } from './published-assets.ts';
 import { downloadPublic } from './r2.ts';
 
 // Actions sets GITHUB_REPOSITORY to the current name, so a repository rename cannot strand API calls.
@@ -16,7 +17,7 @@ export type Release = Omit<Published, 'assets'> & {
   assets: (Published['assets'][number] & { id: number })[];
 };
 
-// Historical releases may have lost their updater assets. Recover only missing files.
+// After cleanup the complete updater archive lives in the versioned R2 directory.
 export async function completeRelease(release: Release, files: string, origin?: string, download = downloadPublic) {
   const github = inspectRelease(release, origin);
   const assets: Published['assets'] = [...release.assets];
@@ -35,7 +36,8 @@ export async function completeRelease(release: Release, files: string, origin?: 
     if (!names.has(name)) await recover(name, digest);
   }
   const manifest = plan({ ...release, assets }, origin);
-  if (manifest.files.some(file => file.platform && !names.has(file.name))) {
+  checkPublishedAssets(manifest, release);
+  if (!installerOnlyRelease(manifest) && manifest.files.some(file => file.platform && !names.has(file.name))) {
     throw new Error('Missing installer on GitHub');
   }
   await verify(manifest, files);
@@ -43,7 +45,8 @@ export async function completeRelease(release: Release, files: string, origin?: 
 }
 
 export function installerNotes(body: string | null, manifest: Manifest) {
-  const checksums = manifest.files.filter(f => f.platform).sort((a, b) => a.name.localeCompare(b.name))
+  const keep = installerOnlyRelease(manifest) ? installerNames(manifest) : undefined;
+  const checksums = manifest.files.filter(f => keep ? keep.has(f.name) : f.platform).sort((a, b) => a.name.localeCompare(b.name))
     .map(f => f.sha256 + '  ' + f.name).join('\n');
   // Also update the hand-written checksum blocks in older bilingual notes.
   const section = /^(#{1,6} SHA-256)[ \t]*\n+```(?:text)?\n(?:[a-f0-9]{64} [ *][\w.-]+\n)+```[ \t]*$/gim;
@@ -68,10 +71,26 @@ export function updateNotes(before: Release, manifest: Manifest, request = api) 
         a.digest === b.digest && a.size === b.size))) {
     throw new Error('Release changed after sync, refusing to edit notes');
   }
+  const evidence = checkPublishedAssets(manifest, current);
+  if (evidence && evidence[0] !== checkPublishedAssets(manifest, before)?.[0]) {
+    throw new Error('Upgrade evidence changed after sync');
+  }
+  const keep = evidence && installerNames(manifest);
+  const remove = keep ? current.assets.filter(asset => !keep.has(asset.name)) : [];
+  if (remove.length && (current.assets.some(a => !Number.isSafeInteger(a.id) || a.id < 1) ||
+      new Set(current.assets.map(a => a.id)).size !== current.assets.length)) {
+    throw new Error('Cannot clean up invalid asset IDs');
+  }
   const body = installerNotes(current.body, manifest);
   if (body !== (current.body ?? '').replaceAll('\r\n', '\n')) {
     request(path, 'PATCH', JSON.stringify({ body }));
   }
+  if (remove.length && (before.immutable !== false || current.immutable !== false)) {
+    console.warn('::warning::GitHub release assets are locked or mutability is unknown. Skipping cleanup.');
+    return;
+  }
+  // Delete only the verified asset IDs. A partial failure leaves a valid subset for a retry.
+  for (const asset of remove) request('assets/' + asset.id, 'DELETE');
 }
 
 // GitHub Latest is global. Test releases must never move it.
