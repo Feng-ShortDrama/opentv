@@ -23,7 +23,7 @@ export type Placement = {
   card?: OfferCard;
   lines: string[];
 };
-export type HomePlacements = { banner?: Placement; modal?: Placement };
+export type HomePlacements = { banner?: Placement; modal?: Placement; nextChangeAt?: number };
 
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {};
@@ -76,7 +76,7 @@ function readItem(value: unknown, modal: boolean, now: number): Placement | unde
   const id = text(item.id);
   const start = Date.parse(text(item.startsAt));
   const end = Date.parse(text(item.endsAt));
-  if (!/^[a-z0-9_-]{1,80}$/.test(id) || !(start <= now && now < end)) return;
+  if (!/^[a-z0-9_-]{1,80}$/.test(id) || !(start < end && now < end)) return;
   const label = text(modal ? item.dialogLabel : item.ariaLabel);
   const cta = text(object(item.cta).label);
   if (!label || !cta) return;
@@ -103,15 +103,25 @@ function readItem(value: unknown, modal: boolean, now: number): Placement | unde
 }
 
 export function selectPlacements(content: unknown, now: number): HomePlacements {
+  let nextChangeAt = Infinity;
   const first = (field: string) => {
     const { items } = object(object(content)[field]);
     if (!Array.isArray(items)) return;
     for (const value of items) {
       const result = readItem(value, field === 'modals', now);
-      if (result) return result;
+      if (!result) continue;
+      // A future offer can preempt an active one only if it precedes it in Prism.
+      if (result.start > now) {
+        nextChangeAt = Math.min(nextChangeAt, result.start);
+        continue;
+      }
+      nextChangeAt = Math.min(nextChangeAt, result.end);
+      return result;
     }
   };
-  return { banner: first('topNotices'), modal: first('modals') };
+  const selected: HomePlacements = { banner: first('topNotices'), modal: first('modals') };
+  if (Number.isFinite(nextChangeAt)) selected.nextChangeAt = nextChangeAt;
+  return selected;
 }
 
 export async function readHomePlacements(language: Locale, signal: AbortSignal, request: (url: string, init: RequestInit) => Promise<Response>) {
