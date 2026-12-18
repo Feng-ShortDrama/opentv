@@ -2,7 +2,6 @@ import type { StoreApi } from 'zustand';
 import type { CanvasDocument } from '@shared/types';
 import type { AppState } from './useAppStore';
 import { cloudSignal } from '../api/cloud';
-import { getTranslations } from '../i18n';
 import { SavePaused } from './canvasSaves';
 import { api, ApiError } from '../api/client';
 
@@ -42,6 +41,9 @@ export async function finishCanvasWrite({
       if (!(error instanceof ApiError) || error.status !== 409 || !sent.revision) throw error;
     }
     if (workspace) {
+      // canvas-core loads at startup. Keep the dictionaries in the lazy conflict path.
+      const { getTranslations } = await import('../i18n');
+      workspace.throwIfAborted();
       const state = get();
       if (!await state.requestConfirmation(getTranslations(state.locale).cloud.conflict)) throw new SavePaused();
       workspace.throwIfAborted();

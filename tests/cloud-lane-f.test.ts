@@ -175,6 +175,15 @@ test('409 offers refresh, preserves local edits and incorporates background outp
   };
   const read = t.mock.method(api, 'getCanvas', async () => latest);
   const save = t.mock.method(api, 'saveCanvas', async (_: string, doc: typeof edit) => doc);
+  // Switching while the conflict copy loads must not prompt the next workspace.
+  const stale = attempt();
+  cloud.switchWorkspace('two');
+  await assert.rejects(stale, { name: 'AbortError' });
+  assert.equal(prompts, 0);
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(save.mock.callCount(), 0);
+
+  cloud.switchWorkspace('one');
   await assert.rejects(attempt());
   assert.equal(read.mock.callCount(), 0);
   assert.equal(state.canvases.k, edit);
