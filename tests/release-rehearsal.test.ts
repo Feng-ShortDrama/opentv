@@ -39,7 +39,6 @@ function sparse(t: TestContext, job: typeof release, missing?: string) {
   writeFileSync(join(dir, 'gh'), `#!/bin/sh
 case "$2" in
   */actions/workflows/ci.yml/runs*event=push*head_sha=${sha}*branch=main*) echo "$RUNS" ;;
-  */actions/workflows/desktop-rehearsal.yml/runs*event=workflow_dispatch*branch=main*) echo "$RUNS" ;;
   */actions/runs/123/jobs*) echo "$JOBS" ;;
   *) exit 42 ;;
 esac
@@ -50,7 +49,7 @@ esac
   };
   const execute = (script: string, inputs: NodeJS.ProcessEnv) =>
     spawnSync('bash', ['-eo', 'pipefail', '-c', script], { cwd: dir, encoding: 'utf8', env: { ...env, ...inputs } });
-  return { dir, sha, main, other, execute, run };
+  return { dir, sha, other, execute, run };
 }
 
 test('sparse rehearsal entry requires a full SHA on main, stable version, green push job and target notes', t => {
@@ -91,36 +90,24 @@ test('a green historical target missing a confirmation script fails before signi
   }
 });
 
-test('sparse stable tag gate matches a completed main run and its validated target before dispatch', t => {
-  const { dir, sha, main, other, run, execute } = sparse(t, release);
-  const gate = release.steps.find((s: Step) => s.run?.includes('requireRehearsal'));
+test('a stable tag verifies main push CI before signing without a prior rehearsal run', t => {
+  const { sha, execute, run } = sparse(t, release);
+  const gate = release.steps.find((s: Step) => s.run?.includes('requireMainCI'));
   assert.equal(gate.if, "steps.target.outputs.channel == 'stable' && !inputs.dry_run");
-  assert.equal(gate.env.REQUIRE_REHEARSAL, '${{ vars.DESKTOP_REQUIRE_REHEARSAL }}');
+  assert.equal(gate.env.GH_TOKEN, '${{ github.token }}');
+  assert.ok(release.steps.indexOf(gate) > release.steps.findIndex((s: Step) => s.id === 'target'));
   assert.ok(release.steps.indexOf(gate) < release.steps.findIndex((s: Step) => s.id === 'build'));
-  const proof = {
-    ...run, head_sha: main, path: '.github/workflows/desktop-rehearsal.yml', event: 'workflow_dispatch',
-    display_title: `Rehearse v0.1.5 at ${sha}`,
-  };
-  const job = { name: `Confirm v0.1.5 at ${sha}`, conclusion: 'success',
-    steps: [{ name: 'Verify upgrades and assemble packages', conclusion: 'success' }] };
-  const summary = join(dir, 'summary');
-  const check = (runs: object[], patch: NodeJS.ProcessEnv = {}) => execute(gate.run, {
-    GITHUB_REF_NAME: 'v0.1.5', GITHUB_SHA: sha, GITHUB_STEP_SUMMARY: summary,
-    RUNS: JSON.stringify({ workflow_runs: runs }), JOBS: JSON.stringify({ jobs: [job] }), ...patch,
+  assert.doesNotMatch(JSON.stringify(workflow('release')), /rehearsal/i);
+  // The sparse fixture serves only main push CI and its jobs. Any other API request fails.
+  const check = (runs: object[], conclusion = 'success') => execute(gate.run, {
+    GITHUB_SHA: sha, RUNS: JSON.stringify({ workflow_runs: runs }),
+    JOBS: JSON.stringify({ jobs: [{ name: 'OpenTV checks', conclusion }] }),
   });
-  for (const value of ['', 'true', 'FALSE', '0']) assert.match(check([], { REQUIRE_REHEARSAL: value }).stderr, /Run desktop-rehearsal.yml on main first/);
-  for (const patch of [
-    { head_branch: 'topic' }, { head_sha: other }, { conclusion: 'failure' }, { status: 'in_progress' },
-    { path: '.github/workflows/ci.yml' }, { event: 'push' }, { head_repository: { full_name: 'fork/repo' } },
-  ]) assert.notEqual(check([{ ...proof, ...patch }, proof]).status, 0, JSON.stringify(patch));
-  assert.notEqual(check([proof], { GITHUB_REF_NAME: 'v0.1.6' }).status, 0);
-  assert.notEqual(check([proof], { GITHUB_SHA: main }).status, 0);
-  assert.notEqual(check([proof], { JOBS: JSON.stringify({ jobs: [{ ...job, steps: [] }] }) }).status, 0);
-  const pass = check([proof]);
+  const pass = check([run]);
   assert.equal(pass.status, 0, pass.stderr);
-  assert.match(pass.stdout, /Verified rehearsal 123/);
-  assert.equal(check([], { REQUIRE_REHEARSAL: 'false' }).status, 0);
-  assert.match(readFileSync(summary, 'utf8'), new RegExp('EMERGENCY BYPASS.*v0.1.5.*' + sha));
+  assert.notEqual(check([]).status, 0);
+  assert.notEqual(check([{ ...run, conclusion: 'failure' }, run]).status, 0);
+  assert.notEqual(check([run], 'skipped').status, 0);
 });
 
 test('rehearsal forwards only the declared signing and read-only cache secrets used by packaging', () => {

@@ -22,7 +22,7 @@ const snapshot = join(dir, 'github.json');
 const card = join(dir, 'card.json');
 const dryRun = env.DRY_RUN !== 'false';
 const requested = rollout(env.STAGING_PERCENTAGE, env.MAC_PERCENTAGE, env.WINDOWS_PERCENTAGE);
-// Steps after prepare reuse its start rollout, e.g. 10% for a new stable release.
+// Steps after prepare reuse its start rollout, including any active staged rollout.
 let percentage = requested ?? loadStartRollout(dir);
 let staged = partial(percentage);
 if (env.MIN_VERSION && staged) throw new Error('Set min_version only at full rollout');
@@ -149,7 +149,7 @@ switch (process.argv[2]) {
     staged = partial(percentage);
     if (defaulted) {
       summary(live == null
-        ? `Starting the stable rollout at ${stableStartPercentage}%. Pass staging_percentage=100 for a full rollout.`
+        ? `Starting the stable rollout at ${stableStartPercentage}%.`
         : `Keeping the live rollout of ${tag} (${JSON.stringify(percentage ?? 100)}). Pass a percentage to change it.`);
     }
     if (latestRelease) {
@@ -162,7 +162,7 @@ switch (process.argv[2]) {
           if (!defaulted) throw error;
           throw new Error(`Cannot stage ${tag} without an explicit percentage. If GitHub already serves it as Latest ` +
             '(for example "Set as the latest release" was left checked), mark the previous stable release as Latest with ' +
-            '`gh release edit <previous-tag> --latest` and re-run release-sync.yml with this tag to start at 10%, ' +
+            '`gh release edit <previous-tag> --latest` and re-run release-sync.yml to resume the live rollout, ' +
             'or re-run with staging_percentage=100 for a full rollout.', { cause: error });
         }
       }

@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { stagingPercentage, type Rollout } from './channel.ts';
 
-/** New stable releases reach this share of updater clients until someone expands the rollout. */
-export const stableStartPercentage = 10;
+/** A new stable release reaches all updater clients unless explicitly staged. */
+export const stableStartPercentage = 100;
 
 // The prepare step decides the start rollout once. Upload, card and notify run
 // as separate processes in the same job and read the decision from here.
@@ -54,12 +54,12 @@ function isFull(value: Rollout) {
  * The rollout for a publication run. Explicit percentages win, including 100
  * for a full rollout. For the newest stable release, a version the feeds
  * already serve keeps its live rollout, so retries and card previews never
- * reset it. A version not served yet starts at 10%. Test builds and backfills
+ * reset it. A version not served yet starts at 100%. Test builds and backfills
  * keep their behavior.
  */
 export function startRollout(options: {
   requested: Rollout | undefined; channel: string; latestRelease: boolean; minVersion?: string; dir: string;
-  /** From liveRollout(). Undefined when unknown, which starts at 10% like null. */
+  /** From liveRollout(). Undefined when unknown, which starts at 100% like null. */
   live?: Rollout | null;
 }): Rollout | undefined {
   const { requested, channel, latestRelease, minVersion, dir, live } = options;
@@ -69,9 +69,8 @@ export function startRollout(options: {
   if (live != null && isFull(live)) return undefined;
   const start = live ?? stableStartPercentage;
   if (minVersion) {
-    throw new Error(`This run would ${live == null ? `start the stable rollout at ${stableStartPercentage}%` : 'keep the active staged rollout'}, ` +
-      'and min_version requires a full rollout. For an emergency forced upgrade, follow the runbook: ' +
-      'run release-sync.yml with feeds_only=true, the tag, staging_percentage=100 and min_version.');
+    throw new Error('Set an explicit full rollout for min_version on new or staged releases. ' +
+      'Run release-sync.yml with feeds_only=true, the tag, staging_percentage=100 and min_version.');
   }
   writeFileSync(join(dir, file), JSON.stringify(start) + '\n');
   return start;

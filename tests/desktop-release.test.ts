@@ -739,8 +739,7 @@ test('workflow requires an existing tag and waits for full promotion to set Late
     windows_percentage: '${{ inputs.windows_percentage }}', require_sync: true });
   const target = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
   assert.equal(target.on.workflow_call.inputs.dry_run.default, true);
-  // Pass only the six secrets the sync declares, by name. Named mappings still resolve
-  // desktop-production-release secrets, which take precedence over repository copies.
+  // Pass only the six named secrets. Automatic sync runs without an environment.
   assert.notEqual(sync.secrets, 'inherit');
   const declared = Object.keys(target.on.workflow_call.secrets).sort();
   assert.deepEqual(declared, ['APPLE_TEAM_ID', 'CLOUDFLARE_R2_RELEASES_AK', 'CLOUDFLARE_R2_RELEASES_SK',

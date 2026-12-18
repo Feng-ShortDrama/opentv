@@ -285,7 +285,7 @@ jobs:
     if: ${{ !inputs.validate_only && needs.validate.outputs.attest != 'true' }}
     name: package (${{ matrix.host || matrix.runner }}, ${{ matrix.arch }})
     needs: validate
-    # One environment per job: production signing waits for approval, test and preview signing do not.
+    # One environment per job: production signing uses its platform environment instead of the cache writer.
     environment: &package_environment >-
       ${{ matrix.certum && needs.validate.outputs.signing_ready == 'true' && 'windows-signing' ||
           inputs.profile == 'release' && inputs.sign && startsWith(matrix.runner, 'macos') && 'macos-signing' ||

@@ -14,14 +14,14 @@ function temp(t: TestContext) {
   return dir;
 }
 
-test('new stable publications start at 10% unless a percentage is given', t => {
-  assert.equal(stableStartPercentage, 10);
+test('new stable publications start at 100% unless a percentage is given', t => {
+  assert.equal(stableStartPercentage, 100);
   const dir = temp(t);
   const start = (requested: Parameters<typeof startRollout>[0]['requested'], channel = 'stable', latestRelease = true, minVersion?: string) =>
     startRollout({ requested, channel, latestRelease, minVersion, dir });
-  assert.equal(start(undefined), 10);
-  assert.equal(loadStartRollout(dir), 10);
-  // Explicit choices, including an explicit full rollout, are kept as before.
+  assert.equal(start(undefined), 100);
+  assert.equal(loadStartRollout(dir), 100);
+  // Explicit choices, including an explicit staged rollout, are kept as before.
   for (const requested of [100, 20, { mac: 10, windows: 0 }, { mac: 100, windows: 100 }]) {
     const other = temp(t);
     assert.deepEqual(startRollout({ requested, channel: 'stable', latestRelease: true, dir: other }), requested);
@@ -35,7 +35,7 @@ test('new stable publications start at 10% unless a percentage is given', t => {
   }
 });
 
-test('an emergency min_version needs an explicit full rollout instead of the 10% default', t => {
+test('an emergency min_version needs an explicit full rollout even with the 100% default', t => {
   const dir = temp(t);
   assert.throws(() => startRollout({ requested: undefined, channel: 'stable', latestRelease: true, minVersion: '0.1.3', dir }),
     /staging_percentage=100.*min_version/);
@@ -64,7 +64,7 @@ test('later sync steps use the start rollout chosen by the prepare step', t => {
   assert.equal(runSync(t, 'card', { MIN_VERSION: '0.1.0' }).status, 0, 'no stored start keeps the full rollout');
 });
 
-test('the first stable publication at 10% still sends the Feishu card', t => {
+test('an explicitly staged first stable publication at 10% still sends the Feishu card', t => {
   const notify = { DRY_RUN: 'false', SYNCED: 'true', POINTERS_UPDATED: 'true', FULL: 'false', NOTIFY_ENABLED: 'true', WEBHOOK: 'https://example.org/hook' };
   // Delivery is attempted (and the test webhook rejected) instead of being skipped for the staged run.
   const staged = runSync(t, 'notify', notify, 10);
@@ -82,16 +82,16 @@ test('the first stable publication at 10% still sends the Feishu card', t => {
   assert.equal(step.env.POINTERS_UPDATED, '${{ steps.upload.outputs.pointers_updated }}');
 });
 
-test('workflow inputs and the runbook describe the 10% stable default and the full-rollout override', () => {
+test('workflow inputs and the runbook describe the 100% stable default', () => {
   for (const name of ['desktop-release.yml', 'release-sync.yml']) {
     const workflow = parse(readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8'));
     const inputs = (workflow.on.workflow_dispatch ?? workflow.on.workflow_call).inputs;
-    assert.match(inputs.staging_percentage.description, /stable.*10%.*100 for full/i, name);
+    assert.match(inputs.staging_percentage.description, /stable.*100%/i, name);
   }
   const runbook = readFileSync(new URL('../docs/releasing-desktop.md', import.meta.url), 'utf8');
-  assert.match(runbook, /默认从 10% 开始/);
+  assert.match(runbook, /正式版默认全量（100%）/);
   assert.match(runbook, /staging_percentage=100.*min_version/);
-  assert.doesNotMatch(runbook, /当前正式发布流程未传比例时会全量同步/);
+  assert.doesNotMatch(runbook, /默认从 10% 开始/);
 });
 
 const feed = (version: string, percentage?: number) =>
@@ -113,20 +113,20 @@ test('re-running the newest stable release without a percentage keeps the rollou
     const dir = temp(t);
     return { value: startRollout({ requested: undefined, channel: 'stable', latestRelease: true, minVersion, dir, live }), stored: loadStartRollout(dir) };
   };
-  // Already full and GitHub Latest: a card preview or retry stays full instead of hitting the Latest guard at 10%.
+  // Already full and GitHub Latest: card previews and retries stay full.
   assert.deepEqual(run(100), { value: undefined, stored: undefined });
   assert.deepEqual(run(100, '0.1.3'), { value: undefined, stored: undefined });
-  // An active rollout continues at its current percentage instead of falling back to 10%.
+  // An active rollout continues at its current percentage instead of promoting to 100%.
   assert.deepEqual(run(50), { value: 50, stored: 50 });
   assert.deepEqual(run({ mac: 25, windows: 0 }), { value: { mac: 25, windows: 0 }, stored: { mac: 25, windows: 0 } });
   assert.deepEqual(run({ mac: 100, windows: 100 }), { value: undefined, stored: undefined });
   assert.throws(() => run(50, '0.1.3').value, /min_version/);
-  // Only a version that no feed serves yet starts at 10%.
-  assert.deepEqual(run(null), { value: 10, stored: 10 });
+  // A version that no feed serves yet starts at 100%.
+  assert.deepEqual(run(null), { value: 100, stored: 100 });
   // A stale decision in a reused directory is cleared when this run keeps the full rollout.
   const reused = temp(t);
   startRollout({ requested: undefined, channel: 'stable', latestRelease: true, dir: reused, live: null });
-  assert.equal(loadStartRollout(reused), 10);
+  assert.equal(loadStartRollout(reused), 100);
   startRollout({ requested: 100, channel: 'stable', latestRelease: true, dir: reused });
   assert.equal(loadStartRollout(reused), undefined);
 });
