@@ -52,9 +52,14 @@ export async function assetFile(c: Context<CloudEnv>, db: Pool, project: string,
 
 export async function listAssets(db: Pool, workspace: string, project?: string) {
   if (project === internalProjectId) return [];
-  const { rows } = await db.query(`SELECT project_id AS "projectId", asset_id AS "assetId",
-    blob_sha256 AS "blobSha256", remote_cdn_url AS "remoteCdnUrl" FROM tv_project_assets
-    WHERE workspace_id = $1 AND project_id <> $3 AND ($2::text IS NULL OR project_id = $2) ORDER BY project_id, asset_id`,
+  const { rows } = await db.query(`SELECT a.project_id AS "projectId", p.title AS "projectName",
+    a.asset_id AS "assetId", a.blob_sha256 AS "blobSha256", a.remote_cdn_url AS "remoteCdnUrl",
+    b.size_bytes::text AS "sizeBytes", p.created_at AS "createdAt"
+    FROM tv_project_assets a
+    JOIN tv_projects p ON p.workspace_id = a.workspace_id AND p.project_id = a.project_id
+    LEFT JOIN tv_workspace_blobs b ON b.workspace_id = a.workspace_id AND b.sha256 = a.blob_sha256
+    WHERE a.workspace_id = $1 AND a.project_id <> $3 AND ($2::text IS NULL OR a.project_id = $2)
+    ORDER BY p.created_at DESC, a.project_id, a.asset_id`,
     [workspace, project ?? null, internalProjectId]);
   return rows;
 }

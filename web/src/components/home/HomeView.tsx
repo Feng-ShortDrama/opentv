@@ -1,5 +1,5 @@
 import { isCloud } from '@/api/cloud';
-import { CloudHomeModes } from './CloudHomeModes';
+import { launchCloudPrompt } from './cloudLaunch';
 import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArrowUpLine from 'open-design-ui/icons/arrow-up-line';
@@ -534,6 +534,13 @@ export function HomeView() {
       (isZh
         ? `请查看并处理我上传的文件（${filesToUpload.map((f) => f.name).join('、')}）。`
         : `Please inspect and work with my attached file(s): ${filesToUpload.map((f) => f.name).join(', ')}.`);
+    if (isCloud()) {
+      await launchCloudPrompt({
+        prompt: effectivePrompt, createProject, navigate, setCreating, fallbackError: t.cloud.failed,
+        onSuccess: () => { setPrompt(''); clearStagedFiles(); }, onError: msg => pushToast(msg, 'error'),
+      });
+      return;
+    }
     const activeMentions = mentions.length > 0 ? mentions : undefined;
     const explicitSettings =
       lastAgentSelection && lastAgentSelection.agentId === selectedAgentId
@@ -819,7 +826,7 @@ export function HomeView() {
         {projects.length > 0 && <RecentProjects projects={projects} />}
       </section>
 
-      {isCloud() ? <CloudHomeModes /> : <section className="otv-home-agent-band" aria-label={t.home.composerAgentBadge}>
+      <section className="otv-home-agent-band" aria-label={t.home.composerAgentBadge}>
         <div className="otv-home-agent-inner">
           <div
             ref={composerCardRef}
@@ -1125,19 +1132,11 @@ export function HomeView() {
                   data-testid="home-slash-btn"
                   icon={<RiSlashCommands2 size={14} />}
                 />
-                <AgentModelPicker
-                  agentId={selectedAgentId}
-                  modelId={selectedModelId || 'default'}
-                  reasoning={selectedReasoning}
-                  side="bottom"
-                  align="start"
-                  disabled={busy}
-                  isZh={isZh}
-                  testId="home-agent-picker"
-                  trackingArea="home_composer"
-                  onOpen={() => void useAppStore.getState().refreshAgents()}
-                  onSelect={handlePickerSelect}
-                />
+                {!isCloud() && <AgentModelPicker
+                  agentId={selectedAgentId} modelId={selectedModelId || 'default'} reasoning={selectedReasoning}
+                  side="bottom" align="start" disabled={busy} isZh={isZh} testId="home-agent-picker"
+                  trackingArea="home_composer" onOpen={() => void useAppStore.getState().refreshAgents()} onSelect={handlePickerSelect}
+                />}
               </div>
 
               <div className="otv-composer-right">
@@ -1392,13 +1391,9 @@ export function HomeView() {
 
           <HomeExamples prompt={prompt} inputRef={composerInputRef} example={example} busy={busy} />
         </div>
-      </section>}
+      </section>
 
-      <FeaturedTemplateWall
-        busy={busy}
-        openingCaseId={openingCaseId}
-        onOpeningChange={setOpeningCaseId}
-      />
+      <FeaturedTemplateWall busy={busy} openingCaseId={openingCaseId} onOpeningChange={setOpeningCaseId} />
     </div>
   );
 }

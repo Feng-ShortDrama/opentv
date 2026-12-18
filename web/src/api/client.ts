@@ -420,7 +420,8 @@ export const api = {
       }
       await Promise.allSettled([...groups].map(([project, ids]) => signAssets(request, project, ids)));
       signal?.throwIfAborted();
-      return rows.map(row => assetItem(row));
+      const items = rows.map(row => assetItem(row));
+      return kind ? items.filter(item => item.kind === kind) : items;
     }
     return unwrap<AssetItem[]>(data, 'assets');
   },
@@ -488,7 +489,10 @@ export const api = {
       const ref = typeof asset === 'string' ? { relativePath: asset } : asset;
       const owner = ref.sourceProjectId || projectId;
       if (owner && ref.relativePath && !/^(https?:|data:|blob:)/.test(ref.relativePath)) {
-        return signedUrl(owner, ref.relativePath);
+        const resolved = signedUrl(owner, ref.relativePath);
+        if (resolved) return resolved;
+        if ('url' in ref && typeof ref.url === 'string' && ref.url.startsWith('https://')) return ref.url;
+        return '';
       }
     }
     return buildAssetUrl(projectId, asset, apiUrl());
@@ -708,9 +712,13 @@ export const api = {
     templateId: string;
     name?: string;
   }): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
-    if (isCloud()) return createdProject(await request('/projects/from-template', {
-      method: 'POST', body: JSON.stringify(input),
-    }));
+    if (isCloud()) {
+      const result = createdProject(await request('/projects/from-template', {
+        method: 'POST', body: JSON.stringify(input),
+      }));
+      if (result.canvas) await signCanvases(request, [result.canvas]);
+      return result;
+    }
     const data = await requestJob<Record<string, unknown>>('/projects/from-template', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -728,7 +736,9 @@ export const api = {
       const { canvas } = await request<{ canvas: CanvasRow }>(`/projects/${encodeURIComponent(projectId)}/canvases/from-template`, {
         method: 'POST', body: JSON.stringify(input),
       });
-      return canvasDocument(projectId, canvas);
+      const doc = canvasDocument(projectId, canvas);
+      await signCanvases(request, [doc]);
+      return doc;
     }
     const data = await requestJob<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/from-template`,

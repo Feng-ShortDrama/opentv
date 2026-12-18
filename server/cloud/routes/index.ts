@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises';
+import { extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import type * as oidc from 'openid-client';
 import type { Pool } from 'pg';
@@ -22,6 +25,11 @@ import { sculta } from './sculta/index.ts';
 
 // Cookies are scoped to hostnames, independent of the port.
 const hostname = (url: URL) => url.hostname.replace(/\.$/, '');
+const publicRoot = fileURLToPath(new URL('../../../web/public', import.meta.url));
+const staticMime: Record<string, string> = {
+  '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.webm': 'video/webm',
+};
 
 export function cloudApp(
   db: Pool,
@@ -57,6 +65,22 @@ export function cloudApp(
     return c.text('ok');
   });
   registerOidc(app, db, amr, env, publicUrl.origin, oidcOptions);
+  app.get(cloudPrefix + '/:dir{stills|covers}/:file', async c => {
+    const dir = c.req.param('dir');
+    const file = c.req.param('file');
+    if (!dir || !file || !/^[a-zA-Z0-9._-]+$/.test(file) || file.includes('..')) return c.notFound();
+    const mime = staticMime[extname(file).toLowerCase()];
+    if (!mime) return c.notFound();
+    try {
+      const bytes = await readFile(join(publicRoot, dir, file));
+      c.header('Cache-Control', 'public, max-age=86400');
+      c.header('Content-Type', mime);
+      return c.body(new Uint8Array(bytes), 200);
+    } catch {
+      // fail-open: missing static media file returns 404.
+      return c.notFound();
+    }
+  });
   app.use(cloudPrefix + '/*', requireWorkspace(db, amr));
   app.get(cloudPrefix + '/features', c => c.json(cloudFeatures));
   app.get(cloudPrefix + '/pilot/status', c =>

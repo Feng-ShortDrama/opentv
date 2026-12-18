@@ -16,6 +16,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { useNavigate } from 'react-router';
 import { api } from '../../api/client';
+import { isCloud } from '../../api/cloud';
 import { PortalContainer } from '../../productRoot';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
@@ -113,9 +114,11 @@ export function AssetsView() {
         <div>
           <h1 className="otv-page-title">{t.app.assets}</h1>
           <div className="otv-page-subtitle">
-            {locale === 'zh-CN'
-              ? '跨项目浏览所有本地生成的图片、视频片段、配音与成片 MP4'
-              : 'Browse all locally generated images, clips, audio stems, and stitched finals'}
+            {isCloud()
+              ? t.cloud.assetsSubtitle
+              : locale === 'zh-CN'
+                ? '跨项目浏览所有本地生成的图片、视频片段、配音与成片 MP4'
+                : 'Browse all locally generated images, clips, audio stems, and stitched finals'}
           </div>
         </div>
       </div>

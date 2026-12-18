@@ -355,6 +355,10 @@ async function main({ argv, env: hostEnv }: Pick<NodeJS.Process, 'argv' | 'env'>
     const amrOrigin = `http://127.0.0.1:${amrPort}`;
     env.AMR_API_INTERNAL_URL = amrOrigin;
     env.OIDC_ISSUER = amrOrigin;
+    hostEnv.AMR_API_INTERNAL_URL = amrOrigin;
+    hostEnv.AMR_INTERNAL_TOKEN = env.AMR_INTERNAL_TOKEN;
+    hostEnv.S3_BUCKET = infra.s3Bucket;
+    hostEnv.S3_REGION = infra.s3Region;
 
     const amrServer = await startNodeServer(
       createSyntheticAmrApp({

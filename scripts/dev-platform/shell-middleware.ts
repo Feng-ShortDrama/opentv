@@ -232,7 +232,10 @@ export async function handleLocalShellService(
     return true;
   }
 
-  if (path === `${DEV_SHELL_PREFIX}/models` && req.method === 'GET') {
+  if (
+    (path === `${DEV_SHELL_PREFIX}/models` || path === `${DEV_SHELL_PREFIX}/models/catalog`) &&
+    req.method === 'GET'
+  ) {
     sendJson(res, 200, {
       mode: 'mock',
       models: [

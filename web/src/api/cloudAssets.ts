@@ -5,7 +5,15 @@ import { cloudSignal } from './cloud.ts';
 import type { CloudRequest } from './cloudCanvas.ts';
 import { putPart } from './transport.ts';
 
-export type AssetRow = { assetId: string; projectId: string; blobSha256?: string };
+export type AssetRow = {
+  assetId: string;
+  projectId: string;
+  projectName?: string;
+  blobSha256?: string;
+  remoteCdnUrl?: string;
+  sizeBytes?: string | number;
+  createdAt?: string;
+};
 type Bound = { blobSha256: string; asset?: AssetRow };
 type Plan = { deduplicated: true } & Bound | {
   deduplicated: false; uploadId: string; partSizeBytes: number;
@@ -41,11 +49,20 @@ export async function upload(request: CloudRequest, file: Blob, projectId?: stri
 }
 
 export function assetItem(row: AssetRow, file?: File): AssetItem {
+  const leaf = file?.name ?? row.assetId.split('/').pop() ?? row.assetId;
+  const size = file?.size ?? (row.sizeBytes !== undefined ? Number(row.sizeBytes) : undefined);
   return {
-    id: row.assetId, projectId: row.projectId, relativePath: row.assetId, name: file?.name ?? row.assetId,
-    kind: classifyDroppedFile(file?.name ?? row.assetId, file?.type)?.assetKind ?? 'other',
-    mimeType: file?.type, sizeBytes: file?.size, source: 'uploaded', sha256: row.blobSha256,
-    createdAt: new Date().toISOString(),
+    id: row.assetId,
+    projectId: row.projectId,
+    projectName: row.projectName,
+    relativePath: row.assetId,
+    name: leaf,
+    kind: classifyDroppedFile(leaf, file?.type)?.assetKind ?? 'other',
+    mimeType: file?.type,
+    sizeBytes: Number.isFinite(size) ? size : undefined,
+    source: 'uploaded',
+    sha256: row.blobSha256,
+    createdAt: row.createdAt ?? new Date().toISOString(),
   };
 }
 

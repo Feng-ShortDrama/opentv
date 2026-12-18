@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand,
-  GetObjectCommand, HeadObjectCommand, S3Client, UploadPartCommand,
+  GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client, UploadPartCommand,
   type CompletedPart, type S3ClientConfig,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -49,6 +49,9 @@ export function storage(env: NodeJS.ProcessEnv, config: S3ClientConfig = {}) {
         if ((error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404) return false;
         throw error;
       }
+    },
+    put(Key: string, Body: Buffer | Uint8Array, ContentType?: string) {
+      return client.send(new PutObjectCommand({ Bucket, Key, Body, ...(ContentType && { ContentType }) }));
     },
     async hash(Key: string) {
       const { Body } = await client.send(new GetObjectCommand({ Bucket, Key }));

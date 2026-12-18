@@ -158,6 +158,9 @@ const mountedCss = {
       }
       decl.value = decl.value.replace(/var\((--od-[\w-]+)\)/g, (value, token) => {
         if (token === '--od-space-22') return 'var(--od-space-22, calc(var(--od-space-20) + var(--od-space-2)))';
+        if (token === '--od-space-26') return 'var(--od-space-26, calc(var(--od-space-24) + var(--od-space-2)))';
+        if (token === '--od-text-step-52') return 'var(--od-text-step-52, 3.25rem)';
+        if (token === '--od-brand-border') return 'var(--od-brand-border, var(--od-brand))';
         return fallbacks[token] ? `var(${token}, var(${fallbacks[token]}))` : value;
       });
     });

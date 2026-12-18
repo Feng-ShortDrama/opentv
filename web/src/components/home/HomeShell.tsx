@@ -1,4 +1,4 @@
-import { isCloud } from '@/api/cloud';
+import { cloudEnabled, isCloud } from '@/api/cloud';
 import { PortalContainer } from '../../productRoot';
 import { use, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import RiKanbanView from 'open-design-ui/icons/kanban-view';
@@ -84,7 +84,8 @@ function SidebarUsage({ balance }: { balance?: number }) {
 
 export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean } = {}) {
   const portalContainer = use(PortalContainer);
-  const hostChrome = isCloud() || (hostChromeProp ?? (!portalContainer && isHostChromeMode()));
+  const cloud = isCloud();
+  const hostChrome = hostChromeProp ?? (!portalContainer && isHostChromeMode());
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const location = useLocation();
@@ -125,19 +126,21 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
 
   const mainNav: Array<{ id: HomeTab; label: string; icon: typeof RiEditBoxLine }> = [
     { id: 'home', label: t.app.home, icon: RiEditBoxLine },
-    { id: 'remake', label: t.app.adaptDrama, icon: RiFilmLine },
-    { id: 'interactive', label: t.app.interactiveFilm, icon: RiGitBranchLine },
+    ...(!cloud || cloudEnabled('AdaptStudio') ? [{ id: 'remake' as const, label: t.app.adaptDrama, icon: RiFilmLine }] : []),
+    ...(!cloud || cloudEnabled('InteractiveStudio') ? [{ id: 'interactive' as const, label: t.app.interactiveFilm, icon: RiGitBranchLine }] : []),
     { id: 'projects', label: t.app.projects, icon: RiKanbanView },
     { id: 'assets', label: t.app.assets, icon: RiMultiImageLine },
-    { id: 'mcp', label: t.app.mcp, icon: RiPlugLine },
-    { id: 'plugins', label: t.app.plugins, icon: RiPuzzleLine },
+    ...(!cloud || cloudEnabled('RemoteMcp') ? [{ id: 'mcp' as const, label: t.app.mcp, icon: RiPlugLine }] : []),
+    ...(!cloud ? [{ id: 'plugins' as const, label: t.app.plugins, icon: RiPuzzleLine }] : []),
   ];
 
   const communityNav: Array<{ id: HomeTab; label: string; icon: typeof RiBookOpenLine }> = [
     { id: 'featured', label: t.app.featured, icon: RiSparkling2Line },
-    { id: 'skills', label: t.app.skills, icon: RiStackLine },
-    { id: 'academy', label: t.app.academy, icon: RiBookOpenLine },
-    { id: 'challenge', label: t.app.challenge, icon: RiAwardLine },
+    ...(!cloud ? [
+      { id: 'skills' as const, label: t.app.skills, icon: RiStackLine },
+      { id: 'academy' as const, label: t.app.academy, icon: RiBookOpenLine },
+      { id: 'challenge' as const, label: t.app.challenge, icon: RiAwardLine },
+    ] : []),
   ];
 
   const isZh = locale === 'zh-CN';
@@ -215,7 +218,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
           })}
         </div>
 
-        <div className="otv-sidebar-footer" style={{ position: 'relative' }}>
+        {!cloud && <div className="otv-sidebar-footer" style={{ position: 'relative' }}>
           {(!standalone || pricing) && (showWallet ? (
             <NavLink
               to={homeTabToPath('pricing')}
@@ -477,7 +480,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               ))}
             </PopoverContent>
           </Popover>
-        </div>
+        </div>}
       </aside>
       )}
 
