@@ -32,7 +32,7 @@ import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
 import { canOpenExport, confirmCanvasLeave, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
-import { trackUiClick } from '../../tracking/tracert';
+import { trackUiClick, withDeferredClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
 import '../../styles/loading.css';
 import { ConfirmDialog } from '../common/ConfirmDialog';
@@ -170,7 +170,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
     setDeleteError(null);
   };
 
-  const handleConfirmDelete = async () => {
+  const handleConfirmDelete = () => withDeferredClick(async reportClick => {
     if (!pendingDelete || deletingRef.current) return;
     deletingRef.current = true;
     setDeletingCanvas(true);
@@ -190,7 +190,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
         );
         return;
       }
-      trackUiClick('canvas_header', 'delete_canvas', { work_id: target.projectId });
+      reportClick('canvas_header', 'delete_canvas', { work_id: target.projectId });
       setPendingDelete(null);
       setDeleteError(null);
       if (target.canvasId === activeCanvasId && result.activeCanvasId) {
@@ -201,7 +201,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
       deletingRef.current = false;
       setDeletingCanvas(false);
     }
-  };
+  });
   const activeJobs = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
   const activeWorkflowIdsWithChildren = new Set<string>();
   for (const j of activeJobs) {
@@ -347,16 +347,16 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
               title={copy.newProject}
               aria-label={copy.newProject}
               icon={<RiAddLine size={13} aria-hidden="true" />}
-              onClick={async () => {
+              onClick={() => withDeferredClick(async reportClick => {
                 if (!await confirmCanvasLeave()) return;
-                trackUiClick('project_create', 'create_blank', { trigger: 'host_subbar' });
+                reportClick('project_create', 'create_blank', { trigger: 'host_subbar' });
                 const created = await createProject({
                   name: copy.projectName(projects.length + 1),
                   kind: 'short-drama',
                   aspectRatio: '9:16',
                 });
                 if (created) void navigate(buildWorkspacePath(created.id, viewMode, created.activeCanvasId));
-              }}
+              })}
             />
           </div>
         )}

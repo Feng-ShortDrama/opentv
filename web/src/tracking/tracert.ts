@@ -1,6 +1,6 @@
 import { type InitWebTrackingInput, type QueuedEvent, webMonitor, observeWebErrors, resourceCounts, setWebDiagnostics } from './web-monitor.ts';
 import { captureInitialLanding, type RawLandingSnapshot } from './landing.ts';
-import { clickAttribution, currentActionId, observeControls } from './control.ts';
+import { clickAttribution, currentActionId, observeControls, reserveControl } from './control.ts';
 import { API_ENV } from '../../../shared/api-environment.ts';
 import { getHost, trackingContext } from '../host.ts';
 import { apiFetch, apiUrl } from '../api/transport.ts';
@@ -719,6 +719,18 @@ export function trackUiClick<A extends UiClickArea>(
     ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
     ...properties,
   });
+}
+
+// Keep success-only events at their existing confirmation point. On failure
+// or cancellation the physical click is still counted, without a success.
+export async function withDeferredClick<T>(run: (report: typeof trackUiClick) => Promise<T>): Promise<T> {
+  const click = reserveControl();
+  if (!click) return run(trackUiClick);
+  try {
+    return await run((area, element, props) => trackUiClick(area, element, { ...props, ...click.report() }));
+  } finally {
+    click.release();
+  }
 }
 
 export function trackElementViewed<A extends UiViewArea>(

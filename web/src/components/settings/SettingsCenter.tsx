@@ -34,7 +34,7 @@ import { defaultModelChoices, modelKey, pinnedKey } from '../../platform/models'
 import { showAccountAction, showPricing, planLabel, useAppStore, type ThemeMode } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import {
-  trackUiClick,
+  withDeferredClick,
 } from '../../tracking/tracert';
 import { getClientDiagnosticsSnapshot } from '../../diagnostics/clientDiagnostics';
 import { normalizeTrackingAgentId } from '@shared/tracking-config';
@@ -796,13 +796,13 @@ export function SettingsCenter() {
                   align="end"
                   isZh={isZh}
                   testId="settings-default-agent-picker"
-                  onSelect={async (next) => {
+                  onSelect={(next) => withDeferredClick(async reportClick => {
                     await setDefaultAgent(next.agentId, next.modelId, next.reasoning);
-                    trackUiClick('settings_models', 'set_default_agent', {
+                    reportClick('settings_models', 'set_default_agent', {
                       agent_id: normalizeTrackingAgentId(next.agentId),
                     });
                     pushToast(isZh ? '已更新默认 Agent 与模型' : 'Default Agent & model updated', 'success');
-                  }}
+                  })}
                 />
               </div>
             </div>
@@ -858,14 +858,14 @@ export function SettingsCenter() {
                       }
                       testId={`default-model-${row.id}`}
                       ariaLabel={isZh ? row.titleZh : row.titleEn}
-                      onValueChange={async (val) => {
+                      onValueChange={(val) => withDeferredClick(async reportClick => {
                         const model = list.find((m) => modelKey(m) === val);
                         if (!model || !(await setDefaultModel(model))) return;
-                        trackUiClick('settings_models', 'set_default_model', {
+                        reportClick('settings_models', 'set_default_model', {
                           modality: row.id,
                         });
                         pushToast(t.app.defaultModelSaved, 'success');
-                      }}
+                      })}
                       options={list.map((m) => {
                         const available = isModelAvailable(m);
                         const source = m.providerKind === 'opendesign-account' ? 'OpenDesign' : m.providerId;

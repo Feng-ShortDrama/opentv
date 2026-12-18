@@ -28,7 +28,7 @@ import { ApiError, api, type McpCheckResponse, type McpClientConfig, type McpToo
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { normalizeTrackingHostId } from '@shared/tracking-config';
-import { trackUiClick } from '../../tracking/tracert';
+import { trackUiClick, withDeferredClick } from '../../tracking/tracert';
 import { McpClientAvatar } from '../common/BrandIcons';
 import { LazyStyle } from '../common/LazyStyle';
 import mcpHubCss from './mcp-hub.css?inline';
@@ -301,7 +301,7 @@ export function McpView() {
     return { ok: true };
   };
 
-  const copyText = async (id: string, text: string) => {
+  const copyText = (id: string, text: string) => withDeferredClick(async reportClick => {
     let copied = false;
     try {
       if (navigator.clipboard?.writeText) {
@@ -331,7 +331,7 @@ export function McpView() {
 
     if (copied) {
       if (id !== 'starter-prompt' && !id.startsWith('prompt-') && !id.startsWith('opentv://')) {
-        trackUiClick('mcp_hub', 'copy_config', {
+        reportClick('mcp_hub', 'copy_config', {
           option_value: normalizeTrackingHostId(id.replace(/^(?:cmd|plugin)-/, '')),
         });
       }
@@ -340,7 +340,7 @@ export function McpView() {
     } else {
       pushToast(t.plugins.copyFailed, 'error');
     }
-  };
+  });
 
   const runMcpSelfCheck = async () => {
     trackUiClick('mcp_hub', 'run_self_check');

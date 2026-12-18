@@ -18,7 +18,7 @@ import {
   syncSkillsCatalog,
 } from '../api/skills';
 import type { UiClickElement } from '@shared/tracking-registry';
-import { trackUiClick } from '../tracking/tracert';
+import { trackUiClick, withDeferredClick } from '../tracking/tracert';
 import { agentDraftScope, currentAgentContext, useAppStore } from './useAppStore';
 
 export interface SkillsState {
@@ -124,14 +124,14 @@ function createSkillsStore(
     refreshSkills: () => loadSkills(false),
     syncSkills: () => loadSkills(true),
 
-    toggleSkillEnabled: async (id, enabled) => {
+    toggleSkillEnabled: (id, enabled) => withDeferredClick(async reportClick => {
       try {
         const updated = await setSkillEnabled(id, enabled);
         if (signal.aborted) return undefined;
         set((state) => ({
           skills: state.skills.map((s) => (s.id === updated.id ? updated : s)),
         }));
-        trackUiClick('skill_marketplace', 'toggle_skill', {
+        reportClick('skill_marketplace', 'toggle_skill', {
           skill_id: publicSkillTrackingId(updated),
           enabled,
         });
@@ -140,14 +140,14 @@ function createSkillsStore(
         pushToast(err instanceof Error ? err.message : 'Update failed', 'error');
         return undefined;
       }
-    },
+    }),
 
-    installSkill: async (id, host = 'agents', force = false) => {
+    installSkill: (id, host = 'agents', force = false) => withDeferredClick(async reportClick => {
       try {
         const res = await installSkillToHost(id, host, force);
         if (signal.aborted) return false;
         const existing = get().skills.find((s) => s.id === id);
-        trackUiClick('skill_marketplace', 'install_skill', {
+        reportClick('skill_marketplace', 'install_skill', {
           skill_id: publicSkillTrackingId(existing),
           host: res.host,
           scope: 'single',
@@ -162,13 +162,13 @@ function createSkillsStore(
         pushToast(err instanceof Error ? err.message : 'Install failed', 'error');
         return false;
       }
-    },
+    }),
 
-    installAllSkills: async (host = 'agents', force = false) => {
+    installAllSkills: (host = 'agents', force = false) => withDeferredClick(async reportClick => {
       try {
         const res = await installAllSkillsToHost(host, force);
         if (signal.aborted) return 0;
-        trackUiClick('skill_marketplace', 'install_skill', {
+        reportClick('skill_marketplace', 'install_skill', {
           skill_id: 'all',
           host: res.host,
           scope: 'all',
@@ -185,9 +185,9 @@ function createSkillsStore(
         pushToast(err instanceof Error ? err.message : 'Sync failed', 'error');
         return 0;
       }
-    },
+    }),
 
-    importCustomSkill: async (input) => {
+    importCustomSkill: (input) => withDeferredClick(async reportClick => {
       try {
         const imported = await importSkill(input);
         if (signal.aborted) return undefined;
@@ -195,7 +195,7 @@ function createSkillsStore(
           skills: [...state.skills.filter((s) => s.id !== imported.id), imported],
           skillsLoaded: true,
         }));
-        trackUiClick('skill_marketplace', 'import_custom_skill', {
+        reportClick('skill_marketplace', 'import_custom_skill', {
           category: imported.category,
           file_count: imported.files.length,
         });
@@ -208,7 +208,7 @@ function createSkillsStore(
         pushToast(err instanceof Error ? err.message : 'Import failed', 'error');
         return undefined;
       }
-    },
+    }),
 
     deleteCustomSkill: async (id) => {
       try {

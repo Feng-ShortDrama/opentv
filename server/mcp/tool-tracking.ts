@@ -7,12 +7,21 @@ export function mcpClientApp(name: unknown): string {
   if (typeof name !== 'string' || !name.trim()) return 'none';
   switch (name.trim().toLowerCase()) {
     case 'opentv-cli': return 'opentv-cli';
+    case 'codex_cli_rs':
     case 'codex-cli':
     case 'codex_desktop':
     case 'codex-mcp-client': return 'codex';
     case 'claude code':
     case 'claude_code': return 'claude-code';
     case 'claude-ai': return 'claude';
+    case 'cursor-vscode':
+    case 'cursor-agent': return 'cursor';
+    case 'dsh-mcp-client':
+    case 'dsh-mcp-probe':
+    case 'deepseek-harness': return 'dsh';
+    case 'google-gemini-cli':
+    case 'gemini-cli':
+    case 'gemini': return 'gemini';
     case 'visual studio code': return 'vscode';
     default: return normalizeTrackingHostId(name);
   }

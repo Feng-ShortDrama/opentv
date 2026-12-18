@@ -1,10 +1,12 @@
 // Keep attribution inside a single event dispatch. Never associate a request
 // with the last click by time, since parallel jobs and polling share a tab.
 interface Activation {
-  event: Event;
+  event?: Event;
   id: string;
   control: string;
   reported: boolean;
+  reservations: number;
+  settle: () => void;
 }
 
 let pending: Activation | undefined;
@@ -12,7 +14,7 @@ let explicitId: string | undefined;
 let listening = false;
 
 export function currentActionId() {
-  return explicitId ?? (pending?.event.eventPhase ? pending.id : undefined);
+  return explicitId ?? (pending?.event?.eventPhase ? pending.id : undefined);
 }
 
 // Capture the ID before an await and restore only for synchronous dispatch
@@ -27,10 +29,28 @@ export function withAction<T>(id: string | undefined, dispatch: () => T): T {
   }
 }
 
+function attribution(click: Activation) {
+  click.reported = true;
+  return { control_id: click.control, action_id: click.id };
+}
+
 export function clickAttribution() {
-  if (!pending?.event.eventPhase) return {};
-  pending.reported = true;
-  return { control_id: pending.control, action_id: pending.id };
+  return pending?.event?.eventPhase ? attribution(pending) : {};
+}
+
+// An acknowledgement can arrive after another click. Hold only the original
+// control's fallback, never use a timer window to match a later response.
+export function reserveControl() {
+  if (!pending?.event?.eventPhase) return;
+  const click = pending;
+  click.reservations++;
+  return {
+    report: () => attribution(click),
+    release() {
+      click.reservations--;
+      if (!click.event) click.settle();
+    },
+  };
 }
 
 export function observeControls(
@@ -47,14 +67,24 @@ export function observeControls(
     const key = target.getAttribute('data-otv-control');
     const control = key && /^[a-f0-9]{12}$/.test(key) && target.getAttribute('data-tracert-spm-c') === 'control' &&
       target.getAttribute('data-tracert-spm-d') === key ? key : 'unmapped';
-    const activation = { event, control, id: uuid(), reported: false };
+    const id = uuid();
+    const fallback = prepareFallback(control, id);
+    const activation: Activation = {
+      event, control, id, reported: false, reservations: 0,
+      settle() {
+        if (!this.reported && !this.reservations && enabled()) {
+          this.reported = true;
+          fallback();
+        }
+      },
+    };
     pending = activation;
-    const fallback = prepareFallback(control, activation.id);
     // React handlers (including stopPropagation) run after window capture.
     // A microtask can run between native listeners, so defer to the next task.
     setTimeout(() => {
       if (pending === activation) pending = undefined;
-      if (!activation.reported && enabled()) fallback();
+      activation.event = undefined;
+      activation.settle();
     }, 0);
   }, true);
 }

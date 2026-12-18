@@ -139,7 +139,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 
 ### 4.1 公共属性、统一关联键与可扩展规范（UI 注册表 SSOT）
 
-独立 Web 和桌面渲染器在允许统计时捕获可信控件点击。同步业务点击优先，缺少时下一任务补 `control.activate`。按 `element_clicked` 中非空的 `action_id` 去重统计这类操作。异步业务回调、程序触发或快捷键可能没有此键。平台挂载版由宿主管理。
+独立 Web 和桌面渲染器在允许统计时捕获可信控件点击。同步业务点击优先，缺少时下一任务补 `control.activate`。复制 MCP 配置、安装和切换 Skill、保存设置等等待异步确认的入口通过 `withDeferredClick` 保留本次点击。确认成功只记录原业务事件，失败或取消只补通用点击。按 `element_clicked` 中非空的 `action_id` 去重。同次点击的执行拦截也可携带此键。程序触发、快捷键或未传递上下文的回调可能没有此键。平台挂载版由宿主管理。
 
 在对应版本仓库根目录运行 `node --experimental-strip-types scripts/control-catalog.ts` 导出 `control_id` 映射。一个源码位置可能渲染多个实例，未透传标记的控件记 `unmapped`。编号由静态源码生成，跨版本可能改变。不上报显示文本、输入值或源文件路径。
 
@@ -226,7 +226,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `sidebar` | `brand_logo` / `nav_item` / `open_pricing` / `open_account_menu` / `switch_theme` / `switch_locale` / `open_settings` / `open_shortcuts` / `open_feedback` / `open_help` | `navigation` / `core` / `utility` | `option_value`（导航项/主题/语言）、`nav_target`、`hook_id` | 首页左侧栏全部导航、社区入口、会员/账户菜单与右下角帮助 |
 | `home_banner` | `open_pricing` / `dismiss` | `core` / `utility` | `hook_id: 'home_banner_pricing'` | 顶部 1/10 价模型推广横幅点击与关闭 |
 | `project_tab_bar` | `back_home` / `switch_project_tab` / `close_project_tab` / `open_project_switcher` / `open_feedback` / `open_github` | `navigation` / `core` / `utility` | `work_id`、`trigger`（`tab \| project_switcher \| host_select`） | 顶部全局项目标签栏回首页、切/关项目标签、项目下拉、问题反馈与 GitHub Star |
-| `control` | `activate` | `utility` | `control_id`、`action_id` | 未同步触发业务点击的控件 |
+| `control` | `activate` | `utility` | `control_id`、`action_id` | 未触发业务点击的控件，包括异步操作未成功的情况 |
 | `remake` | `select_mode`、`select_duration` | `core` | `option_value` | 选择模式、秒数 |
 | `remake` | `start_job` | `core` | 改编生产页的 `option_value` 取 full、preview、retry_all、retry_shot、stitch | 整片、预览、重试、拼接 |
 | `remake` | `cancel_job`、`revise_shot`、`review_frame` | `core` | `work_id`、首帧选择的 `option_value` | 取消、修改、审核 |
@@ -346,7 +346,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
   - `work_id` / `chat_id` / `turn_id`: 关联键
 - **`tool_call_finished`**
   - `work_id` 优先取绑定项目，其次取工具参数或创建结果，按项目规则匿名化。仅默认使用当前项目的 3D 工具继承会话选择。`chat_id` 和 `turn_id` 只读 Studio TurnGuard。无对应上下文时三者各自取 `none`，不参与关联。
-  - `client_app` 取 HTTP 会话或 stdio 连接初始化的 `clientInfo.name`。仅允许 `claude-code | claude-desktop | claude | codex | cursor | opencode | antigravity | workbuddy | windsurf | vscode | trae | kiro | dsh | hermes | opentv-cli`，含 `codex-mcp-client`、`claude-ai`、`Visual Studio Code` 别名。未知名称记 `other`，缺省记 `none`。无效工具名记 `unknown`。
+  - `client_app` 取 HTTP 会话或 stdio 连接初始化的 `clientInfo.name`。仅允许 `claude-code | claude-desktop | claude | codex | cursor | opencode | antigravity | workbuddy | windsurf | vscode | trae | kiro | dsh | hermes | gemini | opentv-cli`，含 `codex-mcp-client`、`codex_cli_rs`、`cursor-vscode`、`dsh-mcp-client`、`gemini-cli`、`claude-ai`、`Visual Studio Code` 等别名。未知名称记 `other`，缺省记 `none`。无效工具名记 `unknown`。
   - `tool_name` 使用注册的 MCP 或内置工具名，未知工具记 `unknown`。`transport` 取 `http`、`stdio`、`in_process`。`duration_ms` 为整数毫秒，`outcome` 为 `success` 或 `failure`，仅失败时有错误分类。
   - 外部调用按 `caller=external_mcp` 筛选。Studio 托管 CLI 也可用 HTTP，按 `caller=agent` 区分。进程内 Pi 和内置工具记录 `in_process`、`opentv-native`。客户端名称来自握手，不能据此确定机器部署方式。
   - `tool_call_id` 对应一次调用，关联工具触发的生成、导出等记录。一个操作可有多个调用，一次调用也可产生多个生成任务。按各自 ID 去重，避免连接明细后重复累计。轮次汇总 `turn_finished` 不能与调用次数相加。

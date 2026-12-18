@@ -1557,6 +1557,7 @@ exec sleep 30`);
       assert.ok(mcpEvt, 'Expected tool_call_finished event');
       assert.equal(mcpEvt.properties?.tool_name, 'opentv_list_projects');
       assert.equal(mcpEvt.properties?.transport, 'http');
+      assert.ok(mcpEvt.properties?.tool_call_id);
       assert.equal(mcpEvt.properties?.surface, 'external_mcp');
       assert.equal(mcpEvt.properties?.outcome, 'success');
 

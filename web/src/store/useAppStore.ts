@@ -111,7 +111,7 @@ import {
   syncTrackingConsent,
   syncTrackingIdentity,
   syncTrackingLocale,
-  trackUiClick,
+  trackUiClick, withDeferredClick,
 } from '../tracking/tracert';
 import type { ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
@@ -3745,9 +3745,9 @@ function createAppStore(
     }
   },
 
-  saveProvider: async (provider) => {
+  saveProvider: (provider) => withDeferredClick(async reportClick => {
     const saved = await api.upsertProvider(provider);
-    trackUiClick('settings_providers', 'save_provider', {
+    reportClick('settings_providers', 'save_provider', {
       provider_kind: saved.kind,
       enabled: saved.enabled,
     });
@@ -3758,7 +3758,7 @@ function createAppStore(
       ...(capabilities.models ? { modelsStatus: 'loading' as const } : {}),
     }));
     void get().refreshModels().catch(() => false);
-  },
+  }),
 
   deleteProvider: async (providerId) => {
     trackUiClick('settings_providers', 'delete_provider', { provider_id: providerId });

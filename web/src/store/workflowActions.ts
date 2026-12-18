@@ -99,6 +99,7 @@ export async function runNode(
     if (validationIssue && !(needsReview && validationIssue.code === 'image_reference_model_conflict')) {
       trackUiClick('canvas_run', 'run_blocked', {
         option_value: validationIssue.code || 'validation',
+        action_id: actionId,
         trigger: 'run_node',
         work_id: activeProjectId,
       });
@@ -157,6 +158,7 @@ export async function runNode(
     if (!availability.ready) {
       trackUiClick('canvas_run', 'run_blocked', {
         option_value: 'model_unavailable',
+        action_id: actionId,
         trigger: 'run_node',
         work_id: activeProjectId,
       });
@@ -374,6 +376,7 @@ export async function runWorkflow(
   const reportBlockedWorkflow = (reason: string) => {
     trackUiClick('canvas_run', 'run_blocked', {
       option_value: reason,
+      action_id: actionId,
       trigger: 'run_workflow',
       work_id: activeProjectId,
     });

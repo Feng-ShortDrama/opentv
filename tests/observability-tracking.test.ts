@@ -279,3 +279,48 @@ test('real playback and download intent keep preview, stale and full versions se
   }
   assert.doesNotMatch(JSON.stringify(collector.events), /fixture.mp4|session-test|result-preview/);
 });
+
+test('overlapping MCP copies preserve one click per attempt and only acknowledge success', async t => {
+  const executablePath = resolveChromeBinary();
+  if (!executablePath) return t.skip('Requires Chrome');
+  const { url, collector, handle } = await studio(t);
+  t.mock.method(handle.providers, 'getAccountStatus', async () => ({ signedIn: false, mode: 'byok' }));
+  t.mock.method(handle.providers, 'listProviders', async () => []);
+  t.mock.method(handle.providers, 'listModelsWithWarnings', async () => ({ models: [], warnings: [] }));
+  const browser = await launchBrowser(t, { executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1440, height: 1050 });
+  await page.setRequestInterception(true);
+  page.on('request', req => new URL(req.url()).hostname === '127.0.0.1' ? req.continue() : req.abort());
+  // Keep the clipboard untouched. Fail the second copy before completing the first.
+  await page.evaluateOnNewDocument(() => {
+    const releases: (() => void)[] = [];
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: () => new Promise<void>((resolve, reject) => {
+        releases.push(resolve);
+        if (releases.length === 2) {
+          reject(new Error('Copy denied'));
+          setTimeout(releases[0], 20);
+        }
+      }),
+    } });
+    document.execCommand = () => false;
+  });
+  await page.goto(url + '/mcp-hub', { waitUntil: 'domcontentloaded' });
+  await waitForCondition(() => collector.events.some(e => e.event === 'page_view'), 15000);
+  await page.locator('[data-testid="mcp-host-card-codex"]').click();
+  const button = '.otv-mcp-copy-config-btn';
+  await page.waitForSelector(button);
+  const id = await page.$eval(button, el => el.getAttribute('data-otv-control'));
+  assert.ok(id);
+  await page.click(button);
+  await page.click(button);
+  const rows = () => collector.events.filter(e => e.event === 'element_clicked' &&
+    (e.properties?.control_id === id || e.properties?.element === 'copy_config')).map(e => e.properties!);
+  await waitForCondition(() => rows().some(p => p.element === 'copy_config') && rows().length >= 2, 15000);
+  assert.deepEqual(rows().map(p => p.element).sort(), ['activate', 'copy_config']);
+  assert.equal(rows().find(p => p.element === 'copy_config')?.option_value, 'codex');
+  assert.ok(rows().every(p => p.control_id === id && p.action_id));
+  assert.equal(new Set(rows().map(p => p.action_id)).size, 2);
+  await page.close();
+});

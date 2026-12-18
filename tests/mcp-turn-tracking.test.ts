@@ -1,4 +1,4 @@
-import { instrumentTool } from '../server/mcp/tool-tracking.ts';
+import { instrumentTool, mcpClientApp } from '../server/mcp/tool-tracking.ts';
 import { withRemakeRequest, trackRemakeText } from '../server/remake/text-tracking.ts';
 import { nodeAttempts } from './helpers/generation-events.ts';
 import assert from 'node:assert/strict';
@@ -14,6 +14,15 @@ import { callOpenTvMcpTool, createOpenTvMcpServer, createDefaultMcpDeps } from '
 import type { TextGenerationRequest } from '../server/providers/store.ts';
 import { toTrackingWorkId } from '../shared/tracking-config.ts';
 import { startMockCollector } from './helpers/tracking-collector.ts';
+
+it('recognizes declared MCP aliases without collecting arbitrary client names', () => {
+  for (const [name, expected] of [
+    ['codex_cli_rs', 'codex'], ['codex-mcp-client', 'codex'], ['Codex_Desktop', 'codex'],
+    ['cursor-vscode', 'cursor'], ['cursor-agent', 'cursor'], ['dsh-mcp-client', 'dsh'],
+    ['dsh-mcp-probe', 'dsh'], ['deepseek-harness', 'dsh'], ['google-gemini-cli', 'gemini'],
+    ['gemini-cli', 'gemini'], ['Codex_private_workspace', 'other'], ['', 'none'],
+  ]) assert.equal(mcpClientApp(name), expected);
+});
 
 async function nativeTurnFixture(t: TestContext) {
   const dir = await mkdtemp(path.join(tmpdir(), 'opentv-turn-billing-'));
