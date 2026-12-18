@@ -132,6 +132,34 @@ export function createShutdown(
   }
 
   return {
+    // The startup probe owns a separate, disarmed NSIS client. A failed
+    // handoff after stopping the sidecar must reopen the installed version.
+    async installOnStartup(staged: { target: string; updater: Updater }, claim: () => boolean) {
+      if (state !== 'running') return false;
+      await tracking?.flush();
+      if (state !== 'running' || !claim()) return false;
+      state = 'stopping';
+      const install = { mode: 'startup', target: staged.target } as const;
+      try {
+        await stop();
+      } catch (error) {
+        // No install_started receipt exists yet to replay this failure.
+        try {
+          tracking?.report({ ...install, type: 'install_finished', ...failure(error) });
+          await tracking?.flush();
+        } catch {
+          console.warn('startup_update_failure_flush_failed');
+        }
+        state = 'stopped';
+        quit(null);
+        return true;
+      }
+      state = 'stopped';
+      tracking?.report({ ...install, type: 'install_started' }, true);
+      staged.updater.once('error', error => tracking?.report({ ...install, type: 'install_finished', ...failure(error) }));
+      quit(staged);
+      return true;
+    },
     get active() { return state !== 'running'; },
     quit: (canQuit?: QuitGuard) => shutdown(undefined, undefined, canQuit),
     beforeQuit(event: { preventDefault(): void }) {

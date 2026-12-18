@@ -22,7 +22,7 @@
 | `OPENTV_TRACERT_SPM_A` | Tracert 站点标识（正整数或 1–256 字符非空串）；非空时覆盖 `shared/tracking-config.json`（默认 `9`）。留空沿用默认配置；如需停用请设 `OPENTV_TELEMETRY=0` 或 `DO_NOT_TRACK=1` | 留空（走默认 `9`） | 同左 |
 | `OPENTV_TRACERT_ENV` | 上报环境标签（`prod` / `production` 归一为 `prod`，`test` 为测试） | `prod` | `test`（必填，显式放行本地开发联调并隔离生产数仓） |
 | `OPENTV_TRACERT_ENDPOINT` | 可选，覆盖采集地址（服务端仅允许绝对 `https://` 或 loopback `http://`；浏览器额外允许同源相对路径如 `/t/events`） | 留空（走默认地址） | 留空或指向本地 Mock Collector |
-| `OPENTV_DEV_MODE` / `--dev` | 本地开发静默标记（`npm run dev`、`npm run dev:server` 与未打包 Electron sidecar 自动注入）。仅放行 `OPENTV_TRACERT_ENV=test`，防止研发本地启动污染 `prod` 数仓；浏览器端叠加 `import.meta.env.DEV && environment === 'prod'` 防护 | 留空（打包发布与 `npm start` 不设置） | 配合 `OPENTV_TRACERT_ENV=test` 放行 |
+| `OPENTV_DEV_MODE` / `--dev` | 本地开发静默标记（`npm run dev`、`npm run dev:server` 与未打包 Electron sidecar 自动注入）。仅放行 `OPENTV_TRACERT_ENV=test`，防止研发本地启动污染 `prod` 数仓；浏览器端与服务端同时叠加 `import.meta.env.DEV`、本地 Vite 开发/预览端口（`5173–5199` / `4173`）与无头/自动化浏览器（`navigator.webdriver` / `HeadlessChrome` 等）在 `environment === 'prod'` 下的防护 | 留空（打包发布与 `npm start` 不设置） | 配合 `OPENTV_TRACERT_ENV=test` 放行 |
 | `OPENTV_APP_VERSION` | 可选，覆盖上报 `context.app_version`（默认回退 `package.json` 版本，上限 128 字符） | Electron 桌面端或发版脚本注入 | 留空 |
 | `OPENTV_TELEMETRY` | 设为 `0` / `false` / `off` 时强制关闭全部端上报，锁定设置页隐私开关，且禁止一切 UTM 落盘 | 留空 | 留空 |
 | `DO_NOT_TRACK` | 设为 `1` / `true` 时同 `OPENTV_TELEMETRY=0`，强制关闭并锁定开关 | 留空 | 留空 |
@@ -41,16 +41,17 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 | 端 | `surface` | `anonymous_id` / `device_id` | `session_id` | `user_id` | 持久化 / 队列 |
 | --- | --- | --- | --- | --- | --- |
-| Web 浏览器 | `web` | Tracert 浏览器匿名 ID | Tracert 浏览器 30 分钟跨 Tab 会话 | 登录 OpenDesign Go 后通过 `identify(userId)` 绑定，登出 `reset()` | `identity: localStorage`、`queueStorage: sessionStorage` |
-| Electron 桌面壳 | `desktop`（检测到 `window.__OPENTV_DESKTOP__`） | 同上 | 同上 | 同上 | `identity: localStorage`、`queueStorage: localStorage`（支持关窗重开补报） |
-| Electron 主进程（原生更新、会话健康与性能） | `desktop` | 与服务端共用安装 ID | 进程会话 UUID | 无 | 现有 `OpenTvTracker` 内存队列，退出和安装报错时限时排空 |
-| Node 服务端 API | `web` / `desktop`（读取 `X-OpenTV-Surface`） / `server` | 优先复用请求头 `X-Tracert-Anonymous-Id`；缺省回退 `~/.opentv/tracking-identity.json` 惰性生成的 `installation_id` | 优先复用请求头 `X-Tracert-Session-Id`；缺省回退进程会话 UUID | 同步读取 `getCachedAccountUserId()` | 内存队列；`server.close()` 优雅 `shutdown(3000)` 排空 |
+| Web 浏览器 | `web` | 独立本地回环访问复用本机统一设备 ID（OS 机器 ID 单向加盐 `HMAC-SHA256` 派生 UUID，见 [`server/machine-id.ts`](../server/machine-id.ts)，不可用时回退 `~/.opentv/tracking-identity.json` 的 `installation_id`）；远端/托管访问回退 Tracert 浏览器匿名 ID | Tracert 浏览器 30 分钟跨 Tab 会话 | 登录 OpenDesign Go 后通过 `identify(userId)` 绑定，登出 `reset()` | `identity: localStorage`、`queueStorage: sessionStorage` |
+| Electron 桌面壳 | `desktop`（检测到 `window.__OPENTV_DESKTOP__`） | 同上（与浏览器/主进程/服务端/MCP 统一设备 ID） | 同上 | 同上 | `identity: localStorage`、`queueStorage: localStorage`（支持关窗重开补报） |
+| Electron 主进程（原生更新、会话健康与性能） | `desktop` | 本机统一设备 ID（OS 机器 ID 单向哈希，回退 `installation_id`） | 进程会话 UUID | 无 | 现有 `OpenTvTracker` 内存队列，退出和安装报错时限时排空 |
+| Node 服务端 API | `web` / `desktop`（读取 `X-OpenTV-Surface`） / `server` | 优先复用请求头 `X-Tracert-Anonymous-Id`（本地客户端自动附带统一设备 ID）；缺省回退本机统一设备 ID（OS 机器 ID 单向哈希，回退 `installation_id`） | 优先复用请求头 `X-Tracert-Session-Id`；缺省回退进程会话 UUID | 同步读取 `getCachedAccountUserId()` | 内存队列；`server.close()` 优雅 `shutdown(3000)` 排空 |
 | Studio 内置 / 托管 Agent | 继承发起轮次的 `web` / `desktop` | 继承提交轮次时内存缓存的 `trackingContext`（不落盘、不进 SSE） | 同上 | 同上 | 内存队列；`POST /mcp?turn=...` 通过 `TurnGuard.trackingContext` 复用 |
-| 外部 HTTP / Stdio MCP | `external_mcp` | HTTP 优先读请求头，否则回退 `installation_id`；Stdio 用 `installation_id` | HTTP 优先读请求头，否则进程会话 UUID | 同上 | 内存队列；退出时 `shutdown(3000)` 排空，零 `stdout` 输出 |
+| 外部 HTTP / Stdio MCP | `external_mcp` | HTTP 优先读请求头，否则回退本机统一设备 ID；Stdio 用本机统一设备 ID | HTTP 优先读请求头，否则进程会话 UUID | 同上 | 内存队列；退出时 `shutdown(3000)` 排空，零 `stdout` 输出 |
 
+- **本机统一设备 ID（OS 机器 ID 单向哈希）**：实现见 [`server/machine-id.ts`](../server/machine-id.ts)。仅在遥测激活且允许采集、且请求未携带 `DNT`/`Sec-GPC`/`X-OpenTV-DNT` 时惰性读取系统级机器标识（macOS `IOPlatformUUID` / Windows `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid` / Linux `/etc/machine-id` 等候选路径），在本地使用固定应用域盐做单向 `HMAC-SHA256` 并格式化为确定性 RFC-4122 UUID（**绝不上报、不落盘、不下发原始硬件/系统 ID**）。该哈希用于统一本机 `identity.anonymous_id` / `identity.device_id`，同时各配置目录/渠道的 `tracking-identity.json` 仍保留各自独立的 `installation_id` 供桌面 `context.custom.install_id` 关联而不跨渠道混用。仅独立本地直连回环请求（`localStudio` 且无 `X-Forwarded-For`/`X-Forwarded-Host`/`Forwarded` 反向代理头）通过 HTML 注入与 `GET /api/tracking/config` 只读下发 `deviceId`，使同一物理机上切换任意浏览器、无痕窗口、本地端口、重装或多目录配置都收敛为同一设备；远端/托管部署（`canAccessProject`、配置 `OPENTV_PUBLIC_ORIGIN` 或经反向代理）绝不下发服务端 `deviceId`。系统标识不可读取或为全零/`uninitialized` 等占位值时自动跳过并回退至 `tracking-identity.json` 持久化的随机 `installation_id`；关闭遥测、开启 DNT 或处于静默模式时完全不探测系统 ID，在设置页由关转开时前端会强制刷新 `/api/tracking/config` 补齐 `deviceId` 与 `installUtm`。
 - 浏览器与桌面渲染器仅发送 `type=capture` 且 `event` 非空白的事件。首次绑定账号时继续调用 `identify(userId)` 更新 SDK 本地身份，后续事件保留 `identity.user_id`，登出照常重置。SDK 的 `type=identify` 身份消息按协议没有 `event`，在 `beforeSend` 丢弃，不再单独上送 `previous_identity` 与账号属性。跨登录分析可用同一匿名 ID 或会话 ID 关联。历史事件统计应筛选 `type=capture`。
 - 桌面主进程与渲染端按 `context.custom.install_id` 关联安装，再按 `context.custom.tracert_session_id` 关联一次启动。两端保留各自的 SDK 身份。仅在渲染端设置加载成功并允许采集后，通过受信任的主窗口 IPC 获取这两个 UUID，主进程返回前复核授权。复用原有安装文件和进程会话，不新增持久化，不写入 HTML 或公共配置接口。正式版沿用原有配置和安装身份。使用 Prod API 的测试更新渠道与 sidecar 共用隔离目录 `~/.opentv/desktop-candidate/prod/` 中的授权和安装身份，不迁入正式版标识。旧壳或 IPC 不可用时省略安装键，回退到 SDK 会话。上次启动的补报使用原会话 ID。
-- 浏览器端启用 `httpPropagation` 插件（`targets: [window.location.origin]`，排除当前 API 前缀下的 `/events` SSE 与 `/tracking/config`，独立运行用 `/api`，平台挂载用 `/api/opentv`），自动向同源 `/api/*` 注入 `X-Tracert-Session-Id` 与 `X-Tracert-Anonymous-Id`；同时 [`web/src/api/client.ts`](../web/src/api/client.ts) 在允许采集时附带 `X-OpenTV-Utm-*` / `X-OpenTV-Ref` 请求头，使前端 `page_view` / `element_viewed` / `element_clicked` / `draft_edited` 与后端 `work_created` / `generation_finished` / `workflow_run_finished` / `export_finished` / `turn_finished` / `feedback_submitted` / `account_sign_in_result` 共享同一会话与归因链路。
+- 浏览器端启用 `httpPropagation` 插件（`targets: [window.location.origin]`，排除当前 API 前缀下的 `/events` SSE 与 `/tracking/config`，独立运行用 `/api`，平台挂载用 `/api/opentv`），自动向同源 `/api/*` 注入 `X-Tracert-Session-Id`；独立本地模式由 [`web/src/api/client.ts`](../web/src/api/client.ts) 与 [`web/src/api/remake.ts`](../web/src/api/remake.ts) 附带统一设备 ID（`X-Tracert-Anonymous-Id`）及 `X-OpenTV-Utm-*` / `X-OpenTV-Ref` 请求头，使前端 `page_view` / `element_viewed` / `element_clicked` / `draft_edited` 与后端 `work_created` / `generation_finished` / `workflow_run_finished` / `export_finished` / `turn_finished` / `feedback_submitted` / `account_sign_in_result` 共享同一设备、会话与归因链路。
 
 ### AMR 请求关联
 
@@ -59,20 +60,23 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 ### 隐私开关、防污染门禁与标识符脱敏
 
 1. **用户开关**：设置中心「隐私与数据」的「使用统计」控制 Tracert（`userSettings.telemetryEnabled`），「基础诊断」独立控制桌面 Sentry（`userSettings.diagnosticsEnabled`）。两项均关闭时停止全部遥测。新安装沿用开启默认值。0.1.2 / 0.1.3 配置缺失诊断字段时继承旧开关，新客户端切换使用统计时只提交该开关及 `usageOnly: true`，服务端保留磁盘中的最新诊断授权。旧客户端单独提交 `telemetryEnabled: false` 仍撤销两项。
-   - 关闭使用统计后：浏览器立即调用 `lensClient.setConsent('denied')` 清空内存队列与 outbox，并**立即清除 `localStorage['opentv.tracking.first_touch']` 与 `sessionStorage['opentv.tracking.session_utm']`**，同时站内出站转化链接退化为不带 `od_entry_id` / `utm_*` 的干净 URL；服务端同步销毁 `TracertNode`；长驻 Stdio MCP 检测到 `config.json` 中的授权撤回后自动停报。
+   - 关闭使用统计后：浏览器立即调用 `lensClient.setConsent('denied')` 清空内存队列与 outbox，并**立即清除 `localStorage['opentv.tracking.first_touch']` 与 `sessionStorage['opentv.tracking.session_utm']`**，同时站内出站转化链接退化为不带 `od_entry_id` / `utm_*` 的干净 URL；服务端同步销毁 `TracertNode`；长驻 Stdio MCP 在下一次采集、排空队列或实际发送前检测撤回并丢弃待发队列。
+   - 桌面主进程、sidecar、CLI 和 MCP 共用 Node 发送检查。定时发送、批量发送、失败重试、`flush` 和 `shutdown` 都复核授权。设置从开启变为关闭时，本地 `config.json` 的 `telemetryRevocation` 计数加一。即使空闲进程在下一次操作时看到的已是重新开启的状态，也会销毁旧队列。计数不随事件上报。撤回前已经发出的请求无法收回。
    - 服务端用文件标识、大小、修改时间和状态变更时间共同判断配置是否变化。连续写入的修改时间相同时，也要识别文件替换和配置损坏。
    - 若启动期拉取 `/api/settings` 失败、本地 `config.json` 损坏或任一遥测授权字段类型错误，均 **fail-closed（不采集、不写 `localStorage`/`sessionStorage`/`tracking-identity.json`、不覆写已有 `denied` 决定）**。
 2. **DNT / GPC 联动**：浏览器检测到 `navigator.doNotTrack === '1'` 或 `navigator.globalPrivacyControl === true` 时暂停前端采集、清除/禁写 UTM 存储、退化出站链接为干净 URL、锁定使用统计开关（桌面基础诊断仍可单独撤销），并向 API 附带 `X-OpenTV-DNT: 1`；服务端识别 `DNT: 1`、`Sec-GPC: 1`、`X-OpenTV-DNT: 1` 并跳过对应请求的上报。
-3. **测试、CI 与本地开发静默隔离**：
-   - 检测到 `NODE_ENV=test`、`NODE_TEST_CONTEXT`、`JEST_WORKER_ID`、`VITEST`、Playwright 的 `TEST_WORKER_INDEX`、`CI=true|1` 或 `process.execArgv` 含 `--test` / `--test-*` 时自动关闭上报，且禁用/未配置状态下**不会向磁盘写入 `tracking-identity.json`**。
+3. **测试、CI、无头浏览器与本地开发静默隔离**：
+   - 检测到 `NODE_ENV=test`、`OPENTV_TEST_MODE=1`、`NODE_TEST_CONTEXT`、`JEST_WORKER_ID`、`VITEST`、Playwright 的 `TEST_WORKER_INDEX` / `PLAYWRIGHT_TEST` / `PLAYWRIGHT_WORKER_INDEX` / `PW_TEST_SOURCE_TRANSFORM`、`CI=true|1` 或 `process.execArgv` 含 `--test` / `--test-*` 时自动关闭上报，且禁用/未配置状态下**不会读取系统机器 ID，也不会向磁盘写入 `tracking-identity.json`**。
    - 本地开发模式（`npm run dev` / `npm run dev:server` 传入 `--dev`，或未打包 Electron sidecar 注入 `OPENTV_DEV_MODE=1`）在上报环境不为 `test` 时自动静默（`lockReason: 'dev_mode'`），前端额外拦截 `import.meta.env.DEV && environment === 'prod'`；研发联调需显式设置 `OPENTV_TRACERT_ENV=test`。
    - 更新渠道 `test` 和 `none` 都标为 `candidate`。只有 `none` 禁止主进程、sidecar、渲染器和打包的 MCP 向生产 Tracert 上报，联调时显式指定 `OPENTV_TRACERT_ENV=test`。签发的 `test.N` 候选包使用 Prod API 时默认上报 prod，供发版放行看板使用。Sentry 沿用独立的授权和环境检查。
    - 源码桌面进程、源码下的 `NODE_ENV=development` 和显式 `OPENTV_DESKTOP_PACKAGED=0` 适用开发静默规则。已打包程序继承的 `NODE_ENV=development` 不影响上报。旧版受管 MCP 启动器只设置 `OPENTV_DESKTOP_APP=1` 和应用版本，缺少打包变量时按编译渠道处理，无需重写启动器。
-   - 仅显式指定 `forceAllowInTests: true` 且上报环境为 `test` 的自动化测试可联调。单独指定站点 ID 不能绕过隔离。浏览器识别到 `navigator.webdriver=true` 且尚未确认上报环境为 `test` 时，按 DNT 处理，禁用 SDK 并随 API 请求发送 `X-OpenTV-DNT: 1`，登录终态等关联事件同步停报。自动化标志本身不清除已存归因，仍按用户授权、DNT 和 GPC 决定是否清除。
+   - 仅显式指定 `forceAllowInTests: true` 且上报环境为 `test` 的自动化测试可联调。单独指定站点 ID 不能绕过隔离。当 `environment !== 'test'` 时，前端（[`web/src/tracking/browser-guards.ts`](../web/src/tracking/browser-guards.ts)）与服务端（[`shared/tracking-guards.ts`](../shared/tracking-guards.ts)、[`server/tracking.ts`](../server/tracking.ts)）双端拦截 `navigator.webdriver === true`、自动化 UA（`HeadlessChrome` / `Playwright` / `Puppeteer` / `PhantomJS` / `Selenium` / `Cypress`）、自动化全局标记、Vite `import.meta.env.DEV` 及回环开发/预览端口（`127.0.0.1` / `localhost` / `[::1]` 的 `5173–5199` 与 `4173`）——不加载 `vendor-tracking`、出站链接退化干净 URL、随 API 请求发送 `X-OpenTV-DNT: 1` 且服务端同步停报。自动化标志本身不清除已存归因，仍按用户授权、DNT 和 GPC 决定是否清除；`environment === 'test'` 正常放行以支持无头浏览器回归验收。
    - 本地 E2E/演示脚本（`scripts/browser-e2e.mjs`、`scripts/run-dramas.ts`）显式传入 `tracking: { spmA: null }`，防止污染 `prod` 数仓。
 4. **字段脱敏与自由命名白名单红线**：
+   - Web 和桌面渲染器在 SDK 入队前先从事件自身的路径推导 `work_id`、`page` 和 `scene`，再用受控路由模板重建页面字段。未知路径归入 `/other`，不复制挂载前缀、主机、查询串、片段、标题、文件名或来源 URL。独立版文档使用 `strict-origin`，包括同源采集请求在内的 HTTP `Referer` 最多携带源。经校验的 UTM 和外部来源域名仍按第 5 节处理。
+   - SDK 恢复本地待发记录时不会重跑发送钩子。初始化前检查当前站点和环境的 Tracert v1 队列，丢弃页面字段不符合模板的旧记录。无法检查存储时仅使用内存队列。
    - 前后端统一经过 [`sanitizeTrackingProperties`](../shared/tracking-config.ts) 递归过滤，**严禁采集**以下敏感键名（忽略大小写）：
-     `prompt`, `prompts`, `systemPrompt`, `negativePrompt`, `dialogue`, `dialogueText`, `script`, `content`, `message`, `apiKey`, `token`, `accessToken`, `secret`, `password`, `email`, `authorization`, `cookie`, `rootDir`, `filePath`, `absPath`, `stderr`, `stdout`。
+     `prompt`, `prompts`, `systemPrompt`, `negativePrompt`, `dialogue`, `dialogueText`, `script`, `content`, `message`, `apiKey`, `token`, `accessToken`, `secret`, `password`, `email`, `authorization`, `cookie`, `rootDir`, `filePath`, `absPath`, `fileName`, `projectName`, `projectId`, `canvasId`, `url`, `path`, `referrer`, `title`, `stderr`, `stdout`。
      （注：UTM 字段 `utm_content` / `first_utm_content` / `session_utm_content` 使用独立前缀键名，均通过正则白名单校验且不会被 `content` 精确黑名单误删。）
    - **`work_id` 匿名化（`toTrackingWorkId`）**：系统生成的标准 ID（`proj-<8hex>` / `linked-<8hex>`）原样透传；外部自定义或带可读目录名的项目 ID 统一经确定性双路 FNV-1a 哈希归一化为 `work_<16hex>`，杜绝项目名/目录名泄露同时保持前后端精确 Join。
    - **自由命名字段归一**：自定义供应商 ID 不上报。生成终态的 `model_provider` 可按已解析的供应商类型映射到白名单值，无法映射的 `model_provider` / `provider_id` 归一为 `custom_byok`；自定义 BYOK 模型 `model` / `model_id` 在自定义/兼容供应商下归一为 `custom_model`；非官方/用户自建模板 `template_id` 归一为 `custom`；MCP 宿主 ID 非白名单归一为 `other`；对话反馈原因 `reason_tags` 仅允许标准枚举白名单，绝不上报用户自由填写的 `note` 原文。
@@ -106,8 +110,8 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `desktop_update_download_started` | 业务事实 | Electron 主进程 | 开始等待自动下载或缓存校验 | 同上 | 下载尝试次数 |
 | `desktop_update_download_finished` | 业务事实 | Electron 主进程 | macOS 或 Windows NSIS 下载并验证完成或失败 | 同上 | 下载成功率、耗时和差分占比 |
 | `desktop_update_prompt_failed` | 业务事实 | Electron 主进程 | 静音通知、弹窗调用、打开下载页或写入跳过版本失败 | 同上 | 提示及操作错误分布 |
-| `desktop_update_install_skipped` | 业务事实 | Electron 主进程 | 位置不支持、离线或撤回 | 同上 | 未安装原因 |
-| `desktop_update_install_started` | 业务事实 | Electron 主进程 | 准备退出安装或立即重启安装 | 同上 | 安装尝试次数 |
+| `desktop_update_install_skipped` | 业务事实 | Electron 主进程 | 位置不支持、离线、撤回或启动补装条件不满足 | 同上 | 未安装原因 |
+| `desktop_update_install_started` | 业务事实 | Electron 主进程 | 准备退出安装、立即重启安装或启动补装 | 同上 | 安装尝试次数 |
 | `desktop_update_install_finished` | 业务事实 | Electron 主进程 | 安装报错或下次启动确认目标版本 | [更新流程](../desktop/src/updates.ts)、[更新埋点](../desktop/src/updateTracking.ts) | 已确认的安装结果 |
 | `account_sign_in_result` | 业务事实 | Node 服务端 | `POST /api/account/login` 或 MCP `opentv_account_login` 启动的 OpenDesign (`vela`) 登录到达终态 | [`server/index.ts`](../server/index.ts)、[`server/mcp/account.ts`](../server/mcp/account.ts) | 账号登录转化率、各触点 `hook_id` 归因与失败分布 |
 | `work_created` | 业务事实 | Node 服务端 / MCP | 项目创建（空白 / 首页 Prompt / 模板 / 目录关联 / ZIP 导入）成功，含 UI 与外部 MCP | [`server/index.ts`](../server/index.ts)、[`server/mcp/tools.ts`](../server/mcp/tools.ts) | 发起创作数、入口来源分布、模板复用率 |
@@ -142,6 +146,8 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `release_channel` | `string` | 稳定更新包为 `stable`，测试渠道或关闭更新的桌面包为 `candidate`，独立运行的服务端和 MCP 为 `standalone`。候选包切到 Prod API 后仍为 `candidate` | `context.custom.release_channel` / `properties.release_channel` |
 | `os_version` | `string` | 操作系统内核版本，仅取 `os.release()` 开头至多四段数字，无法解析时为 `unknown`，不传构建后缀 | `context.custom.os_version` / `context.device.os_version` / `properties.os_version` |
 | `page` | `string` | **全浏览器事件自动注入**（含自动 `page_view` / `page_engagement` / `page_performance` 与全部自定义事件，空值和非法值按事件自身路径、规范路径、当前路由依次回退，无法识别时用 `other`），17 值闭集：`home \| projects \| canvas \| storyboard \| interactive \| featured \| remake \| academy \| challenge \| skills \| assets \| mcp \| plugins \| pricing \| usage \| settings \| other` | `properties.page` |
+| 页面路由 | `string` | 所有浏览器事件使用相同模板。工作区取 `/projects/:id/canvas/:cid`、`/projects/:id/storyboard/:cid`、`/projects/:id/interactive/:cid`，设置取 `/settings/:section`，首页取 `/`，其余已知页面保留固定路由。原绝对 URL 改为相对模板，省略 `host`、`title`、`referrer`。保留 `instance_id`、`view_id` 与语言 | `context.page.id`、`name`、`path`、`canonical_path`、`url` |
+| 导航与页面位置 | `string` | 软导航性能事件的前后路径分别取对应模板。自动浏览和离开事件的 `spm_b` 取页面模板，`spm` 取站点编号、点号与该模板（如 `9./projects/:id/canvas/:cid`）。按 `properties.page` 分组的口径不变 | `properties.from_path`、`to_path`（如有）、`spm_b`、`spm` |
 | `scene` | `string` | 可选，多子页路由自动注入的受控子场景（如设置中心 `/settings/models` → `'providers'`、`/settings/feedback` → `'help'`，白名单闭集） | `properties.scene` |
 | `ui_tier` | `string` | **注册表自动注入**（仅 `element_viewed` / `element_clicked`），3 级信号分层：`core`（核心创作/商业化/转化/反馈） \| `navigation`（导航/抽屉/标签切换/入口路由） \| `utility`（画布微操作：撤销/缩放/平移/布局/小地图/折叠/主题语言），供 BI 大盘一键降噪 | `properties.ui_tier` |
 | `nav_target` | `string` | 可选（点击跳转去向，优先取注册表默认值或动态路由目标）：`page` 枚举 \| `'modal'` \| `'drawer'` \| `'popover'` \| `'external'` \| `'none'` | `properties.nav_target` |
@@ -338,9 +344,9 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `desktop_update_download_finished` | `outcome=success / failure`、整数毫秒 `duration_ms`、布尔值 `differential`。根据 electron-updater 6.8 的差分与回退日志前缀在本地判断，回退全量或未观察到差分时为 `false`。`transferred_bytes` 和 `total_bytes` 是最后一次下载进度回调的已传输字节及计划传输字节（差分时为增量，回退时为全量），无进度回调则不传。全量下载收到 HTTP 4xx 或 5xx 时，`error_category` 记为 `network`，不采集下载地址、响应文本或状态码。macOS 下载完成指 ZIP 摘要已校验，Squirrel 验签延至安装前。复用已暂存版本或交给浏览器下载不计。 |
 | `element_viewed`、`element_clicked` | `area=desktop_update`、`element=prompt`、`ui_tier=utility`、`page=other`、`prompt_kind=restart / release / notification / banner / settings`。静音通知以系统 `show` 为曝光，通知本体和操作按钮点击合计一次 `restart_install`。`banner` 是主窗口里的「新版本已就绪」常驻卡片：更新下载并校验完成且没有最低版本强制升级时显示，与系统通知是否弹出无关。每段可见期（就绪后首次显示、稍后到期再现、换版本或下次启动）只记一次曝光，渲染进程重载或重开窗口不重复计；点击记 `restart_install` 或 `later`，`later` 让本版本卡片隐藏 24 小时或到下次启动，到期由定时器、Mac 唤醒或窗口重新获得焦点触发再现。同一版本累计最多曝光 3 次，达到上限并收起后只保留可展开的小标记，不重复计曝光（跨启动计数，用户数据目录的 `update-reminders.json` 只记版本号和次数），设置里也保留状态和重启按钮。`settings` 是设置「关于」里的重启按钮，只记点击不记曝光。两者都由 Electron 主进程经更新埋点上报，受同一遥测同意控制；点击重启后按正常的 `install_started` 流程计安装，有任务运行而被拒绝时没有后续安装事件。点击的 `option_value` 为 `restart_install / later / open_download / skip_version`，仅打开下载页时 `nav_target=external`，其余为 `none`。 |
 | `desktop_update_prompt_failed` | `outcome=failure`、`prompt_kind`、`action=show / open / skip`。打开下载页失败仍保留用户的点击意图。`prompt_kind=notification` 时 `error_category` 只取有界类别：`notification_disabled`（Windows 设置或应用能力阻止通知 0x803E0111 / 0x803E0112 / 0x803E0114，macOS 未授权通知）、`platform_unavailable`（通知平台不可用 0x803E0105 或权限不足 0x803E0208）、`dropped`（未展示即被丢弃 0x803E0207），其余为 `other`；不上报 Electron 返回的原文。通知失败或系统不支持通知时，应用内就绪卡片照常显示。 |
-| `desktop_update_install_skipped` | `reason=location / offline / withdrawn`。位置不符合且有可用更新时才记 location 跳过。macOS 预检和检查事件携带有界 `install_location=applications / volume / translocated / outside / read_only`，无本地路径。退出复检离线或 3 秒超时只跳过安装。立即重启时仍按原口径上报复检错误。 |
-| `desktop_update_install_started` | 同进程内成功下载后再安装时附 `time_since_download_ms`（单调时钟整数毫秒，含缓存命中后的等待时间）。停止本机服务后，按首个已就绪版本记录 `install_mode=quit / restart`（正常退出 / 立即重启）。用户数据目录的 `pending-update.json` 记录目标版本、方式、来源版本、开始时间和必要的补报状态。安装前复查不通过时取消安装。退出安装和重启安装均在停止服务前排空一次。停服失败不记开始，成功后将开始事件和下载等待时间写入固定用户目录，下一进程按原 ID 依次补报开始和结果。没有标记时不补报。开始和完成事件各自持久化随机 UUID，重试沿用相同的 SDK 事件 ID，采集端可按 ID 去重。 |
-| `desktop_update_install_finished` | `install_mode`、`outcome=success / failure`。附 `from_version` 和从安装开始到首启或报错的 `duration_ms`（含用户等待时间，时钟回拨按零计）。旧标记无来源时记 unknown，缺时间则不传耗时。下次启动消费标记并立即排空，运行版本匹配才记成功。首次启动先原子写入独立的 `pending-update-results.json`，保留最近 8 次首次观察结果和时间供补报。每个结果最多在 3 次启动中尝试，超过上限后丢弃并记日志。确认排空或撤回授权后删除，不覆盖新安装标记。两个有效版本不符且无已知错误时记 `failure / not_applied`，无法区分安装器失败、取消和手动换版。已知错误优先，授权撤回或标记非法时丢弃。立即重启时，联网复核失败、Squirrel 验签失败或停止服务失败直接记录失败。停服后发生的安装错误沿用原 ID 记入标记，下次启动补报。安装前复核报错可以没有对应的 `install_started`，撤回或替换安装包不算安装失败。停服后补发的安装开始和已知错误使用原进程会话，首启观察的结果保留首次观察时的会话。旧标记缺少会话或 UUID 无效时仍保留失败事实，`identity.session_id` 为 null，省略 `context.custom.tracert_session_id`。未确认的安装没有终态。 |
+| `desktop_update_install_skipped` | `reason=location / offline / withdrawn`。位置不符合且有可用更新时才记 location 跳过。macOS 预检和检查事件携带有界 `install_location=applications / volume / translocated / outside / read_only`，无本地路径。退出复检离线或 3 秒超时只跳过安装。立即重启时仍按原口径上报复检错误。Windows 启动补装附 `install_mode=startup`，复用 `offline`（复查离线或 3 秒超时）和 `withdrawn`（撤回、替换或灰度未命中），另有 `not_newer`（版本不高）、`elevation`（需提权或无法确认按用户安装）、`launch_args`（打开参数或复查期间收到激活请求）、`already_attempted`（该版本已尝试）、`policy`（紧急控制、最低版本或策略不可用）、`verification`（缓存、清单或签名校验失败）、`busy`（无法确认服务空闲）、`storage`（无法写入防循环标记）。不发送路径、参数、签名或错误原文。 |
+| `desktop_update_install_started` | 同进程内成功下载后再安装时附 `time_since_download_ms`（单调时钟整数毫秒，含缓存命中后的等待时间）。停止本机服务后，按首个已就绪版本记录 `install_mode=quit / restart / startup`（正常退出 / 立即重启 / Windows 冷启动补装）。用户数据目录的 `pending-update.json` 记录目标版本、方式、来源版本、开始时间和必要的补报状态。安装前复查不通过时取消安装。三种方式均在停止服务前排空一次。启动补装只复查已有缓存，不重复计检查和下载。停服失败不记开始，成功后将开始事件和下载等待时间写入固定用户目录，下一进程按原 ID 依次补报开始和结果。没有标记时不补报。开始和完成事件各自持久化随机 UUID，重试沿用相同的 SDK 事件 ID，采集端可按 ID 去重。 |
+| `desktop_update_install_finished` | `install_mode`、`outcome=success / failure`。附 `from_version` 和从安装开始到首启或报错的 `duration_ms`（含用户等待时间，时钟回拨按零计）。旧标记无来源时记 unknown，缺时间则不传耗时。下次启动消费标记并立即排空，运行版本匹配才记成功。首次启动先原子写入独立的 `pending-update-results.json`，保留最近 8 次首次观察结果和时间供补报。每个结果最多在 3 次启动中尝试，超过上限后丢弃并记日志。确认排空或撤回授权后删除，不覆盖新安装标记。两个有效版本不符且无已知错误时记 `failure / not_applied`，无法区分安装器失败、取消和手动换版。已知错误优先，授权撤回或标记非法时丢弃。立即重启时，联网复核失败、Squirrel 验签失败或停止服务失败直接记录失败。停服后发生的安装错误沿用原 ID 记入标记，下次启动补报。安装前复核报错可以没有对应的 `install_started`，撤回或替换安装包不算安装失败。停服后补发的安装开始和已知错误使用原进程会话，首启观察的结果保留首次观察时的会话。旧标记缺少会话或 UUID 无效时仍保留失败事实，`identity.session_id` 为 null，省略 `context.custom.tracert_session_id`。未确认的安装没有终态。启动补装后仍是旧版且无已知错误时沿用 `not_applied`。用户目录下独立的空文件 `startup-install-<版本>` 保证每个目标版本最多补装一次，关闭遥测时仍生效，不用于上报。 |
 
 ### 4.7 桌面启动与会话健康
 
@@ -454,7 +460,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 npm run typecheck
 npm run lint:ui
 npm run build
-node --experimental-strip-types --test --test-reporter=spec tests/tracert-tracking.test.ts
+node --experimental-strip-types --test --test-reporter=spec tests/tracert-tracking.test.ts tests/tracking-privacy.test.ts tests/tracking-device-and-guards.test.ts
 npm --prefix desktop run test:updates
 ```
 

@@ -26,9 +26,15 @@ export interface RequestTrackingContext {
   readonly userId?: string | null;
   readonly surface?: TrackingSurface;
   readonly dnt?: boolean;
+  readonly automatedClient?: boolean;
   readonly firstTouch?: UtmTouch | null;
   readonly utm?: UtmTouch | null;
   readonly utmScope?: UtmHeaderScope;
+}
+
+export interface BrowserRuntimeConfigOptions {
+  readonly includeDeviceId?: boolean;
+  readonly request?: Request;
 }
 
 export interface OpenTvTrackerOptions {
@@ -48,6 +54,7 @@ export interface OpenTvTrackerOptions {
   readonly sdkName?: string;
   readonly initialTelemetryEnabled?: boolean;
   readonly getUserId?: () => string | null;
+  readonly readMachineId?: () => string | null;
 }
 
 export interface TurnFinished {
