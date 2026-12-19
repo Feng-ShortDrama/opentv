@@ -1252,22 +1252,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       }
       clearOpenDesignCaches();
     });
-    const cases = [
-      ['device_authorization_result', 'oauth_denied', 'cancelled', 'cancelled'],
-      ['device_authorization_result', 'oauth_timeout', 'timeout', 'timeout'],
-      ['device_auth_create_result', 'network_error', 'failure', 'network_error'],
-      ['browser_open_result', 'browser_open_error', 'failure', 'browser_open_error'],
-      ['credential_persist_result', 'credential_persist_error', 'failure', 'credential_persist_error'],
-      ['token_exchange_result', 'invalid_state', 'failure', 'invalid_state'],
-      ['private-stage', 'private-error', 'failure', 'runtime'],
-      ['', 'Vela CLI binary package @powerformer/vela-cli-linux-x64 is not installed or is incomplete', 'failure', 'vela_binary_missing'],
-      ['', 'device authorization was cancelled', 'cancelled', 'cancelled'],
-      ['', 'device authorization expired', 'timeout', 'timeout'],
-      ['', 'poll device authorization token: connection refused', 'failure', 'network_error'],
-      ['', '', 'failure', 'credential_persist_error', 0],
-      ['', '', 'failure', 'vela_binary_missing', 127],
-      ['', '', 'cancelled', 'cancelled', 130],
-    ] as const;
+    const { cases, checkJoiningLogin } = await import('./fixtures/login-diagnostics.ts');
     const run = () => startLogin({ onFinish: record => tracker.trackAccountSignInFinished(record) });
     const script = (body: string) => writeFile(bin, `#!/bin/sh
 [ "$1" = login ] || exit 1
@@ -1292,6 +1277,14 @@ exit ${code}`);
       assert.equal(event.properties?.is_packaged, false);
       assert.equal(event.properties?.auth_stage, stage && stage !== 'private-stage' ? stage : undefined);
       assert.equal(event.properties?.exit_code, code);
+      assert.equal(event.properties?.auth_url_ready, false);
+      assert.equal(event.properties?.auth_stop_source, code ? 'connector' : 'local');
+      assert.equal(event.properties?.auth_browser_result, kind === 'browser_open_error' ? 'failed' : 'unknown');
+      if (kind === 'network_error') assert.equal(event.properties?.auth_network_phase, 'create');
+      if (kind.includes('connection refused')) {
+        assert.equal(event.properties?.auth_network_phase, 'poll');
+        assert.equal(event.properties?.auth_network_reason, 'refused');
+      }
       assert.doesNotMatch(JSON.stringify(collector.events), /private-|OPEN_DESIGN_AMR/);
       collector.reset();
     }
@@ -1312,6 +1305,10 @@ exec sleep 30`);
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
     await waitForCondition(() => collector.events.some(e => e.event === 'account_sign_in_result'));
     assert.deepEqual(collector.events.filter(e => e.event === 'account_sign_in_result').map(e => e.properties?.outcome), ['cancelled']);
+    const cancelled = collector.events.find(e => e.event === 'account_sign_in_result')!;
+    assert.equal(cancelled.properties?.auth_stop_source, 'cancel');
+    assert.equal(cancelled.properties?.auth_url_ready, true);
+    await checkJoiningLogin(home, bin, run);
   });
 
   it('stamps platform context on all terminal events for Node and stdio MCP', async t => {
