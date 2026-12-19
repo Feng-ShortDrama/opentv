@@ -278,12 +278,9 @@ const recovery = desktopRecovery({
 shutdown = createShutdown(
   () => stopThenRelaunch(() => recovery.stop(), () => relaunchAfterStop,
     () => diagnostics.logger.log('main', 'warn', 'relaunch_after_failed_sidecar_stop')),
-  automatic => {
-    if (automatic !== undefined && relaunch && (startupProbe || reopenRequested || pending.length)) {
-      return relaunch.afterCommit(profile, app, automatic, pending);
-    }
-    app.quit();
-  },
+  (automatic, rejected) => automatic !== undefined && relaunch && (startupProbe || reopenRequested || pending.length)
+    ? relaunch.afterCommit(profile, app, automatic, pending, rejected)
+    : app.quit(),
   reason => {
     const t = strings();
     const detail = reason === 'move' ? updates!.installMessages![currentLocale()].detail : reason === 'withdrawn' ? t.withdrawn : reason === 'offline' ? t.offline :
@@ -291,7 +288,9 @@ shutdown = createShutdown(
     dialog.showErrorBox(BRAND.displayName, detail);
   },
   {
+    platform,
     report: (event, afterStop) => updateTracking?.report(event, afterStop),
+    flushFailure: () => updateTracking?.flush(),
     beforeRestart: target => relaunch?.saveRestart(profile, target, pending, mainWindow, sidecarAppUrl),
     async flush() {
       // Only after the final update check can the pending discard commit.

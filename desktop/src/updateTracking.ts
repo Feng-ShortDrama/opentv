@@ -8,7 +8,7 @@ import { DESKTOP_UPDATE_PROMPT } from '../../shared/tracking-registry.ts';
 
 export type UpdateTrigger = 'startup' | 'scheduled' | 'manual';
 const categories = [
-  'network', 'checksum', 'signature', 'disk', 'other', 'not_applied',
+  'network', 'checksum', 'signature', 'disk', 'other', 'not_applied', 'file_busy',
   // Ready notifications only. Never forward Electron's raw failure text.
   'notification_disabled', 'platform_unavailable', 'dropped',
 ] as const;
@@ -82,6 +82,10 @@ export function createUpdateTracking(
         { duration_ms: Math.max(0, Math.round(performance.now() - checkStart)) }),
       ...(event.type === 'install_finished' && {
         from_version: from ?? 'unknown',
+        install_evidence: event.outcome === 'success' ? 'target_version'
+          : event.error_category !== 'not_applied' ? 'reported_error'
+          : !from || from === 'unknown' ? 'unknown_source'
+          : observed === from ? 'source_version' : 'other_version',
         ...(startedAt !== undefined && { duration_ms: Math.max(0, observedAt - startedAt) }),
       }),
       ...('install_location' in event && { install_location: event.install_location }),

@@ -192,6 +192,24 @@ test('each four-hour poll draws fresh jitter up to fifteen minutes either way', 
 });
 
 export function installTests({ nsisFixture, readyFixture, readyOffer, tick, desktopFixture }) {
+  test('normal Windows quit disarms NSIS if service shutdown fails after revalidation', async t => {
+    const fixture = await nsisFixture(t);
+    const { updates, calls, events } = fixture;
+    await updates.check('startup');
+    calls.length = 0;
+    const shutdown = createShutdown(async () => {
+      throw Object.assign(new Error('service still running'), { code: 'EBUSY' });
+    }, () => { calls.push('quit'); fixture.quit(0); }, assert.fail, {
+      platform: 'win32', staged: () => updates.staged, report: event => events.push(event), flush: async () => {},
+      flushFailure: async () => { calls.push('drain'); throw new Error('offline'); },
+    }, updates.prepareInstall);
+    await Promise.all([shutdown.quit(), shutdown.quit()]);
+    assert.deepEqual(calls, ['drain', 'quit']);
+    assert.deepEqual(events.filter(e => e.type.startsWith('install_')), [{
+      type: 'install_finished', target: '1.2.3', mode: 'quit', outcome: 'failure', error_category: 'file_busy',
+    }]);
+  });
+
   test('HTTP failures during a full update download report only the network category', async t => {
     for (const status of [404, 503]) {
       const { updates, events, url } = await nsisFixture(t, null, status);
