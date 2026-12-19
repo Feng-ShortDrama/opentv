@@ -52,3 +52,18 @@ test('DSH uses diagnostic codes without inferring login from free text', () => {
   assert.equal(outcome([], 1, false, ['HTTP 401 MISSING_CREDENTIAL DEEPSEEK_API_KEY']), 'nonzero_exit');
   assert.equal(outcome(['answer'], 0, false, ['dsh: reasoning:\nprivate']), undefined);
 });
+
+test('DSH bare JSON errors require explicit recovery and never enter a successful answer', () => {
+  const error = { error: { message: 'PRIVATE' } };
+  assert.equal(outcome([error, { type: 'assistant.delta', delta: 'draft' }]), 'reported_error');
+  assert.equal(outcome(['draft', error]), 'reported_error');
+  const turn = new DshTurn();
+  turn.line(JSON.stringify(error));
+  turn.line('draft');
+  turn.line('{"type":"turn.completed"}');
+  assert.equal(turn.failure(0, true, false), undefined);
+  assert.equal(turn.answer('draft'), 'draft');
+  const sample = new DshTurn();
+  for (const line of ['```json', JSON.stringify(error), '```']) assert.equal(sample.line(line).kind, 'delta');
+  assert.equal(sample.failure(0, true, false), undefined);
+});

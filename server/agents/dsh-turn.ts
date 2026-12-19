@@ -40,7 +40,10 @@ export class DshTurn {
       return { kind: 'delta' as const, text, snapshot: false };
     }
     const parsed = parseDshOutputLine(line, (type, event) => {
-      if (type) this.structured = true;
+      if (type || event.error !== undefined) {
+        if (!this.structured && this.plainDiagnostic) this.pending = true;
+        this.structured = true;
+      }
       const end = type === 'final' || type === 'done' || type === 'turn.completed' ||
         (type === 'status' && event.phase === 'turn_end');
       const fatal = type === 'fatal' || type === 'turn.failed' || type === 'run.failed';
