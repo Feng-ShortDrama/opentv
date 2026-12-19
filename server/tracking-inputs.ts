@@ -104,6 +104,7 @@ export interface ToolCallFinished {
 }
 
 export interface GenerationFinished {
+  localEngine?: import('./providers/local-video.ts').LocalVideoEngine;
   generationId: string;
   taskId?: string;
   httpStatus: number;

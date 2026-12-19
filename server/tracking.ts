@@ -1,3 +1,4 @@
+import { localDiagnostics } from './providers/local-diagnostics.ts';
 import type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
 export type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
 import { mcpMutationProperties } from './tracking-inputs.ts';
@@ -751,13 +752,12 @@ export class OpenTvTracker extends OpenTvTrackingClient {
     const model = normalizeTrackingModelId(input.model, input.billingRoute, input.modelProvider);
     const reason = input.outcome !== 'success' ? input.outcome :
       !input.modelProvider && (!input.model || input.model === 'local:previous-frame') ? 'no_model_required' : 'not_reported';
-    this.capture(
-      'generation_finished',
-      {
+    this.capture('generation_finished', {
         generation_id: input.generationId,
         task_id: input.taskId ?? input.generationId,
         task_id_source: input.taskId ? 'platform' : 'local',
         http_status: input.httpStatus,
+        ...(input.billingRoute === 'local' ? localDiagnostics(input.localEngine, input.error, input.outcome === 'failure') : {}),
         requeue_429_count: input.requeues,
         t1_ms: input.stages[0], t2_ms: input.stages[1], t3_ms: input.stages[2],
         t4_ms: input.stages[3], t5_ms: input.stages[4],

@@ -2359,8 +2359,7 @@ export class WorkflowExecutor {
       job = this.upsertJob({ ...job, message });
       options.reportDirection?.(message);
     };
-    let claimed = false, dispatched = false;
-    let priorDispatch = false;
+    let claimed = false, dispatched = false, priorDispatch = false, priorVideoTake = false;
     let started = preRegisteredOwned;
     let currentNodeVisualStatus: NodeStatus = preRegisteredOwned || deferVideoRunning ? 'queued' : 'running';
     let usedModel = effectiveNode.data.model;
@@ -2789,7 +2788,8 @@ export class WorkflowExecutor {
         for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
           priorDispatch ||= !!options.externalMcp && dispatched;
           trace.move('generate');
-          dispatched = !this.providers.checksDispatch;
+          priorVideoTake ||= extraTakes.length > 0;
+          dispatched = priorVideoTake || !this.providers.checksDispatch;
           const batchSeed = effectiveNode.data.seed !== undefined ? effectiveNode.data.seed + batchIdx : undefined;
           const orderId = batchIdx === batchCount - 1 ? jobId : `${jobId}-b${batchIdx}`;
           const res = await this.providers.generateVideo({
@@ -3380,7 +3380,7 @@ export class WorkflowExecutor {
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
         : undefined;
-      if (claimed && !priorDispatch && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
+      if (claimed && !priorDispatch && !priorVideoTake && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }
       if (started && !(error instanceof CanvasRevisionConflictError)) {
