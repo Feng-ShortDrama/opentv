@@ -9,7 +9,7 @@ import { zhStageActors, zhStageRecording } from './stage3d.ts';
 import { openskydiveZh, voiceCompanionZh, voiceLauncherZh } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
-  invalidScultaOutput: (format: string) => `Sculta 输出的 ${format} 文件格式无效，未保存。请检查 Sculta 版本后重试。`,
+  invalidScultaOutput: (format: string) => `生成的 ${format} 文件格式无效，未保存。请检查建模工具版本后重试。`,
   localMediaLabel: '本地',
   review: { captions: '字幕', version: '版本', download: '下载' },
   exportTask: zhExportTask, editorSave: zhEditorSave, stageActors: zhStageActors,

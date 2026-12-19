@@ -303,6 +303,11 @@ describe('OPEND-7565: one content safety check for canvas, adaptation and server
 it('explains invalid Sculta formats in both languages', () => {
   for (const format of ['PNG', 'GLB', 'SVG']) {
     const message = `Sculta produced an invalid ${format} file.`;
+    for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'] as const) {
+      const localized = scultaOutputError(new Error(message), getTranslations(locale));
+      assert.ok(localized);
+      assert.equal(formatUserError(localized, locale, { context: 'toast' }), localized);
+    }
     assert.match(scultaOutputError(message, getTranslations('en-US')) ?? '', new RegExp(`invalid ${format}`));
     assert.match(scultaOutputError(message, getTranslations('zh-CN')) ?? '', new RegExp(`${format} 文件格式无效`));
   }
