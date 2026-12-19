@@ -240,8 +240,8 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(facts[0].sidecar_ready_ms, 52);
     assert.equal(facts[0].window_revealed_ms, 71);
     assert.equal(facts[0].duration_ms, 80);
-    assert.partialDeepStrictEqual(facts[2], { session_duration_ms: 80, process_role: 'main', incident_id: 'ABCD-EFGH' });
-    assert.partialDeepStrictEqual(facts[4], { status: 'crashed', session_duration_ms: 80, process_role: 'renderer', incident_id: 'ABCD-EFGH' });
+    assert.partialDeepStrictEqual(facts[2], { end_reason: 'app_quit', session_duration_ms: 80, process_role: 'main', incident_id: 'ABCD-EFGH' });
+    assert.partialDeepStrictEqual(facts[4], { status: 'crashed', end_reason: 'renderer_crash', session_duration_ms: 80, process_role: 'renderer', incident_id: 'ABCD-EFGH' });
     assert.equal(facts[2].status, 'exited');
     assert.equal(facts[4].status, 'crashed');
     assert.equal(facts[5].outcome, 'failure');
@@ -281,13 +281,13 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(facts[0].error_category, 'interrupted');
     await utimes(dump, 1, 1);
     await run();
-    assert.partialDeepStrictEqual(facts[2], { status: 'abnormal', process_role: 'unknown', session_duration_ms: null });
+    assert.partialDeepStrictEqual(facts[2], { status: 'abnormal', end_reason: 'unclean', process_role: 'unknown', session_duration_ms: null });
     const pending = JSON.parse(await readFile(marker, 'utf8'));
     const now = Date.now();
     await writeFile(marker, JSON.stringify({ ...pending, startedAt: now - 10_000, extra: 'private' }));
     await utimes(dump, new Date(now - 5000), new Date(now - 5000));
     await start().recovered;
-    assert.partialDeepStrictEqual(facts[4], { status: 'crashed', process_role: 'unknown', session_duration_ms: 5000 });
+    assert.partialDeepStrictEqual(facts[4], { status: 'crashed', end_reason: 'crash_dump', process_role: 'unknown', session_duration_ms: 5000 });
     assert.partialDeepStrictEqual(facts[4], { release_channel: 'candidate', current_version: '0.1.3-test.3' });
     await utimes(dump, 1, 1);
     const nested = path.join(dir, 'Crashpad', 'upload-candidate-prod', 'pending');

@@ -96,6 +96,21 @@ export function testShutdownHealth(desktopFixture) {
     assert.equal(existsSync(f.file), false);
   });
 
+  test('only confirmed Windows shutdown settles a session with a surviving auxiliary window', async t => {
+    const f = await desktopFixture(t, 'win32', false, 'silent');
+    f.window.emit('ready-to-show');
+    const read = () => JSON.parse(readFileSync(f.marker, 'utf8'));
+    const aux = new f.electron.BrowserWindow({ modal: true });
+    f.window.emit('query-session-end');
+    f.electron.powerMonitor.emit('suspend');
+    f.electron.powerMonitor.emit('resume');
+    f.window.destroy();
+    assert.equal(read().state, 'running');
+    aux.emit('session-end');
+    assert.equal(read().state, 'exited');
+    assert.equal(read().endReason, 'windows_session_end');
+  });
+
   for (const platform of ['win32', 'darwin', 'linux']) {
     test(platform + ' closes both health records synchronously on system shutdown without will-quit', async t => {
       const sentry = await import('../src/sentry.ts');
@@ -132,6 +147,7 @@ export function testShutdownHealth(desktopFixture) {
       await recovery;
       const ended = next.healthEvents.find(event => event.event === 'desktop_session_ended');
       assert.equal(ended?.status, 'exited');
+      assert.equal(ended.end_reason, platform === 'win32' ? 'windows_session_end' : 'power_shutdown');
       assert.equal(ended.incident_id, marker.incidentId);
       assert.equal(ended.session_duration_ms, marker.durationMs);
       assert.equal(ended.process_role, 'main');
