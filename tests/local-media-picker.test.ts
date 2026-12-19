@@ -32,10 +32,10 @@ for (const engine of ['freevideo', 'comfyui', 'sglang', 'tela', 'h3c', 'h3-ncnn'
   test(`${engine} prefixes local selections and leaves lookalikes alone`, () => {
     for (const model of models) {
       for (const prefix of ['本地', 'Local']) {
-        assert.equal(dockModelLabel(model, 'H3', prefix), prefix + ' H3');
-        assert.equal(dockModelLabel(undefined, 'legacy', prefix), 'legacy');
+        assert.equal(dockModelLabel(model, model.id, prefix, () => 'H3'), prefix + ' H3');
+        assert.equal(dockModelLabel(undefined, 'legacy', prefix, id => id ?? ''), 'legacy');
         const copy = { ...model, providerKind: 'openai-compatible' as const };
-        assert.equal(dockModelLabel(copy, 'H3', prefix), 'H3');
+        assert.equal(dockModelLabel(copy, 'H3', prefix, id => id ?? ''), 'H3');
         assert.ok(getModelPresentation(copy).tags.some(t => t.labelZh === '1/10价' && t.labelEn === '1/10 Cost'));
         assert.ok(!matchesDockSearch(copy, 'local-h3-image'));
       }
@@ -54,6 +54,19 @@ test('saved aliases respect provider scope, modality and exact ID priority', () 
       assert.equal(findDockSelection(models, local.modality, alias, 'removed'), undefined);
       assert.equal(findDockSelection(models, 'audio', alias), undefined);
       assert.equal(findDockSelection([local], local.modality, alias), local);
+    }
+  }
+});
+
+test('local aliases use the canonical name exactly once in both languages', () => {
+  for (const model of buildLocalVideoModels(provider, 'tela')) {
+    const name = model.displayName.split(' · ')[0];
+    for (const alias of model.aliases!) {
+      const saved = findDockSelection([model], model.modality, alias);
+      const format = (id?: string) => id === model.id ? name : 'Local H3';
+      for (const prefix of ['本地', 'Local']) {
+        assert.equal(dockModelLabel(saved, alias, prefix, format), prefix + ' ' + name);
+      }
     }
   }
 });

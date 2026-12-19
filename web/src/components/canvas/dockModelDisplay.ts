@@ -25,6 +25,13 @@ export function matchesDockSearch(m: ModelDescriptor, q: string): boolean {
   );
 }
 
-export function dockModelLabel(model: ModelDescriptor | undefined, label: string, local: string): string {
-  return model?.providerKind === 'local-video' ? `${local} ${label}` : label;
+export function dockModelLabel(
+  model: ModelDescriptor | undefined,
+  savedId: string | undefined,
+  local: string,
+  format: (id?: string, models?: ModelDescriptor[]) => string,
+): string {
+  // Formatting a legacy alias directly can already yield "Local H3".
+  if (model?.providerKind === 'local-video') return `${local} ${format(model.id, [model])}`;
+  return format(savedId, model ? [model] : []);
 }

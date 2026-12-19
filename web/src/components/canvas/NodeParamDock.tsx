@@ -1221,7 +1221,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     modelsStatus,
   });
 
-  const shortModelLabel = formatShortModelName(modelId, currentModel ? [currentModel] : []) || (isZh ? '选择模型' : 'Model');
+  const shortModelLabel = dockModelLabel(currentModel, modelId, translations.localMediaLabel, formatShortModelName) || (isZh ? '选择模型' : 'Model');
 
   const filteredLocalAgentModels = useMemo(() => {
     if (modelTab !== 'text') return [];
@@ -3527,7 +3527,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   size="xs"
                   preferMark
                 />
-                <span className="otv-dock-inline-label">{dockModelLabel(currentModel, shortModelLabel, translations.localMediaLabel)}</span>
+                <span className="otv-dock-inline-label">{shortModelLabel}</span>
                 {effectiveModelPresentation?.tags[0] && (
                   <span
                     className="otv-dock-model-dot"
