@@ -1,4 +1,5 @@
 import { isCloud } from '@/api/cloud';
+import agentPanelCss from '../agent/agent-panel.css?inline';
 import { launchCloudPrompt } from './cloudLaunch';
 import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
@@ -741,6 +742,7 @@ export function HomeView() {
 
   return (
     <div className="otv-home-view" data-testid="home-view">
+      {isCloud() && <LazyStyle id="otv-agent-panel" css={agentPanelCss} />}
       <section className="otv-home-hero-grid" data-projects={projects.length} aria-label={t.app.home}>
         <Button
           type="button"

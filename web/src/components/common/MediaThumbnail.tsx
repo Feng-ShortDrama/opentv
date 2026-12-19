@@ -14,13 +14,50 @@ type Props = Omit<ComponentProps<'img'>, 'src' | 'onClick' | 'onLoadedMetadata'>
   hasPlayButton?: boolean;
 };
 
+const MAX_VIDEO_METADATA_CONCURRENCY = 4;
+let activeVideoLoads = 0;
+const videoLoadQueue: Array<() => void> = [];
+
+function acquireVideoLoadSlot(onGrant: () => void): () => void {
+  let granted = false;
+  let released = false;
+  const grant = () => {
+    if (released) return;
+    granted = true;
+    activeVideoLoads++;
+    onGrant();
+  };
+  if (activeVideoLoads < MAX_VIDEO_METADATA_CONCURRENCY) {
+    grant();
+  } else {
+    videoLoadQueue.push(grant);
+  }
+  return () => {
+    if (released) return;
+    released = true;
+    if (granted) {
+      activeVideoLoads = Math.max(0, activeVideoLoads - 1);
+      const next = videoLoadQueue.shift();
+      if (next) next();
+    } else {
+      const idx = videoLoadQueue.indexOf(grant);
+      if (idx >= 0) videoLoadQueue.splice(idx, 1);
+    }
+  };
+}
+
 function VideoFrame({ src, alt, className, onClick, onLoadedMetadata, loading }: Props) {
   const ref = useRef<HTMLVideoElement>(null);
   // RecoverableMedia starts its timeout at mount. Even an offscreen eager
   // thumbnail must deliver its first loadedmetadata before we can detach it.
   const [awaitingMetadata, setAwaitingMetadata] = useState(loading === 'eager');
   const [visible, setVisible] = useState(loading === 'eager');
-  const attached = visible || awaitingMetadata;
+  const [slotGranted, setSlotGranted] = useState(false);
+  const [settled, setSettled] = useState(false);
+  const releaseSlotRef = useRef<(() => void) | null>(null);
+  const wantAttach = visible || awaitingMetadata;
+  const attached = wantAttach && (slotGranted || settled);
+
   useEffect(() => {
     const video = ref.current;
     if (!video) return;
@@ -30,18 +67,38 @@ function VideoFrame({ src, alt, className, onClick, onLoadedMetadata, loading }:
     observer.observe(video);
     return () => observer.disconnect();
   }, []);
+
+  useEffect(() => {
+    if (!wantAttach || settled) return;
+    const release = acquireVideoLoadSlot(() => setSlotGranted(true));
+    releaseSlotRef.current = release;
+    return () => {
+      release();
+      if (releaseSlotRef.current === release) releaseSlotRef.current = null;
+    };
+  }, [wantAttach, settled, src]);
+
   useEffect(() => {
     // Removing src alone leaves the previous resource selected in Chromium.
     if (!attached && ref.current?.currentSrc) ref.current.load();
   }, [attached]);
 
+  const finishLoad = () => {
+    setSettled(true);
+    setAwaitingMetadata(false);
+    releaseSlotRef.current?.();
+    releaseSlotRef.current = null;
+  };
+
   return (
     <video ref={ref} src={attached ? src : undefined} muted playsInline preload="metadata"
       className={className} aria-label={alt || undefined} draggable={false}
-      onClick={onClick} onLoadedMetadata={event => {
-        setAwaitingMetadata(false);
+      onClick={onClick}
+      onLoadedMetadata={event => {
+        finishLoad();
         onLoadedMetadata?.(event);
-      }} />
+      }}
+      onError={() => finishLoad()} />
   );
 }
 
