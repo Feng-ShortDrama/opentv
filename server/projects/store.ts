@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { FileCache } from '../file-cache.ts';
 import { pipeline } from 'node:stream/promises';
+import { commitImportedAsset } from './import-cancellation.ts';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import {
   type FileHandle,
@@ -1870,14 +1871,7 @@ export class ProjectStore {
     };
 
     const signal = opened?.signal ?? opts.signal;
-    // The index mutation commits the import. Cancellation before it owns only the new copy.
-    await this.updateAssetIndex(project, async (index) => {
-      if (signal?.aborted) {
-        await rm(absPath, { force: true });
-        signal.throwIfAborted();
-      }
-      index[item.relativePath] = item;
-    });
+    await this.updateAssetIndex(project, index => commitImportedAsset(index, item.relativePath, item, absPath, signal));
 
     const publish = () => this.ensureProjectCover(project, kind, relativePath, absPath, signal);
     if (opts.deferCover) opts.deferCover(publish);

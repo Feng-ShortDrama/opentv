@@ -2062,13 +2062,6 @@ export class WorkflowExecutor {
     return { outputAssets: savedRefs, outputMetadataSource: measured ? 'file' as const : undefined };
   }
 
-  private async clearFailedVideoReceipt(project: ProjectMetadata, order: VideoOrder) {
-    const jobId = order.jobId ?? order.id;
-    // One pending file guards the batch. A failed take cannot release its paid siblings.
-    if (project.videoOrders?.some(other => (other.jobId ?? other.id) === jobId && other.status !== 'failed')) return;
-    await new ExecutionReceipt(project.rootDir, order.canvasId, order.nodeId).clearIfPending(jobId);
-  }
-
   private async recordVideoOrder(projectId: string, order: VideoOrder) {
     const project = await this.store.addProjectCost(projectId, order.take.costUsd ?? 0, order);
     if (order.status === 'failed') {
