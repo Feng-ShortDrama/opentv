@@ -112,8 +112,7 @@ import { generateLocalAgentText } from './local-agent-text.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
   detectLocalVideoEngine,
-  generateLocalImage,
-  generateLocalVideo,
+  generateLocalImage, generateLocalVideo,
   listLocalVideoModels,
   testLocalVideoConnection,
 } from './local-video.ts';
@@ -3040,7 +3039,7 @@ export class ProviderService {
     }
 
     if (provider.kind !== 'opendesign-account') {
-      await req.beforeDispatch?.();
+      if (provider.kind !== 'local-video') await req.beforeDispatch?.();
       await req.onQueueState?.({ status: 'running', reason: 'direct' });
     }
     if (provider.kind === 'atlascloud') {
@@ -3182,6 +3181,7 @@ export class ProviderService {
 
     if (provider.kind === 'local-video') {
       const res = await generateLocalVideo({
+        beforeDispatch: req.beforeDispatch,
         baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
         apiKey: provider.apiKey,
         notes: provider.notes,

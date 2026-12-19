@@ -2352,13 +2352,13 @@ export class WorkflowExecutor {
             : { runningStartedAt: startedAt, message: `正在执行 ${targetNode.data.label || targetNode.type}...` }),
           startedAt,
         });
-
     const reportDirection = (message: string) => {
       job = this.upsertJob({ ...job, message });
       options.reportDirection?.(message);
     };
     let claimed = false;
     let dispatched = false;
+    let priorVideoTake = false;
     let started = preRegisteredOwned;
     let currentNodeVisualStatus: NodeStatus = preRegisteredOwned
       ? 'queued'
@@ -2789,6 +2789,7 @@ export class WorkflowExecutor {
           options.queueTicket ?? (batchCount > 1 ? getOpenDesignVideoQueue().allocateTicket() : undefined);
         for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
           trace.move('generate');
+          priorVideoTake = batchIdx > 0;
           dispatched = !this.providers.checksDispatch;
           const batchSeed = effectiveNode.data.seed !== undefined ? effectiveNode.data.seed + batchIdx : undefined;
           const orderId = batchIdx === batchCount - 1 ? jobId : `${jobId}-b${batchIdx}`;
@@ -3374,14 +3375,13 @@ export class WorkflowExecutor {
         : error instanceof Error
           ? error.message
           : String(error);
-      // Only definite submit rejections can release a dispatched operation.
       const rejected = (error instanceof OpenDesignMediaError || error instanceof LinkError)
         && [400, 401, 402, 403, 429].includes(error.status ?? 0);
       const rejectionCode = rejected
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
         : undefined;
-      if (claimed && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
+      if (claimed && !priorVideoTake && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }
       if (started && !(error instanceof CanvasRevisionConflictError)) {

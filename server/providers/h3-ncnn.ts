@@ -247,6 +247,7 @@ export function buildH3NcnnConnectMeta(
 }
 
 export interface H3NcnnGenerateInput {
+  beforeDispatch?: () => Promise<void>;
   baseUrl?: string;
   notes?: string;
   model: string;
@@ -279,6 +280,8 @@ export async function generateViaH3NcnnCli(
 
   const { width, height } = computeH3NcnnDimensions(opts.aspectRatio, opts.resolution);
   const frames = Math.min(362, Math.max(24, Math.round((opts.duration ?? 5) * 24)));
+  // Check weights before committing a guarded attempt, but fence all input I/O and process work.
+  await opts.beforeDispatch?.();
   const binDir = path.dirname(cfg.bin);
   const cwd = binDir && binDir !== '.' && existsSync(binDir) ? binDir : undefined;
 

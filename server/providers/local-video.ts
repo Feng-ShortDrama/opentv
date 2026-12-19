@@ -44,6 +44,7 @@ export interface LocalMediaOutput {
 }
 
 export interface LocalVideoGenerationOptions {
+  beforeDispatch?: () => Promise<void>;
   baseUrl?: string;
   apiKey?: string;
   notes?: string;
@@ -924,6 +925,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
   const { width, height } = computeH3cDimensions(opts.aspectRatio, opts.resolution);
   const fps = 24;
   const frames = Math.min(362, Math.max(5, Math.round((opts.duration ?? 5) * fps)));
+  await opts.beforeDispatch?.();
   const binDir = path.dirname(bin);
   const cwd = binDir && binDir !== '.' && existsSync(binDir) ? binDir : undefined;
 
@@ -1030,11 +1032,8 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
   }
 }
 
-export async function generateLocalVideo(
-  opts: LocalVideoGenerationOptions,
-): Promise<LocalGenerationResult> {
+export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
   const engine = detectLocalVideoEngine({ baseUrl: opts.baseUrl, notes: opts.notes });
-
   if (engine === 'h3c') {
     const release = await reserveH3('use');
     return generateViaH3cCli(opts).finally(release);
@@ -1043,6 +1042,7 @@ export async function generateLocalVideo(
     const release = await reserveH3('use');
     return generateViaH3NcnnCli({ ...opts, resolveMedia: resolveInputMedia }).finally(release);
   }
+  await opts.beforeDispatch?.();
   if (engine === 'sglang') {
     return generateViaSglangVideo(opts);
   }
