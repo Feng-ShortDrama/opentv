@@ -249,3 +249,35 @@ test('bare short aliases cannot change a dynamic catalog endpoint; canonical mod
     assert.equal(changed.providerId, 'local-minimax-h3');
   }
 });
+
+test('MCP model changes do not inherit a saved endpoint for H3 aliases', async t => {
+  const { ProjectStore } = await import('../server/projects/store.ts');
+  const { OPENTV_MCP_TOOL_MAP } = await import('../server/mcp/tools.ts');
+  const { WorkflowExecutor } = await import('../server/workflows/executor.ts');
+  const { createWorkflowProviderAdapter } = await import('../server/providers/store.ts');
+  const { service: providers } = await fixture(t, 'sglang');
+  await providers.upsertProvider({ id: 'studio', kind: 'openai-compatible', name: 'Studio', enabled: true,
+    baseUrl: 'http://localhost:1234' });
+  const root = await mkdtemp(path.join(os.tmpdir(), 'local graph-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => root);
+  const projectStore = new ProjectStore(root);
+  const { project, canvas } = await projectStore.createProject({ name: 'alias' });
+  const deps = { projectStore, providers, executor: new WorkflowExecutor(projectStore, createWorkflowProviderAdapter(providers)) };
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    return Response.json({ data: [{ id: 'local/h3-image' }, { id: 'local-h3-image' }] });
+  });
+  async function change(providerId: string, model: string) {
+    const { node } = await projectStore.addNode(project.id, canvas.id, {
+      type: 'image', data: { model: 'old-image', providerId, prompt: 'test' },
+    });
+    return await OPENTV_MCP_TOOL_MAP.get('opentv_update_node')!.handler({
+      projectId: project.id, canvasId: canvas.id, nodeId: node.id, model,
+    }, deps) as { node: { data: { providerId?: string } } };
+  }
+  assert.equal((await change('studio', 'local/h3-image')).node.data.providerId, 'local-minimax-h3');
+  await assert.rejects(change('atlascloud', 'local-h3-image'), /Ambiguous/);
+  assert.deepEqual(calls, []);
+});

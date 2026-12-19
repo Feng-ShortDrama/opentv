@@ -2374,7 +2374,7 @@ export class ProviderService {
 
     let rawModel = input.model?.trim() || '';
     const h3 = localH3Model(rawModel);
-    const retainBinding = h3 && (h3.id !== rawModel || input.previousModel === rawModel);
+    const retainBinding = h3 && ('previousModel' in input ? input.previousModel?.trim() === rawModel : h3.id !== rawModel);
     const rawProviderId = input.providerId?.trim() || (retainBinding && input.previousProviderId?.trim()) || '';
     const modeLower = (input.mode ?? '').trim().toLowerCase();
     if ((rawModel || rawProviderId === 'atlascloud') && atlasUpscalerForNode(input.nodeType, input)) {
