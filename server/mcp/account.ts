@@ -70,10 +70,10 @@ export async function accountResult(deps: McpDeps, login: boolean) {
       : 'Local vela was not found. Install @powerformer/vela-cli and retry.');
   }
   if (reason === 'cancelled') {
-    throw new Error('Vela authorization was cancelled.');
+    throw new Error('Vela authorization was cancelled. Call opentv_account_login to start again.');
   }
   if (reason === 'network_error') {
-    throw new Error('The vela authorization request failed. Check your connection and retry.');
+    throw new Error('The vela authorization request failed. Check your connection and retry opentv_account_login.');
   }
   if (reason === 'timeout' || account.error === 'timeout') {
     throw new Error(zh

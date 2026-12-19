@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseArgv } from '../cli/args.ts';
+import { parseArgv, classifyToolErrorExitCode, CLI_EXIT } from '../cli/args.ts';
 import { dispatchCommand, type CommandRuntime } from '../cli/commands.ts';
 import { VelaLoginProgress } from '../server/providers/vela-login.ts';
 import { safeLoginDiagnostics, type LoginDiagnostics } from '../shared/account-login.ts';
@@ -55,4 +55,22 @@ test('network observations stay bounded and browser launch is independent of con
     auth_stop_source: 'private', auth_network_phase: 'private', auth_network_reason: 'private',
     auth_browser_result: 'private', auth_url_ready: 'private', extra: 'private',
   } as unknown as LoginDiagnostics), {});
+});
+
+test('MCP pre-link errors retain the CLI auth exit code without returning connector diagnostics', async () => {
+  const { accountResult } = await import('../server/mcp/account.ts');
+  for (const loginError of ['cancelled', 'network_error', 'timeout', 'invalid_authorization_url']) {
+    const deps = {
+      locale: 'en',
+      providers: {
+        startAccountLogin: async () => ({ signedIn: false, connectorInstalled: true, loginError, error: 'private' }),
+        listProviderDiagnostics: async () => [],
+      },
+    } as unknown as Parameters<typeof accountResult>[0];
+    await assert.rejects(accountResult(deps, true), (error: Error) => {
+      assert.doesNotMatch(error.message, /private/);
+      assert.equal(classifyToolErrorExitCode(error.message), CLI_EXIT.AUTH);
+      return true;
+    });
+  }
 });
