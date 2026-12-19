@@ -39,7 +39,7 @@ export function manageOpenDesignFixture(t: TestContext, home: string) {
 
   return {
     setEnvironment(values: NodeJS.ProcessEnv) {
-      replaceEnvironment({ ...values, OPENTV_CONFIG_PATH: path.join(home, 'config.json'), OPENTV_PRISM_ENV: 'off' });
+      replaceEnvironment({ OPENTV_PRISM_ENV: 'off', ...values, OPENTV_CONFIG_PATH: path.join(home, 'config.json') });
       clearAgentDiscoveryCache();
     },
     trackUpstream(upstream: Server) {

@@ -100,6 +100,9 @@ it('sends only bounded desktop update facts and consumes an install marker once 
   assert.equal(props[4].option_value, 'restart_install');
   assert.equal(props[5].install_mode, 'restart');
   assert.equal(props[6].error_category, 'signature');
+  assert.deepEqual(props.filter(p => p.install_evidence).map(p => p.install_evidence), [
+    'reported_error', 'source_version', 'target_version',
+  ]);
   assert.equal(props[8].outcome, 'failure');
   assert.equal(props[8].error_category, 'not_applied');
   assert.equal(props[8].current_version, '0.1.0');
@@ -240,4 +243,29 @@ it('retains event IDs and the original sessions across an offline post-stop repl
     await createUpdateTracking(dir, dir, '0.1.6', processTracker(true)).flush();
     assert.deepEqual(events, []);
   }
+});
+
+it('derives install evidence from the first observation and ignores untrusted marker fields', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'update-evidence-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const events: Record<string, unknown>[] = [];
+  const tracker = new OpenTvTracker({ spmA: null });
+  tracker.isActive = () => true;
+  tracker.capture = (_event, props) => { events.push(props ?? {}); };
+  tracker.flush = async () => ({ status: 'confirmed', accepted: 1, rejected: 0, duplicate: 0, dropped: 0, pending: 0 });
+  const target = '0.1.6';
+  const launch = (version: string) => createUpdateTracking(root, root, version, tracker);
+  for (const [from, observed, evidence] of [
+    [undefined, '0.1.2', 'unknown_source'], ['0.1.4', '0.1.3', 'other_version'],
+    ['0.1.4', '0.1.4', 'source_version'], [undefined, target, 'target_version'],
+  ] as const) {
+    await writeFile(path.join(root, 'pending-update.json'), JSON.stringify({
+      target, mode: 'quit', from, install_evidence: 'private',
+    }));
+    await launch(observed).flush();
+    assert.equal(events.at(-1)?.install_evidence, evidence);
+    await launch(target).flush();
+  }
+  assert.equal(events.length, 4);
+  assert.doesNotMatch(JSON.stringify(events), /private/);
 });

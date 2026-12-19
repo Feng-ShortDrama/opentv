@@ -4,14 +4,15 @@ import { currentGeneration } from '../generation-tracking.ts';
 import type { OpenDesignVideoOptions } from './opendesign-video-options.ts';
 import { amrHeaders } from './amr-request.ts';
 import { contentPolicyCategory } from '../../shared/content-policy.ts';
-import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginError, type AuthStage } from '../../shared/account-login.ts';
+import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginDiagnostics, type LoginError } from '../../shared/account-login.ts';
 import {
-  loginFields, type PendingLoginState, readLoginOutput, type Reauthorization,
-  reauthSatisfied, terminateLoginTree, verifyKeptRuntime, VelaLoginProgress,
+  type AccountLoginAttribution, type AccountLoginFinishRecord, loginFields, type PendingLoginState, readLoginOutput, type Reauthorization,
+  reauthSatisfied, terminateLoginTree, verifyKeptRuntime, VelaLoginProgress, waitForLoginUrl,
 } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
-import { readVelaProfile, type VelaProfile } from './vela-profile.ts';
+import { assertVelaProfileEndpoints, buildEndpointMismatchAccountStatus, isProfileEndpointMismatchError, readVelaProfile, recoverEndpointMismatch, resolveLegacyVelaIdentity, type VelaProfile } from './vela-profile.ts';
+export async function endpointMismatchAccountStatus(error: unknown): Promise<AccountStatus | null> { return isProfileEndpointMismatchError(error) ? buildEndpointMismatchAccountStatus({ connectorInstalled: Boolean(await resolveVelaBinary()), loginFields: pendingLogin ? loginFields(pendingLogin) : undefined, lastLoginError, errorMessage: error.message }) : null; }
 import { writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
@@ -37,7 +38,6 @@ import {
   cleanOpenDesignOutboundUrl,
   parseOpenTvHookId,
   parseTrackingUuid,
-  type OpenTvHookId,
 } from '../../shared/tracking-config.ts';
 import type {
   VideoOrder,
@@ -130,22 +130,7 @@ export interface GetAccountStatusOptions {
   workspaceByUser?: Record<string, string>;
 }
 
-export interface AccountLoginAttribution {
-  readonly hookId?: string;
-  readonly entryId?: string;
-  readonly entryOccurredAt?: string;
-}
-
-export interface AccountLoginFinishRecord {
-  readonly outcome: 'success' | 'failure' | 'cancelled' | 'timeout';
-  readonly authStage?: AuthStage;
-  readonly exitCode?: number;
-  readonly hookId: OpenTvHookId;
-  readonly entryId: string;
-  readonly entryOccurredAt: string;
-  readonly durationMs: number;
-  readonly error?: unknown;
-}
+export type { AccountLoginAttribution, AccountLoginFinishRecord } from './vela-login.ts';
 
 export interface StartLoginOptions {
   readonly requireAuthUrl?: boolean;
@@ -303,6 +288,7 @@ export function getOpenDesignCacheEpoch(): number {
 }
 
 export function clearOpenDesignCaches(): void {
+  lastLoginError = undefined;
   appliedStatusRequest = ++statusRequest;
   cacheEpoch += 1;
   cachedStatus = null;
@@ -630,17 +616,19 @@ function buildSelectionKey(options?: GetAccountStatusOptions): string {
   ]);
 }
 
-type AccountRequestOptions = { workspaceId?: string; signal?: AbortSignal; intent?: { target: string } };
+type AccountRequestOptions = { workspaceId?: string; signal?: AbortSignal; method?: 'GET' | 'POST'; body?: unknown; headers?: Record<string, string>; intent?: { target: string } };
 
 function requestOpenDesign(input: { kind: 'catalog' } | ({ kind: 'account'; url: string; token: string } & AccountRequestOptions)) {
   const account = input.kind === 'account' ? input : undefined;
+  const payload = account?.body !== undefined ? account.body : account?.intent;
   return amrFetch(account?.url ?? 'https://go.open-design.ai/models/', {
-    method: account?.intent ? 'POST' : 'GET',
-    body: account?.intent ? JSON.stringify(account.intent) : undefined,
+    method: account?.method ?? (payload !== undefined ? 'POST' : 'GET'),
+    body: payload !== undefined ? JSON.stringify(payload) : undefined,
     headers: account ? {
+      ...account.headers,
       ...(account.token ? { Authorization: `Bearer ${account.token}` } : {}),
       Accept: 'application/json', ...buildOpenDesignWorkspaceHeaders(account.workspaceId),
-      ...(account.intent ? { 'Content-Type': 'application/json' } : {}),
+      ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
     } : undefined,
     signal: account?.signal ?? AbortSignal.timeout(account ? ACCOUNT_REMOTE_TIMEOUT_MS : 6000),
     redirect: account ? 'error' : 'follow',
@@ -653,18 +641,14 @@ export async function fetchPublicGoCatalog() {
   return response.text();
 }
 
-export async function fetchOpenDesignJson(
-  url: string,
-  token: string,
-  options: AccountRequestOptions = {},
-): Promise<{ ok: boolean; status: number; data?: unknown; networkError?: boolean }> {
+export async function fetchOpenDesignJson(url: string, token: string, options: AccountRequestOptions = {}): Promise<{
+  ok: boolean; status: number; data?: unknown; errorData?: unknown; networkError?: boolean;
+}> {
   try {
     const res = await requestOpenDesign({ kind: 'account', url, token, ...options });
-    if (!res.ok) {
-      return { ok: false, status: res.status };
-    }
-    const data = await res.json().catch(() => undefined);
-    return { ok: true, status: res.status, data };
+    const parsed = await res.json().catch(() => undefined);
+    if (!res.ok) return { ok: false, status: res.status, ...(parsed !== undefined ? { errorData: parsed } : {}) };
+    return { ok: true, status: res.status, data: parsed };
   } catch {
     return { ok: false, status: 0, networkError: true };
   }
@@ -853,7 +837,7 @@ async function resolveActiveCredentials(strict = false): Promise<{ amrHome?: str
     const { profile } = await resolveLegacyCredentials(strict);
     return profile?.controlKey && !profile.pendingLogin ? profile : null;
   });
-  return { profile };
+  return { profile: assertVelaProfileEndpoints(profile, resolveAmrProfile()) };
 }
 
 async function resolveLegacyCredentials(strict: boolean): Promise<{
@@ -996,7 +980,7 @@ async function runVelaWhoami(
     if (!profile?.controlKey || profile.pendingLogin) return { ok: false };
     // Same endpoint as Vela whoami. Never materialize a plaintext file for refresh.
     const me = await fetchOpenDesignJson(resolveAmrProfile().apiUrl + '/api/v1/me', profile.controlKey);
-    const user = me.data as VelaProfile['user'];
+    const user = me.ok ? (me.data as VelaProfile['user']) : undefined;
     const email = nonEmptyString(user?.email);
     const userId = nonEmptyString(user?.id);
     return { ok: me.ok && Boolean(email || userId), email, userId, failed: me.status === 401 || me.status === 403 };
@@ -1099,7 +1083,7 @@ async function readVelaVersion(bin: string): Promise<string | undefined> {
 
 // Preserve the workspace selected by ProviderService. An unscoped status refresh
 // here could switch to the default workspace before checking the caller's scope.
-export async function getRechargeCredentials(expectedScope: string): Promise<{ apiUrl: string; token: string }> {
+export async function getRechargeCredentials(expectedScope: string): Promise<{ apiUrl: string; token: string; userId?: string }> {
   const { profile } = await resolveActiveCredentials();
   const token = nonEmptyString(profile?.controlKey);
   const current = cachedStatus;
@@ -1107,12 +1091,12 @@ export async function getRechargeCredentials(expectedScope: string): Promise<{ a
     throw Object.assign(new Error('Sign in to OpenDesign to recharge.'), { status: 401 });
   }
   const apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
-  const userId = nonEmptyString(profile?.user?.id);
+  const profileUserId = nonEmptyString(profile?.user?.id);
   if (!nonEmptyString(expectedScope) || expectedScope !== current.status.accountScope ||
-      token !== current.token || apiUrl !== current.apiUrl || (userId && userId !== current.status.userId)) {
+      token !== current.token || apiUrl !== current.apiUrl || (profileUserId && profileUserId !== current.status.userId)) {
     throw Object.assign(new Error('OpenDesign account changed. Refresh and try again.'), { status: 409 });
   }
-  return { apiUrl, token };
+  return { apiUrl, token, ...(nonEmptyString(current.status.userId) ?? profileUserId ? { userId: nonEmptyString(current.status.userId) ?? profileUserId } : {}) };
 }
 
 export async function getOpenDesignBearer(options?: GetAccountStatusOptions, expectedScope?: string, generation = false): Promise<{
@@ -1195,6 +1179,7 @@ export async function getAccountStatus(
     token = signedIn ? controlKey : undefined;
     runtimeHash = hashToken(nonEmptyString(profile?.runtimeKey));
     apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
+    ({ email, userId, identityVerified, identityFailed } = await resolveLegacyVelaIdentity({ signedIn, token, apiUrl, endpoints: resolveAmrProfile(), email, userId, fetchMe: fetchOpenDesignJson }));
   } else {
     connectorInstalled = true;
     const [{ amrHome, profile }, version] = await Promise.all([
@@ -1290,16 +1275,16 @@ export async function getAccountStatus(
     if (catalogRejected) rejection.confirmed = true;
     else if (identityVerified || (!sameCredentials && !pendingLogin)) rejectedCatalog = undefined;
   }
-  const identityOrScopeChanged =
-    Boolean(prevStatus) &&
-    (prevStatus?.status.userId !== status.userId ||
-      prevStatus?.status.email !== status.email ||
-      prevStatus?.status.signedIn !== status.signedIn ||
-      prevStatus?.tokenHash !== nextTokenHash ||
-      prevStatus?.status.billingWorkspaceUnresolved !== status.billingWorkspaceUnresolved ||
-      prevStatus?.status.personalWithoutWorkspace !== status.personalWithoutWorkspace ||
-      prevStatus?.status.workspaceConfirmationRequired !== status.workspaceConfirmationRequired ||
-      prevStatus?.status.workspaceId !== status.workspaceId);
+  const sameHydratedUser = Boolean(prevStatus && !prevStatus.status.userId && status.userId &&
+    (!prevStatus.status.email || !status.email || prevStatus.status.email.toLowerCase() === status.email.toLowerCase()));
+  const identityOrScopeChanged = Boolean(prevStatus) && (
+    (prevStatus?.status.userId !== status.userId && !sameHydratedUser) ||
+    (prevStatus?.status.email !== status.email && !(sameHydratedUser && !prevStatus?.status.email)) ||
+    prevStatus?.status.signedIn !== status.signedIn || prevStatus?.tokenHash !== nextTokenHash ||
+    prevStatus?.status.billingWorkspaceUnresolved !== status.billingWorkspaceUnresolved ||
+    prevStatus?.status.personalWithoutWorkspace !== status.personalWithoutWorkspace ||
+    prevStatus?.status.workspaceConfirmationRequired !== status.workspaceConfirmationRequired ||
+    prevStatus?.status.workspaceId !== status.workspaceId);
   if (signedIn) {
     status.accountScope = identityOrScopeChanged ? randomUUID() : prevStatus?.status.accountScope ?? randomUUID();
   }
@@ -1336,7 +1321,7 @@ export function cancelPendingLogin(loginId?: string): Promise<void> {
   // A request still checking whoami must not spawn a new child after shutdown.
   loginGeneration++;
   const login = pendingLogin;
-  login?.stop('cancelled');
+  login?.stop('cancelled', 'cancel');
   return login?.cleanup ?? Promise.resolve();
 }
 
@@ -1369,7 +1354,11 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   let reported = false;
   const progress = new VelaLoginProgress();
   let exitCode: number | undefined;
-  const finishOnce = (outcome: AccountLoginFinishRecord['outcome'], error?: LoginError) => {
+  let urlReady = false;
+  const finishOnce = (
+    outcome: AccountLoginFinishRecord['outcome'], error?: LoginError,
+    source: LoginDiagnostics['auth_stop_source'] = 'local',
+  ) => {
     if (reported) return;
     reported = true;
     try {
@@ -1380,6 +1369,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
         entryOccurredAt,
         durationMs: Math.max(0, Date.now() - startedAt),
         authStage: progress.stage,
+        diagnostics: progress.diagnostics(source, urlReady, error),
         exitCode,
         ...(error !== undefined ? { error } : {}),
       });
@@ -1389,30 +1379,40 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   };
 
   const generation = loginGeneration;
+  // A joining caller owns no new attempt, even if the connector exits during refresh.
+  const joined = pendingLogin;
+  const refresh = () => getAccountStatus(true, options?.accountScope).catch(e =>
+    recoverEndpointMismatch(e, async (): Promise<AccountStatus> => ({
+      mode: 'byok', signedIn: false, connectorInstalled: Boolean(await resolveVelaBinary()), checkedAt: new Date().toISOString(),
+    })));
+  if (joined) {
+    try {
+      const status = await refresh();
+      if (joined.exited) await joined.settled;
+      if (pendingLogin === joined) return status.signedIn ? status : { ...status, ...loginFields(joined) };
+    } catch (error) {
+      if (pendingLogin === joined || !(error instanceof SupersededRefresh)) throw error;
+    }
+    return refresh();
+  }
   if (hookId === 'session_expired_401' && !reauth) {
-    const { profile } = await resolveActiveCredentials();
+    const { profile } = await resolveActiveCredentials().catch(e => recoverEndpointMismatch(e, () => ({ profile: null })));
     const tokenHash = hashToken(nonEmptyString(profile?.controlKey));
     if (tokenHash && !profile?.pendingLogin && !reauth && !pendingLogin) {
       reauth = { tokenHash, runtimeHash: hashToken(nonEmptyString(profile?.runtimeKey)), controlRejected: false };
     }
   }
-  const { loginError: _previous, ...current } = await getAccountStatus(true, options?.accountScope);
+  const { loginError: _previous, ...current } = await refresh();
   if (current.signedIn) return current;
   if (generation !== loginGeneration) {
-    finishOnce('cancelled', 'cancelled');
+    finishOnce('cancelled', 'cancelled', 'cancel');
     return current;
   }
-  if (pendingLogin?.exited) {
-    // Never reuse a dead child's URL. Its desktop handoff may still be saving credentials.
-    await pendingLogin.settled;
-    return generation === loginGeneration ? beginLogin(options) : current;
-  }
-  if (pendingLogin) return { ...current, ...loginFields(pendingLogin) };
   lastLoginError = undefined;
   const bin = await resolveVelaBinary();
   const command = bin && await velaInvocation(bin, ['login'], buildVelaEnv()).catch(() => null);
   if (generation !== loginGeneration) {
-    finishOnce('cancelled', 'cancelled');
+    finishOnce('cancelled', 'cancelled', 'cancel');
     return current;
   }
   if (!command) {
@@ -1424,7 +1424,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   const handoff = await desktopAccount?.handoff();
   if (generation !== loginGeneration) {
     if (handoff) await desktopAccount!.cleanup(handoff);
-    finishOnce('cancelled', 'cancelled');
+    finishOnce('cancelled', 'cancelled', 'cancel');
     return current;
   }
   // The stage protocol accepts only v4 UUIDs. Attribution also permits legacy IDs.
@@ -1454,17 +1454,18 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     id: randomUUID(),
     progress,
     cleanup: cleanup.promise,
-    stop(reason) {
+    stop(reason, source) {
       if (pendingLogin !== state) return;
-      state.error = lastLoginError = reason;
+      state.error = reason;
       release();
+      lastLoginError = reason;
       terminateLoginTree(child);
       const outcome = reason === 'cancelled' || reason === 'timeout' ? reason : 'failure';
-      finishOnce(outcome, reason === 'timeout' && progress.browserFailed ? 'browser_open_error' : reason);
+      finishOnce(outcome, reason === 'timeout' && progress.browserFailed ? 'browser_open_error' : reason, source);
     },
   };
   pendingLogin = state;
-  const expiry = setTimeout(() => state.stop('timeout'), LOGIN_TIMEOUT_MS);
+  const expiry = setTimeout(() => state.stop('timeout', 'login_deadline'), LOGIN_TIMEOUT_MS);
   expiry.unref();
 
   function release() {
@@ -1480,7 +1481,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   }
 
   const readOutput = (stream: NodeJS.ReadableStream) =>
-    readLoginOutput(stream, state, attemptId, authorizationUrl, initialUrl.resolve);
+    readLoginOutput(stream, state, attemptId, authorizationUrl, () => { urlReady = true; initialUrl.resolve(); });
   if (child.stdout) readOutput(child.stdout);
   if (child.stderr) readOutput(child.stderr);
   child.stdin?.end();
@@ -1507,7 +1508,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
       }
     }
     if (pendingLogin !== state) return;
-    if (code !== 0) return state.stop(progress.exitError(code, signal));
+    if (code !== 0) return state.stop(progress.exitError(code, signal), 'connector');
     const retry = reauth;
     const { profile: kept } = await resolveActiveCredentials().catch(() => ({ profile: null }));
     const loginTokenHash = hashToken(nonEmptyString(kept?.controlKey));
@@ -1540,19 +1541,9 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     state.stop(['ENOENT', 'EACCES', 'ENOEXEC'].includes(err.code ?? '') ? 'vela_binary_missing' : 'runtime');
   });
 
-  // Wait briefly (up to 2.5s) to capture the browser authorization URL before returning non-blocking.
-  const waitAbort = new AbortController();
-  try {
-    await Promise.race([
-      initialUrl.promise,
-      delay(2_500, undefined, { signal: waitAbort.signal }).catch(() => undefined),
-    ]);
-  } finally {
-    waitAbort.abort();
-  }
-
+  await waitForLoginUrl(initialUrl.promise);
   if (pendingLogin === state && state.exited) await state.settled;
-  if (options?.requireAuthUrl && !state.authUrl) state.stop('timeout');
+  if (options?.requireAuthUrl && !state.authUrl) state.stop('timeout', 'url_deadline');
   if (pendingLogin === state) return { ...current, ...loginFields(state) };
   if (state.error) return { ...current, error: state.error, loginError: state.error };
   return getAccountStatus(true, options?.accountScope);
