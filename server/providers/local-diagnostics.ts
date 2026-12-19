@@ -1,6 +1,8 @@
 import type { LocalVideoEngine } from './local-video.ts';
 
 type LocalFailure = 'weights' | 'executable' | 'input' | 'output' | 'backend_route' | 'backend_response' | 'unsupported';
+const inputCodes = new Set(['media_input_missing', 'media_input_empty', 'media_input_corrupt', 'media_input_cross_project',
+  'video_ref_missing_image', 'video_i2v_missing_first_frame']);
 const engines = new Set<LocalVideoEngine>(['h3c', 'h3-ncnn', 'comfyui', 'freevideo', 'sglang', 'tela']);
 
 // Keep transport errors intact. Only the operation that failed can identify its resource.
@@ -25,8 +27,8 @@ export function localFileFailure(source: 'input' | 'output') {
 export function localDiagnostics(engine: LocalVideoEngine | undefined, error: unknown, failed: boolean) {
   const detail = error instanceof Error ? failures.get(error) : undefined;
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-  const missingInput = error instanceof Error && error.name === 'NodeValidationError' && code === 'media_input_missing';
-  const source = code === 'LOCAL_OUTPUT_INVALID' ? 'output' : missingInput ? 'input' : 'unknown';
+  const inputError = error instanceof Error && error.name === 'NodeValidationError' && typeof code === 'string' && inputCodes.has(code);
+  const source = code === 'LOCAL_OUTPUT_INVALID' ? 'output' : inputError ? 'input' : 'unknown';
   return {
     ...(engine && engines.has(engine) ? { local_engine: engine } : {}),
     ...(failed ? { local_failure_source: detail?.source ?? source } : {}),

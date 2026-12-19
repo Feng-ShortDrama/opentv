@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { readdir, readFile } from 'node:fs/promises';
 import { runCommand } from '../child-processes.ts';
 import { localFailure, localFileFailure } from './local-diagnostics.ts';
@@ -6,7 +7,7 @@ import { localFailure, localFileFailure } from './local-diagnostics.ts';
 export async function probeH3cWeights(bin: string, modelDir: string): Promise<boolean> {
   try {
     if (!(await readdir(modelDir)).length) return false;
-    await runCommand(bin, ['--info', '-d', modelDir], { timeout: 30_000 });
+    await runCommand(bin, ['--info', '-d', modelDir], { cwd: path.dirname(bin), timeout: 30_000 });
     return true;
   } catch {
     // fail-open: a failed probe is reported as connected but not ready, without exposing CLI output.

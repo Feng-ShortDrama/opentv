@@ -48,6 +48,8 @@ test('local aliases never reach a cloud catalog, even with a stale hint', async 
       const result = await service.resolveModel(alias, m.modality, 'atlascloud');
       assert.equal(result.model.id, m.id);
       assert.equal(result.provider.id, off.provider.id);
+      assert.equal((await service.resolveModel(alias, m.modality, 'opendesign-account')).provider.id, off.provider.id);
+      await assert.rejects(service.resolveModel(alias, m.modality, 'atlascloud', undefined, true), /local/i);
       await assert.rejects(off.service.resolveModel(alias, m.modality), /local/i);
       await assert.rejects(service.resolveModel(alias, m.modality === 'image' ? 'video' : 'image'), /support|available/);
       await assert.rejects(service.resolveModel(alias, 'audio'), /support/);
@@ -157,4 +159,43 @@ test('only structured output-invalid codes classify a local failure as output', 
   for (const error of [new Error('LOCAL_OUTPUT_INVALID'), { code: 'local_output_invalid' }, { code: 'OTHER' }, null]) {
     assert.equal(localDiagnostics('comfyui', error, true).local_failure_source, 'unknown');
   }
+});
+
+test('a saved alias never silently switches to another server', async t => {
+  const { service, provider } = await fixture(t, 'sglang');
+  const model = 'local-h3-image';
+  const compatible = {
+    id: 'studio', kind: 'openai-compatible' as const, name: 'Studio', enabled: true, baseUrl: 'http://localhost:1234',
+    customModels: [{ id: model, modality: 'image' as const, name: model, displayName: model, providerId: 'studio',
+      providerKind: 'openai-compatible' as const, categories: [], costTier: 'standard' as const }],
+  };
+  await service.upsertProvider(compatible);
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    requests.push(new URL(url).host);
+    return Response.json({ data: [{ b64_json: 'AQID' }] });
+  });
+  assert.equal((await service.resolveNodeModelBinding({ nodeType: 'image', model, providerId: 'studio' })).providerId, 'studio');
+  await service.generateImage({ model, providerId: 'studio', prompt: 'synthetic' });
+  assert.deepEqual(requests, ['localhost:1234', 'localhost:1234']);
+  await assert.rejects(service.resolveModel(model, 'image'), /Ambiguous/);
+  await service.upsertProvider({ ...provider, id: 'retired', enabled: false });
+  for (const id of ['retired', 'removed']) {
+    await assert.rejects(service.generateImage({ model, providerId: id, prompt: 'synthetic' }), /disabled|unavailable/);
+    await assert.rejects(service.resolveNodeModelBinding({ nodeType: 'image', model, providerId: id }), /disabled|unavailable/);
+  }
+  assert.deepEqual(requests, ['localhost:1234', 'localhost:1234']);
+});
+
+test('Ref2VA aliases retain required inputs at binding and dispatch', async t => {
+  const { service } = await fixture(t, 'sglang');
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; throw new Error('unexpected'); });
+  for (const model of ['local-h3-ref', 'local/h3-ref2va', 'local/minimax-h3-ref2va']) {
+    const binding = await service.resolveNodeModelBinding({ nodeType: 'video', model });
+    assert.equal(binding.model, 'local/minimax-h3-ref2va');
+    await assert.rejects(service.generateVideo({ model, prompt: 'test',
+      beforeDispatch: async () => { calls++; } }), { code: 'video_ref_missing_image' });
+  }
+  assert.equal(calls, 0);
 });

@@ -1,4 +1,5 @@
 import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
+import { MissingProviderCredentialsError } from './errors.ts';
 import type { LocalVideoEngine } from './local-video.ts';
 
 const h3Models = [
@@ -10,6 +11,29 @@ const h3Models = [
 export function localH3Model(raw: string) {
   const key = raw.trim().toLowerCase();
   return h3Models.find(m => m.id === key || m.aliases.includes(key));
+}
+
+// A short alias may already belong to an explicitly configured compatible server.
+// Never move a saved binding to another endpoint when its provider disappears.
+export function routedH3Model(providers: ProviderConfig[], raw: string, providerId?: string) {
+  const model = localH3Model(raw);
+  if (!model) return;
+  const bound = providers.find(p => p.id === providerId);
+  const staleHint = providerId === 'atlascloud' || providerId === 'opendesign-account';
+  if (providerId && !staleHint && !bound?.enabled) {
+    throw new MissingProviderCredentialsError('Bound provider is unavailable or disabled. No fallback is authorized.');
+  }
+  if (!raw.startsWith('local/')) {
+    if (bound && !staleHint && bound.kind !== 'local-video') return;
+    const alias = raw.toLowerCase();
+    const conflict = providers.some(p => (!providerId || p.id === providerId) &&
+      p.customModels?.some(m => m.id.toLowerCase() === alias || m.aliases?.some(a => a.toLowerCase() === alias)));
+    if (conflict) {
+      if (bound) return;
+      throw new MissingProviderCredentialsError('Ambiguous local alias. Select a provider before generating.');
+    }
+  }
+  return model;
 }
 
 export function buildLocalVideoModels(

@@ -109,7 +109,7 @@ import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from '
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
 import { checkProviderSupport, localFallback } from './provider-support.ts';
-import { localH3Model } from './local-video-models.ts';
+import { routedH3Model } from './local-video-models.ts';
 import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
 import {
@@ -1670,7 +1670,7 @@ export class ProviderService {
       }
     }
     const defaultAtlasId = resolveDefaultAtlasModel(fallbackModality, context);
-    let resolvedId = localH3Model(rawId)?.id ?? (rawId ? resolveModelAlias(rawId) : defaultAtlasId);
+    let resolvedId = routedH3Model(providers, rawId, explicitProviderId)?.id ?? (rawId ? resolveModelAlias(rawId) : defaultAtlasId);
 
     // local/ is an explicit route even without a separate GUI provider choice.
     const localOnly = resolvedId.startsWith('local/');
@@ -1762,7 +1762,7 @@ export class ProviderService {
       ? providers.find((p) => p.id === explicitProviderId)
       : undefined;
     const requestedOpenDesign =
-      Boolean(explicitProviderId) &&
+      !localOnly && Boolean(explicitProviderId) &&
       (explicitProviderId === 'opendesign-account' ||
         pinned?.kind === 'opendesign-account' ||
         storedPinned?.kind === 'opendesign-account');
@@ -2486,10 +2486,11 @@ export class ProviderService {
         ...(reconciledParams ? { reconciledParams } : {}),
       };
     }
-    if (rawModel.startsWith('local/') || localH3Model(rawModel)) {
+    const localModel = routedH3Model(providers, rawModel, rawProviderId);
+    if (localModel || rawModel.startsWith('local/')) {
       const locals = enabled.filter(p => p.kind === 'local-video');
       const localProviderId = locals.find(p => p.id === rawProviderId)?.id ?? locals[0]?.id ?? 'local-minimax-h3';
-      return { model: rawModel, providerId: localProviderId };
+      return { model: localModel?.id ?? rawModel, providerId: localProviderId };
     }
     if (rawModel.startsWith('fal:') || rawModel.startsWith('wavespeed:')) {
       const kind = rawModel.startsWith('fal:') ? 'fal' : 'wavespeed';
@@ -2997,11 +2998,14 @@ export class ProviderService {
     if (req.audio && videoMode === 'lipsync') assertLipsyncAudioSupport(model, provider);
     const referenceOnly = videoMode === 'reference-to-video';
     const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
+    if (engine && model.id === 'local/minimax-h3-ref2va' && !req.image && !req.referenceImages?.length) {
+      throw new NodeValidationError('Ref2VA requires a reference image.', 'video_ref_missing_image');
+    }
     const singleInput = provider.kind === 'fal' || provider.kind === 'wavespeed' || engine === 'sglang';
     if (referenceOnly && (singleInput || engine === 'comfyui' || engine === 'freevideo') && (req.referenceImages?.length ?? 0) > 1) {
       throw new Error('当前视频通道仅支持一张参考图，请移除多余图片或切换到支持多参考图的通道。');
     }
-    const image = referenceOnly && singleInput ? req.referenceImages?.[0] : req.image;
+    const image = referenceOnly && singleInput ? req.referenceImages?.[0] ?? (engine ? req.image : undefined) : req.image;
 
     if (req.image) await validateProviderMediaInput(req.image, 'image', { signal: req.signal });
     if (req.lastImage) await validateProviderMediaInput(req.lastImage, 'image', { signal: req.signal });
