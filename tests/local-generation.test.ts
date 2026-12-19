@@ -148,3 +148,13 @@ test('explicit ncnn setup never registers a coincident ComfyUI service', async t
   assert.equal(upsert.mock.callCount(), 0);
   assert.equal(getLocalH3LaunchStatus(service).exitCode, 1);
 });
+
+test('only structured output-invalid codes classify a local failure as output', () => {
+  for (const error of [{ code: 'LOCAL_OUTPUT_INVALID' }, Object.assign(new Error('opaque'), { code: 'LOCAL_OUTPUT_INVALID' })]) {
+    assert.deepEqual(localDiagnostics('freevideo', error, true), { local_engine: 'freevideo', local_failure_source: 'output' });
+    assert.deepEqual(localDiagnostics('comfyui', error, false), { local_engine: 'comfyui' });
+  }
+  for (const error of [new Error('LOCAL_OUTPUT_INVALID'), { code: 'local_output_invalid' }, { code: 'OTHER' }, null]) {
+    assert.equal(localDiagnostics('comfyui', error, true).local_failure_source, 'unknown');
+  }
+});

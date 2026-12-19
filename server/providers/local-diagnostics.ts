@@ -24,11 +24,12 @@ export function localFileFailure(source: 'input' | 'output') {
 
 export function localDiagnostics(engine: LocalVideoEngine | undefined, error: unknown, failed: boolean) {
   const detail = error instanceof Error ? failures.get(error) : undefined;
-  const missingInput = error instanceof Error && error.name === 'NodeValidationError' &&
-    'code' in error && error.code === 'media_input_missing';
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  const missingInput = error instanceof Error && error.name === 'NodeValidationError' && code === 'media_input_missing';
+  const source = code === 'LOCAL_OUTPUT_INVALID' ? 'output' : missingInput ? 'input' : 'unknown';
   return {
     ...(engine && engines.has(engine) ? { local_engine: engine } : {}),
-    ...(failed ? { local_failure_source: detail?.source ?? (missingInput ? 'input' : 'unknown') } : {}),
+    ...(failed ? { local_failure_source: detail?.source ?? source } : {}),
     ...(failed && detail?.status ? { http_status: detail.status } : {}),
   };
 }
