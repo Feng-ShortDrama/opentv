@@ -425,7 +425,7 @@ test('the test installer recognizes configured artifact prefixes outside the his
   assert.throws(() => renderTestInstaller('ABCD123456'), /Invalid artifact prefix/);
 });
 
-const owners = '@PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao';
+const owners = '@PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting';
 
 function codeOwners(path: string) {
   let match: string[] = [];
