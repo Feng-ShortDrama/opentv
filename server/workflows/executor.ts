@@ -2065,7 +2065,7 @@ export class WorkflowExecutor {
   private async recordVideoOrder(projectId: string, order: VideoOrder) {
     const project = await this.store.addProjectCost(projectId, order.take.costUsd ?? 0, order);
     if (order.status === 'failed') {
-      await this.clearFailedVideoReceipt(project, order);
+      await clearFailedVideoReceipt(project, order);
     }
     emitEvent({ type: 'project:updated', projectId, payload: { project } });
   }
@@ -2077,7 +2077,7 @@ export class WorkflowExecutor {
     const { canvasId, nodeId } = order;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
     if (order.status === 'saved' || order.status === 'failed') {
-      if (order.status === 'failed') await this.clearFailedVideoReceipt(project, order);
+      if (order.status === 'failed') await clearFailedVideoReceipt(project, order);
       else await receipt.finishRecovered(order.id, order.completionDigest);
       return { status: order.status };
     }
