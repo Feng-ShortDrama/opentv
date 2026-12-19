@@ -4,6 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, type TestContext } from 'node:test';
 import puppeteer, { type Browser, type BrowserContext, type LaunchOptions, type Page } from 'puppeteer-core';
+import { OPENTV_PRISM_PUBLIC_ORIGIN, prismChannelBaseUrl } from '../../shared/prism-templates.ts';
+
+// Live Home campaigns can open a modal mid-click in otherwise offline tests.
+// Serve empty placements without introducing console errors or competing with request handlers.
+const placementId = 'f76fe5c9-8406-4024-95ed-2f512d4d11e7';
+const homePlacements = prismChannelBaseUrl(OPENTV_PRISM_PUBLIC_ORIGIN, placementId);
 
 // node:test runs each file in a fresh process. Keep the browser's home and
 // profile alive across fixture teardown, including after an unexpected disconnect.
@@ -110,7 +116,23 @@ export async function launchBrowser(t: TestContext, options: LaunchOptions) {
     if (artifacts) context.on('targetcreated', target => {
       void target.page().then(page => { if (page) observe(page, errors); }).catch(() => {});
     });
-    return context;
+    async function newPage() {
+      const page = await context.newPage();
+      await page.evaluateOnNewDocument((feed, resourceId) => {
+        const fetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const url = input instanceof Request ? input.url : String(input);
+          if (!url.startsWith(feed)) return fetch(input, init);
+          const locale = url.slice(feed.length).split('.')[0];
+          return Promise.resolve(Response.json({
+            resourceId, environment: 'prod', channel: 'default', locale,
+            content: { topNotices: [], modals: [] },
+          }));
+        };
+      }, homePlacements, placementId);
+      return page;
+    }
+    return { newPage, close: () => context.close() };
   }
 
   async function capture() {
@@ -151,5 +173,5 @@ export async function launchBrowser(t: TestContext, options: LaunchOptions) {
   // Fixtures can close earlier in their own after hooks, before draining SSE.
   t.after(close);
   const context = await createBrowserContext();
-  return { newPage: () => context.newPage(), createBrowserContext, close };
+  return { newPage: context.newPage, createBrowserContext, close };
 }
