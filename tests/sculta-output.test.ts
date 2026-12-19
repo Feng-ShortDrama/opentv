@@ -45,13 +45,13 @@ async function fixture(t: TestContext) {
 test('Sculta rejects empty render and build previews before persisting, then recovers', async t => {
   const f = await fixture(t);
   await f.cli('render', 'process.stdin.resume();');
-  await assert.rejects(f.render(), { code: 'output', message: /without producing PNG/ });
+  await assert.rejects(f.render(), { code: 'LOCAL_OUTPUT_INVALID', message: /without producing PNG/ });
   await f.cli('render', "process.stdin.resume(); write('--out', '');");
-  await assert.rejects(f.render(), { code: 'output', message: /empty PNG/ });
+  await assert.rejects(f.render(), { code: 'LOCAL_OUTPUT_INVALID', message: /empty PNG/ });
   await f.cli('eval', "write('--out', 'model'); write('--render', '');");
-  await assert.rejects(f.build(), { code: 'output', message: /empty PNG/ });
+  await assert.rejects(f.build(), { code: 'LOCAL_OUTPUT_INVALID', message: /empty PNG/ });
   await f.cli('eval', "write('--out', '');");
-  await assert.rejects(f.build(), { code: 'output', message: /empty GLB/ });
+  await assert.rejects(f.build(), { code: 'LOCAL_OUTPUT_INVALID', message: /empty GLB/ });
   await f.intact();
   await f.cli('eval', "if (process.argv.includes('--critique')) { console.error('unknown flag'); process.exit(2); } write('--out', 'model');");
   assert.equal((await f.build()).previewAsset, undefined);
