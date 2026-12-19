@@ -80,6 +80,13 @@ for (const transport of ['http', 'stdio'] as const) {
       if (!ready) await generateViaH3NcnnCli({
         baseUrl: 'h3ncnn://' + path.join(f.dir, 'private-canary'), model: 'local/minimax-h3-fl2va', prompt: 'blue',
         resolveMedia: async () => { throw new Error('unexpected media access'); },
+      }).catch((error: unknown) => {
+        // Test the provider boundary, then independently exercise MCP redaction
+        // with a synthetic private diagnostic, as older backends may return.
+        assert.ok(error instanceof Error);
+        assert.doesNotMatch(error.message, /private-canary|setup-h3/);
+        error.message += ' PRIVATE-STDERR';
+        throw error;
       });
       await input.beforeDispatch?.();
       submissions++;
