@@ -279,5 +279,13 @@ test('MCP model changes do not inherit a saved endpoint for H3 aliases', async t
   }
   assert.equal((await change('studio', 'local/h3-image')).node.data.providerId, 'local-minimax-h3');
   await assert.rejects(change('atlascloud', 'local-h3-image'), /Ambiguous/);
+  for (const enabled of [true, false]) {
+    await providers.upsertProvider({ id: 'studio', kind: 'openai-compatible', name: 'Studio', enabled,
+      baseUrl: 'http://localhost:1234', customModels: [{
+        id: 'studio-image', aliases: ['local/h3-image'], name: 'Still', displayName: 'Still',
+        providerId: 'studio', providerKind: 'openai-compatible', modality: 'image', categories: [], costTier: 'standard',
+      }] });
+    assert.equal((await change('studio', 'local/h3-image')).node.data.providerId, 'local-minimax-h3');
+  }
   assert.deepEqual(calls, []);
 });
