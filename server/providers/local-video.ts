@@ -1,3 +1,5 @@
+import { probeH3cWeights, readH3Output } from './h3-cli.ts';
+import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
@@ -34,7 +36,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { LocalH3DoctorReport, ModelDescriptor, ProviderConfig, ProviderTestResult } from '../../shared/types.ts';
 import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
 
-
 export const DEFAULT_LOCAL_H3_URL = 'http://127.0.0.1:8188';
 export type LocalVideoEngine = 'freevideo' | 'comfyui' | 'sglang' | 'tela' | 'h3c' | 'h3-ncnn';
 
@@ -45,6 +46,7 @@ export interface LocalMediaOutput {
 }
 
 export interface LocalVideoGenerationOptions {
+  beforeDispatch?: () => Promise<void>;
   baseUrl?: string;
   apiKey?: string;
   notes?: string;
@@ -243,13 +245,11 @@ export async function testLocalVideoConnection(
           };
         }
       }
-      const weightsPresent = existsSync(modelDir);
+      const weightsPresent = bin === bundledH3 || await probeH3cWeights(bin, modelDir);
       return {
-        ok: true,
-        message: weightsPresent
-          ? 'h3.c ready'
-          : 'h3.c binary ready, model directory not found yet.',
-        modelCount,
+        ok: weightsPresent,
+        message: weightsPresent ? 'h3.c ready' : 'h3.c binary connected, but model weights are missing or failed verification.',
+        modelCount: weightsPresent ? modelCount : 0,
         latencyMs: Date.now() - startedAt,
       };
     }
@@ -367,7 +367,7 @@ async function resolveInputMedia(
   }
   if (/^https?:\/\//i.test(trimmed)) {
     const res = await fetch(trimmed, { signal: withTimeout(signal, 30_000) });
-    if (!res.ok) throw new Error(`Failed to fetch input media (${res.status}): ${trimmed}`);
+    if (!res.ok) throw localResponseError(res.status, `Failed to fetch input media (${res.status}): ${trimmed}`, 'input');
     const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png';
     return {
       buffer: Buffer.from(await res.arrayBuffer()),
@@ -376,7 +376,7 @@ async function resolveInputMedia(
     };
   }
   // Local file path
-  const buf = await readFile(trimmed);
+  const buf = await readFile(trimmed).catch(localFileFailure('input'));
   const ext = path.extname(trimmed).toLowerCase();
   const mimeType = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
   return {
@@ -408,7 +408,7 @@ async function uploadComfyImage(
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`ComfyUI /upload/image failed (HTTP ${res.status}): ${errText.slice(0, 300)}`);
+    throw localResponseError(res.status, `ComfyUI /upload/image failed (HTTP ${res.status}): ${errText.slice(0, 300)}`);
   }
   const json = (await res.json().catch(() => null)) as { name?: string; subfolder?: string } | null;
   if (!json?.name) {
@@ -641,7 +641,7 @@ async function runComfyPromptAndDownload(opts: {
   });
   if (!promptRes.ok) {
     const errText = await promptRes.text().catch(() => '');
-    throw new Error(`Local ComfyUI/FreeVideo /prompt failed (HTTP ${promptRes.status}): ${errText.slice(0, 400)}`);
+    throw localResponseError(promptRes.status, `Local ComfyUI/FreeVideo /prompt failed (HTTP ${promptRes.status}): ${errText.slice(0, 400)}`);
   }
 
   const promptJson = (await promptRes.json()) as {
@@ -725,7 +725,7 @@ async function runComfyPromptAndDownload(opts: {
       });
       if (!viewRes.ok) {
         await viewRes.body?.cancel();
-        throw new Error(`Failed to download local output (HTTP ${viewRes.status})`);
+        throw localResponseError(viewRes.status, `Failed to download local output (HTTP ${viewRes.status})`, 'output');
       }
       header = viewRes.headers.get('content-type');
       buffer = Buffer.from(await viewRes.arrayBuffer());
@@ -784,7 +784,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
   });
   if (!createRes.ok) {
     const errText = await createRes.text().catch(() => '');
-    throw new Error(`SGLang /v1/videos failed (HTTP ${createRes.status}): ${errText.slice(0, 400)}`);
+    throw localResponseError(createRes.status, `SGLang /v1/videos failed (HTTP ${createRes.status}): ${errText.slice(0, 400)}`);
   }
 
   let job = (await createRes.json()) as {
@@ -812,7 +812,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
             headers: buildAuthHeaders(opts.apiKey),
             signal: withTimeout(opts.signal, 120_000),
           });
-          if (!dl.ok) throw new Error(`Failed to download SGLang video (${dl.status})`);
+          if (!dl.ok) throw localResponseError(dl.status, `Failed to download SGLang video (${dl.status})`, 'output');
           outs.push({
             buffer: Buffer.from(await dl.arrayBuffer()),
             mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
@@ -830,7 +830,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
         headers: buildAuthHeaders(opts.apiKey),
         signal: withTimeout(opts.signal, 120_000),
       });
-      if (!dl.ok) throw new Error(`Failed to download SGLang video (${dl.status})`);
+      if (!dl.ok) throw localResponseError(dl.status, `Failed to download SGLang video (${dl.status})`, 'output');
       return [
         {
           buffer: Buffer.from(await dl.arrayBuffer()),
@@ -878,7 +878,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
         signal: withTimeout(opts.signal, 120_000),
       });
       if (!contentRes.ok) {
-        throw new Error(`SGLang video content download failed (HTTP ${contentRes.status})`);
+        throw localResponseError(contentRes.status, `SGLang video content download failed (HTTP ${contentRes.status})`, 'output');
       }
       return {
         outputs: [
@@ -904,7 +904,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
       signal: withTimeout(opts.signal, 15_000),
     });
     if (!pollRes.ok) {
-      throw new Error(`SGLang video poll failed (HTTP ${pollRes.status})`);
+      throw localResponseError(pollRes.status, `SGLang video poll failed (HTTP ${pollRes.status})`);
     }
     job = (await pollRes.json()) as typeof job;
   }
@@ -917,12 +917,13 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
   if (bin === bundledH3) {
     await verifyBundledH3(opts.signal);
     if (!verifiedWeights(path.join(os.homedir(), '.opentv', 'local-h3'), modelDir)) {
-      throw new Error('Verify FL2VA weights in Local H3 settings.');
+      throw localFailure(new Error('Verify FL2VA weights in Local H3 settings.'), 'weights');
     }
   }
   const { width, height } = computeH3cDimensions(opts.aspectRatio, opts.resolution);
   const fps = 24;
   const frames = Math.min(362, Math.max(5, Math.round((opts.duration ?? 5) * fps)));
+  await opts.beforeDispatch?.();
   const binDir = path.dirname(bin);
   const cwd = binDir && binDir !== '.' && existsSync(binDir) ? binDir : undefined;
 
@@ -1006,7 +1007,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
 
       child.on('error', (err) => {
         opts.signal?.removeEventListener('abort', onAbort);
-        reject(new Error(`Failed to launch h3.c binary "${bin}": ${err.message}`));
+        reject(localFailure(new Error(`Failed to launch h3.c binary "${bin}": ${err.message}`), 'executable'));
       });
 
       child.on('close', (code) => {
@@ -1019,7 +1020,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
       });
     });
 
-    const buffer = await readFile(outPath);
+    const buffer = await readH3Output(outPath);
     return {
       outputs: [{ buffer, mimeType: 'video/mp4' }],
       predictionId: `h3c-${Date.now().toString(36)}`,
@@ -1029,11 +1030,8 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
   }
 }
 
-export async function generateLocalVideo(
-  opts: LocalVideoGenerationOptions,
-): Promise<LocalGenerationResult> {
+export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
   const engine = detectLocalVideoEngine({ baseUrl: opts.baseUrl, notes: opts.notes });
-
   if (engine === 'h3c') {
     const release = await reserveH3('use');
     return generateViaH3cCli(opts).finally(release);
@@ -1042,6 +1040,7 @@ export async function generateLocalVideo(
     const release = await reserveH3('use');
     return generateViaH3NcnnCli({ ...opts, resolveMedia: resolveInputMedia }).finally(release);
   }
+  await opts.beforeDispatch?.();
   if (engine === 'sglang') {
     return generateViaSglangVideo(opts);
   }
@@ -1136,7 +1135,7 @@ export async function generateLocalImage(
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`Local /v1/images/generations failed (HTTP ${res.status}): ${errText.slice(0, 300)}`);
+      throw localResponseError(res.status, `Local /v1/images/generations failed (HTTP ${res.status}): ${errText.slice(0, 300)}`);
     }
     const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
     const outputs: LocalMediaOutput[] = [];
@@ -1149,7 +1148,7 @@ export async function generateLocalImage(
           headers: buildAuthHeaders(opts.apiKey),
           signal: withTimeout(opts.signal, 60_000),
         });
-        if (!dl.ok) throw new Error(`Failed to download local image (${dl.status})`);
+        if (!dl.ok) throw localResponseError(dl.status, `Failed to download local image (${dl.status})`, 'output');
         outputs.push({
           buffer: Buffer.from(await dl.arrayBuffer()),
           mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png',
@@ -1162,7 +1161,7 @@ export async function generateLocalImage(
   }
 
   if (engine === 'h3c' || engine === 'h3-ncnn') {
-    throw new Error(`${engine} CLI engine only supports video generation. Use FreeVideo/ComfyUI or a cloud image model for still images.`);
+    throw localFailure(new Error(`${engine} CLI engine only supports video generation. Use FreeVideo/ComfyUI or a cloud image model for still images.`), 'unsupported');
   }
 
   // ComfyUI / FreeVideo image workflow
