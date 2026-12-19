@@ -9,7 +9,7 @@ import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { assertTurnMetrics, startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
-import { assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
+import { assertLocalDiagnostics, assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
 import { checkBrowserIdentity } from './helpers/tracking-identity.ts';
 import { launchBrowser } from './helpers/browser.ts';
 import { reportHome } from '../desktop/src/firstFrame.ts';
@@ -2859,7 +2859,6 @@ exec sleep 30`);
     assert.equal('open_usage_balance' in UI_CLICK_REGISTRY.sidebar, false, 'The balance is part of the account menu button');
     assert.equal(UI_CLICK_REGISTRY.sidebar.open_account_menu.navTarget, 'popover');
 
-    // Billing route & whitelist normalizers
     assert.equal(resolveTrackingBillingRoute('opendesign-account'), 'platform');
     assert.equal(resolveTrackingBillingRoute('local-h3'), 'local');
     assert.equal(resolveTrackingBillingRoute('atlascloud'), 'byok');
@@ -3523,3 +3522,4 @@ it('desktop crash loops share a bounded send budget across restarts and purge it
   assert.equal(existsSync(file), false);
   assert.equal(existsSync(path.join(dir, 'stable', 'attempts.json')), false);
 });
+it('bounds local generation diagnostics across media types and provider labels', assertLocalDiagnostics);
