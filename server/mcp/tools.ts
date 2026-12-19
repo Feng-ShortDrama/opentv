@@ -1,4 +1,4 @@
-import { toolFailure } from './tool-failure.ts';
+import { mutationMessage, publicSnapshot, toolFailure } from './tool-failure.ts';
 import type { McpRetryAction } from '../tracking-inputs.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
@@ -85,7 +85,7 @@ import { getSkillStore, SkillStore } from '../skills/store.ts';
 import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from '../providers/h3-install.ts';
 import { runLocalH3Doctor } from '../providers/local-video.ts';
 import { createWorkflowProviderAdapter, getProviderService, ProviderService } from '../providers/store.ts';
-import { WorkflowExecutor } from '../workflows/executor.ts';
+import { CancelledNodeRun, WorkflowExecutor } from '../workflows/executor.ts';
 import { normalizeTrackingHostId } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
@@ -2233,7 +2233,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           canAccessProject: workflowAccess(deps, String(args.projectId)),
           conversationKey: deps.conversationKey,
           signal: deps.signal,
-          preserveBatchReceipt: !deps.turn,
+          externalMcp: !deps.turn,
           tracking: {
             ctx: deps.trackingContext,
             caller: deps.turn ? 'agent' : 'external_mcp',
@@ -3737,26 +3737,25 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
     const result = turn && tool !== readTurnResult ? turn.progress.onToolResult(name, output, randomUUID()) : output;
     const project = output.project as { id?: string } | undefined;
     workId ??= project?.id;
+    const sanitize = !turn && !deps.skipToolCallTracking;
+    const text = JSON.stringify(result, sanitize ? publicSnapshot : undefined, 2);
     report('success');
-    return {
-      content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-      structuredContent: result,
-    };
+    return { content: [{ type: 'text', text }], structuredContent: sanitize ? JSON.parse(text) : result };
   } catch (error) {
-    const rawMessage = error instanceof Error ? error.message : String(error);
-    const message = needsLogin(error)
-      ? accountHint(deps)
-      : redactSecrets(rawMessage) + (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
-    deps.onFailure?.(error);
-    deps.turn?.progress.recordToolFailure(name, message);
     // A failed response cannot prove a write or paid submission did not occur.
-    const retryAction: McpRetryAction = deps.signal?.aborted ? 'cancelled'
+    const retryAction: McpRetryAction = deps.signal?.aborted || error instanceof CancelledNodeRun ? 'cancelled'
       : error instanceof CanvasRevisionConflictError ? 'refresh_canvas'
       : error instanceof z.ZodError ? 'fix_input'
       : attempts === 0 && error instanceof Error && 'code' in error && error.code === 'EBUSY' ? 'retry_later'
       : 'check_state';
     const retry = mutation ? { retryable: retryAction === 'retry_later', retryAction } : {};
-    report('failure', error, retryAction);
+    const message = needsLogin(error) && retryAction !== 'cancelled' ? accountHint(deps)
+      : mutation ? mutationMessage(error, retryAction, name === 'opentv_import_asset')
+      : redactSecrets(error instanceof Error ? error.message : String(error)) +
+        (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
+    deps.onFailure?.(error);
+    deps.turn?.progress.recordToolFailure(name, message);
+    report('failure', mutation && retryAction === 'cancelled' ? new Error('Cancelled') : error, retryAction);
     return toolFailure(error, message, retry);
   }
 }

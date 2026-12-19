@@ -1,3 +1,5 @@
+import { generateViaH3NcnnCli } from '../server/providers/h3-ncnn.ts';
+import { OpenTvTracker } from '../server/tracking.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,12 +16,20 @@ async function fixture(t: TestContext, transport: 'stdio' | 'http', image?: Prov
   const dir = await mkdtemp(path.join(tmpdir(), 'mcp-mutations-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const deps = createDefaultMcpDeps({ projectsRoot: dir, configPath: path.join(dir, 'config.json'), transport });
+  const tracker = new OpenTvTracker({ configDir: dir, configFilePath: path.join(dir, 'config.json') });
+  const generation: Record<string, unknown>[] = [];
+  const finished = Promise.withResolvers<Record<string, unknown>>();
+  t.mock.method(tracker, 'capture', (name: string, props: Record<string, unknown>) => {
+    if (name === 'generation_finished') generation.push(props);
+    if (name === 'tool_call_finished') finished.resolve(props);
+  });
+  deps.tracker = tracker;
   const { project } = await deps.projectStore.createProject({ name: 'Fixture', kind: 'short-drama', aspectRatio: '9:16' });
   const generate = t.mock.fn(async () => ({ text: 'done', model: 'text' }));
   const unexpected = async () => { throw new Error('unexpected generation'); };
   deps.executor = new WorkflowExecutor(deps.projectStore, {
     checksDispatch: !!image, generateText: generate, generateVideo: unexpected, generateImage: image ?? unexpected, generateAudio: unexpected,
-  });
+  }, {}, tracker);
   const base = { projectId: project.id, canvasId: project.canvases[0].id };
   const input = new PassThrough();
   const output = new PassThrough();
@@ -55,11 +65,102 @@ async function fixture(t: TestContext, transport: 'stdio' | 'http', image?: Prov
       { ...deps, store: deps.projectStore, peer: { remoteAddress: '127.0.0.1', localPort: 9876 } });
   });
   const call = (id: number, name: string, args: object) => send('tools/call', { name, arguments: { ...base, ...args } }, id);
-  return { deps, base, call, dir, generate, cancel: (requestId: number) => send('notifications/cancelled', { requestId }),
+  return { deps, base, call, dir, generate, generation, finished: finished.promise, cancel: (requestId: number) => send('notifications/cancelled', { requestId }),
     close: () => transport === 'stdio' ? server.close() : disconnect.abort() };
 }
 
 for (const transport of ['http', 'stdio'] as const) {
+  test(transport + ' safe local failure replies, snapshots and recovery', async t => {
+    let ready = false;
+    let submissions = 0;
+    const f = await fixture(t, transport, async input => {
+      if (!ready) await generateViaH3NcnnCli({
+        baseUrl: 'h3ncnn://' + path.join(f.dir, 'private-canary'), model: 'local/minimax-h3-fl2va', prompt: 'blue',
+        resolveMedia: async () => { throw new Error('unexpected media access'); },
+      });
+      await input.beforeDispatch?.();
+      submissions++;
+      return { model: 'image', outputs: [{ buffer: VALID_PNG_BUFFER, mimeType: 'image/png' }] };
+    });
+    await f.deps.projectStore.addNode(f.base.projectId, f.base.canvasId, {
+      id: 'local', type: 'image', data: { prompt: 'blue' },
+    });
+    const run = (id: number, key: string) => f.call(id, 'opentv_run_node', { nodeId: 'local', idempotencyKey: key });
+    const privateData = /private-canary|PRIVATE-STDERR|Users/;
+    for (const [i, key] of ['original', 'original', 'another'].entries()) {
+      const result = await run(i + 2, key);
+      assert.equal(result.isError, true);
+      assert.equal(result.structuredContent.retryable, false);
+      assert.doesNotMatch(JSON.stringify(result), privateData);
+      assert.equal(result.structuredContent.code, 'H3_WEIGHTS_MISSING');
+      assert.match(result.content[0].text, /weights.*install/i);
+    }
+    assert.equal(submissions, 0);
+    const jobs = await f.call(6, 'opentv_list_jobs', {});
+    assert.ok(jobs.structuredContent.jobs.length);
+    const jobId = jobs.structuredContent.jobs[0].id;
+    for (const result of [jobs, await f.call(7, 'opentv_get_job', { jobId }),
+      await f.call(8, 'opentv_get_canvas', {}), await f.call(9, 'opentv_get_node', { nodeId: 'local' })]) {
+      assert.ok(result.structuredContent && !result.isError);
+      assert.doesNotMatch(JSON.stringify(result), privateData);
+    }
+    assert.match(f.deps.executor.getJob(jobId)!.error!, privateData);
+    ready = true;
+    assert.equal((await run(10, 'original')).structuredContent.job.status, 'completed');
+    assert.equal((await run(11, 'original')).isError, true);
+    assert.equal(submissions, 1);
+  });
+
+  test(transport + ' unknown timeout stays protected across same and new keys', async t => {
+    let submissions = 0;
+    const f = await fixture(t, transport, async input => {
+      await input.beforeDispatch?.();
+      submissions++;
+      throw new Error('provider timeout C:\\private-canary\\model PRIVATE-STDERR', { cause: new Error('private-cause') });
+    });
+    await f.deps.projectStore.addNode(f.base.projectId, f.base.canvasId, {
+      id: 'remote', type: 'image', data: { prompt: 'blue' },
+    });
+    for (const [i, idempotencyKey] of ['original', 'original', 'another'].entries()) {
+      const result = await f.call(i + 2, 'opentv_run_node', { nodeId: 'remote', idempotencyKey });
+      assert.equal(result.structuredContent.retryable, false);
+      assert.equal(result.structuredContent.retryAction, 'check_state');
+      assert.doesNotMatch(JSON.stringify(result), /private-|PRIVATE-STDERR/);
+      assert.match(result.content[0].text, /check.*job/i);
+    }
+    assert.equal(submissions, 1);
+  });
+
+  for (const stop of ['executor', 'disconnect'] as const) {
+    test(transport + ' ' + stop + ' classifies cancellation from the terminal state', { timeout: 10000 }, async t => {
+      const started = Promise.withResolvers<void>();
+      const f = await fixture(t, transport, async input => {
+        await input.beforeDispatch?.();
+        started.resolve();
+        await new Promise(resolve => input.signal!.addEventListener('abort', resolve, { once: true }));
+        throw new Error('opaque-private-provider-output');
+      });
+      await f.deps.projectStore.addNode(f.base.projectId, f.base.canvasId, {
+        id: 'active', type: 'image', data: { prompt: 'blue' },
+      });
+      const pending = f.call(2, 'opentv_run_node', { nodeId: 'active', idempotencyKey: 'once' });
+      await started.promise;
+      if (stop === 'executor') assert.equal(f.deps.executor.cancelJob(f.deps.executor.listJobs()[0].id), true);
+      else await f.close();
+      const props = await f.finished;
+      assert.equal(props.mcp_retry_action, 'cancelled');
+      assert.equal(props.error_category, 'cancelled');
+      assert.equal(f.generation[0].outcome, 'cancelled');
+      assert.equal(f.generation[0].error_category, 'cancelled');
+      if (transport === 'http' || stop === 'executor') {
+        const result = await pending;
+        assert.equal(result.structuredContent.retryAction, 'cancelled');
+        assert.equal(result.structuredContent.retryable, false);
+        assert.doesNotMatch(JSON.stringify(result), /opaque-private/);
+      }
+    });
+  }
+
   for (const action of ['cancel', 'close'] as const) {
     test(transport + ' ' + action + ' reaches only the active run', { timeout: 5000 }, async t => {
       const f = await fixture(t, transport);

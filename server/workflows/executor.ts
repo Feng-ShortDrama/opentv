@@ -236,7 +236,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
 }
 
 export interface RunNodeOptions extends ExecutionOptions {
-  preserveBatchReceipt?: boolean;
+  externalMcp?: boolean;
   confirmedVideoOrderId?: string;
   canAccessProject?: ProjectAccess;
   expectedVideoSpecs?: ExpectedVideoSpecs;
@@ -467,6 +467,7 @@ function parseShotsFromLlm(raw: string): {
 }
 
 export { NodeValidationError };
+export class CancelledNodeRun extends Error {}
 
 function cancellationMessage(job?: WorkflowJob) {
   return job?.videoTask || job?.videoDispatch
@@ -2358,8 +2359,7 @@ export class WorkflowExecutor {
       job = this.upsertJob({ ...job, message });
       options.reportDirection?.(message);
     };
-    let claimed = false;
-    let dispatched = false;
+    let claimed = false, dispatched = false;
     let priorDispatch = false;
     let started = preRegisteredOwned;
     let currentNodeVisualStatus: NodeStatus = preRegisteredOwned || deferVideoRunning ? 'queued' : 'running';
@@ -2650,7 +2650,7 @@ export class WorkflowExecutor {
         const extraTakes: NodeTake[] = [];
 
         for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
-          priorDispatch ||= !!options.preserveBatchReceipt && dispatched;
+          priorDispatch ||= !!options.externalMcp && dispatched;
           trace.move('generate');
           dispatched = !(batchIdx === 0 && tail) && !this.providers.checksDispatch;
           const batchSeed =
@@ -2665,7 +2665,7 @@ export class WorkflowExecutor {
                   costUsd: 0,
                 }
               : await this.providers.generateImage({
-                  beforeDispatch: batchIdx === 0 || options.preserveBatchReceipt ? beforeDispatch : undefined,
+                  beforeDispatch: batchIdx === 0 || options.externalMcp ? beforeDispatch : undefined,
                   model: requestedModel,
                   ...mediaRoute,
                   prompt: imagePrompt,
@@ -2787,7 +2787,7 @@ export class WorkflowExecutor {
         const sharedQueueTicket =
           options.queueTicket ?? (batchCount > 1 ? getOpenDesignVideoQueue().allocateTicket() : undefined);
         for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
-          priorDispatch ||= !!options.preserveBatchReceipt && dispatched;
+          priorDispatch ||= !!options.externalMcp && dispatched;
           trace.move('generate');
           dispatched = !this.providers.checksDispatch;
           const batchSeed = effectiveNode.data.seed !== undefined ? effectiveNode.data.seed + batchIdx : undefined;
@@ -3364,8 +3364,7 @@ export class WorkflowExecutor {
         !dispatched &&
         !videoOrder,
       );
-      const isCancelled =
-        this.cancelledJobs.has(jobId) || controller.signal.aborted || queueStopped;
+      const isCancelled = this.cancelledJobs.has(jobId) || controller.signal.aborted || queueStopped;
       if (job.videoDispatch) {
         job = this.upsertJob({ ...job, videoDispatch: isCancelled ? { ...job.videoDispatch, status: 'stopped' } : undefined });
       }
@@ -3414,16 +3413,17 @@ export class WorkflowExecutor {
         message: msg,
         finishedAt: new Date().toISOString(),
       });
+      const terminalError = options.externalMcp && isCancelled ? new CancelledNodeRun('Node run cancelled', { cause: error }) : error;
       if (trace.started || (!recovering && !(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError))) {
         emitGenerationFinished({
           model: usedModel ?? effectiveNode.data.model,
           modelProvider: usedProviderId ?? effectiveNode.data.providerId,
           estimatedCostUsd: costUsd,
           outcome: isCancelled ? 'cancelled' : 'failure',
-          error,
+          error: terminalError,
         });
       }
-      throw error;
+      throw terminalError;
     } finally {
       releaseStitchCommit?.();
       if (this.activeNodeJobs.get(nodeExecKey) === jobId) {

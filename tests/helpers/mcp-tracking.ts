@@ -35,7 +35,9 @@ export async function assertMcpTracking(
       },
     } }),
   });
-  assert.equal((await failed.json()).result.structuredContent.retryable, false);
+  const reply = (await failed.json()).result;
+  assert.equal(reply.structuredContent.retryable, false);
+  assert.doesNotMatch(JSON.stringify(reply), /private-receipt|missing-private-node/);
   await tracker.flush(3000);
   const mutations = collector.events.filter(e => e.event === 'tool_call_finished' &&
     e.properties?.tool_name === 'opentv_run_node');

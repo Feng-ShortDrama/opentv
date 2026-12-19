@@ -272,9 +272,9 @@ export async function generateViaH3NcnnCli(
 ): Promise<{ outputs: Array<{ buffer: Buffer; mimeType: string }>; predictionId: string }> {
   const cfg = resolveH3NcnnConfig(opts.baseUrl, opts.notes);
   if (!hasH3NcnnWeights(cfg.modelDir)) {
-    throw new Error(
+    throw Object.assign(new Error(
       `h3-ncnn-vulkan weights not found in "${cfg.modelDir}". Download nihui-szyl/h3-ncnn or run setup-h3.sh --engine h3-ncnn.`,
-    );
+    ), { code: 'H3_WEIGHTS_MISSING' });
   }
 
   const { width, height } = computeH3NcnnDimensions(opts.aspectRatio, opts.resolution);
