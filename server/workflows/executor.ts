@@ -2260,15 +2260,15 @@ export class WorkflowExecutor {
         new Map([[effectiveNode.id, validationContext]]),
       );
     } catch (error) {
-      if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
+      const terminalError = options.externalMcp && options.signal?.aborted ? new CancelledNodeRun('Node run cancelled', { cause: error }) : error;
+      if (!(terminalError instanceof NodeValidationError) && !(terminalError instanceof CanvasRevisionConflictError)) {
         emitGenerationFinished({
           model: effectiveNode.data.model,
           modelProvider: effectiveNode.data.providerId,
-          outcome: options.signal?.aborted ? 'cancelled' : 'failure',
-          error,
+          outcome: options.signal?.aborted ? 'cancelled' : 'failure', error: terminalError,
         });
       }
-      throw error;
+      throw terminalError;
     }
 
     // Reuse only an unchanged target in this turn. Unrelated canvas edits can

@@ -455,7 +455,7 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
         project.id === projectId ? deps.state?.currentCanvasId || project.activeCanvasId : project.activeCanvasId,
       );
       rememberCurrent(deps, project.id, canvas.id);
-      return JSON.stringify({ project: clientProject(project), canvas }, null, 2);
+      return JSON.stringify({ project: clientProject(project), canvas }, publicSnapshot, 2);
     }),
   },
 ];

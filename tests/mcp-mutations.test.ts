@@ -12,7 +12,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { handleMcpHttp } from '../server/mcp/http.ts';
 import { createDefaultMcpDeps, createOpenTvMcpServer } from '../server/mcp/tools.ts';
 
-async function fixture(t: TestContext, transport: 'stdio' | 'http', image?: ProviderGatewayLike['generateImage']) {
+async function fixture(t: TestContext, transport: 'stdio' | 'http', image?: ProviderGatewayLike['generateImage'],
+  validateMediaBindings?: ProviderGatewayLike['validateMediaBindings']) {
   const dir = await mkdtemp(path.join(tmpdir(), 'mcp-mutations-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const deps = createDefaultMcpDeps({ projectsRoot: dir, configPath: path.join(dir, 'config.json'), transport });
@@ -28,7 +29,7 @@ async function fixture(t: TestContext, transport: 'stdio' | 'http', image?: Prov
   const generate = t.mock.fn(async () => ({ text: 'done', model: 'text' }));
   const unexpected = async () => { throw new Error('unexpected generation'); };
   deps.executor = new WorkflowExecutor(deps.projectStore, {
-    checksDispatch: !!image, generateText: generate, generateVideo: unexpected, generateImage: image ?? unexpected, generateAudio: unexpected,
+    validateMediaBindings, checksDispatch: !!image, generateText: generate, generateVideo: unexpected, generateImage: image ?? unexpected, generateAudio: unexpected,
   }, {}, tracker);
   const base = { projectId: project.id, canvasId: project.canvases[0].id };
   const input = new PassThrough();
@@ -65,7 +66,7 @@ async function fixture(t: TestContext, transport: 'stdio' | 'http', image?: Prov
       { ...deps, store: deps.projectStore, peer: { remoteAddress: '127.0.0.1', localPort: 9876 } });
   });
   const call = (id: number, name: string, args: object) => send('tools/call', { name, arguments: { ...base, ...args } }, id);
-  return { deps, base, call, dir, generate, generation, finished: finished.promise, cancel: (requestId: number) => send('notifications/cancelled', { requestId }),
+  return { deps, base, call, dir, send, generate, generation, finished: finished.promise, cancel: (requestId: number) => send('notifications/cancelled', { requestId }),
     close: () => transport === 'stdio' ? server.close() : disconnect.abort() };
 }
 
@@ -104,6 +105,10 @@ for (const transport of ['http', 'stdio'] as const) {
       assert.ok(result.structuredContent && !result.isError);
       assert.doesNotMatch(JSON.stringify(result), privateData);
     }
+    const resource = await f.send('resources/read', { uri: 'opentv://project/current/canvas' }, 12);
+    const snapshot = JSON.parse(resource.contents[0].text);
+    assert.ok(snapshot.canvas.nodes.find((node: { id: string }) => node.id === 'local').data.errorMessage);
+    assert.doesNotMatch(JSON.stringify(resource), privateData);
     assert.match(f.deps.executor.getJob(jobId)!.error!, privateData);
     ready = true;
     assert.equal((await run(10, 'original')).structuredContent.job.status, 'completed');
@@ -129,6 +134,27 @@ for (const transport of ['http', 'stdio'] as const) {
       assert.match(result.content[0].text, /check.*job/i);
     }
     assert.equal(submissions, 1);
+  });
+
+  test(transport + ' binding check disconnect has a cancelled terminal category', { timeout: 10000 }, async t => {
+    const started = Promise.withResolvers<void>();
+    const f = await fixture(t, transport, undefined, async (_nodes, signal) => {
+      started.resolve();
+      await new Promise(resolve => signal!.addEventListener('abort', resolve, { once: true }));
+      throw new Error('private-provider-output');
+    });
+    await f.deps.projectStore.addNode(f.base.projectId, f.base.canvasId, {
+      id: 'binding', type: 'image', data: { prompt: 'blue' },
+    });
+    const pending = f.call(2, 'opentv_run_node', { nodeId: 'binding' });
+    await started.promise;
+    await f.close();
+    const props = await f.finished;
+    assert.equal(props.mcp_retry_action, 'cancelled');
+    assert.equal(props.error_category, 'cancelled');
+    assert.equal(f.generation[0].outcome, 'cancelled');
+    assert.equal(f.generation[0].error_category, 'cancelled');
+    if (transport === 'http') assert.equal((await pending).structuredContent.retryable, false);
   });
 
   for (const stop of ['executor', 'disconnect'] as const) {
