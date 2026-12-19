@@ -274,6 +274,7 @@ export interface NodeModelBindingInput {
   nodeType: NodeType;
   initializeVoice?: boolean;
   previousProviderId?: string;
+  previousModel?: string;
   graphMedia?: (type: NodeType, request: MediaRequest) => ReturnType<typeof matchMedia>;
   model?: string;
   providerId?: string;
@@ -2372,7 +2373,9 @@ export class ProviderService {
     if (!modality) return {};
 
     let rawModel = input.model?.trim() || '';
-    const rawProviderId = input.providerId?.trim() || (localH3Model(rawModel) && input.previousProviderId?.trim()) || '';
+    const h3 = localH3Model(rawModel);
+    const retainBinding = h3 && (h3.id !== rawModel || input.previousModel === rawModel);
+    const rawProviderId = input.providerId?.trim() || (retainBinding && input.previousProviderId?.trim()) || '';
     const modeLower = (input.mode ?? '').trim().toLowerCase();
     if ((rawModel || rawProviderId === 'atlascloud') && atlasUpscalerForNode(input.nodeType, input)) {
       return { model: rawModel || undefined, providerId: 'atlascloud' };

@@ -847,6 +847,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.equal(afterSecond.providers.length, 3);
     const updated = afterSecond.providers.find((p) => p.id === 'local-minimax-h3');
     assert.equal(updated?.baseUrl, 'h3c:///tmp/models/MiniMax-H3');
+    assert.equal(updated?.defaultImageModel, undefined);
     assert.ok(updated?.notes?.includes('engine=h3c'));
     assert.ok(updated?.notes?.includes('h3cBin=/tmp/h3.c/h3'));
     assert.ok(updated?.notes?.includes('h3cModelDir=/tmp/models/MiniMax-H3'));

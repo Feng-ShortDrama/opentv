@@ -29,7 +29,10 @@ export function routedH3Model(providers: ProviderConfig[], raw: string, provider
   }
   if (!providerId) {
     const alias = raw.toLowerCase();
-    if (providers.some(p => p.customModels?.some(m =>
+    // A compatible /models catalog can also own a short alias. Do not probe
+    // unrelated services or send the prompt until the user selects a route.
+    const dynamic = !alias.startsWith('local/') && providers.some(p => p.enabled && p.kind === 'openai-compatible');
+    if (dynamic || providers.some(p => p.customModels?.some(m =>
       m.id.toLowerCase() === alias || m.aliases?.some(a => a.toLowerCase() === alias)))) {
       throw new MissingProviderCredentialsError('Ambiguous local alias. Select a provider before generating.');
     }

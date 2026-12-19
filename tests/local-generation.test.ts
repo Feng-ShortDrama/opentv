@@ -223,3 +223,29 @@ test('previous and explicit compatible bindings own matching short and slash ali
     await assert.rejects(service.resolveNodeModelBinding({ nodeType: 'image', model, previousProviderId: 'gone' }), /unavailable/);
   }
 });
+
+test('bare short aliases cannot change a dynamic catalog endpoint; canonical model switches stay local', async t => {
+  const { service } = await fixture(t, 'sglang');
+  await service.upsertProvider({ id: 'studio', kind: 'openai-compatible', name: 'Studio', enabled: true,
+    baseUrl: 'http://localhost:1234' });
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    return Response.json({ data: [{ id: 'local-h3-image' }] });
+  });
+  const model = 'local-h3-image';
+  await assert.rejects(service.generateImage({ model, prompt: 'test' }), /Ambiguous/);
+  assert.equal(calls.length, 0);
+  const preserved = await service.resolveNodeModelBinding({ nodeType: 'image', model, previousProviderId: 'studio' });
+  assert.equal(preserved.providerId, 'studio');
+  assert.ok(calls.length && calls.every(url => url === 'http://localhost:1234/models'));
+  await assert.rejects(service.resolveNodeModelBinding({
+    nodeType: 'image', previousProviderId: 'gone', previousModel: 'local/minimax-h3-image', model: 'local/minimax-h3-image',
+  }), /unavailable/);
+  for (const previousProviderId of ['studio', 'fal']) {
+    const changed = await service.resolveNodeModelBinding({
+      nodeType: 'image', previousProviderId, model: 'local/minimax-h3-image',
+    });
+    assert.equal(changed.providerId, 'local-minimax-h3');
+  }
+});
