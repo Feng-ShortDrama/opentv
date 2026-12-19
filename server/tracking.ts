@@ -1,5 +1,6 @@
 import type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
 export type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
+import { mcpMutationProperties } from './tracking-inputs.ts';
 import type { TurnFinished, ToolCallFinished, GenerationFinished, ExportFinished, WorkCreated, WorkflowRunFinished } from './tracking-inputs.ts';
 import { preferenceVersion, readTelemetryPreferenceFileSync } from './tracking-preference.ts';
 import { telemetryConsent } from '../shared/telemetry-consent.ts';
@@ -930,25 +931,19 @@ export class OpenTvTracker extends OpenTvTrackingClient {
   }
 
   trackToolCallFinished(input: ToolCallFinished): void {
-    this.capture(
-      'tool_call_finished',
-      {
-        tool_name: input.toolName,
-        client_app: input.clientApp ?? 'none',
-        work_id: toTrackingWorkId(input.workId) ?? 'none',
-        chat_id: input.chatId ?? 'none',
-        turn_id: input.turnId ?? 'none',
-        transport: input.transport,
-        duration_ms: Math.max(0, Math.round(input.durationMs)),
-        outcome: input.outcome,
-        ...(input.outcome !== 'success' && input.error !== undefined
-          ? { error_category: classifyTrackingError(input.error) }
-          : {}),
-      },
-      {
-        ...input.ctx,
-        surface: input.ctx?.surface ?? 'external_mcp',
-      },
-    );
+    this.capture('tool_call_finished', {
+      tool_name: input.toolName,
+      ...mcpMutationProperties(input.mutation),
+      client_app: input.clientApp ?? 'none',
+      work_id: toTrackingWorkId(input.workId) ?? 'none',
+      chat_id: input.chatId ?? 'none',
+      turn_id: input.turnId ?? 'none',
+      transport: input.transport,
+      duration_ms: Math.max(0, Math.round(input.durationMs)),
+      outcome: input.outcome,
+      ...(input.outcome !== 'success' && input.error !== undefined
+        ? { error_category: classifyTrackingError(input.error) }
+        : {}),
+    }, { ...input.ctx, surface: input.ctx?.surface ?? 'external_mcp' });
   }
 }

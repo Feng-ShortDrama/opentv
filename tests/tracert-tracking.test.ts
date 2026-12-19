@@ -1,3 +1,4 @@
+import { assertMcpTracking } from './helpers/mcp-tracking.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -1418,19 +1419,7 @@ exec sleep 30`);
         exportKind: 'video_stitch', outcome: 'cancelled', durationMs: 1,
       });
 
-      // 4. MCP HTTP tool call triggers tool_call_finished
-      const mcpRes = await fetch(`${url}/mcp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'tools/call',
-          params: { name: 'opentv_list_projects', arguments: {} },
-        }),
-      });
-      assert.equal(mcpRes.status, 200);
-
+      await assertMcpTracking(url, created.project.id, handle.tracker, collector);
       await handle.tracker.flush(3000);
       await waitForCondition(() => collector.events.length >= 3);
 
@@ -1551,13 +1540,6 @@ exec sleep 30`);
       assert.equal(exportEvt.properties?.outcome, 'success');
       await waitForCondition(() => collector.events.some(e => e.event === 'export_finished'
         && e.properties?.export_kind === 'video_stitch' && e.properties.outcome === 'cancelled'));
-
-      const mcpEvt = collector.events.find((e) => e.event === 'tool_call_finished');
-      assert.ok(mcpEvt, 'Expected tool_call_finished event');
-      assert.equal(mcpEvt.properties?.tool_name, 'opentv_list_projects');
-      assert.equal(mcpEvt.properties?.transport, 'http');
-      assert.equal(mcpEvt.properties?.surface, 'external_mcp');
-      assert.equal(mcpEvt.properties?.outcome, 'success');
 
       // 5. Disabling telemetry via /api/settings stops all subsequent server reporting
       const disableRes = await fetch(`${url}/api/settings`, {
