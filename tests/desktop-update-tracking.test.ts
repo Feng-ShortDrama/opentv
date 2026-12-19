@@ -40,7 +40,7 @@ it('sends only bounded desktop update facts and consumes an install marker once 
 
   report({ type: 'check_started', trigger: 'scheduled', metadata_only: false });
   report({ type: 'check_finished', trigger: 'scheduled', metadata_only: false, target, outcome: 'available' });
-  report({ type: 'download_finished', target, outcome: 'success', duration_ms: 123, differential: true, transferred_bytes: 2048, total_bytes: 4096 });
+  report({ type: 'download_finished', target, outcome: 'success', duration_ms: 123, differential: true, download_mode: 'delta', download_retry: true, transferred_bytes: 2048, total_bytes: 4096 });
   report({ type: 'prompt_shown', target, prompt: 'restart' });
   report({ type: 'prompt_choice', target, prompt: 'restart', choice: 'restart_install' });
   report(install);
@@ -87,6 +87,8 @@ it('sends only bounded desktop update facts and consumes an install marker once 
   assert.equal(props[1].target_version, target);
   assert.equal(props[2].duration_ms, 123);
   assert.equal(props[2].differential, true);
+  assert.equal(props[2].download_mode, 'delta');
+  assert.equal(props[2].download_retry, true);
   assert.equal(props[2].transferred_bytes, 2048);
   assert.equal(props[2].total_bytes, 4096);
   for (const p of props.slice(3, 5)) {
