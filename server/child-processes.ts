@@ -61,6 +61,16 @@ export function stopChild(child: ChildProcess): Promise<void> {
   return stopped;
 }
 
+// A descendant may hold a pipe after its parent exits. Close our ends on
+// cancellation and still wait for both taskkill and the child's close event.
+export async function stopAndCloseChild(child: ChildProcess) {
+  const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+  const stopping = stopChild(child);
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  await Promise.all([closed, stopping]);
+}
+
 export function currentRegistrySignal() {
   return owners.getStore()?.shutdown.signal;
 }

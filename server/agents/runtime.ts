@@ -1,7 +1,7 @@
 import { BRAND } from '../../shared/brand.ts';
 import { codexBearer, registerTurn, turnEnvironment, turnHeaders } from '../local-auth.ts';
 import { buildExternalAgentEnv } from './environment.ts';
-import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
+import { spawnManaged as spawn, stopChild, stopAndCloseChild } from '../child-processes.ts';
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
 import { hasTextHistory, type CreateSessionInput, type UpdateAgentSessionPatch } from '../../shared/agent-session-utils.ts';
 import { activeCharge, chargeDetail, chargeScope, chargeSnapshot, withOriginalSettings, type ChargeSnapshot } from './charge.ts';
@@ -4060,14 +4060,11 @@ ${choiceHint}
             reject(dsh ? dshFailure('timeout', message) : new Error(message));
           }, idleSeconds * 1000);
           timeout.unref();
-          const closed = new Promise<void>(done => child.once('close', () => done()));
           const onAbort = () => {
             clearTimeout(timeout);
             if (settled) return;
             settled = true;
-            // Windows taskkill and the child's stdio may finish in either order.
-            // Keep the project and model patch alive until both are released.
-            void Promise.all([closed, stopChild(child)]).then(
+            void stopAndCloseChild(child).then(
               () => reject(new Error('Agent conversation stopped')), reject,
             );
           };
