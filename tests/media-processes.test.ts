@@ -24,7 +24,10 @@ test('cancellation closes inherited pipes even after the wrapper exits', { timeo
   // Use plain spawn to model a wrapper whose worker survived its exit.
   const parent = spawn(process.execPath, ['-e', `
     const worker = require('node:child_process').spawn(process.execPath,
-      ['-e', 'setTimeout(() => {}, 10000)'], { stdio: 'inherit' });
+      ['-e', 'setTimeout(() => {}, 10000)'], {
+        // Escape the Windows wrapper's kill-on-close job but keep its pipes.
+        detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true,
+      });
     require('node:fs').writeSync(1, String(worker.pid));
     process.exit(0);
   `], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -34,6 +37,7 @@ test('cancellation closes inherited pipes even after the wrapper exits', { timeo
   assert.ok(Number.isInteger(pid) && pid > 1);
   t.after(() => { process.kill(pid, 'SIGKILL'); });
   await exited;
+  assert.ok(process.kill(pid, 0));
   await stopAndCloseChild(parent);
   assert.ok(parent.stdout.destroyed && parent.stderr.destroyed);
 });
