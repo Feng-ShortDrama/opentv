@@ -25,9 +25,9 @@ test('cancellation closes inherited pipes even after the wrapper exits', { timeo
   const parent = spawn(process.execPath, ['-e', `
     const worker = require('node:child_process').spawn(process.execPath,
       ['-e', 'setTimeout(() => {}, 10000)'], { stdio: 'inherit' });
-    console.log(worker.pid);
-    worker.unref();
-  `]);
+    require('node:fs').writeSync(1, String(worker.pid));
+    process.exit(0);
+  `], { stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = once(parent, 'exit');
   const [data] = await once(parent.stdout, 'data');
   const pid = Number(data.toString().trim());
