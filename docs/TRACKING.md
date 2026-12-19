@@ -381,7 +381,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - `sidecar_failure` 为入口缺失 `entry`、端口探测异常 `port`、进程创建失败 `spawn`、就绪前退出 `exit`、IPC 断连 `disconnect`、就绪地址不匹配 `origin`、超时 `timeout`、启动取消异常 `cancelled` 或已创建进程的通信错误 `ipc`。取首次失败，断连可能先于退出。
   - `sidecar_errno` 仅记录系统错误码 `ENOENT/EACCES/EPERM/EADDRINUSE/EADDRNOTAVAIL/EMFILE/ENFILE/ENOMEM/EAGAIN/other`。退出或断连前收到的 `startup_failed` 可提供此码，例如绑定失败。两端均按白名单过滤。
   - `sidecar_exit` 在确认子进程退出时记录 `zero/nonzero/SIGKILL/SIGTERM/SIGABRT/SIGSEGV/other`。即使先断连也保留后续退出事实。
-  - `sidecar_stop_action=none/shutdown/term/kill` 分别表示未清理、尝试 IPC 关闭、尝试 SIGTERM、尝试强杀，取最后一次父进程动作。失败后的清理有结果时单列 `sidecar_cleanup=clean/forced/abnormal/unconfirmed`。`forced` 仅表示父进程尝试过强杀，不能从信号推断来源。清理不改首因。不传具体端口、地址、异常文本、凭据、路径或进程标识。
+  - `sidecar_stop_action=none/shutdown/term/kill` 分别表示未清理、尝试 IPC 关闭、尝试 SIGTERM、尝试强杀，取最后一次父进程动作。失败后的清理有结果时单列 `sidecar_cleanup=clean/forced/abnormal/unconfirmed`。`forced` 要求强杀请求提交成功且已确认进程退出。提交或退出未获确认时记 `unconfirmed`。不能从信号推断来源，也不能从提交成功推断退出原因。清理不改首因。不传具体端口、地址、异常文本、凭据、路径或进程标识。
 - `desktop_session_ended` 在下次同渠道启动时回报已成功启动的上一会话。按事件属性 `current_version`、`arch` 和原 `identity.session_id` 归属，采集时的 `context.app_version` 可能已升级。接受三段数字版本及其 `-test.N` 后缀（N 为 1–9 位数字），可带前缀 `v`。版本无法解析时，当次启动记为 `unknown`，下次启动丢弃无法归属版本的记录。主窗口渲染器 `crashed` / `oom` 或未正常退出且期间发现新 Crashpad `.dmp` 记 `status=crashed`。正常退出、系统关机或注销沿用 `status=exited`。无崩溃证据的非正常退出记 `abnormal`，单独观察。只检查文件时间，不读内容、不传文件名或路径。检查本地 Crashpad 目录及当前渠道独立的上传目录。Crashpad 启动失败或转储已清理时，主进程崩溃可能落入 `abnormal`。
   - 例如，`0.1.3-test.27` 启动成功后渲染器崩溃，升级到 `0.1.4-test.1` 再启动时，补报的 `desktop_session_ended` 仍取 `current_version=0.1.3-test.27` 和原启动会话 ID，`status=crashed`。
   - `session_duration_ms` 为上次会话的非负整数毫秒数。正常结束用进程运行时长，渲染器崩溃后未退出时用最后记录的崩溃时长，只有转储时用会话内最后一次转储修改时间估算。旧记录或异常中断无法确定时为 `null`，不把两次启动之间的停机时间算入。

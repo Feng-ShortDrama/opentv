@@ -411,7 +411,7 @@ export class DesktopSidecarManager {
         // The child can already have exited between disconnect and this catch.
         const exited = child.pid && (child.exitCode !== null || child.signalCode != null);
         recordCleanup(error, this.stopActions.get(child) ?? 'none',
-          exited ? { code: child.exitCode, signal: child.signalCode } : stopped);
+          stopped ?? (exited ? { code: child.exitCode, signal: child.signalCode } : undefined));
       } catch {
         recordCleanup(error, this.stopActions.get(child) ?? 'none', 'unconfirmed');
       }
@@ -441,16 +441,17 @@ export class DesktopSidecarManager {
     if (!child) return;
     if (child.exitCode !== null || child.signalCode != null) {
       this.child = null;
-      return { code: child.exitCode, signal: child.signalCode, forced: child.signalCode === 'SIGKILL' };
+      return { code: child.exitCode, signal: child.signalCode, forced: false };
     }
     return new Promise<StopResult>((resolve, reject) => {
       let settled = false;
       let forced = false;
       const force = (reason: string) => {
         this.stopActions.set(child, 'kill');
-        forced = true;
-        this.diagnostics?.logger.log('sidecar', 'warn', 'forced_stop', { reason });
-        killSidecarTree(child);
+        // Attempt, signal submission and observed exit are independent.
+        const sent = killSidecarTree(child);
+        forced ||= sent;
+        this.diagnostics?.logger.log('sidecar', 'warn', sent ? 'forced_stop' : 'force_unconfirmed', { reason });
       };
       let killTimer: ReturnType<typeof setTimeout> | undefined;
       const done = (code = child.exitCode, signal = child.signalCode) => {
@@ -458,7 +459,7 @@ export class DesktopSidecarManager {
         settled = true;
         clearTimeout(killTimer);
         if (this.child === child) this.child = null;
-        const result = { code, signal, forced: forced || signal === 'SIGKILL' };
+        const result = { code, signal, forced };
         if (result.forced || code !== 0 || signal) this.diagnostics?.logger.log('sidecar', 'warn', 'abnormal_stop', result);
         // A confirmed exit still releases the installer. Only a live child
         // after the confirmation deadline rejects the handoff.

@@ -54,7 +54,8 @@ test('only a startup fault can supply an allowlisted errno and cannot settle rea
 
 test('cleanup details never replace the startup failure or its original category', () => {
   for (const [action, stop, expected, exit] of [
-    ['kill', { code: null, signal: 'SIGKILL' }, 'forced', 'SIGKILL'],
+    ['kill', { code: 0, signal: null, forced: false }, 'unconfirmed', 'zero'],
+    ['kill', { code: null, signal: 'SIGKILL', forced: true }, 'forced', 'SIGKILL'],
     ['term', { code: null, signal: 'SIGKILL' }, 'abnormal', 'SIGKILL'],
     ['term', { code: null, signal: 'SIGTERM' }, 'abnormal', 'SIGTERM'],
     ['shutdown', { code: 1, signal: null }, 'abnormal', 'nonzero'],

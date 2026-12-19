@@ -32,7 +32,7 @@ export function sidecarFacts(error: unknown) {
 
 // Node often delivers disconnect before exit. A later SIGKILL alone does
 // not establish that the manager killed the process, or why it disconnected.
-export function recordCleanup(error: unknown, action: StopAction, exit?: ExitDetails | 'unconfirmed') {
+export function recordCleanup(error: unknown, action: StopAction, exit?: (ExitDetails & { forced?: boolean }) | 'unconfirmed') {
   const facts = sidecarFacts(error);
   if (!facts || !exit) return;
   facts.sidecar_stop_action = action;
@@ -41,7 +41,6 @@ export function recordCleanup(error: unknown, action: StopAction, exit?: ExitDet
     return;
   }
   facts.sidecar_exit ??= exitStatus(exit);
-  if (action !== 'none') {
-    facts.sidecar_cleanup = action === 'kill' ? 'forced' : facts.sidecar_exit === 'zero' ? 'clean' : 'abnormal';
-  }
+  if (action === 'kill') facts.sidecar_cleanup = exit.forced ? 'forced' : 'unconfirmed';
+  else if (action !== 'none') facts.sidecar_cleanup = facts.sidecar_exit === 'zero' ? 'clean' : 'abnormal';
 }
