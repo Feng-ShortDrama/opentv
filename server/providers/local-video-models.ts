@@ -13,6 +13,13 @@ export function localH3Model(raw: string) {
   return h3Models.find(m => m.id === key || m.aliases.includes(key));
 }
 
+export function providerH3Model(provider: ProviderConfig, raw: string) {
+  const model = localH3Model(raw);
+  if (!model || model.id === raw) return model;
+  // Registered IDs are authoritative. Only unmatched aliases name built-in models.
+  return provider.customModels?.find(m => m.id === raw) ?? model;
+}
+
 // A short alias may already belong to an explicitly configured compatible server.
 // Never move a saved binding to another endpoint when its provider disappears.
 export function routedH3Model(providers: ProviderConfig[], raw: string, providerId?: string) {
@@ -37,7 +44,9 @@ export function routedH3Model(providers: ProviderConfig[], raw: string, provider
       throw new MissingProviderCredentialsError('Ambiguous local alias. Select a provider before generating.');
     }
   }
-  return model;
+  const local = bound?.kind === 'local-video' ? bound :
+    providers.find(p => p.enabled && p.kind === 'local-video');
+  return local ? providerH3Model(local, raw) : model;
 }
 
 export function buildLocalVideoModels(

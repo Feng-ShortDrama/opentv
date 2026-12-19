@@ -3,7 +3,7 @@ import { isArkVideoModel } from '../../shared/compatible-provider.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { detectLocalVideoEngine } from './local-video.ts';
-import { localH3Model } from './local-video-models.ts';
+import { providerH3Model } from './local-video-models.ts';
 import { localFailure } from './local-diagnostics.ts';
 
 // Known incompatibilities are preflight failures. Marking a request as dispatched
@@ -12,7 +12,7 @@ export function checkProviderSupport(provider: ProviderConfig, modality: ModelMo
   const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
   const trace = currentGeneration();
   if (trace && engine) trace.localEngine = engine;
-  const local = localH3Model(modelId);
+  const local = providerH3Model(provider, modelId);
   const unsupported = provider.kind === 'local-video'
     ? modality === 'audio' || modality === 'text' ||
       (modality === 'image' && (engine === 'h3c' || engine === 'h3-ncnn')) ||

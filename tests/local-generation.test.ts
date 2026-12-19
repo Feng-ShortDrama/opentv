@@ -289,3 +289,26 @@ test('MCP model changes do not inherit a saved endpoint for H3 aliases', async t
   }
   assert.deepEqual(calls, []);
 });
+
+test('exact local model IDs take precedence over built-in aliases in the submitted payload', async t => {
+  const { service, provider } = await fixture(t, 'sglang');
+  const ids = ['local/h3-image', 'local-h3-image', 'local-h3-ref'];
+  await service.upsertProvider({ ...provider, customModels: ids.map(id => ({
+    id, providerId: provider.id, providerKind: provider.kind, name: id, displayName: id,
+    modality: 'image', categories: [], costTier: 'standard',
+  })) });
+  const submitted: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    submitted.push(JSON.parse(String(init.body)).model);
+    return Response.json({ data: [{ b64_json: 'AQID' }] });
+  });
+  for (const model of ids) {
+    const binding = await service.resolveNodeModelBinding({ nodeType: 'image', model, providerId: provider.id });
+    assert.equal(binding.model, model);
+    for (const requiredProviderId of [provider.id, undefined]) {
+      await service.generateImage({ providerId: provider.id, requiredProviderId, model, prompt: 'test' });
+      assert.equal(submitted.at(-1), model);
+    }
+  }
+  assert.equal(submitted.length, 6);
+});
