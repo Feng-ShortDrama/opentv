@@ -297,3 +297,11 @@ describe('OPEND-7565: one content safety check for canvas, adaptation and server
     }
   });
 });
+
+it('explains invalid Sculta formats in both languages', () => {
+  for (const format of ['PNG', 'GLB', 'SVG']) {
+    const message = `Sculta produced an invalid ${format} file.`;
+    assert.match(formatUserError(message, 'en-US'), new RegExp(`invalid ${format}`));
+    assert.match(formatUserError(message, 'zh-CN'), new RegExp(`${format} 文件格式无效`));
+  }
+});

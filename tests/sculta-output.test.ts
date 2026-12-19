@@ -30,7 +30,7 @@ async function fixture(t: TestContext) {
   let persisted = 0;
   const onPersist = () => persisted++;
   const render = (signal?: AbortSignal) => renderScultaGlbView(store, project.id, { glbRelativePath, signal, onPersist }, env);
-  const build = () => buildScultaAsset(store, project.id, { code: 'box()', onPersist }, env);
+  const build = (drawBlueprint = false) => buildScultaAsset(store, project.id, { code: 'box()', drawBlueprint, onPersist }, env);
   const images = () => store.listProjectAssets(project.id, { kind: 'image' });
   const intact = async () => {
     assert.equal(persisted, 0);
@@ -48,12 +48,12 @@ test('Sculta rejects empty render and build previews before persisting, then rec
   await assert.rejects(f.render(), { code: 'LOCAL_OUTPUT_INVALID', message: /without producing PNG/ });
   await f.cli('render', "process.stdin.resume(); write('--out', '');");
   await assert.rejects(f.render(), { code: 'LOCAL_OUTPUT_INVALID', message: /empty PNG/ });
-  await f.cli('eval', "write('--out', 'model'); write('--render', '');");
+  await f.cli('eval', "write('--out', 'glTF'); write('--render', '');");
   await assert.rejects(f.build(), { code: 'LOCAL_OUTPUT_INVALID', message: /empty PNG/ });
   await f.cli('eval', "write('--out', '');");
   await assert.rejects(f.build(), { code: 'LOCAL_OUTPUT_INVALID', message: /empty GLB/ });
   await f.intact();
-  await f.cli('eval', "if (process.argv.includes('--critique')) { console.error('unknown flag'); process.exit(2); } write('--out', 'model');");
+  await f.cli('eval', "if (process.argv.includes('--critique')) { console.error('unknown flag'); process.exit(2); } write('--out', 'glTF');");
   assert.equal((await f.build()).previewAsset, undefined);
   await f.cli('render', `process.stdin.resume(); write('--out', Buffer.from('${png}', 'base64'));`);
   const [{ previewAsset }, second] = await Promise.all([f.render(), f.render()]);
@@ -85,4 +85,20 @@ test('Sculta survives early exit with stdin pending and concurrent cancellation'
   await Promise.all(closed);
   assert.equal(closed.length, 2);
   await f.intact();
+});
+
+test('Sculta rejects mismatched formats before publishing any assets', async t => {
+  const f = await fixture(t);
+  const video = new URL('../web/public/campaigns/yearend-hero-6s.mp4', import.meta.url);
+  await f.cli('render', `process.stdin.resume(); require('node:fs').copyFileSync(new URL('${video}'), process.argv[process.argv.indexOf('--out') + 1]);`);
+  await assert.rejects(f.render(), { code: 'LOCAL_OUTPUT_INVALID', message: /invalid PNG/ });
+  await f.cli('eval', "write('--out', 'glTF'); write('--render', 'bad');");
+  await assert.rejects(f.build(), { code: 'LOCAL_OUTPUT_INVALID', message: /invalid PNG/ });
+  await f.cli('eval', "write('--out', 'wrong');");
+  await assert.rejects(f.build(), { code: 'LOCAL_OUTPUT_INVALID', message: /invalid GLB/ });
+  await f.cli('eval', "write('--out', 'glTF'); write('--draw', '<html><svg/></html>');");
+  await assert.rejects(f.build(true), { code: 'LOCAL_OUTPUT_INVALID', message: /invalid SVG/ });
+  await f.intact();
+  await f.cli('eval', `write('--out', 'glTF'); write('--draw', '<?xml version="1.0"?> <!-- drawing --> <svg/>');`);
+  assert.ok((await f.build(true)).blueprintAsset);
 });
