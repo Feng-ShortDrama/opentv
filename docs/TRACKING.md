@@ -266,7 +266,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 - 用 `page_view(page=pricing)` 统计到达，按会话关联入口。用 `pricing.top_up` 统计充值意向，每次有效操作生成一个 `entry_id`。未登录时 `next_step=login`，沿用该 ID 关联登录点击与结果。登录请求和浏览器授权等待期间忽略重复点击，失败后重试生成新 ID。已登录时记录 `amr` 或 `blocked`。禁用态的错误提示按 `recharge_blocked` 曝光统计。
 - 充值上下文包括 `signed_in`、`recharge_kind`（first / repeat / unknown）和 `balance_band`（empty / under_10 / 10_to_99 / 100_plus / unknown）。首充资格优先，未返回首充标志且命中有效复充活动时记为 `repeat`，缺少资格信息时记为 `unknown`。余额不传精确值。金额按 `amount_kind` 区分 preset / custom，`amount_usd` 是所选本金，`estimated_bonus_cents` 是预估赠金（美分）。自定义金额达到 $1,000 时只记 `amount_band=1000_plus`。
 - `custom_amount` 在用户编辑后失焦或提交时仅记一次。无效输入仅记校验分类（below_minimum / above_limit / invalid），不传输入内容。联系销售的 `large_amount` 按当前配置阈值计算。
-- 用 `entry_id` 关联 `external_navigation_result(target=amr_recharge)`。按 `request_sent` 区分是否发起请求，按 `stage` 定位准备、弹窗、请求、响应、工作区变更或打开外链阶段。明确返回 409 `workspace_changed` 时记为 `aborted/scope_changed`，503 等请求失败记为 `failed/request`。结果为 `failed`、`aborted` 或 `dispatched`。最后一项仅代表客户端已发起跳转，无法判断 AMR 是否加载、是否进入 Stripe 或付款到账。新增事件不含工作区标识、原始错误、登录凭证或目标链接。
+- 用 `entry_id` 关联 `external_navigation_result(target=amr_recharge)`。按 `request_sent` 区分是否发起请求，按 `stage` 定位准备、弹窗、请求、响应、工作区变更或打开外链阶段。明确返回 409 `workspace_changed` 时记为 `aborted/scope_changed`，返回 409 `offer_changed` 或换金额核销发现旧单已付（`already_paid`）时记为 `aborted/response`，503 等请求失败记为 `failed/request`。结果为 `failed`、`aborted` 或 `dispatched`。最后一项仅代表客户端已发起跳转，无法判断 AMR/Stripe 是否加载或付款到账。新增事件不含工作区标识、订单编号、原始错误、登录凭证或目标链接。
 
 ### 4.5 服务端与 MCP 业务事件私参
 
@@ -294,6 +294,8 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - 登录专用 `error_category` 仅在非成功时上报。用户取消、网页拒绝授权（`oauth_denied`）记 `cancelled`，授权过期、等待授权链接或确认超时记 `timeout`。浏览器启动失败后仍允许手动完成，若最终等待超时则记 `outcome=timeout` 和 `error_category=browser_open_error`。
   - 其他失败类别为 `network_error`、`browser_open_error`、`credential_persist_error`、`vela_binary_missing`、`invalid_authorization_url`、`invalid_state`、`runtime`（无法识别）。旧版连接器按已知诊断和退出码归类。
   - 可选 `exit_code` 为已知的进程退出码（整数）。可选 `auth_stage` 只取匹配本次尝试的 jsonl-v1 阶段 `attempt_started | device_auth_create_result | activation_ready | browser_open_result | device_authorization_result | token_exchange_result | credential_persist_result`。不上传授权 URL、设备码、原始输出、错误文本或凭据。
+  - 登录终态附加 `auth_url_ready`（是否收到可信链接）、`auth_browser_result`（`unknown | success | failed`，启动成功不代表用户确认）和 `auth_stop_source`（`connector` 非零退出或信号、`cancel` 本地取消、`url_deadline` 等待链接超时、`login_deadline` 整体超时、`local` 本地校验或其他终态）。
+  - 仅 `network_error` 有依据时附加 `auth_network_phase`（`create | poll`）与 `auth_network_reason`（`dns | refused | unreachable | timeout | tls | reset`）。未识别的原因省略，连接器的网络分类本身不能证明底层原因。
 - **`work_created`**
   - 首页提交（含配置供应商后继续）可附带经 UUID 校验的 `draft_id`，不写入项目文件。
   - 从首页 Seedance 2.6 动态横幅创建项目时记录 `source='seedance_banner'` 并附带经 UUID 校验的 `entry_id`（不写入项目文件、不占用 `template_id`），用于将 `home_banner.seedance_banner` → `home_banner.launch_seedance_banner` → `work_created` → 下游同 `work_id` 的生成与付费事件完整串联；非白名单 `source` 回退为 `'blank'`。
@@ -307,6 +309,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - `work_id`: 项目 ID；`chat_id` / `turn_id`: 仅 Agent 触发时附带
   - `node_type`: `'text' | 'script' | 'director' | 'image' | 'video' | 'audio' | 'editor' | 'stage3d'`
   - 以下字段仅终态上报。`task_id` 为最后一次接受的 OpenDesign 媒体任务 ID（1–120 位英数字、下划线、连字符），`task_id_source=platform`。无合法上游 ID 时用本次 `generation_id`，`task_id_source=local`。不上传自定义接口返回的预测 ID。
+  - 仅 `billing_route=local` 且已识别引擎时记录 `local_engine`（`h3c`、`h3-ncnn`、`comfyui`、`freevideo`、`sglang`、`tela`）。预检也能识别引擎，该字段不代表已启动进程。仅本地 `outcome=failure` 记录 `local_failure_source`，按失败操作区分 `weights`、`executable`、`input`、`output`、`backend_route`（后端接口返回 404/405，不能据此断定缺路由）、`backend_response`、`unsupported`、`unknown`。沿用原 `error_category`。本地 HTTP 失败记录已知状态，输入和输出下载优先按资源标记。结构化错误码 `LOCAL_OUTPUT_INVALID` 归入 `output`，不匹配消息文本。新字段均不含路径、响应正文、模型名、设备标识或凭据。
   - `http_status` 为结构化 HTTP 错误码或最后观测的 OpenDesign 媒体提交/轮询或主文本生成接口（含 AtlasCloud）状态码，未观测取 0。辅助审片不覆盖生成状态，图片提交重试前取消仍保留已观测的 503。HTTP 成功不等于生成成功，业务成功率用 `outcome`。`requeue_429_count` 只累计平台视频并发 429 确认重新入队的次数，排队通知、轮询重试及直接失败不计。
   - `t1_ms` 准备与上传、`t2_ms` 等待视频并发位、`t3_ms` 媒体提交、`t4_ms` 生成与轮询、`t5_ms` 结果下载与保存。使用单调时钟，各阶段多次进入累加，未进入记 0。无法拆分的直接调用计入 T4。五项取整之和为 `duration_ms`，终点为本次业务终态。
   - `model`: 归一化模型 ID（自定义供应商归一 `'custom_model'`，Sculta 固定 `'sculta-3d'`）；`model_provider`: 白名单供应商 ID（自定义 ID 按已解析的类型归类，`local-video` 记为 `local-minimax-h3`，`opendesign-account`、`openai-compatible` 等白名单类型沿用类型名，未知类型记为 `custom_byok`。Sculta 为 `'sculta'`）
@@ -327,6 +330,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - 覆盖完整 `POST .../stitch`（含 pre-stitch 校验失败）、`POST .../export`、Remake 成片拼接与自动补拍重拼，以及 MCP 导出/合成。
   - `duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure' | 'cancelled'`；`clip_count` / `has_subtitles`（仅 `video_stitch`）；`error_category`: 仅非 `success` 时上报
 - **`turn_finished`**
+  - 仅 `agent_id=dsh` 且 `outcome=failure` 时按内部错误代码附加 `dsh_stage` / `dsh_reason`。允许的组合为 `discovery` → `cli_unavailable`，`config` → `missing_provider | config_error`，`launch` → `launch_error`，`exit` → `missing_credential | terminal_error | reported_error | nonzero_exit | empty_output | timeout`。未知错误省略两字段，保留 `error_category`。不推断登录状态，不发送 CLI 输出、配置、路径或标识。
   - 异步 `/turn`、阻塞式 `/messages` 与队列排空使用同一计数规则；预检拒绝、入队与 `steer` 追加不另计。
   - 仅在内存中保留提交时已校验的 `trackingContext` 与账号归因，不落盘、不进 SSE；服务重启后失去归因的队列任务不补报。
   - `work_id` / `chat_id` / `turn_id`: 关联键；`agent_id`（内建 ID 或 `'custom'`）；`agent_mode`: `'auto' | 'plan' | 'canvas-only'`
@@ -349,7 +353,13 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 
 #### Agent 与 MCP 连接结果
 
-`agent_connect_finished` 每次操作记录一次 `action=inspect / mcp_check / mcp_setup / mcp_sync / auto_connect`、`outcome=success / failure` 和整数毫秒 `duration_ms`，失败另记有界 `error_category`，返回失败且未抛出异常时记为 `unknown`。检测成功指已安装、无发现错误且未明确缺少认证。检查须所选传输均通过，配置如有验证则计入验证结果。跳过预演、无实际连接的自动扫描和未执行的同步。启动自动连接使用 server，用户请求沿用请求上下文和 DNT。不传 Agent 名称、宿主、端点、配置或输出。
+`agent_connect_finished` 每次操作记录一次 `action=inspect / mcp_check / mcp_setup / mcp_sync / auto_connect`、`outcome=success / failure` 和整数毫秒 `duration_ms`，失败另记有界 `error_category`，检查、配置、同步返回失败且未抛出异常时记为 `unknown`。检测成功指已检测到安装、无发现错误且未明确缺少认证。检查须所选传输均通过，配置如有验证则计入验证结果。跳过预演、无实际连接的自动扫描和未执行的同步。启动自动连接使用 server，用户请求沿用请求上下文和 DNT。不传 Agent 名称、宿主、端点、配置或输出。
+
+只有 `inspect` 和 `auto_connect` 失败时附带闭集 `connection_reason`。旧版本缺失该字段时不可反推原因。
+
+- `inspect` 按请求计数。调用方取消记 `cancelled`（类别同名），不改变其他共享探测者的结果。未解析到可执行文件记 `not_detected`（`not_found`），可能未安装或不在可搜索路径。发现报错或状态 failed 记 `discovery_failed`（`runtime`），明确需要认证记 `auth_missing`（`auth`）。未知认证本身不构成失败。分析探测故障时单列未检测到、需认证和取消，原始失败仍保留。
+- `auto_connect` 按启动批次计数。存在失败且本次有新连接记 `partial_failure`，仅有失败和可能的跳过记 `host_failed`，两者类别均为 `runtime`。无成功也无失败的扫描不计。
+- 两者抛出的异常记 `exception`，类别沿用统一分类器，已取消的检测请求优先记取消。
 
 ### 4.6 桌面更新
 

@@ -6,10 +6,12 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from '
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
+import { assertDshTracking } from './helpers/dsh-tracking.ts';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import './helpers/connection-results.ts';
 import { assertTurnMetrics, startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
-import { assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
+import { assertLocalDiagnostics, assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
 import { checkBrowserIdentity } from './helpers/tracking-identity.ts';
 import { launchBrowser } from './helpers/browser.ts';
 import { reportHome } from '../desktop/src/firstFrame.ts';
@@ -21,11 +23,7 @@ import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts'
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { cancelPendingLogin, clearOpenDesignCaches, isLoginPending, startLogin } from '../server/providers/opendesign.ts';
 import { NodeValidationError, WorkflowExecutor } from '../server/workflows/executor.ts';
-import {
-  OpenTvTracker, extractRequestTrackingContext,
-  readTrackingIdentitySync,
-  saveInstallationAttribution,
-} from '../server/tracking.ts';
+import { OpenTvTracker, extractRequestTrackingContext, readTrackingIdentitySync, saveInstallationAttribution } from '../server/tracking.ts';
 import { publicSkillTrackingId } from '../shared/skill-catalog.ts';
 import {
   buildOpenDesignOutboundUrl,
@@ -70,6 +68,7 @@ const CHROME_PATH =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
+  it('turn_finished only emits known DSH failure pairs and retains error_category', assertDshTracking);
   it('reports one monotonic desktop launch and bounded memory totals, stopping on opt-out and quit', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const events: Array<{ event: string; properties?: Record<string, unknown> }> = [];
@@ -1252,22 +1251,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       }
       clearOpenDesignCaches();
     });
-    const cases = [
-      ['device_authorization_result', 'oauth_denied', 'cancelled', 'cancelled'],
-      ['device_authorization_result', 'oauth_timeout', 'timeout', 'timeout'],
-      ['device_auth_create_result', 'network_error', 'failure', 'network_error'],
-      ['browser_open_result', 'browser_open_error', 'failure', 'browser_open_error'],
-      ['credential_persist_result', 'credential_persist_error', 'failure', 'credential_persist_error'],
-      ['token_exchange_result', 'invalid_state', 'failure', 'invalid_state'],
-      ['private-stage', 'private-error', 'failure', 'runtime'],
-      ['', 'Vela CLI binary package @powerformer/vela-cli-linux-x64 is not installed or is incomplete', 'failure', 'vela_binary_missing'],
-      ['', 'device authorization was cancelled', 'cancelled', 'cancelled'],
-      ['', 'device authorization expired', 'timeout', 'timeout'],
-      ['', 'poll device authorization token: connection refused', 'failure', 'network_error'],
-      ['', '', 'failure', 'credential_persist_error', 0],
-      ['', '', 'failure', 'vela_binary_missing', 127],
-      ['', '', 'cancelled', 'cancelled', 130],
-    ] as const;
+    const { cases, checkJoiningLogin } = await import('./fixtures/login-diagnostics.ts');
     const run = () => startLogin({ onFinish: record => tracker.trackAccountSignInFinished(record) });
     const script = (body: string) => writeFile(bin, `#!/bin/sh
 [ "$1" = login ] || exit 1
@@ -1292,6 +1276,14 @@ exit ${code}`);
       assert.equal(event.properties?.is_packaged, false);
       assert.equal(event.properties?.auth_stage, stage && stage !== 'private-stage' ? stage : undefined);
       assert.equal(event.properties?.exit_code, code);
+      assert.equal(event.properties?.auth_url_ready, false);
+      assert.equal(event.properties?.auth_stop_source, code ? 'connector' : 'local');
+      assert.equal(event.properties?.auth_browser_result, kind === 'browser_open_error' ? 'failed' : 'unknown');
+      if (kind === 'network_error') assert.equal(event.properties?.auth_network_phase, 'create');
+      if (kind.includes('connection refused')) {
+        assert.equal(event.properties?.auth_network_phase, 'poll');
+        assert.equal(event.properties?.auth_network_reason, 'refused');
+      }
       assert.doesNotMatch(JSON.stringify(collector.events), /private-|OPEN_DESIGN_AMR/);
       collector.reset();
     }
@@ -1312,6 +1304,10 @@ exec sleep 30`);
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
     await waitForCondition(() => collector.events.some(e => e.event === 'account_sign_in_result'));
     assert.deepEqual(collector.events.filter(e => e.event === 'account_sign_in_result').map(e => e.properties?.outcome), ['cancelled']);
+    const cancelled = collector.events.find(e => e.event === 'account_sign_in_result')!;
+    assert.equal(cancelled.properties?.auth_stop_source, 'cancel');
+    assert.equal(cancelled.properties?.auth_url_ready, true);
+    await checkJoiningLogin(home, bin, run);
   });
 
   it('stamps platform context on all terminal events for Node and stdio MCP', async t => {
@@ -2039,21 +2035,14 @@ exec sleep 30`);
       try {
         const { url: unconfUrl } = await unconfiguredHandle.listen(0, '127.0.0.1');
         unconfPage = await browser.newPage();
+        await unconfPage.setRequestInterception(true);
+        unconfPage.on('request', req => { void (req.url().startsWith(unconfUrl) || req.url().startsWith('data:') ? req.continue() : req.abort()); });
         const unconfAssets: string[] = [];
-        unconfPage.on('response', (res) => {
-          const parsed = new URL(res.url());
-          if (parsed.pathname.startsWith('/assets/')) unconfAssets.push(parsed.pathname);
-        });
-        await unconfPage.goto(`${unconfUrl}/?utm_source=blocked_src&utm_medium=social`, {
-          waitUntil: 'domcontentloaded',
-          timeout: 20_000,
-        });
+        unconfPage.on('response', res => { const p = new URL(res.url()).pathname; if (p.startsWith('/assets/')) unconfAssets.push(p); });
+        await unconfPage.goto(`${unconfUrl}/?utm_source=blocked_src&utm_medium=social`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
         await unconfPage.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        assert.ok(
-          !unconfAssets.some((p) => p.includes('vendor-tracking')),
-          `Expected unconfigured mode not to load vendor-tracking chunk, saw: ${unconfAssets.join(', ')}`,
-        );
+        await new Promise(resolve => setTimeout(resolve, 400));
+        assert.ok(!unconfAssets.some(p => p.includes('vendor-tracking')), `Expected unconfigured mode not to load vendor-tracking chunk, saw: ${unconfAssets.join(', ')}`);
         const unconfStorage = await unconfPage.evaluate(() => ({
           firstTouch: window.localStorage.getItem('opentv.tracking.first_touch'),
           sessionUtm: window.sessionStorage.getItem('opentv.tracking.session_utm'),
@@ -2128,19 +2117,17 @@ exec sleep 30`);
       const sdkGate = new Promise<void>((resolve) => { releaseSdk = resolve; });
       const requests: string[] = [];
       await page.setRequestInterception(true);
+      const allowedOrigins = new Set([new URL(url).origin, new URL(collector.url).origin]);
       page.on('request', async (request) => {
-        const asset = new URL(request.url()).pathname;
+        const parsedReq = new URL(request.url());
+        if (parsedReq.protocol !== 'data:' && !allowedOrigins.has(parsedReq.origin)) return void request.abort();
+        const asset = parsedReq.pathname;
         requests.push(asset);
         if (asset.includes('vendor-tracking')) await sdkGate;
         // Model preflight disables Run when credentials are already known to be missing.
         // Simulate a key revoked after loading the catalog. Neither run may reach a provider.
         if (request.method() === 'POST' && asset.startsWith('/api/projects/') && asset.endsWith('/run')) {
-          await request.respond({
-            status: 400,
-            contentType: 'application/json',
-            body: JSON.stringify({ code: 'missing_provider_credentials', providerId: 'atlascloud', error: 'Missing key' }),
-          });
-          return;
+          return void request.respond({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 'missing_provider_credentials', providerId: 'atlascloud', error: 'Missing key' }) });
         }
         await request.continue();
       });
@@ -2871,7 +2858,6 @@ exec sleep 30`);
     assert.equal('open_usage_balance' in UI_CLICK_REGISTRY.sidebar, false, 'The balance is part of the account menu button');
     assert.equal(UI_CLICK_REGISTRY.sidebar.open_account_menu.navTarget, 'popover');
 
-    // Billing route & whitelist normalizers
     assert.equal(resolveTrackingBillingRoute('opendesign-account'), 'platform');
     assert.equal(resolveTrackingBillingRoute('local-h3'), 'local');
     assert.equal(resolveTrackingBillingRoute('atlascloud'), 'byok');
@@ -3535,3 +3521,4 @@ it('desktop crash loops share a bounded send budget across restarts and purge it
   assert.equal(existsSync(file), false);
   assert.equal(existsSync(path.join(dir, 'stable', 'attempts.json')), false);
 });
+it('bounds local generation diagnostics across media types and provider labels', assertLocalDiagnostics);
