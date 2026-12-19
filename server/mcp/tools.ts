@@ -869,6 +869,7 @@ export async function importProjectAssetAndAttach(
 
   let asset: AssetItem;
   let createdNewAsset = false;
+  let publishCover: (() => Promise<void>) | undefined;
 
   if (sourcePath) {
     const validated = await validateExternalMediaPath(sourcePath, {
@@ -901,6 +902,7 @@ export async function importProjectAssetAndAttach(
 
     input.signal?.throwIfAborted();
     asset = await projectStore.importAssetFile(projectId, validated.realPath, {
+      deferCover: attachToNodeId || createNode ? publish => { publishCover = publish; } : undefined,
       filename: targetFilename,
       category: input.category,
       role: input.role,
@@ -992,6 +994,7 @@ export async function importProjectAssetAndAttach(
       throw error;
     }
 
+    await publishCover?.();
     emitEvent({
       type: 'node:updated',
       projectId: touchedCanvas.projectId,
@@ -2230,6 +2233,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           canAccessProject: workflowAccess(deps, String(args.projectId)),
           conversationKey: deps.conversationKey,
           signal: deps.signal,
+          preserveBatchReceipt: !deps.turn,
           tracking: {
             ctx: deps.trackingContext,
             caller: deps.turn ? 'agent' : 'external_mcp',

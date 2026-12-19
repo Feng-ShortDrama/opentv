@@ -236,6 +236,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
 }
 
 export interface RunNodeOptions extends ExecutionOptions {
+  preserveBatchReceipt?: boolean;
   confirmedVideoOrderId?: string;
   canAccessProject?: ProjectAccess;
   expectedVideoSpecs?: ExpectedVideoSpecs;
@@ -2359,12 +2360,9 @@ export class WorkflowExecutor {
     };
     let claimed = false;
     let dispatched = false;
+    let priorDispatch = false;
     let started = preRegisteredOwned;
-    let currentNodeVisualStatus: NodeStatus = preRegisteredOwned
-      ? 'queued'
-      : deferVideoRunning
-        ? 'queued'
-        : 'running';
+    let currentNodeVisualStatus: NodeStatus = preRegisteredOwned || deferVideoRunning ? 'queued' : 'running';
     let usedModel = effectiveNode.data.model;
     let usedProviderId = effectiveNode.data.providerId;
     const checkCurrent = async () => {
@@ -2652,6 +2650,7 @@ export class WorkflowExecutor {
         const extraTakes: NodeTake[] = [];
 
         for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
+          priorDispatch ||= !!options.preserveBatchReceipt && dispatched;
           trace.move('generate');
           dispatched = !(batchIdx === 0 && tail) && !this.providers.checksDispatch;
           const batchSeed =
@@ -2666,7 +2665,7 @@ export class WorkflowExecutor {
                   costUsd: 0,
                 }
               : await this.providers.generateImage({
-                  beforeDispatch: batchIdx === 0 ? beforeDispatch : undefined,
+                  beforeDispatch: batchIdx === 0 || options.preserveBatchReceipt ? beforeDispatch : undefined,
                   model: requestedModel,
                   ...mediaRoute,
                   prompt: imagePrompt,
@@ -2788,6 +2787,7 @@ export class WorkflowExecutor {
         const sharedQueueTicket =
           options.queueTicket ?? (batchCount > 1 ? getOpenDesignVideoQueue().allocateTicket() : undefined);
         for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
+          priorDispatch ||= !!options.preserveBatchReceipt && dispatched;
           trace.move('generate');
           dispatched = !this.providers.checksDispatch;
           const batchSeed = effectiveNode.data.seed !== undefined ? effectiveNode.data.seed + batchIdx : undefined;
@@ -3381,7 +3381,7 @@ export class WorkflowExecutor {
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
         : undefined;
-      if (claimed && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
+      if (claimed && !priorDispatch && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }
       if (started && !(error instanceof CanvasRevisionConflictError)) {

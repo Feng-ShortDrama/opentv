@@ -1789,7 +1789,7 @@ export class ProjectStore {
   async importAssetFile(
     projectId: string,
     sourceAbsPath: string,
-    opts: Omit<SaveAssetBufferOptions, 'buffer'>,
+    opts: Omit<SaveAssetBufferOptions, 'buffer'> & { deferCover?: (publish: () => Promise<void>) => void },
     opened?: { handle: FileHandle; signal: AbortSignal },
   ): Promise<AssetItem> {
     const project = await this.getProject(projectId);
@@ -1825,7 +1825,6 @@ export class ProjectStore {
     } else {
       await copyFile(sourceAbsPath, absPath);
     }
-
     const hasExplicitDims = hasDimensions(opts);
     const probedDims =
       kind === 'image' && !hasExplicitDims
@@ -1874,8 +1873,9 @@ export class ProjectStore {
       index[item.relativePath] = item;
     });
 
-    await this.ensureProjectCover(project, kind, relativePath, absPath, opened?.signal ?? opts.signal);
-
+    const publish = () => this.ensureProjectCover(project, kind, relativePath, absPath, opened?.signal ?? opts.signal);
+    if (opts.deferCover) opts.deferCover(publish);
+    else await publish();
     return item;
   }
 

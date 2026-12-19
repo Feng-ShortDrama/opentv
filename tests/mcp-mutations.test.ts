@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
+import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
 import { test, type TestContext } from 'node:test';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { handleMcpHttp } from '../server/mcp/http.ts';
 import { createDefaultMcpDeps, createOpenTvMcpServer } from '../server/mcp/tools.ts';
 
-async function fixture(t: TestContext, transport: 'stdio' | 'http') {
+async function fixture(t: TestContext, transport: 'stdio' | 'http', image?: ProviderGatewayLike['generateImage']) {
   const dir = await mkdtemp(path.join(tmpdir(), 'mcp-mutations-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const deps = createDefaultMcpDeps({ projectsRoot: dir, configPath: path.join(dir, 'config.json'), transport });
@@ -17,7 +18,7 @@ async function fixture(t: TestContext, transport: 'stdio' | 'http') {
   const generate = t.mock.fn(async () => ({ text: 'done', model: 'text' }));
   const unexpected = async () => { throw new Error('unexpected generation'); };
   deps.executor = new WorkflowExecutor(deps.projectStore, {
-    generateText: generate, generateVideo: unexpected, generateImage: unexpected, generateAudio: unexpected,
+    checksDispatch: !!image, generateText: generate, generateVideo: unexpected, generateImage: image ?? unexpected, generateAudio: unexpected,
   });
   const base = { projectId: project.id, canvasId: project.canvases[0].id };
   const input = new PassThrough();
@@ -86,8 +87,8 @@ for (const transport of ['http', 'stdio'] as const) {
   for (const action of ['cancel', 'close'] as const) {
     test(transport + ' ' + action + ' rolls back an uncommitted import', { timeout: 5000 }, async t => {
       const f = await fixture(t, transport);
-      const sourcePath = path.join(f.dir, 'test.txt');
-      await writeFile(sourcePath, 'synthetic');
+      const sourcePath = path.join(f.dir, 'test.mp4');
+      await writeFile(sourcePath, VALID_MP4_BUFFER);
       const store = f.deps.projectStore;
       const started = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
@@ -113,6 +114,10 @@ for (const transport of ['http', 'stdio'] as const) {
       await removed.promise;
       if (transport === 'http') assert.equal((await pending).structuredContent.retryAction, 'cancelled');
       assert.equal(copies.mock.callCount(), 1);
+      const project = await store.getProject(f.base.projectId);
+      assert.equal(project.coverAssetPath, undefined);
+      const files = await readdir(path.join(project.rootDir, 'assets'), { recursive: true });
+      assert.equal(files.some(file => path.basename(file).startsWith('cover-')), false);
       assert.equal((await store.listProjectAssets(f.base.projectId)).length, 0);
       assert.equal((await store.getCanvas(f.base.projectId, f.base.canvasId)).nodes.length, 0);
     });
@@ -131,6 +136,37 @@ for (const transport of ['http', 'stdio'] as const) {
       assert.equal(result.structuredContent.retryAction, 'check_state');
     }
   });
+  test(transport + ' cancelling the second image keeps the batch receipt', { timeout: 15000 }, async t => {
+    const submitted = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    let calls = 0;
+    const f = await fixture(t, transport, async input => {
+      await input.beforeDispatch?.();
+      if (++calls === 2) {
+        submitted.resolve();
+        await new Promise(resolve => input.signal!.addEventListener('abort', resolve, { once: true }));
+        input.signal!.throwIfAborted();
+      }
+      return { model: 'image', outputs: [{ buffer: VALID_PNG_BUFFER, mimeType: 'image/png' }] };
+    });
+    const store = f.deps.projectStore;
+    await store.addNode(f.base.projectId, f.base.canvasId, {
+      id: 'batch', type: 'image', data: { prompt: 'blue', batchCount: 2 },
+    });
+    const run = f.deps.executor.runNode.bind(f.deps.executor);
+    t.mock.method(f.deps.executor, 'runNode', (...args: Parameters<typeof run>) => run(...args).finally(stopped.resolve));
+    const args = { nodeId: 'batch', idempotencyKey: 'same' };
+    const first = f.call(2, 'opentv_run_node', args);
+    await submitted.promise;
+    await f.cancel(2);
+    await stopped.promise;
+    if (transport === 'http') assert.equal((await first).structuredContent.retryAction, 'cancelled');
+    const replay = await f.call(3, 'opentv_run_node', args);
+    assert.equal(calls, 2);
+    assert.equal(replay.isError, true);
+    assert.equal(replay.structuredContent.retryable, false);
+  });
+
   test(transport + ' same key cannot place a second generation', async t => {
     const f = await fixture(t, transport);
     await f.deps.projectStore.addNode(f.base.projectId, f.base.canvasId, {
@@ -147,14 +183,17 @@ for (const transport of ['http', 'stdio'] as const) {
 
   test(transport + ' import reuses an existing asset and refuses stale writes', async t => {
     const f = await fixture(t, transport);
-    const sourcePath = path.join(f.dir, 'test.txt');
-    await writeFile(sourcePath, 'synthetic');
+    const sourcePath = path.join(f.dir, 'test.mp4');
+    await writeFile(sourcePath, VALID_MP4_BUFFER);
     const copy = t.mock.method(f.deps.projectStore, 'importAssetFile');
     const stale = await f.call(2, 'opentv_import_asset', { sourcePath, createNode: true, expectedRevision: '0'.repeat(64) });
     assert.equal(stale.structuredContent.retryAction, 'refresh_canvas');
     assert.equal(copy.mock.callCount(), 0);
     const result = await f.call(3, 'opentv_import_asset', { sourcePath, createNode: true });
     assert.equal(result.structuredContent.ok, true, result.structuredContent.error);
+    const project = await f.deps.projectStore.getProject(f.base.projectId);
+    assert.ok(project.coverAssetPath);
+    assert.ok((await stat(path.join(project.rootDir, project.coverAssetPath))).size > 0);
     const args = { assetRelativePath: result.structuredContent.asset.relativePath, attachToNodeId: result.structuredContent.node.id };
     for (const id of [4, 5]) {
       const attached = await f.call(id, 'opentv_import_asset', args);
