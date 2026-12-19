@@ -10,7 +10,7 @@ import { generateLocalImage, generateLocalVideo } from '../server/providers/loca
 
 const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
-type Candidate = [filename: string, body: Buffer, mime?: string, status?: number];
+type Candidate = [filename: string, body: Buffer, mime?: string, status?: number | 'disconnect' | 'truncated'];
 
 async function workflow(t: TestContext, files: Candidate[], onView?: () => void) {
   const outputs = Object.fromEntries(files.map(([filename], index) => [
@@ -22,7 +22,12 @@ async function workflow(t: TestContext, files: Candidate[], onView?: () => void)
     if (url.pathname === '/view') {
       onView?.();
       const [, body, mime, status = 200] = files.find(([name]) => name === url.searchParams.get('filename'))!;
-      res.statusCode = status;
+      if (status === 'disconnect') return res.destroy();
+      if (status === 'truncated') {
+        res.writeHead(200, { 'Content-Length': body.length + 1, Connection: 'close' });
+      } else {
+        res.statusCode = status;
+      }
       if (mime) res.setHeader('Content-Type', mime);
       res.end(body);
       return;
@@ -136,4 +141,23 @@ it('retains valid media before and after an expired preview but reports download
     assert.deepEqual(video.outputs.map(o => o.buffer), [mp4]);
   }
   await assert.rejects(generateLocalVideo(await workflow(t, [expired])), /HTTP 404/);
+});
+
+for (const failure of ['disconnect', 'truncated'] as const) {
+  it(`keeps a usable clip after a preview ${failure} and rejects isolated failures`, async t => {
+    const bad: Candidate = ['broken.png', png, undefined, failure];
+    const opts = await workflow(t, [['clip.mp4', mp4], bad]);
+    const result = await generateLocalVideo(opts);
+    assert.deepEqual(result.outputs.map(o => o.buffer), [mp4]);
+    await assert.rejects(generateLocalImage(await workflow(t, [bad])), TypeError);
+  });
+}
+
+it('propagates cancellation even after a usable clip', async t => {
+  const controller = new AbortController();
+  let downloads = 0;
+  const opts = await workflow(t, [['clip.mp4', mp4], ['preview.png', png]], () => {
+    if (++downloads === 2) controller.abort();
+  });
+  await assert.rejects(generateLocalVideo({ ...opts, signal: controller.signal }), { name: 'AbortError' });
 });

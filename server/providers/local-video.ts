@@ -715,20 +715,28 @@ async function runComfyPromptAndDownload(opts: {
       type: item.type || 'output',
     });
     const viewUrl = `${opts.baseUrl}/view?${qs.toString()}`;
-    const viewRes = await fetch(viewUrl, {
-      method: 'GET',
-      headers: buildAuthHeaders(opts.apiKey),
-      signal: withTimeout(opts.signal, 120_000),
-    });
-    if (!viewRes.ok) {
-      // Temporary previews may expire independently of the requested media.
-      downloadFailure ??= new Error(`Failed to download local output (HTTP ${viewRes.status})`);
-      await viewRes.body?.cancel();
+    let buffer: Buffer;
+    let header: string | null;
+    try {
+      const viewRes = await fetch(viewUrl, {
+        method: 'GET',
+        headers: buildAuthHeaders(opts.apiKey),
+        signal: withTimeout(opts.signal, 120_000),
+      });
+      if (!viewRes.ok) {
+        await viewRes.body?.cancel();
+        throw new Error(`Failed to download local output (HTTP ${viewRes.status})`);
+      }
+      header = viewRes.headers.get('content-type');
+      buffer = Buffer.from(await viewRes.arrayBuffer());
+    } catch (error) {
+      // A temporary preview can expire or disconnect independently of the result.
       opts.signal?.throwIfAborted();
+      if (!(error instanceof Error)) throw error;
+      downloadFailure ??= error;
       continue;
     }
-    const buffer = Buffer.from(await viewRes.arrayBuffer());
-    const mimeType = matchingComfyMime(buffer, viewRes.headers.get('content-type'), filename, opts.preferImages);
+    const mimeType = matchingComfyMime(buffer, header, filename, opts.preferImages);
     if (!mimeType) continue;
     outputs.push({ buffer, mimeType, sourceUrl: viewUrl });
   }
