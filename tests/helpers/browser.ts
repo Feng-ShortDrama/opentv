@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, type TestContext } from 'node:test';
 import puppeteer, { type Browser, type BrowserContext, type LaunchOptions, type Page } from 'puppeteer-core';
+import { OPENTV_PRISM_PUBLIC_ORIGIN } from '../../shared/prism-templates.ts';
 
 // node:test runs each file in a fresh process. Keep the browser's home and
 // profile alive across fixture teardown, including after an unexpected disconnect.
@@ -23,6 +24,11 @@ async function start(options: LaunchOptions) {
     homes.add(home);
     const browser = await puppeteer.launch({
       ...options,
+      // Live Prism campaigns can open a modal over Home in otherwise offline tests.
+      blocklist: [
+        ...(options.blocklist ?? []),
+        `${OPENTV_PRISM_PUBLIC_ORIGIN}/resources/*/channels/default/*`,
+      ],
       // Puppeteer otherwise resolves the profile in the parent's current TMPDIR.
       userDataDir: join(home, 'profile'),
       env: {
