@@ -101,6 +101,7 @@ jobs:
       - uses: ./.github/actions/setup-test-browser
         if: runner.os == 'Linux'
       - name: Test agent models with a temporary home
+        shell: bash
         env:
           OPENTV_TEST_ARTIFACTS: ${{ runner.temp }}/test-results
           OPENTV_TEST_CONCURRENCY: ${{ runner.os == 'Linux' && '4' || '' }}
