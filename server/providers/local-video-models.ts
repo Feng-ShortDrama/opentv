@@ -1,6 +1,17 @@
 import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
 import type { LocalVideoEngine } from './local-video.ts';
 
+const h3Models = [
+  { id: 'local/minimax-h3-fl2va', aliases: ['local-h3', 'local/h3', 'minimax-h3-local'], modality: 'video' },
+  { id: 'local/minimax-h3-ref2va', aliases: ['local-h3-ref', 'local/h3-ref2va'], modality: 'video' },
+  { id: 'local/minimax-h3-image', aliases: ['local-h3-image', 'local/h3-image'], modality: 'image' },
+];
+
+export function localH3Model(raw: string) {
+  const key = raw.trim().toLowerCase();
+  return h3Models.find(m => m.id === key || m.aliases.includes(key));
+}
+
 export function buildLocalVideoModels(
   provider: ProviderConfig,
   engine: LocalVideoEngine,
@@ -10,7 +21,7 @@ export function buildLocalVideoModels(
   const isTela = engine === 'tela';
   const curated: ModelDescriptor[] = [
     {
-      id: 'local/minimax-h3-fl2va',
+      id: h3Models[0].id,
       name: isNcnn
         ? 'MiniMax H3 Local · Vulkan ncnn (FL2VA)'
         : isTela
@@ -32,13 +43,13 @@ export function buildLocalVideoModels(
       priceLabel: 'Local · Free',
       supportedModes: ['text-to-video', 'image-to-video', 'first-last-frame'],
       defaultParams: { duration: 5, resolution: isNcnn ? '480p' : '720p' },
-      aliases: ['local-h3', 'local/h3', 'minimax-h3-local'],
+      aliases: [...h3Models[0].aliases],
       supportsAudioOutput: true,
       supportsFirstLastFrame: true,
       featured: true,
     },
     {
-      id: 'local/minimax-h3-ref2va',
+      id: h3Models[1].id,
       name: isNcnn
         ? 'MiniMax H3 Local · Vulkan ncnn (Ref2VA)'
         : isTela
@@ -60,13 +71,13 @@ export function buildLocalVideoModels(
       priceLabel: 'Local · Free',
       supportedModes: ['reference-to-video', 'image-to-video'],
       defaultParams: { duration: 5, resolution: isNcnn ? '480p' : '720p' },
-      aliases: ['local-h3-ref', 'local/h3-ref2va'],
+      aliases: [...h3Models[1].aliases],
       supportsAudioOutput: true,
       supportsReferenceImages: true,
       featured: true,
     },
     {
-      id: 'local/minimax-h3-image',
+      id: h3Models[2].id,
       name: isTela ? 'MiniMax H3 / Ideogram Local · Tela CUDA' : 'MiniMax H3 Local Image',
       displayName: 'MiniMax H3 Image · Local Free',
       providerId,
@@ -81,7 +92,7 @@ export function buildLocalVideoModels(
       priceUnit: 'image',
       priceLabel: 'Local · Free',
       supportedModes: isTela ? ['text-to-image', 'image-to-image'] : ['text-to-image'],
-      aliases: ['local-h3-image', 'local/h3-image'],
+      aliases: [...h3Models[2].aliases],
     },
   ];
 
@@ -98,5 +109,5 @@ export function buildLocalVideoModels(
       costTier: custom.costTier ?? 'budget-10x',
     });
   }
-  return curated;
+  return curated.filter(m => m.modality === 'video' || (m.modality === 'image' && !isNcnn && engine !== 'h3c'));
 }

@@ -1,0 +1,34 @@
+import type { LocalVideoEngine } from './local-video.ts';
+
+type LocalFailure = 'weights' | 'executable' | 'input' | 'output' | 'backend_route' | 'backend_response' | 'unsupported';
+const engines = new Set<LocalVideoEngine>(['h3c', 'h3-ncnn', 'comfyui', 'freevideo', 'sglang', 'tela']);
+
+// Keep transport errors intact. Only the operation that failed can identify its resource.
+const failures = new WeakMap<Error, { source: LocalFailure; status?: number }>();
+
+export function localFailure<T extends Error>(error: T, source: LocalFailure, status?: number): T {
+  failures.set(error, { source, status });
+  return error;
+}
+
+export function localResponseError(status: number, message: string, source?: 'input' | 'output') {
+  return localFailure(new Error(message), source ?? (status === 404 || status === 405 ? 'backend_route' : 'backend_response'), status);
+}
+
+export function localFileFailure(source: 'input' | 'output') {
+  return (error: unknown): never => {
+    if (error instanceof Error) localFailure(error, source);
+    throw error;
+  };
+}
+
+export function localDiagnostics(engine: LocalVideoEngine | undefined, error: unknown, failed: boolean) {
+  const detail = error instanceof Error ? failures.get(error) : undefined;
+  const missingInput = error instanceof Error && error.name === 'NodeValidationError' &&
+    'code' in error && error.code === 'media_input_missing';
+  return {
+    ...(engine && engines.has(engine) ? { local_engine: engine } : {}),
+    ...(failed ? { local_failure_source: detail?.source ?? (missingInput ? 'input' : 'unknown') } : {}),
+    ...(failed && detail?.status ? { http_status: detail.status } : {}),
+  };
+}

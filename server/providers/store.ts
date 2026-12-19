@@ -108,6 +108,9 @@ import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
+import { checkProviderSupport, localFallback } from './provider-support.ts';
+import { localH3Model } from './local-video-models.ts';
+import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
@@ -742,21 +745,6 @@ async function saveOutputIfRequested(
 }
 
 const MODEL_CATALOG_CACHE_TTL_MS = 30_000;
-
-// Known incompatibilities are preflight failures. Marking a request as dispatched
-// before these checks would leave the node waiting for a job that never existed.
-function checkProviderSupport(provider: ProviderConfig, modality: ModelModality, modelId = '') {
-  const unsupported = provider.kind === 'local-video'
-    ? modality === 'audio' || modality === 'text' || (modality === 'image' && detectLocalVideoEngine(provider) === 'h3c')
-    : provider.kind === 'openai-compatible' && modality === 'video'
-      && !isArkVideoModel(provider.id, provider.baseUrl ?? '', modelId);
-  if (unsupported) {
-    throw new MissingProviderCredentialsError(`Provider "${provider.id}" does not support ${modality} generation.`);
-  }
-  if (provider.kind === 'openai-compatible' && !provider.baseUrl) {
-    throw new MissingProviderCredentialsError(`Provider "${provider.id}" is missing baseUrl.`);
-  }
-}
 
 function sanitizeWorkspaceByUserMap(raw: unknown): Record<string, string> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -1662,9 +1650,14 @@ export class ProviderService {
   ): Promise<{ model: ModelDescriptor; provider: ProviderConfig }> {
     const context = typeof options === 'boolean' ? { requireProvider: options } : options;
     const requireProvider = context?.requireProvider;
+    let rawId = modelIdOrAlias?.trim() || '';
+    if (fallbackModality !== 'text' && (parseLocalCodingAgentId(rawId, explicitProviderId) ||
+        (rawId === 'sculta-3d' && (!explicitProviderId || explicitProviderId === 'sculta')) ||
+        rawId === 'local:previous-frame')) {
+      throw localFailure(new ModelUnavailableError(rawId, `Local model does not support ${fallbackModality} generation.`), 'unsupported');
+    }
     const providers = await this.loadInternalProviders();
     checkSavedKey(providers, explicitProviderId);
-    let rawId = modelIdOrAlias?.trim() || '';
     if (!rawId && (fallbackModality === 'image' || fallbackModality === 'video')) {
       const selected = providers.find(p => p.enabled && p.id === explicitProviderId);
       if (selected?.kind === 'openai-compatible') {
@@ -1677,7 +1670,7 @@ export class ProviderService {
       }
     }
     const defaultAtlasId = resolveDefaultAtlasModel(fallbackModality, context);
-    let resolvedId = rawId ? resolveModelAlias(rawId) : defaultAtlasId;
+    let resolvedId = localH3Model(rawId)?.id ?? (rawId ? resolveModelAlias(rawId) : defaultAtlasId);
 
     // local/ is an explicit route even without a separate GUI provider choice.
     const localOnly = resolvedId.startsWith('local/');
@@ -1687,6 +1680,10 @@ export class ProviderService {
       && (!localOnly || p.kind === 'local-video'));
     if (localOnly && !enabled.length) {
       throw new MissingProviderCredentialsError('Local model requires an enabled local-video provider. No fallback is authorized.');
+    }
+    if (localOnly) {
+      const selected = enabled.find(p => p.id === explicitProviderId) ?? (enabled.length === 1 ? enabled[0] : undefined);
+      if (selected) checkProviderSupport(selected, fallbackModality, resolvedId);
     }
     if (context?.requireTextModel && explicitProviderId &&
         !enabled.some(p => p.id === explicitProviderId && !providerNeedsApiKey(p))) {
@@ -2067,23 +2064,10 @@ export class ProviderService {
     }
 
     if (localOnly) {
-      const provider = pickProvider('local-minimax-h3', 'local-video');
+      const provider = pinned ?? pickProvider('local-minimax-h3', 'local-video');
       if (provider) {
-        return {
-          model: {
-            id: resolvedId,
-            name: resolvedId,
-            displayName: `${resolvedId} (Local · Free)`,
-            providerId: provider.id,
-            providerKind: 'local-video',
-            modality: fallbackModality,
-            categories: ['local', 'free'],
-            costTier: 'budget-10x',
-            priceUsd: 0,
-            priceLabel: 'Local · Free',
-          },
-          provider,
-        };
+        checkProviderSupport(provider, fallbackModality, resolvedId);
+        return { model: localFallback(provider, resolvedId, fallbackModality), provider };
       }
     }
 
@@ -2502,8 +2486,9 @@ export class ProviderService {
         ...(reconciledParams ? { reconciledParams } : {}),
       };
     }
-    if (rawModel.startsWith('local/')) {
-      const localProviderId = enabled.find((p) => p.kind === 'local-video')?.id || 'local-minimax-h3';
+    if (rawModel.startsWith('local/') || localH3Model(rawModel)) {
+      const locals = enabled.filter(p => p.kind === 'local-video');
+      const localProviderId = locals.find(p => p.id === rawProviderId)?.id ?? locals[0]?.id ?? 'local-minimax-h3';
       return { model: rawModel, providerId: localProviderId };
     }
     if (rawModel.startsWith('fal:') || rawModel.startsWith('wavespeed:')) {
@@ -2814,13 +2799,14 @@ export class ProviderService {
 
   async generateImage(req: ImageGenerationRequest): Promise<MediaGenerationResult> {
     currentGeneration()?.move('prepare');
+    req.signal?.throwIfAborted();
     const { model, provider } = await this.resolveModel(req.model, 'image', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
       mode: req.mode,
       hasReferenceImages: Boolean(req.referenceImages?.length),
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
-    checkProviderSupport(provider, 'image');
+    checkProviderSupport(provider, 'image', model.id);
     req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
     if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
     // OpenDesign validates the catalog and uploads references before submitting a task.
@@ -2995,6 +2981,7 @@ export class ProviderService {
 
   async generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult> {
     currentGeneration()?.move('prepare');
+    req.signal?.throwIfAborted();
     const { model, provider } = await this.resolveModel(req.model, 'video', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
       mode: req.mode,
@@ -3222,7 +3209,7 @@ export class ProviderService {
       audioTrackKind: req.audioTrackKind,
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
-    checkProviderSupport(provider, 'audio');
+    checkProviderSupport(provider, 'audio', model.id);
     if (provider.kind === 'fal' || provider.kind === 'wavespeed') {
       if (req.voice?.trim() || model.capabilities?.voiceRequired) {
         throw new ModelUnavailableError(model.id, 'Cannot verify the selected voice. 无法核实当前音色，请更换模型。');

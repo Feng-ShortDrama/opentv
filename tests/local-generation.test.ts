@@ -1,0 +1,150 @@
+import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
+import { generateLocalVideo, testLocalVideoConnection } from '../server/providers/local-video.ts';
+import { getLocalH3LaunchStatus, startLocalH3 } from '../server/providers/h3-install.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { ProviderService } from '../server/providers/store.ts';
+import { listLocalVideoModels } from '../server/providers/local-video.ts';
+import { GenerationTrace } from '../server/generation-tracking.ts';
+import { OpenTvTracker } from '../server/tracking.ts';
+
+async function fixture(t: TestContext, engine: string, enabled = true) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'local generation-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = path.join(root, 'config.json');
+  const provider = { id: 'local-minimax-h3', kind: 'local-video' as const, enabled,
+    name: 'fixture', baseUrl: 'http://localhost:8188', notes: 'engine=' + engine };
+  await writeFile(config, JSON.stringify({ providers: [provider,
+    { id: 'opendesign-account', kind: 'opendesign-account', enabled: false },
+    { id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: 'fixture' },
+  ] }));
+  return { provider, service: new ProviderService(config) };
+}
+
+for (const engine of ['h3c', 'h3-ncnn']) {
+  test(engine + ' excludes images and rejects stale selections before dispatch', async t => {
+    const { provider, service } = await fixture(t, engine);
+    assert.deepEqual(listLocalVideoModels(provider).map(m => m.modality), ['video', 'video']);
+    let dispatched = false;
+    for (const model of ['local-h3-image', 'local/minimax-h3-image', 'local/h3-image']) {
+      await assert.rejects(service.generateImage({ model, prompt: 'test', providerId: provider.id,
+        beforeDispatch: async () => { dispatched = true; } }), /does not support image/);
+    }
+    assert.equal(dispatched, false);
+  });
+}
+
+test('local aliases never reach a cloud catalog, even with a stale hint', async t => {
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => { requests++; throw new Error('unexpected'); });
+  const { service } = await fixture(t, 'sglang');
+  const off = await fixture(t, 'sglang', false);
+  for (const m of listLocalVideoModels(off.provider)) {
+    for (const alias of [m.id, ...m.aliases ?? []]) {
+      const result = await service.resolveModel(alias, m.modality, 'atlascloud');
+      assert.equal(result.model.id, m.id);
+      assert.equal(result.provider.id, off.provider.id);
+      await assert.rejects(off.service.resolveModel(alias, m.modality), /local/i);
+      await assert.rejects(service.resolveModel(alias, m.modality === 'image' ? 'video' : 'image'), /support|available/);
+      await assert.rejects(service.resolveModel(alias, 'audio'), /support/);
+    }
+  }
+  assert.equal(requests, 0);
+});
+
+test('concurrent local image and video failures retain actual HTTP status and engine', async t => {
+  t.mock.method(globalThis, 'fetch', async (url: string) =>
+    new Response('Not Found synthetic-private', { status: url.endsWith('/prompt') ? 400 : 404 }));
+  await Promise.all(['comfyui', 'sglang'].map(async engine => {
+    const { service } = await fixture(t, engine);
+    const image = engine === 'comfyui';
+    let props: Record<string, unknown> = {};
+    const tracker = Object.create(OpenTvTracker.prototype);
+    tracker.capture = (_: string, data: Record<string, unknown>) => { props = data; };
+    const trace = new GenerationTrace(tracker, { nodeType: image ? 'image' : 'video' });
+    await trace.run(async () => {
+      try {
+        if (image) await service.generateImage({ model: 'local/minimax-h3-image', prompt: 'test' });
+        else await service.generateVideo({ model: 'local/minimax-h3-fl2va', prompt: 'test' });
+        assert.fail('expected rejection');
+      } catch (error) {
+        trace.finish({ error, outcome: 'failure' });
+      }
+    });
+    assert.equal(props.http_status, image ? 400 : 404);
+    assert.equal(props.local_engine, engine);
+    assert.equal(props.local_failure_source, image ? 'backend_response' : 'backend_route');
+    assert.equal(props.error_category, 'not_found');
+    assert.ok(!JSON.stringify(props).includes('synthetic-private'));
+  }));
+});
+
+test('non-media local models cannot be dispatched to a configured media provider', async t => {
+  const { service } = await fixture(t, 'sglang');
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async () => { requests.push('network'); throw new Error('unexpected'); });
+  for (const [providerId, model] of [['local-agent', 'local-agent/codex'], ['sculta', 'sculta-3d'], ['local', 'local:previous-frame']]) {
+    for (const modality of ['image', 'video', 'audio'] as const) {
+      await assert.rejects(service.resolveModel(model, modality, providerId), /support|available|incompatible/);
+    }
+  }
+  assert.deepEqual(requests, []);
+});
+
+test('already aborted local requests never contact a backend', async t => {
+  const { service } = await fixture(t, 'sglang');
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return new Response('unexpected'); });
+  for (const model of ['local-h3-image', 'local-h3']) {
+    const request = { model, prompt: 'test', signal: AbortSignal.abort() };
+    await assert.rejects(model === 'local-h3' ? service.generateVideo(request) : service.generateImage(request),
+      { name: 'AbortError' });
+  }
+  assert.equal(calls, 0);
+});
+
+test('local CLI resource errors identify the failed operation without disclosing paths', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'local fixture-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => home);
+  const request = { prompt: 'test', model: 'local/minimax-h3-fl2va' };
+  const notes = 'engine=h3c;h3cBin=' + path.join(home, 'missing');
+  for (const [opts, expected] of [
+    [{ notes: 'engine=h3-ncnn' }, 'weights'],
+    [{ notes, image: path.join(home, 'missing.png') }, 'input'],
+    [{ notes }, 'executable'],
+  ] as const) {
+    await assert.rejects(generateLocalVideo({ ...request, ...opts }), error => {
+      assert.deepEqual(localDiagnostics(undefined, error, true), { local_failure_source: expected });
+      return true;
+    });
+  }
+  const { provider } = await fixture(t, 'h3-ncnn');
+  assert.equal((await testLocalVideoConnection(provider)).ok, false);
+});
+
+test('explicit ncnn setup never registers a coincident ComfyUI service', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'local setup-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => home);
+  const { service } = await fixture(t, 'h3-ncnn');
+  const upsert = t.mock.method(service, 'upsertProvider');
+  let probes = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (String(url).endsWith('/system_stats')) {
+      probes++;
+      return Response.json({ devices: [] });
+    }
+    return new Response(null, { status: 404 });
+  });
+  startLocalH3(service, { engine: 'h3-ncnn' });
+  const deadline = AbortSignal.timeout(15000);
+  while (getLocalH3LaunchStatus(service).running) await delay(20, undefined, { signal: deadline });
+  assert.equal(probes, 0);
+  assert.equal(upsert.mock.callCount(), 0);
+  assert.equal(getLocalH3LaunchStatus(service).exitCode, 1);
+});
