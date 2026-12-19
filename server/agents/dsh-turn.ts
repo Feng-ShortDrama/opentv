@@ -7,6 +7,7 @@ function record(value: unknown): Record<string, unknown> {
 // State belongs to one child. No raw errors, tool payloads or stderr in the result.
 export class DshTurn {
   private structured = false;
+  private fence = '';
   private plainDiagnostic = false;
   private plainAnswer = '';
   private terminal = false;
@@ -29,9 +30,16 @@ export class DshTurn {
   line(line: string) {
     this.lines++;
     this.blank = line === '';
-    let json = false;
+    // A default-profile answer can quote protocol events inside Markdown.
+    const marker = !this.structured && line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    if (this.fence || marker) {
+      if (!this.fence && marker) this.fence = marker;
+      else if (marker && marker.startsWith(this.fence) && line.trim() === marker) this.fence = '';
+      const text = line + '\n';
+      this.plainAnswer += text;
+      return { kind: 'delta' as const, text, snapshot: false };
+    }
     const parsed = parseDshOutputLine(line, (type, event) => {
-      json = true;
       if (type) this.structured = true;
       const end = type === 'final' || type === 'done' || type === 'turn.completed' ||
         (type === 'status' && event.phase === 'turn_end');
@@ -51,14 +59,14 @@ export class DshTurn {
       }
     });
     if (parsed.kind === 'error') {
-      if (json) this.pending = true;
-      else {
+      if (this.structured) {
+        this.pending = true;
+        if (/^Fatal:/i.test(line.trim())) this.terminal = true;
+      } else {
         // Default headless stdout is assistant text. Defer diagnostic-looking
         // lines until a clean exit so a failing CLI cannot stream its errors.
         this.plainDiagnostic = true;
-        if (this.structured) this.pending = true;
-        this.plainAnswer += parsed.text + '\n';
-        if (this.structured && /^Fatal:/i.test(line.trim())) this.terminal = true;
+        this.plainAnswer += line + '\n';
       }
     } else if (parsed.kind === 'delta' && !this.structured) this.plainAnswer += parsed.text;
     if (parsed.toolCall?.status === 'completed') this.toolCompleted = true;

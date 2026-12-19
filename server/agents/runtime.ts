@@ -3930,8 +3930,8 @@ ${choiceHint}
     switchedModel: string | undefined,
     abortSignal: AbortSignal,
     callbacks: ProviderAdapterCallbacks,
-    hasCompletedTool: () => boolean,
     localImagePaths: string[] = [],
+    hasCompletedTool: () => boolean = () => false,
   ): Promise<void> {
     const canonicalAgentId = resolveAgentIdAlias(session.agentId);
     const bin = await resolveDiscoveredAgentBinary(canonicalAgentId, this.autoDetect);
@@ -5270,7 +5270,7 @@ ${choiceHint}
         abortController.signal.addEventListener('abort', revoke, { once: true });
         try {
           await this.runLocalCliTurn(turn, context.projectDir, context.turn, instructions, url.href,
-            context.switchedModel, abortController.signal, callbacks, () => turnToolCalls.some(tool => tool.status === 'completed'));
+            context.switchedModel, abortController.signal, callbacks, [], () => context.guard.progress.hasSuccessfulTool);
         } finally {
           revoke();
           abortController.signal.removeEventListener('abort', revoke);

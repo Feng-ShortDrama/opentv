@@ -196,7 +196,7 @@ const mode = args.at(-1).split('CASE:').at(-1).split('<')[0].trim();
 fs.appendFileSync(__dirname + '/calls', mode + '\\n');
 const emit = event => console.log(JSON.stringify(event));
 if (mode === 'empty') process.exit();
-if (mode === 'example') { console.log('Log sample'); console.log('Error: file unavailable'); console.log('Check path'); process.exit(); }
+if (mode === 'example') { console.log('Log sample'); console.log('Error: file unavailable'); console.log('~~~json'); console.log('{"error":"example"}'); console.log('~~~'); console.log('Check path'); process.exit(); }
 if (mode === 'blank') console.log('');
 else if (mode === 'tool') emit({type:'tool_result', callId:'x', status:'completed', result:'PRIVATE'});
 else if (mode === 'failedTool') emit({type:'tool_result', status:'error', result:'PRIVATE'});
@@ -285,7 +285,7 @@ test('DSH preserves plain multiline answers containing example diagnostics', asy
   const { runtime, projectId } = await fixture(t, 'dsh', dshScript);
   const { id } = await runtime.createSession(projectId, { agentId: 'dsh' });
   const result = await runtime.sendMessage(projectId, id, { content: 'CASE:example' });
-  assert.equal(result.messages.at(-1)?.content, 'Log sample\nError: file unavailable\nCheck path');
+  assert.equal(result.messages.at(-1)?.content, 'Log sample\nError: file unavailable\n~~~json\n{"error":"example"}\n~~~\nCheck path');
 });
 
 test('DSH text nodes reject terminal errors with partial text and accept plain log examples', async t => {
@@ -297,5 +297,35 @@ test('DSH text nodes reject terminal errors with partial text and accept plain l
     agentId: 'dsh', messages: [{ role: 'user', content: 'CASE:' + mode }],
   });
   await assert.rejects(run('turn.failed'), { code: 'dsh_terminal_error' });
-  assert.equal((await run('example')).content, 'Log sample\nError: file unavailable\nCheck path');
+  assert.equal((await run('example')).content, 'Log sample\nError: file unavailable\n~~~json\n{"error":"example"}\n~~~\nCheck path');
+});
+
+test('DSH counts successful bound MCP tools with silent stdout only in their own turn', async t => {
+  const { runtime, projectId, dir } = await fixture(t, 'dsh', `
+if (args.at(-1).includes('CASE:bound')) {
+  require('node:http').get(process.env.OPENTV_MCP_URL, response => response.resume());
+}
+`);
+  const { createServer } = await import('node:http');
+  const { callOpenTvMcpTool, createDefaultMcpDeps } = await import('../../server/mcp/tools.ts');
+  const deps = createDefaultMcpDeps({ projectsRoot: dir, configPath: path.join(dir, 'config.json') });
+  const results: boolean[] = [];
+  const server = createServer(async (request, response) => {
+    const key = new URL(request.url!, 'http://localhost').searchParams.get('turn')!;
+    const turn = runtime.getMcpTurn(key);
+    const name = results.length ? 'opentv_unknown' : 'opentv_get_canvas';
+    const result = await callOpenTvMcpTool(name, { projectId }, { ...deps, turn });
+    results.push(Boolean(turn && !result.isError));
+    response.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  runtime.setMcpUrl('http://127.0.0.1:' + address.port + '/mcp');
+  const { id } = await runtime.createSession(projectId, { agentId: 'dsh' });
+  const send = () => runtime.sendMessage(projectId, id, { content: 'CASE:bound' });
+  assert.equal((await send()).state, 'idle');
+  await assert.rejects(send(), { code: 'dsh_empty_output' });
+  assert.deepEqual(results, [true, false]);
 });
