@@ -12,10 +12,15 @@ import { createDefaultMcpDeps, createOpenTvMcpServer } from '../server/mcp/tools
 import { generateLocalVideo } from '../server/providers/local-video.ts';
 import { VALID_MP4_BUFFER } from './fixtures/media.ts';
 
-async function fixture(t: TestContext, transport: 'http' | 'stdio', batchCount = 1) {
+async function isolateHome(t: TestContext) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'h3 receipt-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   t.mock.method(os, 'homedir', () => root);
+  return root;
+}
+
+async function fixture(t: TestContext, transport: 'http' | 'stdio', batchCount = 1) {
+  const root = await isolateHome(t);
   const configPath = path.join(root, 'config.json');
   const weights = path.join(root, 'weights');
   const bin = path.join(root, 'mock-ncnn');
@@ -137,6 +142,7 @@ for (const transport of ['http', 'stdio'] as const) {
 }
 
 test('all other local video engines respect a failed dispatch guard before I/O', async t => {
+  await isolateHome(t);
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected HTTP'); });
   const stopped = new Error('blocked by guard');
   for (const engine of ['h3c', 'sglang', 'tela', 'freevideo', 'comfyui']) {
