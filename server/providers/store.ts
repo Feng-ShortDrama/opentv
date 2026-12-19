@@ -1672,6 +1672,7 @@ export class ProviderService {
     }
     const defaultAtlasId = resolveDefaultAtlasModel(fallbackModality, context);
     const localModel = routedH3Model(providers, rawId, explicitProviderId);
+    if (localModel?.ownerId && !requireProvider) explicitProviderId = localModel.ownerId;
     let resolvedId = localModel?.id ?? (rawId ? resolveModelAlias(rawId) : defaultAtlasId);
 
     // local/ is an explicit route even without a separate GUI provider choice.
@@ -2493,7 +2494,7 @@ export class ProviderService {
     }
     if (localModel || rawModel.startsWith('local/')) {
       const locals = enabled.filter(p => p.kind === 'local-video');
-      const localProviderId = locals.find(p => p.id === rawProviderId)?.id ?? locals[0]?.id ?? 'local-minimax-h3';
+      const localProviderId = localModel?.ownerId ?? locals.find(p => p.id === rawProviderId)?.id ?? locals[0]?.id ?? 'local-minimax-h3';
       // Preserve stored aliases except where the canvas needs Ref2VA's required input mode.
       return { model: localModel?.id.endsWith('-ref2va') ? localModel.id : rawModel, providerId: localProviderId };
     }

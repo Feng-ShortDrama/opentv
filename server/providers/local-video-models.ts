@@ -44,9 +44,13 @@ export function routedH3Model(providers: ProviderConfig[], raw: string, provider
       throw new MissingProviderCredentialsError('Ambiguous local alias. Select a provider before generating.');
     }
   }
-  const local = bound?.kind === 'local-video' ? bound :
-    providers.find(p => p.enabled && p.kind === 'local-video');
-  return local ? providerH3Model(local, raw) : model;
+  const owners = providers.filter(p => p.kind === 'local-video' && p.enabled &&
+    model.id !== raw && p.customModels?.some(m => m.id === raw));
+  if (bound?.kind !== 'local-video' && owners.length > 1) {
+    throw new MissingProviderCredentialsError('Ambiguous local model. Select a provider before generating.');
+  }
+  const owner = bound?.kind === 'local-video' ? bound : owners[0];
+  return { id: (owner && providerH3Model(owner, raw))?.id ?? model.id, ownerId: owner?.id };
 }
 
 export function buildLocalVideoModels(

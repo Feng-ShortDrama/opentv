@@ -312,3 +312,26 @@ test('exact local model IDs take precedence over built-in aliases in the submitt
   }
   assert.equal(submitted.length, 6);
 });
+
+test('an unbound local path uses its exact registered owner across engines', async t => {
+  const { service, provider } = await fixture(t, 'sglang');
+  const model = 'local/h3-image';
+  const owner = { ...provider, id: 'second', baseUrl: 'http://localhost:8002', customModels: [{
+    id: model, name: 'Still', displayName: 'Still', providerId: 'second', providerKind: provider.kind,
+    modality: 'image' as const, categories: [], costTier: 'standard' as const,
+  }] };
+  await service.upsertProvider(owner);
+  const calls: string[][] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push([new URL(url).host, JSON.parse(String(init.body)).model]);
+    return Response.json({ data: [{ b64_json: 'AQID' }] });
+  });
+  await service.generateImage({ model, prompt: 'test' });
+  assert.deepEqual(calls, [['localhost:8002', model]]);
+  assert.equal((await service.resolveNodeModelBinding({ nodeType: 'image', model })).providerId, owner.id);
+  await service.generateImage({ model, providerId: provider.id, prompt: 'test' });
+  assert.deepEqual(calls[1], ['localhost:8188', 'local/minimax-h3-image']);
+  await service.upsertProvider({ ...owner, id: 'third' });
+  await assert.rejects(service.generateImage({ model, prompt: 'test' }), /Ambiguous/);
+  assert.equal(calls.length, 2);
+});
