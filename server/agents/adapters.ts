@@ -31,7 +31,7 @@ import {
   normalizeOpenTvToolName,
 } from '../../shared/agent-utils.ts';
 import { adoptAgentProcess, agentInvocation, resolveCliBinary, type BuiltinAgentDef } from './discovery.ts';
-import { dshFailure } from './dsh-errors.ts';
+import { dshFailure, dshTextFailure } from './dsh-errors.ts';
 import { DshTurn } from './dsh-turn.ts';
 import { buildDshHeadlessArgs } from './dsh-recovery.ts';
 
@@ -2180,8 +2180,9 @@ export async function runDshHeadlessAdapter(opts: {
       if (buf.trim()) handleLine(buf);
       settled = true;
       if (opts.signal.aborted) return reject(opts.signal.reason);
-      const reason = dsh.failure(code, Boolean(fullText.trim()), false);
-      if (reason) return reject(dshFailure(reason, 'DSH text generation failed.'));
+      const hasText = Boolean(fullText.trim());
+      const reason = dsh.failure(code, hasText, false);
+      if (reason) return reject(dshTextFailure(reason, hasText));
       fullText = dsh.answer(fullText);
       void Promise.resolve(
         fullText.trim() ? opts.callbacks.onMessageComplete(msgId, fullText.trimEnd(), 'final_answer') : undefined,

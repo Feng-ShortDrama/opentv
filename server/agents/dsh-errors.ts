@@ -1,3 +1,4 @@
+import textErrors from '../../shared/dsh-text-errors.json' with { type: 'json' };
 import { AgentTurnError } from './turn-error.ts';
 
 const stages = {
@@ -23,4 +24,10 @@ export function dshDiagnostics(error: unknown) {
     if (error.code === 'dsh_' + reason) return { dsh_stage: stage, dsh_reason: reason };
   }
   return {};
+}
+
+export function dshTextFailure(reason: keyof typeof stages, hasText: boolean) {
+  if (hasText) return dshFailure(reason, textErrors.interrupted['en-US']);
+  if (reason === 'empty_output') return dshFailure(reason, textErrors.empty['en-US']);
+  return dshFailure(reason, 'DSH text generation failed.');
 }

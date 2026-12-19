@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { agentInvocation, clearAgentDiscoveryCache, discoverLocalAgents, inspectLocalAgent, waitForAgentDiscoveryIdle } from '../../server/agents/discovery.ts';
+import { sanitizeUserErrorMessage } from '../../shared/media-limit.ts';
 import { AgentRuntime } from '../../server/agents/runtime.ts';
 import { ProjectStore } from '../../server/projects/store.ts';
 import { getProviderService, ProviderService } from '../../server/providers/store.ts';
@@ -205,6 +206,7 @@ else if (mode === 'ok') console.log('recovered');
 else {
   emit({type:'assistant.delta',delta:'draft'});
   if (mode === 'abort') { emit({type:'fatal'}); setTimeout(()=>process.exit(1), 3000); }
+  else if (mode === 'bare') emit({error:{message:'PRIVATE'}});
   else if (mode === 'exit') { console.error('HTTP 401 PRIVATE DEEPSEEK_API_KEY'); process.exitCode=2; }
   else if (mode === 'credential') { console.error('dsh: MISSING_CREDENTIAL: PRIVATE'); process.exitCode=1; }
   else if (mode === 'final') emit({type:'final',reason:{kind:'error',error:{message:'PRIVATE'}},text:'draft'});
@@ -288,15 +290,36 @@ test('DSH preserves plain multiline answers containing example diagnostics', asy
   assert.equal(result.messages.at(-1)?.content, 'Log sample\nError: file unavailable\n~~~json\n{"error":"example"}\n~~~\nCheck path');
 });
 
-test('DSH text nodes reject terminal errors with partial text and accept plain log examples', async t => {
+for (const [mode, code] of [
+  ['empty', 'dsh_empty_output'],
+  ['turn.failed', 'dsh_terminal_error'],
+  ['bare', 'dsh_reported_error'],
+]) {
+  test(`DSH text nodes reject ${mode} with localized regeneration guidance`, async t => {
+    const run = await textNodeRunner(t);
+    const message = mode === 'empty'
+      ? 'DSH returned no text. Try generating again.'
+      : 'DSH failed partway through text generation. Try generating again.';
+    await assert.rejects(run(mode), { code, message });
+    assert.equal(sanitizeUserErrorMessage(message, false), message);
+    assert.equal(sanitizeUserErrorMessage(message, true), mode === 'empty'
+      ? 'DSH 未返回文本，请重新生成。'
+      : 'DSH 文本生成中途失败，请重新生成。');
+  });
+}
+
+async function textNodeRunner(t: TestContext) {
   const { dir } = await fixture(t, 'dsh', dshScript);
   const { generateLocalAgentText, setLocalAgentBinaryResolverForTests } = await import('../../server/providers/local-agent-text.ts');
   setLocalAgentBinaryResolverForTests(() => path.join(dir, process.platform === 'win32' ? 'dsh.cmd' : 'dsh'));
   t.after(() => setLocalAgentBinaryResolverForTests(null));
-  const run = (mode: string) => generateLocalAgentText({
+  return (mode: string) => generateLocalAgentText({
     agentId: 'dsh', messages: [{ role: 'user', content: 'CASE:' + mode }],
   });
-  await assert.rejects(run('turn.failed'), { code: 'dsh_terminal_error' });
+}
+
+test('DSH text nodes accept plain log examples', async t => {
+  const run = await textNodeRunner(t);
   assert.equal((await run('example')).content, 'Log sample\nError: file unavailable\n~~~json\n{"error":"example"}\n~~~\nCheck path');
 });
 
