@@ -349,7 +349,13 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 
 #### Agent 与 MCP 连接结果
 
-`agent_connect_finished` 每次操作记录一次 `action=inspect / mcp_check / mcp_setup / mcp_sync / auto_connect`、`outcome=success / failure` 和整数毫秒 `duration_ms`，失败另记有界 `error_category`，返回失败且未抛出异常时记为 `unknown`。检测成功指已安装、无发现错误且未明确缺少认证。检查须所选传输均通过，配置如有验证则计入验证结果。跳过预演、无实际连接的自动扫描和未执行的同步。启动自动连接使用 server，用户请求沿用请求上下文和 DNT。不传 Agent 名称、宿主、端点、配置或输出。
+`agent_connect_finished` 每次操作记录一次 `action=inspect / mcp_check / mcp_setup / mcp_sync / auto_connect`、`outcome=success / failure` 和整数毫秒 `duration_ms`，失败另记有界 `error_category`，检查、配置、同步返回失败且未抛出异常时记为 `unknown`。检测成功指已检测到安装、无发现错误且未明确缺少认证。检查须所选传输均通过，配置如有验证则计入验证结果。跳过预演、无实际连接的自动扫描和未执行的同步。启动自动连接使用 server，用户请求沿用请求上下文和 DNT。不传 Agent 名称、宿主、端点、配置或输出。
+
+只有 `inspect` 和 `auto_connect` 失败时附带闭集 `connection_reason`。旧版本缺失该字段时不可反推原因。
+
+- `inspect` 按请求计数。调用方取消记 `cancelled`（类别同名），不改变其他共享探测者的结果。未解析到可执行文件记 `not_detected`（`not_found`），可能未安装或不在可搜索路径。发现报错或状态 failed 记 `discovery_failed`（`runtime`），明确需要认证记 `auth_missing`（`auth`）。未知认证本身不构成失败。分析探测故障时单列未检测到、需认证和取消，原始失败仍保留。
+- `auto_connect` 按启动批次计数。存在失败且本次有新连接记 `partial_failure`，仅有失败和可能的跳过记 `host_failed`，两者类别均为 `runtime`。无成功也无失败的扫描不计。
+- 两者抛出的异常记 `exception`，类别沿用统一分类器，已取消的检测请求优先记取消。
 
 ### 4.6 桌面更新
 

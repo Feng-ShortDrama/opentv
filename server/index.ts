@@ -170,7 +170,7 @@ import {
   OpenTvTracker,
   type OpenTvTrackerOptions,
 } from './tracking.ts';
-import { observeConnection } from './connection-tracking.ts';
+import { inspectionResult, observeConnection } from './connection-tracking.ts';
 import { resolveProjectCreateTracking } from './tracking-inputs.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
 import { injectUiPreferencesIntoHtml, parseUiPreferenceSource } from '../shared/ui-preferences.ts';
@@ -2861,7 +2861,7 @@ export async function createServer(
     await initialPolicy;
     if (!autoDetect()) return unavailable(c);
     const agent = await observeConnection(tracker, c.req.raw, 'inspect', () => inspectLocalAgent(c.req.param('id'), { signal: c.req.raw.signal }),
-      info => info.installed && info.auth !== 'missing' && !info.discoveryError);
+      inspectionResult);
     return c.json({ agent: await withSwitchedModel(agent) });
   });
 

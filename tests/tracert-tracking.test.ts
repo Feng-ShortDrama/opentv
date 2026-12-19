@@ -8,6 +8,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import './helpers/connection-results.ts';
 import { assertTurnMetrics, startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
 import { assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
 import { checkBrowserIdentity } from './helpers/tracking-identity.ts';
@@ -23,8 +24,7 @@ import { cancelPendingLogin, clearOpenDesignCaches, isLoginPending, startLogin }
 import { NodeValidationError, WorkflowExecutor } from '../server/workflows/executor.ts';
 import {
   OpenTvTracker, extractRequestTrackingContext,
-  readTrackingIdentitySync,
-  saveInstallationAttribution,
+  readTrackingIdentitySync, saveInstallationAttribution,
 } from '../server/tracking.ts';
 import { publicSkillTrackingId } from '../shared/skill-catalog.ts';
 import {
