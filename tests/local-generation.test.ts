@@ -199,3 +199,27 @@ test('Ref2VA aliases retain required inputs at binding and dispatch', async t =>
   }
   assert.equal(calls, 0);
 });
+
+test('previous and explicit compatible bindings own matching short and slash aliases', async t => {
+  const { service } = await fixture(t, 'sglang');
+  const aliases = ['local-h3-image', 'local/h3-image'];
+  await service.upsertProvider({
+    id: 'studio', kind: 'openai-compatible', name: 'Studio', enabled: true, baseUrl: 'http://localhost:1234',
+    customModels: [{ id: 'studio-img', aliases, modality: 'image', name: 'Still', displayName: 'Still',
+      providerId: 'studio', providerKind: 'openai-compatible', categories: [], costTier: 'standard' }],
+  });
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(new URL(url).host, 'localhost:1234');
+    return Response.json({ data: [{ b64_json: 'AQID' }] });
+  });
+  for (const model of aliases) {
+    for (const binding of [{ previousProviderId: 'studio' }, { providerId: 'studio' }]) {
+      const result = await service.resolveNodeModelBinding({ nodeType: 'image', model, ...binding });
+      assert.equal(result.providerId, 'studio');
+      assert.equal(result.model, 'studio-img');
+    }
+    const direct = await service.generateImage({ model, providerId: 'studio', prompt: 'synthetic' });
+    assert.equal(direct.providerId, 'studio');
+    await assert.rejects(service.resolveNodeModelBinding({ nodeType: 'image', model, previousProviderId: 'gone' }), /unavailable/);
+  }
+});

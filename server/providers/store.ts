@@ -109,7 +109,7 @@ import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from '
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
 import { checkProviderSupport, localFallback } from './provider-support.ts';
-import { routedH3Model } from './local-video-models.ts';
+import { localH3Model, routedH3Model } from './local-video-models.ts';
 import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
 import {
@@ -1670,10 +1670,11 @@ export class ProviderService {
       }
     }
     const defaultAtlasId = resolveDefaultAtlasModel(fallbackModality, context);
-    let resolvedId = routedH3Model(providers, rawId, explicitProviderId)?.id ?? (rawId ? resolveModelAlias(rawId) : defaultAtlasId);
+    const localModel = routedH3Model(providers, rawId, explicitProviderId);
+    let resolvedId = localModel?.id ?? (rawId ? resolveModelAlias(rawId) : defaultAtlasId);
 
     // local/ is an explicit route even without a separate GUI provider choice.
-    const localOnly = resolvedId.startsWith('local/');
+    const localOnly = !!localModel || (resolvedId.startsWith('local/') && !localH3Model(rawId));
     // A confirmed billing choice is stronger than a stale provider hint on an old node.
     // Constrain discovery as well as dispatch, including explicit model prefix routes.
     const enabled = providers.filter(p => p.enabled && (!requireProvider || p.id === explicitProviderId)
@@ -2371,7 +2372,7 @@ export class ProviderService {
     if (!modality) return {};
 
     let rawModel = input.model?.trim() || '';
-    const rawProviderId = input.providerId?.trim() || '';
+    const rawProviderId = input.providerId?.trim() || (localH3Model(rawModel) && input.previousProviderId?.trim()) || '';
     const modeLower = (input.mode ?? '').trim().toLowerCase();
     if ((rawModel || rawProviderId === 'atlascloud') && atlasUpscalerForNode(input.nodeType, input)) {
       return { model: rawModel || undefined, providerId: 'atlascloud' };
@@ -2413,7 +2414,8 @@ export class ProviderService {
       return Object.keys(filtered).length > 0 ? filtered : undefined;
     };
 
-    const media = modality !== 'text' && mediaRequest(providers, modality, rawModel, rawProviderId || undefined);
+    const localModel = routedH3Model(providers, rawModel, rawProviderId);
+    const media = !localModel && modality !== 'text' && mediaRequest(providers, modality, rawModel, rawProviderId || undefined);
     if (media && input.graphMedia) {
       if (!media.model && modality === 'audio') {
         media.model = enabled.find(provider => provider.id === media.providerId)?.defaultAudioModel?.trim() ?? '';
@@ -2486,11 +2488,11 @@ export class ProviderService {
         ...(reconciledParams ? { reconciledParams } : {}),
       };
     }
-    const localModel = routedH3Model(providers, rawModel, rawProviderId);
     if (localModel || rawModel.startsWith('local/')) {
       const locals = enabled.filter(p => p.kind === 'local-video');
       const localProviderId = locals.find(p => p.id === rawProviderId)?.id ?? locals[0]?.id ?? 'local-minimax-h3';
-      return { model: localModel?.id ?? rawModel, providerId: localProviderId };
+      // Preserve stored aliases except where the canvas needs Ref2VA's required input mode.
+      return { model: localModel?.id.endsWith('-ref2va') ? localModel.id : rawModel, providerId: localProviderId };
     }
     if (rawModel.startsWith('fal:') || rawModel.startsWith('wavespeed:')) {
       const kind = rawModel.startsWith('fal:') ? 'fal' : 'wavespeed';

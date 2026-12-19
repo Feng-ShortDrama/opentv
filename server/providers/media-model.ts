@@ -1,4 +1,4 @@
-import { routedH3Model } from './local-video-models.ts';
+import { localH3Model } from './local-video-models.ts';
 import { isArkProvider } from '../../shared/compatible-provider.ts';
 import { matchOpenDesignModel } from '../../shared/model-capabilities.ts';
 import { findCuratedModel } from '../../shared/model-presets.ts';
@@ -14,7 +14,9 @@ export function mediaRequest(providers: ProviderConfig[], modality: string, mode
   const compatible = (id: string) => isArkProvider(id, '') || providers.some(p => p.kind === 'openai-compatible' && p.id === id);
   const raw = typeof model === 'string' ? model.trim() : '';
   if (!raw && !(modality === 'audio' && providerId && compatible(providerId))) return;
-  if (routedH3Model(providers, raw, providerId)) return;
+  // Graph reports also call this classifier with offline provider placeholders.
+  // Leave binding validation to the resolver and keep explicit compatible routes.
+  if (localH3Model(raw) && (!providerId || !compatible(providerId))) return;
   const slash = raw.indexOf('/');
   const first = slash > 0 ? raw.slice(0, slash) : '';
   const prefix = first && compatible(first) ? first : undefined;

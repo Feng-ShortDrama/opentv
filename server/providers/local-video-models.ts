@@ -23,13 +23,14 @@ export function routedH3Model(providers: ProviderConfig[], raw: string, provider
   if (providerId && !staleHint && !bound?.enabled) {
     throw new MissingProviderCredentialsError('Bound provider is unavailable or disabled. No fallback is authorized.');
   }
-  if (!raw.startsWith('local/')) {
-    if (bound && !staleHint && bound.kind !== 'local-video') return;
+  if (bound && !staleHint && bound.kind !== 'local-video') {
+    if (bound.kind === 'openai-compatible') return;
+    throw new MissingProviderCredentialsError('Bound provider does not support local H3. No fallback is authorized.');
+  }
+  if (!providerId) {
     const alias = raw.toLowerCase();
-    const conflict = providers.some(p => (!providerId || p.id === providerId) &&
-      p.customModels?.some(m => m.id.toLowerCase() === alias || m.aliases?.some(a => a.toLowerCase() === alias)));
-    if (conflict) {
-      if (bound) return;
+    if (providers.some(p => p.customModels?.some(m =>
+      m.id.toLowerCase() === alias || m.aliases?.some(a => a.toLowerCase() === alias)))) {
       throw new MissingProviderCredentialsError('Ambiguous local alias. Select a provider before generating.');
     }
   }
