@@ -1,10 +1,15 @@
+import type { app } from 'electron';
 import type { UpdateStatus } from '../../shared/update-status.ts';
 import type { AppUpdater } from 'electron-updater';
 
 import { classifyTrackingError } from '../../shared/tracking-config.ts';
 import type { UpdateEvent } from './updateTracking.ts';
 
-
+// Electron broadcasts confirmed WM_ENDSESSION to all surviving windows.
+// The workspace may already be gone. A query alone can still be cancelled.
+export function onWindowsSessionEnd(application: typeof app, end: () => void) {
+  application.on('browser-window-created', (_, win) => win.once('session-end', end));
+}
 
 export function updateErrorCategory(error: unknown): Extract<UpdateStatus, { failure: string }>['failure'] {
   const { code, message, statusCode } = (error ?? {}) as NodeJS.ErrnoException & { statusCode?: number };

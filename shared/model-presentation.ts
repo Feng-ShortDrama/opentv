@@ -282,7 +282,7 @@ export function getModelPresentation(model: ModelDescriptor): ModelPresentationM
     }
   }
 
-  if (model.costTier === 'budget-10x') {
+  if (model.providerKind !== 'local-video' && model.costTier === 'budget-10x') {
     pushTag({ id: 'value', labelZh: '1/10价', labelEn: '1/10 Cost', tone: 'value' });
   }
 
