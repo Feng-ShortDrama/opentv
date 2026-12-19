@@ -9,6 +9,7 @@ import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
+  localMediaLabel: 'Local',
   review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
   exportTask: enExportTask, editorSave: enEditorSave, stageActors: enStageActors,
   editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
