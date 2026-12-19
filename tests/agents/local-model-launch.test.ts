@@ -204,6 +204,10 @@ else if (mode === 'failedTool') emit({type:'tool_result', status:'error', result
 else if (mode === 'done') emit({type:'final',reason:{kind:'completed'},text:''});
 else if (mode === 'ok') console.log('recovered');
 else {
+  if (mode === 'abort') {
+    fs.writeFileSync(__dirname + '/abort.pid', String(process.pid));
+    process.on('SIGTERM', () => {});
+  }
   emit({type:'assistant.delta',delta:'draft'});
   if (mode === 'abort') { emit({type:'fatal'}); setTimeout(()=>process.exit(1), 3000); }
   else if (mode === 'bare') emit({error:{message:'PRIVATE'}});
@@ -250,7 +254,7 @@ test('DSH preserves incomplete answers, requires completion evidence and retries
 });
 
 test('DSH cancellation wins over errors and permits an explicit retry', { timeout: 15_000 }, async t => {
-  const { runtime, projectId } = await fixture(t, 'dsh', dshScript);
+  const { runtime, projectId, dir } = await fixture(t, 'dsh', dshScript);
   const { id } = await runtime.createSession(projectId, { agentId: 'dsh' });
   const controller = new AbortController();
   const outcomes: string[] = [];
@@ -262,6 +266,8 @@ test('DSH cancellation wins over errors and permits an explicit retry', { timeou
     content: 'CASE:abort', signal: controller.signal,
     onTurnFinished: result => outcomes.push(result.outcome),
   }));
+  const pid = Number(await readFile(path.join(dir, 'abort.pid'), 'utf8'));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `DSH pid ${pid} still alive after cancellation`);
   assert.deepEqual(outcomes, ['cancelled']);
   assert.equal((await runtime.getSession(projectId, id))?.state, 'cancelled');
   assert.equal((await runtime.sendMessage(projectId, id, { content: 'CASE:ok' })).state, 'idle');

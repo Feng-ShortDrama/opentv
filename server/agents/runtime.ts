@@ -4060,20 +4060,20 @@ ${choiceHint}
             reject(dsh ? dshFailure('timeout', message) : new Error(message));
           }, idleSeconds * 1000);
           timeout.unref();
+          const closed = new Promise<void>(done => child.once('close', () => done()));
           const onAbort = () => {
             clearTimeout(timeout);
-            try {
-              void stopChild(child);
-            } catch {
-              // ignore
-            }
-            if (!settled) {
-              settled = true;
-              reject(new Error('Agent conversation stopped'));
-            }
+            if (settled) return;
+            settled = true;
+            // Windows taskkill and the child's stdio may finish in either order.
+            // Keep the project and model patch alive until both are released.
+            void Promise.all([closed, stopChild(child)]).then(
+              () => reject(new Error('Agent conversation stopped')), reject,
+            );
           };
           abortSignal.addEventListener('abort', onAbort, { once: true });
           const handleLine = (line: string) => {
+            if (settled) return;
             if (!dsh) {
               fullText += line + '\n';
               return;
