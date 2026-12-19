@@ -9,11 +9,13 @@ import { desktopVersion } from './desktopTracking.ts';
 type Channel = 'stable' | 'candidate';
 const stages = ['electron', 'sidecar', 'window'] as const;
 type Stage = typeof stages[number];
+type ExitReason = 'app_quit' | 'windows_session_end' | 'power_shutdown';
 type State = Stage | 'running' | 'exited' | 'crashed';
 type LaunchTiming = { electron_ready_ms?: number; sidecar_ready_ms?: number; window_revealed_ms?: number };
 export type Session = {
   incidentId?: string;
   durationMs?: number;
+  endReason?: ExitReason | 'renderer_crash' | 'renderer_oom';
   sessionId: string;
   startedAt: number;
   current_version: string;
@@ -125,6 +127,7 @@ export function createSessionHealth(
   const timing: LaunchTiming = {};
   let loaded = false;
   let finished = false;
+  let ended = false;
   let waiting = false;
   let interactive: number | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -210,16 +213,22 @@ export function createSessionHealth(
       ready();
     },
     rendererGone(reason: string) {
-      if (reason !== 'crashed' && reason !== 'oom') return;
+      if (ended || (reason !== 'crashed' && reason !== 'oom')) return;
       if (!finished) return new Error('Renderer crashed');
       reportSuccess();
-      if (current.state === 'running' || current.state === 'crashed') persist('crashed');
+      if (current.state === 'running' || current.state === 'crashed') {
+        current.endReason = reason === 'oom' ? 'renderer_oom' : 'renderer_crash';
+        persist('crashed');
+      }
     },
     cancelLaunch,
-    end() {
+    end(reason: ExitReason = 'app_quit') {
+      if (ended) return;
+      ended = true;
       reportSuccess();
       if (!finished) return cancelLaunch();
       if (current.state === 'running' || current.state === 'crashed') {
+        if (current.state === 'running') current.endReason = reason;
         persist(current.state === 'crashed' ? 'crashed' : 'exited');
       }
     },

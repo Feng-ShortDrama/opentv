@@ -209,7 +209,7 @@ test('responsive cancels timers and stale dialogs, a hung reload goes through th
   const webContents = Object.assign(new EventEmitter(), {
     reload: () => trace.push('reload'), forcefullyCrashRenderer: () => trace.push('force'),
   });
-  const win = Object.assign(new EventEmitter(), { webContents });
+  const win = Object.assign(new EventEmitter(), { webContents, isDestroyed: () => false });
   const prompt = Promise.withResolvers();
   guardRenderer(win, {
     active: () => true, locale: () => 'en-US', hung: () => trace.push('hung'), reload: webContents.reload,
@@ -241,6 +241,28 @@ test('responsive cancels timers and stale dialogs, a hung reload goes through th
     { reason: 'killed', code: 1, paused: false }, { reason: 'crashed', code: 1, paused: false },
     { reason: 'launch-failed', code: 1, paused: true },
   ]);
+});
+
+test('a forced renderer reload cannot become a crash or restart during quit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let active = true;
+  const contents = Object.assign(new EventEmitter(), {
+    forcefullyCrashRenderer() { active = false; },
+  });
+  const win = Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false });
+  guardRenderer(win, {
+    active: () => active, locale: () => 'en-US', hung() {},
+    dialogs: { showMessageBox: async () => ({ response: 1 }) },
+    afterCanvasSave: async (_, proceed) => proceed(),
+    crashDuringClose: assert.fail, crashed: assert.fail, reload: assert.fail,
+  });
+  win.emit('unresponsive');
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.equal(active, false);
+  contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+  win.webContents = new EventEmitter();
+  contents.emit('render-process-gone', {}, { reason: 'oom', exitCode: 1 });
 });
 
 test('early supervised boot shares one child and follows a restart during splash', async t => {
