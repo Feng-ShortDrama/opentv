@@ -61,7 +61,13 @@ export function compatibleImageSpec(
   if (required !== 'text-to-image' && !features?.supportedModes.includes(required)) {
     return { error: `${model} does not support image editing or upscale on this endpoint. 此渠道不支持参考编辑或高清放大。` };
   }
-  if (!ark) return {};
+  if (!ark) {
+    if (model !== 'gpt-image-2.6') return {};
+    const ratio = params.aspectRatio?.trim() || 'auto';
+    const resolution = params.resolution?.trim().toUpperCase() || '1K';
+    const size = sizes[resolution]?.[ratio] ?? sizes['1K'][ratio];
+    return typeof size === 'string' ? { size } : {};
+  }
   if (required === 'text-to-image' && features && !features.supportedModes.includes(required)) {
     return { error: `${model} does not support text-to-image. 当前模型不支持文生图。` };
   }
