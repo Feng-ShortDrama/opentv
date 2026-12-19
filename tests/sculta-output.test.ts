@@ -92,7 +92,7 @@ test('Sculta rejects mismatched formats before publishing any assets', async t =
   const video = new URL('../web/public/campaigns/yearend-hero-6s.mp4', import.meta.url);
   await f.cli('render', `process.stdin.resume(); require('node:fs').copyFileSync(new URL('${video}'), process.argv[process.argv.indexOf('--out') + 1]);`);
   await assert.rejects(f.render(), { code: 'LOCAL_OUTPUT_INVALID', message: /invalid PNG/ });
-  await f.cli('eval', "write('--out', 'glTF'); write('--render', 'bad');");
+  await f.cli('eval', `write('--out', 'glTF'); require('node:fs').copyFileSync(new URL('${video}'), process.argv[process.argv.indexOf('--render') + 1]);`);
   await assert.rejects(f.build(), { code: 'LOCAL_OUTPUT_INVALID', message: /invalid PNG/ });
   await f.cli('eval', "write('--out', 'wrong');");
   await assert.rejects(f.build(), { code: 'LOCAL_OUTPUT_INVALID', message: /invalid GLB/ });

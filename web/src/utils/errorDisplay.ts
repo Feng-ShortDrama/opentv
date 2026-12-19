@@ -165,9 +165,10 @@ export function isContentSafetyError(raw: string): boolean {
   return displayPolicy(raw) !== undefined;
 }
 
-export function scultaOutputError(input: unknown, t: Pick<TranslationDict, 'invalidScultaOutput'>) {
-  const match = /Sculta produced an invalid (PNG|GLB|SVG) file/.exec(extractRawMessage(input));
-  return match ? t.invalidScultaOutput(match[1]) : undefined;
+export function scultaOutputError(input: unknown, t: Pick<TranslationDict, 'invalidScultaOutput' | 'emptyScultaOutput'>) {
+  const match = /Sculta produced an (invalid|empty) (PNG|GLB|SVG) file/.exec(extractRawMessage(input));
+  if (!match) return undefined;
+  return match[1] === 'empty' ? t.emptyScultaOutput(match[2]) : t.invalidScultaOutput(match[2]);
 }
 
 export function formatUserError(

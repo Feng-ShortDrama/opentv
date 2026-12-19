@@ -312,3 +312,15 @@ it('explains invalid Sculta formats in both languages', () => {
     assert.match(scultaOutputError(message, getTranslations('zh-CN')) ?? '', new RegExp(`${format} 文件格式无效`));
   }
 });
+
+it('distinguishes empty Sculta output from a mismatched format', () => {
+  for (const format of ['PNG', 'GLB', 'SVG']) {
+    const error = new Error(`Sculta produced an empty ${format} file or invalid output.`);
+    for (const locale of ['zh-CN', 'en-US'] as const) {
+      const localized = scultaOutputError(error, getTranslations(locale));
+      assert.ok(localized);
+      assert.match(localized, new RegExp(`${format} (文件为空|file is empty)`));
+      assert.equal(formatUserError(localized, locale, { context: 'toast' }), localized);
+    }
+  }
+});
