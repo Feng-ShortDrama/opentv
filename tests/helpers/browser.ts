@@ -24,11 +24,6 @@ async function start(options: LaunchOptions) {
     homes.add(home);
     const browser = await puppeteer.launch({
       ...options,
-      // Live Prism campaigns can open a modal over Home in otherwise offline tests.
-      blocklist: [
-        ...(options.blocklist ?? []),
-        `${OPENTV_PRISM_PUBLIC_ORIGIN}/resources/*/channels/default/*`,
-      ],
       // Puppeteer otherwise resolves the profile in the parent's current TMPDIR.
       userDataDir: join(home, 'profile'),
       env: {
@@ -113,6 +108,18 @@ export async function launchBrowser(t: TestContext, options: LaunchOptions) {
   async function createBrowserContext() {
     const context = await browser.createBrowserContext();
     contexts.push(context);
+    // Home fetches live campaigns directly, bypassing the offline server fixture.
+    // Puppeteer's launch blocklist conflicts with page.setOfflineMode().
+    const newPage = context.newPage.bind(context);
+    context.newPage = async () => {
+      const page = await newPage();
+      const session = await page.createCDPSession();
+      await session.send('Network.enable');
+      await session.send('Network.setBlockedURLs', {
+        urlPatterns: [{ urlPattern: `${OPENTV_PRISM_PUBLIC_ORIGIN}/resources/*/channels/default/*`, block: true }],
+      });
+      return page;
+    };
     if (artifacts) context.on('targetcreated', target => {
       void target.page().then(page => { if (page) observe(page, errors); }).catch(() => {});
     });
