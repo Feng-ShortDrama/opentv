@@ -2039,21 +2039,14 @@ exec sleep 30`);
       try {
         const { url: unconfUrl } = await unconfiguredHandle.listen(0, '127.0.0.1');
         unconfPage = await browser.newPage();
+        await unconfPage.setRequestInterception(true);
+        unconfPage.on('request', req => { void (req.url().startsWith(unconfUrl) || req.url().startsWith('data:') ? req.continue() : req.abort()); });
         const unconfAssets: string[] = [];
-        unconfPage.on('response', (res) => {
-          const parsed = new URL(res.url());
-          if (parsed.pathname.startsWith('/assets/')) unconfAssets.push(parsed.pathname);
-        });
-        await unconfPage.goto(`${unconfUrl}/?utm_source=blocked_src&utm_medium=social`, {
-          waitUntil: 'domcontentloaded',
-          timeout: 20_000,
-        });
+        unconfPage.on('response', res => { const p = new URL(res.url()).pathname; if (p.startsWith('/assets/')) unconfAssets.push(p); });
+        await unconfPage.goto(`${unconfUrl}/?utm_source=blocked_src&utm_medium=social`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
         await unconfPage.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        assert.ok(
-          !unconfAssets.some((p) => p.includes('vendor-tracking')),
-          `Expected unconfigured mode not to load vendor-tracking chunk, saw: ${unconfAssets.join(', ')}`,
-        );
+        await new Promise(resolve => setTimeout(resolve, 400));
+        assert.ok(!unconfAssets.some(p => p.includes('vendor-tracking')), `Expected unconfigured mode not to load vendor-tracking chunk, saw: ${unconfAssets.join(', ')}`);
         const unconfStorage = await unconfPage.evaluate(() => ({
           firstTouch: window.localStorage.getItem('opentv.tracking.first_touch'),
           sessionUtm: window.sessionStorage.getItem('opentv.tracking.session_utm'),
@@ -2128,19 +2121,17 @@ exec sleep 30`);
       const sdkGate = new Promise<void>((resolve) => { releaseSdk = resolve; });
       const requests: string[] = [];
       await page.setRequestInterception(true);
+      const allowedOrigins = new Set([new URL(url).origin, new URL(collector.url).origin]);
       page.on('request', async (request) => {
-        const asset = new URL(request.url()).pathname;
+        const parsedReq = new URL(request.url());
+        if (parsedReq.protocol !== 'data:' && !allowedOrigins.has(parsedReq.origin)) return void request.abort();
+        const asset = parsedReq.pathname;
         requests.push(asset);
         if (asset.includes('vendor-tracking')) await sdkGate;
         // Model preflight disables Run when credentials are already known to be missing.
         // Simulate a key revoked after loading the catalog. Neither run may reach a provider.
         if (request.method() === 'POST' && asset.startsWith('/api/projects/') && asset.endsWith('/run')) {
-          await request.respond({
-            status: 400,
-            contentType: 'application/json',
-            body: JSON.stringify({ code: 'missing_provider_credentials', providerId: 'atlascloud', error: 'Missing key' }),
-          });
-          return;
+          return void request.respond({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 'missing_provider_credentials', providerId: 'atlascloud', error: 'Missing key' }) });
         }
         await request.continue();
       });
