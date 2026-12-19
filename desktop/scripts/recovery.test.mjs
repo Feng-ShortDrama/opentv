@@ -13,6 +13,7 @@ import { desktopRecovery } from '../src/desktopRecovery.ts';
 import { guardRenderer, RendererCrashLoopBreaker } from '../src/rendererGuard.ts';
 import { superviseSidecar } from '../src/sidecarSupervisor.ts';
 import { DesktopSidecarManager } from '../src/sidecar.ts';
+import { sidecarFacts } from '../src/sidecar-failure.ts';
 
 for (const mode of ['fallback', 'ephemeral']) test(`a managed exit notifies once, reuses its ${mode} port and ignores a requested stop`, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-supervisor-'));
@@ -710,4 +711,74 @@ test('legacy renderer discovery degrades safely when storage hints are unavailab
       if (scenario === 'one unreadable file') assert.equal(stores[36881].extra, 'other readable file');
     });
   }
+});
+
+test('late IPC errors during teardown cannot replace the first readiness failure', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sidecar startup-'));
+  const manager = new DesktopSidecarManager({
+    appRoot: root, projectsDir: root, packaged: true,
+    onSpawn(child) {
+      child.once('message', () => queueMicrotask(() => child.emit('error', new Error('late cleanup error'))));
+    },
+  });
+  t.after(async () => {
+    await manager.stop();
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(path.join(root, 'server'));
+  await writeFile(path.join(root, 'server/index.mjs'), `
+    process.on('message', () => process.exit(0));
+    process.send({ type: 'opentv:ready', url: 'http://localhost:8888' });
+  `);
+  await assert.rejects(manager.start(), error => {
+    assert.match(error.message, /Unexpected backend origin/);
+    assert.deepEqual(sidecarFacts(error), { sidecar_failure: 'origin', sidecar_cleanup: 'clean' });
+    return true;
+  });
+  assert.equal(manager.isRunning(), false);
+});
+
+test('cancelling a failed spawn never waits for an impossible exit', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sidecar-spawn-'));
+  let controller = new AbortController();
+  const previous = process.env.OPENTV_NODE_BINARY;
+  const manager = new DesktopSidecarManager({
+    appRoot: root, projectsDir: root, packaged: true,
+    onSpawn: () => controller?.abort(),
+  });
+  t.after(async () => {
+    if (previous === undefined) delete process.env.OPENTV_NODE_BINARY;
+    else process.env.OPENTV_NODE_BINARY = previous;
+    await manager.stop();
+    await rm(root, { recursive: true, force: true });
+  });
+  process.env.OPENTV_NODE_BINARY = path.join(root, 'missing-runtime');
+  await mkdir(path.join(root, 'server'));
+  await writeFile(path.join(root, 'server/index.mjs'), '');
+  await assert.rejects(manager.start(controller.signal), error => {
+    assert.match(error.message, /cancelled/);
+    assert.deepEqual(sidecarFacts(error), { sidecar_failure: 'cancelled' });
+    return true;
+  });
+  assert.equal(manager.isRunning(), false);
+  controller = undefined;
+  await assert.rejects(manager.start(), error => {
+    assert.deepEqual(sidecarFacts(error), { sidecar_failure: 'spawn', sidecar_errno: 'ENOENT' });
+    return true;
+  });
+});
+
+test('concurrent initial callers share one failure without starting a retry loop', async t => {
+  const failure = new Error('boot');
+  let attempts = 0;
+  const { service, tick } = supervise(t, {
+    async start() { attempts++; throw failure; },
+  });
+  const first = service.start();
+  assert.equal(first, service.start());
+  await assert.rejects(first, error => error === failure);
+  await tick(120_000);
+  assert.equal(service.paused, true);
+  assert.equal(attempts, 1);
+  await service.stop();
 });

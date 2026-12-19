@@ -10,6 +10,7 @@ import { prepareNetwork, sendProxy, type ProxyOptions, type ResolveProxy } from 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { access } from 'node:fs/promises';
 import { prewarmAppImage } from './prewarm.ts';
+import { recordCleanup, sidecarFailure } from './sidecar-failure.ts';
 import { waitForSidecar } from './sidecar-ipc.ts';
 import { asyncToolchainDirs } from '../../server/toolchain.ts';
 import { existsSync } from 'node:fs';
@@ -252,20 +253,20 @@ export class DesktopSidecarManager {
     const compiled = path.join(this.appRoot, 'server', 'index.mjs');
     const serverEntry = existsSync(compiled) ? compiled : path.join(this.appRoot, 'server', 'index.ts');
     if (!existsSync(serverEntry)) {
-      throw new Error(`${BRAND.displayName} server entry not found at ${serverEntry}`);
+      throw sidecarFailure('entry', new Error(`${BRAND.displayName} server entry not found at ${serverEntry}`));
     }
 
     const network = prepareNetwork({ ...process.env, OPENTV_EXTRA_CA_CERTS: this.extraCa }, this.resolveProxy, this.proxyOptions);
     // A live renderer must be able to flush unsaved edits to its original origin after a crash.
     const preferred = this.lastPort ?? this.preferredPort;
     const [{ port }, desktopPath, networkEnv, devTools] = await Promise.all([
-      preferred ? resolvePreferredPort('127.0.0.1', preferred) : { port: 0 },
+      preferred ? resolvePreferredPort('127.0.0.1', preferred).catch(error => { throw sidecarFailure('port', error); }) : { port: 0 },
       process.env.PATH === '' ? '' : augmentDesktopPath(),
       network.startup,
       !this.packaged && import('./sidecar-network.ts'),
       this.packaged && prewarmAppImage(this.appRoot),
     ]);
-    if (signal?.aborted || this.stopping) throw new Error('Sidecar startup cancelled');
+    if (signal?.aborted || this.stopping) throw sidecarFailure('cancelled', new Error('Sidecar startup cancelled'));
     this._origin = this._appUrl = '';
     this.sessionToken = undefined;
 
@@ -326,15 +327,22 @@ export class DesktopSidecarManager {
       env.NODE_USE_ENV_PROXY = '0';
       env.OPENTV_INSTALL_ENV_PROXY = '1';
     }
-    const child = spawn(nodeBin, args, {
-      cwd: this.appRoot,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-      detached: process.platform !== 'win32',
-      windowsHide: true,
-    });
+    let child: ChildProcess;
+    try {
+      child = spawn(nodeBin, args, {
+        cwd: this.appRoot,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        detached: process.platform !== 'win32',
+        windowsHide: true,
+      });
+    } catch (error) {
+      throw sidecarFailure('spawn', error);
+    }
     watchSidecarGroups(child);
-    this.child = child;
+    // Node returns a handle without a PID on failed spawn. Its error is
+    // asynchronous and no exit is promised, even if shutdown wins the race.
+    this.child = child.pid ? child : null;
     this.network = network;
     this.onSpawn?.(child);
 
@@ -373,12 +381,11 @@ export class DesktopSidecarManager {
       }
     });
 
-    let spawnError: Error | undefined;
-    child.on('error', error => {
-      spawnError = error;
-      if (this.child === child && !child.pid) this.child = null;
-    });
     let ready = false;
+    // Keep a listener after the readiness wait, including during cancellation.
+    child.on('error', () => {
+      if (ready || this.stopping) log?.log('sidecar', 'warn', 'ipc_error');
+    });
     child.once('exit', (code, signal) => {
       if (this.child !== child) return;
       this.child = null;
@@ -390,15 +397,20 @@ export class DesktopSidecarManager {
 
     try {
       const result = await waitForSidecar(child, port ? 'http://127.0.0.1:' + port : '', this.packaged ? 90_000 : 45_000, signal);
-      if (this.child !== child || !this.isRunning()) throw new Error('Sidecar startup cancelled');
+      if (this.child !== child || !this.isRunning()) throw sidecarFailure('cancelled', new Error('Sidecar startup cancelled'));
       this._origin = this._appUrl = result.url;
       this.sessionToken = result.apiToken;
       this.lastPort = Number(new URL(result.url).port);
       ready = true;
       this.diagnostics?.ready();
     } catch (error) {
-      await this.stop();
-      throw spawnError ?? error;
+      // A later IPC error or shutdown deadline must not replace the first failure.
+      try {
+        recordCleanup(error, await this.stop());
+      } catch {
+        recordCleanup(error, 'unconfirmed');
+      }
+      throw error;
     }
 
     return { appUrl: this.appUrl, apiOrigin: this.origin, managed: true };

@@ -3,6 +3,7 @@ import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { OpenTvTracker } from '../../server/tracking.ts';
 import { classifyTrackingError } from '../../shared/tracking-config.ts';
+import { sidecarFacts } from './sidecar-failure.ts';
 import { desktopVersion } from './desktopTracking.ts';
 
 type Channel = 'stable' | 'candidate';
@@ -169,6 +170,7 @@ export function createSessionHealth(
     finished = true;
     capture(current, 'desktop_launch_finished', {
       outcome: 'failure', failure_stage: current.state, error_category: classifyTrackingError(error),
+      ...(current.state === 'sidecar' && sidecarFacts(error)),
       duration_ms: elapsed(), ...timing,
     });
     clearMarker();
