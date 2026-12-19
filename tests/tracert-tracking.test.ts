@@ -6,6 +6,7 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from '
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
+import { assertDshTracking } from './helpers/dsh-tracking.ts';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { assertTurnMetrics, startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
@@ -22,9 +23,7 @@ import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { cancelPendingLogin, clearOpenDesignCaches, isLoginPending, startLogin } from '../server/providers/opendesign.ts';
 import { NodeValidationError, WorkflowExecutor } from '../server/workflows/executor.ts';
 import {
-  OpenTvTracker, extractRequestTrackingContext,
-  readTrackingIdentitySync,
-  saveInstallationAttribution,
+  OpenTvTracker, extractRequestTrackingContext, readTrackingIdentitySync, saveInstallationAttribution,
 } from '../server/tracking.ts';
 import { publicSkillTrackingId } from '../shared/skill-catalog.ts';
 import {
@@ -70,6 +69,7 @@ const CHROME_PATH =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
+  it('turn_finished only emits known DSH failure pairs and retains error_category', assertDshTracking);
   it('reports one monotonic desktop launch and bounded memory totals, stopping on opt-out and quit', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const events: Array<{ event: string; properties?: Record<string, unknown> }> = [];

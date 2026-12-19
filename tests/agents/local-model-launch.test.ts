@@ -48,7 +48,7 @@ async function fixture(t: TestContext, agentId: 'agy' | 'dsh', script: string) {
     const result = await runtime.sendMessage(project.id, session.id, { content: 'Create two nodes' });
     return result.messages.at(-1)?.content;
   };
-  return { send, scenario: (name: string) => writeFile(path.join(dir, 'scenario'), name) };
+  return { send, runtime, projectId: project.id, dir, scenario: (name: string) => writeFile(path.join(dir, 'scenario'), name) };
 }
 
 test('DSH cmd shim resolves to Node with literal config and prompt arguments', async t => {
@@ -187,4 +187,95 @@ if (args.includes('--help')) require('node:fs').writeFileSync(${JSON.stringify(m
   });
   assert.equal(await readFile(marker, 'utf8'), home);
   await assert.rejects(stat(home), { code: 'ENOENT' });
+});
+
+const dshScript = `
+if (!args.includes('--profile') || args.includes('--help')) process.exit();
+const fs = require('node:fs');
+const mode = args.at(-1).split('CASE:').at(-1).split('<')[0].trim();
+fs.appendFileSync(__dirname + '/calls', mode + '\\n');
+const emit = event => console.log(JSON.stringify(event));
+if (mode === 'empty') process.exit();
+if (mode === 'blank') console.log('');
+else if (mode === 'tool') emit({type:'tool_result', callId:'x', status:'completed', result:'PRIVATE'});
+else if (mode === 'failedTool') emit({type:'tool_result', status:'error', result:'PRIVATE'});
+else if (mode === 'done') emit({type:'final',reason:{kind:'completed'},text:''});
+else if (mode === 'ok') console.log('recovered');
+else {
+  emit({type:'assistant.delta',delta:'draft'});
+  if (mode === 'abort') { emit({type:'fatal'}); setTimeout(()=>process.exit(1), 3000); }
+  else if (mode === 'exit') { console.error('HTTP 401 PRIVATE DEEPSEEK_API_KEY'); process.exitCode=2; }
+  else if (mode === 'credential') { console.error('dsh: MISSING_CREDENTIAL: PRIVATE'); process.exitCode=1; }
+  else if (mode === 'final') emit({type:'final',reason:{kind:'error',error:{message:'PRIVATE'}},text:'draft'});
+  else {
+    emit({type:mode === 'recover' ? 'error' : mode,message:'PRIVATE'});
+    if (mode === 'recover' || mode === 'fatal') emit({type:'turn.completed'});
+  }
+}
+`;
+
+test('DSH preserves incomplete answers, requires completion evidence and retries only on request', async t => {
+  const { runtime, projectId, dir } = await fixture(t, 'dsh', dshScript);
+  const session = await runtime.createSession(projectId, { agentId: 'dsh' });
+  const calls: string[] = [];
+  const send = (mode: string, id = session.id, signal?: AbortSignal) => {
+    calls.push(mode);
+    return runtime.sendMessage(projectId, id, { content: 'CASE:' + mode, signal });
+  };
+  for (const [mode, reason] of Object.entries({
+    'turn.failed': 'terminal_error', 'run.failed': 'terminal_error', fatal: 'terminal_error',
+    final: 'terminal_error', error: 'reported_error', exit: 'nonzero_exit', credential: 'missing_credential',
+    empty: 'empty_output', failedTool: 'empty_output',
+  })) {
+    await assert.rejects(send(mode), { code: 'dsh_' + reason });
+    const saved = await runtime.getSession(projectId, session.id);
+    assert.equal(saved?.state, 'failed');
+    assert.doesNotMatch(JSON.stringify(saved), /PRIVATE/);
+    if (reason !== 'empty_output') {
+      assert.match(saved?.error ?? '', /incomplete/);
+      assert.partialDeepStrictEqual(saved?.messages.at(-1), { content: 'draft', phase: 'partial_answer', streaming: false });
+    }
+    const retry = await send('ok');
+    assert.equal(retry.messages.at(-1)?.content, 'recovered');
+    assert.equal(retry.turnError, undefined);
+  }
+  for (const mode of ['tool', 'done', 'blank', 'recover']) assert.equal((await send(mode)).state, 'idle');
+  const other = await runtime.createSession(projectId, { agentId: 'dsh' });
+  await Promise.all([assert.rejects(send('fatal')), send('ok', other.id)]);
+  assert.equal((await runtime.getSession(projectId, other.id))?.state, 'idle');
+  assert.deepEqual((await readFile(path.join(dir, 'calls'), 'utf8')).trim().split('\n').sort(), calls.sort());
+});
+
+test('DSH cancellation wins over errors and permits an explicit retry', { timeout: 15_000 }, async t => {
+  const { runtime, projectId } = await fixture(t, 'dsh', dshScript);
+  const { id } = await runtime.createSession(projectId, { agentId: 'dsh' });
+  const controller = new AbortController();
+  const outcomes: string[] = [];
+  const unsubscribe = runtime.subscribeSession(projectId, id, session => {
+    if (session.messages.some(message => message.content === 'draft')) controller.abort();
+  });
+  t.after(unsubscribe);
+  await assert.rejects(runtime.sendMessage(projectId, id, {
+    content: 'CASE:abort', signal: controller.signal,
+    onTurnFinished: result => outcomes.push(result.outcome),
+  }));
+  assert.deepEqual(outcomes, ['cancelled']);
+  assert.equal((await runtime.getSession(projectId, id))?.state, 'cancelled');
+  assert.equal((await runtime.sendMessage(projectId, id, { content: 'CASE:ok' })).state, 'idle');
+});
+
+test('DSH discovery and launch failures remain distinct without exposing the executable path', async t => {
+  const { runtime, projectId, dir } = await fixture(t, 'dsh', `
+if (args.includes('--help')) console.log('help mentions MISSING_CREDENTIAL and DEEPSEEK_API_KEY');
+`);
+  assert.equal((await inspectLocalAgent('dsh')).auth, 'unknown');
+  const { id } = await runtime.createSession(projectId, { agentId: 'dsh' });
+  const bin = path.join(dir, process.platform === 'win32' ? 'dsh.cmd' : 'dsh');
+  await writeFile(bin, process.platform === 'win32' ? '@echo off\r\n' : '#!/missing/dsh-interpreter\n');
+  const send = () => runtime.sendMessage(projectId, id, { content: 'fixture' });
+  await assert.rejects(send(), { code: 'dsh_launch_error' });
+  assert.equal((await runtime.getSession(projectId, id))?.error?.includes(dir), false);
+  await rm(bin);
+  clearAgentDiscoveryCache();
+  await assert.rejects(send(), { code: 'dsh_cli_unavailable' });
 });

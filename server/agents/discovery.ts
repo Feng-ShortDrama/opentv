@@ -1729,7 +1729,7 @@ async function probeBuiltinAgent(
     noteExec(verRes);
     noteExec(help);
     version = parseVersion(verRes.text);
-    if (/MISSING_CREDENTIAL/i.test(help.text)) auth = 'missing';
+    if (/^(?:dsh: )?MISSING_CREDENTIAL(?:$|:)/m.test(help.text)) auth = 'missing';
   } else {
     const helpPromise = safeExec(binPath, [...(def.startArgs ?? []), '--help'], helpTimeout, signal);
     const applyHelp = (help: SafeExecResult) => {

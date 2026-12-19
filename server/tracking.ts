@@ -1,3 +1,4 @@
+import { dshDiagnostics } from './agents/dsh-errors.ts';
 import type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
 export type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
 import type { TurnFinished, ToolCallFinished, GenerationFinished, ExportFinished, WorkCreated, WorkflowRunFinished } from './tracking-inputs.ts';
@@ -865,6 +866,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
     this.capture(
       'turn_finished',
       {
+        ...(input.agentId === 'dsh' && input.outcome === 'failure' ? dshDiagnostics(input.error) : {}),
         ...(workId ? { work_id: workId } : {}),
         ...(input.chatId ? { chat_id: input.chatId } : {}),
         ...(input.turnId ? { turn_id: input.turnId } : {}),
@@ -891,9 +893,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
         ...(input.outcome !== 'success' && input.error !== undefined
           ? { error_category: classifyTrackingError(input.error) }
           : {}),
-      },
-      input.ctx,
-    );
+      }, input.ctx);
   }
 
   trackFeedbackSubmitted(input: {

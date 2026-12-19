@@ -327,6 +327,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - 覆盖完整 `POST .../stitch`（含 pre-stitch 校验失败）、`POST .../export`、Remake 成片拼接与自动补拍重拼，以及 MCP 导出/合成。
   - `duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure' | 'cancelled'`；`clip_count` / `has_subtitles`（仅 `video_stitch`）；`error_category`: 仅非 `success` 时上报
 - **`turn_finished`**
+  - 仅 `agent_id=dsh` 且 `outcome=failure` 时按内部错误代码附加 `dsh_stage` / `dsh_reason`。允许的组合为 `discovery` → `cli_unavailable`，`config` → `missing_provider | config_error`，`launch` → `launch_error`，`exit` → `missing_credential | terminal_error | reported_error | nonzero_exit | empty_output | timeout`。未知错误省略两字段，保留 `error_category`。不推断登录状态，不发送 CLI 输出、配置、路径或标识。
   - 异步 `/turn`、阻塞式 `/messages` 与队列排空使用同一计数规则；预检拒绝、入队与 `steer` 追加不另计。
   - 仅在内存中保留提交时已校验的 `trackingContext` 与账号归因，不落盘、不进 SSE；服务重启后失去归因的队列任务不补报。
   - `work_id` / `chat_id` / `turn_id`: 关联键；`agent_id`（内建 ID 或 `'custom'`）；`agent_mode`: `'auto' | 'plan' | 'canvas-only'`
