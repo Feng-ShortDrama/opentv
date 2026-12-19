@@ -101,6 +101,12 @@ test('examples protect user drafts and restore paired story fields', async conte
   if (!studio) return;
   const { page, url } = studio;
   page.setDefaultTimeout(6000);
+  // Home fetches live campaign dialogs in the browser, outside the server fetch mock.
+  await page.setRequestInterception(true);
+  page.on('request', req => {
+    if (req.url().startsWith(url + '/') || req.url().startsWith('data:')) return void req.continue();
+    void req.abort();
+  });
   const value = (selector: string) => page.$eval(selector, el => (el as HTMLInputElement).value);
   const home = '[data-testid="home-composer-input"]';
   const pills = '.otv-composer-query-pill[aria-pressed]';
