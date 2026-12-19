@@ -1,3 +1,5 @@
+import { validationMessage } from '../../shared/node-validation.ts';
+import { ModelUnavailableError } from '../providers/store.ts';
 import { CANVAS_REVISION_PATTERN, CanvasRevisionConflictError } from '../projects/store.ts';
 import { NodeValidationError } from '../workflows/executor.ts';
 import type { McpToolResultPayload } from './tools.ts';
@@ -22,6 +24,14 @@ export function mutationMessage(error: unknown, action: McpRetryAction, importin
   if (error instanceof MissingProviderCredentialsError) {
     const provider = /^(fal|AtlasCloud|WaveSpeed) API key is missing\b/.exec(raw)?.[1];
     return (provider ? provider + ' API key is missing.' : 'Provider credentials are missing.') + ' Check Model Providers.';
+  }
+  if (error instanceof ModelUnavailableError) {
+    const models = ['opendesign:happywan-lite', 'opendesign:nano-banana-3-lite', 'opendesign:nano-banana-2-lite']
+      .filter(id => error.alternatives.includes(id));
+    return 'Select an available model or switch workspaces.' + (models.length ? ' Available: ' + models.join(', ') : '');
+  }
+  if (error instanceof NodeValidationError && error.code) {
+    return validationMessage(error.code, 'zh-CN') + ' ' + validationMessage(error.code, 'en-US');
   }
   if (error instanceof NodeValidationError) return 'Invalid node configuration. Check the node inputs and model settings.';
   if (importing) return 'Import failed. Check project assets, file access, format and attachment target before importing again.';

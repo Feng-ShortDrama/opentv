@@ -1,3 +1,5 @@
+import { ModelUnavailableError } from '../server/providers/store.ts';
+import { NodeValidationError } from '../shared/node-validation.ts';
 import { generateViaH3NcnnCli } from '../server/providers/h3-ncnn.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
 import assert from 'node:assert/strict';
@@ -114,6 +116,22 @@ for (const transport of ['http', 'stdio'] as const) {
     assert.equal((await run(10, 'original')).structuredContent.job.status, 'completed');
     assert.equal((await run(11, 'original')).isError, true);
     assert.equal(submissions, 1);
+  });
+
+  test(transport + ' includes only safe validation guidance and public alternatives', async t => {
+    const f = await fixture(t, transport);
+    let failure: Error = new ModelUnavailableError('private-model', 'private-provider-output', [
+      'opendesign:happywan-lite', 'opendesign:private-model', 'private-path',
+    ]);
+    t.mock.method(f.deps.executor, 'runNode', async () => { throw failure; });
+    const model = await f.call(2, 'opentv_run_node', { nodeId: 'n' });
+    assert.match(model.structuredContent.error, /opendesign:happywan-lite/);
+    assert.doesNotMatch(JSON.stringify(model), /private-/);
+    failure = new NodeValidationError('private-media', 'media_input_cross_project');
+    const media = await f.call(3, 'opentv_run_node', { nodeId: 'n' });
+    assert.match(media.structuredContent.error, /copy.*current project/i);
+    assert.equal(media.structuredContent.reason, 'media_input_cross_project');
+    assert.doesNotMatch(JSON.stringify(media), /private-/);
   });
 
   test(transport + ' unknown timeout stays protected across same and new keys', async t => {

@@ -443,11 +443,12 @@ export class NoAccountModelError extends Error {
 
 export class ModelUnavailableError extends Error {
   readonly modelId: string;
-
-  constructor(modelId: string, message: string) {
+  readonly alternatives: string[];
+  constructor(modelId: string, message: string, alternatives: string[] = []) {
     super(message);
     this.name = 'ModelUnavailableError';
     this.modelId = modelId;
+    this.alternatives = alternatives;
   }
 }
 
@@ -523,6 +524,7 @@ function buildMissingWorkspaceModelError(
   return new ModelUnavailableError(
     modelId,
     `Model "${modelId}" is not available in the current OpenDesign workspace catalog${enHint}. Switch to an available model or switch workspaces. 当前 OpenDesign 工作区目录不含模型「${modelId}」，${zhHint}`,
+    picked.map(m => m.id),
   );
 }
 
@@ -1999,12 +2001,7 @@ export class ProviderService {
             if (availableInModality.length === 0) {
               throw new NoAccountModelError(fallbackModality);
             }
-            throw buildMissingWorkspaceModelError(
-              resolvedId,
-              fallbackModality,
-              availableInModality,
-              context,
-            );
+            throw buildMissingWorkspaceModelError(resolvedId, fallbackModality, availableInModality, context);
           }
         }
         if (fallbackModality === 'video' && canonicalizeVideoMode(context?.mode) === 'video-extend') {
