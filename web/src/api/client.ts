@@ -361,12 +361,12 @@ export const api = {
     aspectRatio?: AspectRatio;
     description?: string;
     rootDir?: string;
-    initialPrompt?: string; draftId?: string;
+    initialPrompt?: string; draftId?: string; source?: 'seedance_banner'; entryId?: string;
   }, includeDraftScope = false): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument; draftScope?: string }> {
-    const { draftId, ...projectInput } = input;
+    const { draftId, source, entryId, ...projectInput } = input;
     const data = await request<{ project?: ProjectMetadata; canvas?: CanvasDocument; draftScope?: string }>('/projects', {
       method: 'POST', headers: includeDraftScope ? draftScopeHeaders : undefined,
-      body: JSON.stringify({ ...projectInput, draftId: draftId && shouldCollectNow() ? draftId : undefined }),
+      body: JSON.stringify(shouldCollectNow() ? { ...projectInput, draftId, source, entryId } : projectInput),
     });
     return { project: unwrap<ProjectMetadata>(data, 'project'), canvas: data.canvas, draftScope: data.draftScope };
   },
@@ -1288,8 +1288,8 @@ export const api = {
   },
 
   async connectLocalH3(input?: {
-    baseUrl?: string; engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'h3-ncnn';
-    h3cBin?: string; h3cModelDir?: string; roughMode?: 0 | 1 | 2 | 3;
+    baseUrl?: string; engine?: 'freevideo' | 'comfyui' | 'sglang' | 'tela' | 'h3c' | 'h3-ncnn';
+    h3cBin?: string; h3cModelDir?: string; roughMode?: 0 | 1 | 2 | 3; apiKey?: string; verify?: boolean;
   }): Promise<{ provider: ProviderConfig; report: LocalH3DoctorReport }> {
     return request<{ provider: ProviderConfig; report: LocalH3DoctorReport }>(
       '/local-h3/connect',

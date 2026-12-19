@@ -1,5 +1,21 @@
 {
   "version": "2026.12.12",
+  "notices": {
+    "size": 245018,
+    "sha256": "510233b06ab5222b087d3384ac82ee3f369fde9991fb71e08175d88b72383584"
+  },
+  "pyinstaller": {
+    "version": "6.22.3",
+    "size": 32604,
+    "sha256": "0598064c7d2718e38d7914a7d08343b2fa008e3bea9ebba2aa7a6ffa5900dd64"
+  },
+  "darwinDesktop": {
+    "name": "yt-dlp_macos.zip",
+    "size": 55660414,
+    "sha256": "29148ce37b511c90c7df1972b0c42746b20eef22dfc307224a1364ca3b5e1991",
+    "pythonVersion": "3.15",
+    "libraryCount": 103
+  },
   "darwin": {
     "name": "yt-dlp_macos",
     "size": 37929376,

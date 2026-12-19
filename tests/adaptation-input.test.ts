@@ -29,6 +29,7 @@ test('both studio locales offer the same fields and interpolation parameters', (
   const translation = en.remake.studio;
   assert.deepEqual(Object.keys(translation).sort(), Object.keys(source).sort());
   assert.deepEqual(Object.keys(translation.kind).sort(), Object.keys(source.kind).sort());
+  assert.deepEqual(Object.keys(translation.linkErrors).sort(), Object.keys(source.linkErrors).sort());
   for (const key of Object.keys(source) as Array<keyof typeof source>) {
     assert.deepEqual(placeholders({ text: translation[key] }), placeholders({ text: source[key] }), key);
   }

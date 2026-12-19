@@ -17,6 +17,7 @@ import { RemakeService, type UploadedFilePayload } from './service.ts';
 import { extractRequestTrackingContext, type OpenTvTracker } from '../tracking.ts';
 export interface RegisterRemakeRoutesOptions {
   hosted?: boolean;
+  previews?: LinkPreviews;
   store: ProjectStore;
   providers: ProviderService;
   remakeService?: RemakeService;
@@ -300,12 +301,15 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
     const sessions = await adaptService.listSessions();
     return c.json({ sessions });
   });
-  const previews = new LinkPreviews();
+  // A hosted process has no per-user preview store. Never share receipts or slots.
+  const previews = opts.hosted ? undefined : opts.previews ?? new LinkPreviews();
   api.post('/adapt/link-preview', async c => {
+    if (!previews) return c.json({ code: 'PREVIEW_UNAVAILABLE' }, 403);
     const { videoUrl } = z.object({ videoUrl: text.min(1) }).strict().parse(await json(c));
     return c.json(await previews.prepare(videoUrl, c.req.raw.signal));
   });
   api.delete('/adapt/link-preview/:id', async c => {
+    if (!previews) return c.json({ code: 'PREVIEW_UNAVAILABLE' }, 403);
     await previews.release(z.string().uuid().parse(c.req.param('id')));
     return c.body(null, 204);
   });
@@ -317,7 +321,8 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
     const { previewId, ...parsed } = analyzeAdaptSchema.extend({ previewId: z.string().uuid().optional() }).parse(fields);
     if (previewId && !parsed.videoUrl) throw new RemakeError(400, 'INVALID_INPUT', 'Missing preview URL.');
     const analyze = (file?: string) => adaptService.analyzeReference({ ...parsed, videoFile }, file);
-    const result = previewId ? await previews.consume(previewId, parsed.videoUrl!, analyze) : await analyze();
+    if (previewId && !previews) return c.json({ code: 'PREVIEW_UNAVAILABLE' }, 403);
+    const result = previewId && previews ? await previews.consume(previewId, parsed.videoUrl!, analyze) : await analyze();
     return c.json(result, result.reused ? 200 : 201);
   });
   api.get('/adapt/:analysisId', async c => {

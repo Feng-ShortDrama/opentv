@@ -88,7 +88,7 @@ export const OPENTV_FEEDBACK_REASONS = [
 export type OpenTvFeedbackReason = (typeof OPENTV_FEEDBACK_REASONS)[number];
 
 export const OPENTV_HOOK_IDS = [
-  'home_banner_pricing',
+  'home_banner_pricing', 'home_campaign_pricing',
   'sidebar_pricing',
   'canvas_header_pricing',
   'settings_usage_pricing',

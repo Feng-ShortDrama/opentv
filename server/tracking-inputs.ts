@@ -132,14 +132,27 @@ export interface ExportFinished {
 
 export interface WorkCreated {
   draftId?: string;
+  entryId?: string;
   workId?: string;
-  source: 'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip' | 'remake' | 'adapt';
+  source: 'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip' | 'remake' | 'adapt' | 'seedance_banner';
   kind?: string;
   templateId?: string;
   isOfficialTemplate?: boolean;
   aspectRatio?: string;
   caller?: TrackingCaller;
   ctx?: RequestTrackingContext;
+}
+
+export function resolveProjectCreateTracking(body: {
+  rootDir?: string;
+  initialPrompt?: string;
+  source?: string;
+  entryId?: string;
+}): { source: WorkCreated['source']; entryId?: string } {
+  if (body.rootDir?.trim()) return { source: 'link_folder' };
+  if (body.initialPrompt?.trim()) return { source: 'home_prompt' };
+  if (body.source === 'seedance_banner') return { source: 'seedance_banner', entryId: body.entryId };
+  return { source: 'blank' };
 }
 
 export interface WorkflowRunFinished {

@@ -26,24 +26,34 @@ can fall back to Electron in Node mode while the installation is available.
 
 ## Video links
 
-Before packing, the desktop build stages one official standalone yt-dlp executable
-from the pinned release in `shared/yt-dlp.json`. The build checks SHA-256. Smoke
-checks run the packaged resolver with an empty PATH. The 2026.12.12 binaries add
-37,929,376 bytes on macOS, 23,676,803 on Windows and 41,443,808 on Linux.
-Compressed individually with DEFLATE level 9 they measure 37,468,084, 23,438,907
-and 40,963,515 bytes respectively. The download budgets include 38/24/42 MB for
-these files and notices. No startup, JS or ASAR ceiling changed.
+Desktop packaging verifies the size and SHA-256 of each upstream input in
+`shared/yt-dlp.json`. Windows and Linux use the standalone executables. macOS
+uses the official `yt-dlp_macos.zip` directory build so the signing tool can
+reach the Python runtime, extension modules and shared libraries. The separate
+`darwin` executable pin remains in use for source deployments.
+
+For the macOS archive, `scripts/mac-resolver.mjs` checks duplicate framework
+files before restoring the relative symlinks. It keeps the universal launcher
+intact and selects each library's target architecture. Update the Python
+framework version and native library count when upgrading the pin. The signed
+candidate checks the Developer ID and architecture of the launcher and every
+library. The packaged smoke test runs the resolver with an empty PATH and
+checks the server capabilities. These checks keep library validation enabled.
 
 The resolver is a separate GPL-3.0-or-later program. The package includes
-`app-server/resolver/COPYING.txt` and `NOTICE.txt`. Release owners must make
-corresponding source, dependencies and build instructions available alongside
-downloads and verify notices before distribution.
+GPL, PyInstaller and upstream third-party license texts in `app-server/resolver`.
+The release job assembles `resolver-sources.tar` from SHA-256 pins in
+`scripts/release/resolver-sources.lock`. It ships beside the installers and is
+included in SHA256SUMS. It contains the tagged build scripts and source for
+the Python packages, runtimes and native libraries listed in the lock.
+Recheck the dependencies against all three desktop inputs on each upgrade. To test
+the archive locally, run `python3 scripts/release/resolver-sources.py /tmp/resolver-sources.tar` on Linux or macOS.
 
 The resolver is updated only when OpenTV is updated. To upgrade it, verify the
 official release, update the version, sizes and SHA-256 values in the manifest,
 and rerun the package smoke checks. Pasting a link previews the video without
 calling an AI model. A restored draft does not start a download. Source and
-self-hosted servers reuse a local yt-dlp or prepare the same pinned version
+self-hosted servers reuse only a digest-matching yt-dlp or prepare the pinned version
 during dependency installation, with a retry on the first platform link.
 
 ## Sidecar networking
@@ -527,9 +537,9 @@ Windows builds warn and produce an unsigned installer when `sign=false`
 or the repository variable `WINDOWS_SIGNER` is unset or `none`. To enable
 signing, configure these settings in order.
 
-1. Create the GitHub environment `windows-signing` with required reviewers
-   and allow protected `v*` tags for release builds. Review the selected commit before
-   approval. The publication and sync environment must also allow those tags.
+1. Restrict the GitHub environment `windows-signing` to `main` and protected
+   `v*` tags without required reviewers. Review the commit before tagging.
+   The `desktop-production-release` environment requires approval before publication.
 2. Add environment secrets `CERTUM_EMAIL` and `CERTUM_OTP`. The latter is a
    TOTP seed, never a one-time code. Check the authenticator URI. A bare
    Base32 secret means SHA-256, six digits and 30 seconds in ssign v0.1.12.
@@ -567,7 +577,7 @@ It writes the account email, certificate details and a signing-capable
 bearer token in plaintext to `ssign/session.json`. The TOTP seed stays out
 of the file. Only ssign receives the fresh session path under `RUNNER_TEMP`.
 Its Windows ACL grants access only to the runner account. Other processes
-running as that account could still read it, so approve only trusted code.
+running as that account could still read it, so sign only trusted code.
 The directory is outside all caches and artifact uploads. An always-run step
 removes it and checks that it is gone, even after a packaging failure.
 
