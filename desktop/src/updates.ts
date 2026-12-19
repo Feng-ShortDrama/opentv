@@ -132,7 +132,7 @@ export function createDesktopUpdates(options: UpdateOptions, loadEngine = () => 
       .then(async result => {
         // One metadata-only check can invalidate an older download. The
         // second check runs without a staged package and can fetch the new one.
-        if (result === 'refresh') result = await run(manual ? 'manual' : source, retrying);
+        if (result === 'refresh') result = await run(manual ? 'manual' : source, retrying && !manual);
         if (result === 'transient') {
           // Start a fresh check so a withdrawn payload can never be retried.
           if (!retrying && !manual && started && background && !stopped && !engine?.closing) {

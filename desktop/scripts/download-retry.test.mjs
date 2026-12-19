@@ -104,3 +104,22 @@ test('a manual download failure does not schedule an invisible retry', async t =
   await advance(t);
   assert.equal(f.count(), 1);
 });
+
+test('a manual refresh after a cancelled automatic retry has its own attribution', async t => {
+  const next = Promise.withResolvers();
+  const f = setup(t, 'socket hang up', next.promise);
+  await f.updates.check('startup');
+  await advance(t);
+  assert.equal(f.count(), 2);
+  const joined = f.updates.check('manual');
+  f.updates.applyRuntimeConfig({ killSwitches: { autoUpdateDownload: false } });
+  f.updater.checkForUpdates = async () => ({
+    isUpdateAvailable: true, updateInfo: { version: '0.1.6' }, downloadPromise: Promise.resolve(),
+  });
+  next.reject(new Error('net::ERR_ABORTED'));
+  await joined;
+  assert.equal(f.updates.staged.target, '0.1.6');
+  assert.deepEqual(f.finished().map(e => [e.download_retry, e.download_failure]), [
+    [false, 'connection'], [true, 'cancelled'], [false, undefined],
+  ]);
+});
