@@ -706,6 +706,7 @@ async function runComfyPromptAndDownload(opts: {
 
   const outputItems = extractComfyOutputs(completedEntry, opts.preferImages);
   const outputs: LocalMediaOutput[] = [];
+  let downloadFailure: Error | undefined;
   for (const item of outputItems) {
     const filename = item.filename!;
     const qs = new URLSearchParams({
@@ -720,7 +721,11 @@ async function runComfyPromptAndDownload(opts: {
       signal: withTimeout(opts.signal, 120_000),
     });
     if (!viewRes.ok) {
-      throw new Error(`Failed to download local output ${filename} (HTTP ${viewRes.status})`);
+      // Temporary previews may expire independently of the requested media.
+      downloadFailure ??= new Error(`Failed to download local output (HTTP ${viewRes.status})`);
+      await viewRes.body?.cancel();
+      opts.signal?.throwIfAborted();
+      continue;
     }
     const buffer = Buffer.from(await viewRes.arrayBuffer());
     const mimeType = matchingComfyMime(buffer, viewRes.headers.get('content-type'), filename, opts.preferImages);
@@ -729,6 +734,7 @@ async function runComfyPromptAndDownload(opts: {
   }
 
   if (!outputs.length) {
+    if (downloadFailure) throw downloadFailure;
     const kind = opts.preferImages ? 'image' : 'video';
     throw Object.assign(new Error(`Local generation completed without usable ${kind} output`), {
       code: 'LOCAL_OUTPUT_INVALID',

@@ -10,7 +10,7 @@ import { generateLocalImage, generateLocalVideo } from '../server/providers/loca
 
 const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
-type Candidate = [filename: string, body: Buffer, mime?: string];
+type Candidate = [filename: string, body: Buffer, mime?: string, status?: number];
 
 async function workflow(t: TestContext, files: Candidate[], onView?: () => void) {
   const outputs = Object.fromEntries(files.map(([filename], index) => [
@@ -21,7 +21,8 @@ async function workflow(t: TestContext, files: Candidate[], onView?: () => void)
     const url = new URL(req.url!, 'http://localhost');
     if (url.pathname === '/view') {
       onView?.();
-      const [, body, mime] = files.find(([name]) => name === url.searchParams.get('filename'))!;
+      const [, body, mime, status = 200] = files.find(([name]) => name === url.searchParams.get('filename'))!;
+      res.statusCode = status;
       if (mime) res.setHeader('Content-Type', mime);
       res.end(body);
       return;
@@ -126,3 +127,13 @@ for (const image of [true, false]) {
     assert.deepEqual(result.outputs.map(o => o.buffer), [expected]);
   });
 }
+
+it('retains valid media before and after an expired preview but reports download failures without usable media', async t => {
+  const expired: Candidate = ['preview.png', Buffer.alloc(0), undefined, 404];
+  const clip: Candidate = ['clip.mp4', mp4];
+  for (const files of [[clip, expired], [expired, clip]]) {
+    const video = await generateLocalVideo(await workflow(t, files));
+    assert.deepEqual(video.outputs.map(o => o.buffer), [mp4]);
+  }
+  await assert.rejects(generateLocalVideo(await workflow(t, [expired])), /HTTP 404/);
+});
