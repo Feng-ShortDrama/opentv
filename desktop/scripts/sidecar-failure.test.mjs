@@ -11,10 +11,10 @@ import { waitForSidecar } from '../src/sidecar-ipc.ts';
 
 test('readiness records only the first terminal IPC event and bounded facts', async () => {
   for (const [event, data, expected] of [
-    ['exit', [0, null], { sidecar_failure: 'exit', sidecar_exit: 'zero' }],
-    ['exit', [42, null], { sidecar_failure: 'exit', sidecar_exit: 'nonzero' }],
-    ['exit', [null, 'SIGABRT'], { sidecar_failure: 'exit', sidecar_exit: 'SIGABRT' }],
-    ['exit', [null, 'private'], { sidecar_failure: 'exit', sidecar_exit: 'other' }],
+    ['exit', [0, null], { sidecar_failure: 'exit', sidecar_stop_action: 'none', sidecar_exit: 'zero' }],
+    ['exit', [42, null], { sidecar_failure: 'exit', sidecar_stop_action: 'none', sidecar_exit: 'nonzero' }],
+    ['exit', [null, 'SIGABRT'], { sidecar_failure: 'exit', sidecar_stop_action: 'none', sidecar_exit: 'SIGABRT' }],
+    ['exit', [null, 'private'], { sidecar_failure: 'exit', sidecar_stop_action: 'none', sidecar_exit: 'other' }],
     ['error', [Object.assign(Error('private'), { code: 'private' })], { sidecar_failure: 'ipc', sidecar_errno: 'other' }],
     ['disconnect', [], { sidecar_failure: 'disconnect' }],
     ['message', [{ type: 'opentv:ready', url: 'http://127.0.0.1:0' }], { sidecar_failure: 'origin' }],
@@ -53,18 +53,21 @@ test('only a startup fault can supply an allowlisted errno and cannot settle rea
 });
 
 test('cleanup details never replace the startup failure or its original category', () => {
-  for (const [stop, expected] of [
-    [{ forced: true, code: null, signal: 'SIGKILL' }, 'forced'],
-    [{ forced: false, code: 1, signal: null }, 'abnormal'],
-    [{ forced: false, code: 0, signal: null }, 'clean'],
-    ['unconfirmed', 'unconfirmed'],
+  for (const [action, stop, expected, exit] of [
+    ['kill', { code: null, signal: 'SIGKILL' }, 'forced', 'SIGKILL'],
+    ['term', { code: null, signal: 'SIGKILL' }, 'abnormal', 'SIGKILL'],
+    ['term', { code: null, signal: 'SIGTERM' }, 'abnormal', 'SIGTERM'],
+    ['shutdown', { code: 1, signal: null }, 'abnormal', 'nonzero'],
+    ['shutdown', { code: 0, signal: null }, 'clean', 'zero'],
+    ['kill', 'unconfirmed', 'unconfirmed', undefined],
   ]) {
     const cause = Object.assign(Error('private'), { code: 'EADDRNOTAVAIL' });
     const error = sidecarFailure('port', cause);
-    recordCleanup(error, stop);
+    recordCleanup(error, action, stop);
     assert.equal(error, cause);
     assert.deepEqual(sidecarFacts(error), {
       sidecar_failure: 'port', sidecar_errno: 'EADDRNOTAVAIL', sidecar_cleanup: expected,
+      sidecar_stop_action: action, ...(exit && { sidecar_exit: exit }),
     });
   }
 });

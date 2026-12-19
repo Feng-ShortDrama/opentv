@@ -732,7 +732,7 @@ test('late IPC errors during teardown cannot replace the first readiness failure
   `);
   await assert.rejects(manager.start(), error => {
     assert.match(error.message, /Unexpected backend origin/);
-    assert.deepEqual(sidecarFacts(error), { sidecar_failure: 'origin', sidecar_cleanup: 'clean' });
+    assert.deepEqual(sidecarFacts(error), { sidecar_failure: 'origin', sidecar_cleanup: 'clean', sidecar_exit: 'zero', sidecar_stop_action: 'shutdown' });
     return true;
   });
   assert.equal(manager.isRunning(), false);
@@ -781,4 +781,34 @@ test('concurrent initial callers share one failure without starting a retry loop
   assert.equal(service.paused, true);
   assert.equal(attempts, 1);
   await service.stop();
+});
+
+test('a disconnect before external termination preserves the later exit during cleanup', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sidecar-external-'));
+  const manager = new DesktopSidecarManager({
+    appRoot: root, projectsDir: root, packaged: true,
+    onSpawn(child) {
+      child.once('message', () => {
+        // Force the order seen on macOS even when the host delivers exit first.
+        // Model an accepted IPC request, avoiding an OS-specific EPIPE fallback.
+        t.mock.method(child, 'send', () => true);
+        child.kill('SIGKILL');
+        child.emit('disconnect');
+      });
+    },
+  });
+  t.after(async () => {
+    await manager.stop();
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(path.join(root, 'server'));
+  await writeFile(path.join(root, 'server/index.mjs'), "process.on('message', () => {}); process.send('waiting');");
+  await assert.rejects(manager.start(), error => {
+    const facts = sidecarFacts(error);
+    assert.equal(facts.sidecar_failure, 'disconnect');
+    assert.equal(facts.sidecar_exit, 'SIGKILL');
+    assert.equal(facts.sidecar_stop_action, 'shutdown');
+    assert.equal(facts.sidecar_cleanup, 'abnormal');
+    return true;
+  });
 });

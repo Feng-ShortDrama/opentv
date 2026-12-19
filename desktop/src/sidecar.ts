@@ -10,7 +10,7 @@ import { prepareNetwork, sendProxy, type ProxyOptions, type ResolveProxy } from 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { access } from 'node:fs/promises';
 import { prewarmAppImage } from './prewarm.ts';
-import { recordCleanup, sidecarFailure } from './sidecar-failure.ts';
+import { recordCleanup, sidecarFailure, type StopAction } from './sidecar-failure.ts';
 import { waitForSidecar } from './sidecar-ipc.ts';
 import { asyncToolchainDirs } from '../../server/toolchain.ts';
 import { existsSync } from 'node:fs';
@@ -146,6 +146,7 @@ export class DesktopSidecarManager {
   private network?: ReturnType<typeof prepareNetwork>;
   private child: ChildProcess | null = null;
   private stopping = false;
+  private readonly stopActions = new WeakMap<ChildProcess, StopAction>();
   onUnexpectedExit?: () => void;
   private stopTask?: Promise<StopResult | undefined>;
   private lastPort?: number;
@@ -406,9 +407,13 @@ export class DesktopSidecarManager {
     } catch (error) {
       // A later IPC error or shutdown deadline must not replace the first failure.
       try {
-        recordCleanup(error, await this.stop());
+        const stopped = await this.stop();
+        // The child can already have exited between disconnect and this catch.
+        const exited = child.pid && (child.exitCode !== null || child.signalCode != null);
+        recordCleanup(error, this.stopActions.get(child) ?? 'none',
+          exited ? { code: child.exitCode, signal: child.signalCode } : stopped);
       } catch {
-        recordCleanup(error, 'unconfirmed');
+        recordCleanup(error, this.stopActions.get(child) ?? 'none', 'unconfirmed');
       }
       throw error;
     }
@@ -442,6 +447,7 @@ export class DesktopSidecarManager {
       let settled = false;
       let forced = false;
       const force = (reason: string) => {
+        this.stopActions.set(child, 'kill');
         forced = true;
         this.diagnostics?.logger.log('sidecar', 'warn', 'forced_stop', { reason });
         killSidecarTree(child);
@@ -465,13 +471,17 @@ export class DesktopSidecarManager {
         if (settled) return;
         try {
           if (process.platform === 'win32' && child.pid) force('ipc_unavailable');
-          else child.kill('SIGTERM');
+          else {
+            this.stopActions.set(child, 'term');
+            child.kill('SIGTERM');
+          }
         } catch {
           // The process may already be exiting.
         }
       };
       if (child.connected) {
         try {
+          this.stopActions.set(child, 'shutdown');
           child.send('opentv:shutdown', error => { if (error) terminate(); });
         } catch {
           terminate();

@@ -20,8 +20,8 @@ it('adds bounded sidecar facts only to a live sidecar-stage failure', async t =>
     await collector.close();
     await rm(dir, { recursive: true, force: true });
   });
-  const error = sidecarFailure('exit', Error('private-example'), { signal: 'SIGTERM', startupErrno: 'EADDRINUSE' });
-  recordCleanup(error, 'unconfirmed');
+  const error = sidecarFailure('disconnect', Error('private-example'), { startupErrno: 'EADDRINUSE' });
+  recordCleanup(error, 'term', { signal: 'SIGKILL' });
   for (const stage of ['sidecar', 'window', 'untrusted', 'cancel']) {
     const health = createSessionHealth(tracker, dir, '0.1.4', 'stable', { warm: true });
     health.electronReady();
@@ -35,7 +35,8 @@ it('adds bounded sidecar facts only to a live sidecar-stage failure', async t =>
   assert.equal(launches.length, 3);
   assert.partialDeepStrictEqual(launches[0].properties, {
     launch_type: 'cold', startup_type: 'warm', outcome: 'failure', failure_stage: 'sidecar', error_category: 'runtime',
-    sidecar_failure: 'exit', sidecar_exit: 'SIGTERM', sidecar_errno: 'EADDRINUSE', sidecar_cleanup: 'unconfirmed',
+    sidecar_failure: 'disconnect', sidecar_exit: 'SIGKILL', sidecar_errno: 'EADDRINUSE',
+    sidecar_cleanup: 'abnormal', sidecar_stop_action: 'term',
   });
   for (const event of launches.slice(1)) assert.equal(event.properties?.sidecar_failure, undefined);
   assert.ok(!JSON.stringify(launches).includes('private-example'));
