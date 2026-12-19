@@ -60,6 +60,23 @@ export function createShutdown(
   let quitRequested = false;
   let state: 'running' | 'stopping' | 'stopped' = 'running';
 
+  // Once the service has stopped there is no later pre-quit drain and no
+  // install marker for a failed preflight. Flush only the tracking queue.
+  async function drainFailure() {
+    if (!tracking) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        new Promise<void>(resolve => { timer = setTimeout(resolve, 1250); }),
+        tracking.flushFailure ? tracking.flushFailure() : tracking.flush(),
+      ]);
+    } catch {
+      console.warn('quit_update_failure_flush_failed');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // A native handoff can throw, emit an error, or do both. Preserve the
   // first cause before recovery starts another copy of the application.
   function watchHandoff(updater: Updater, target: string, mode: 'quit' | 'startup') {
@@ -115,6 +132,7 @@ export function createShutdown(
         if (!prepared) {
           if (target && 'error' in result && (restart || result.status !== 'offline')) {
             tracking?.report({ type: 'install_finished', target, mode, ...installFailure(result.error) });
+            if (committed) await drainFailure();
           }
           if (restart) {
             restart.autoInstallOnAppQuit = false;
@@ -158,7 +176,7 @@ export function createShutdown(
         armed.updater.autoInstallOnAppQuit = false;
         try {
           tracking?.report({ type: 'install_finished', target: armed.target, mode, ...installFailure(error) });
-          await tracking?.flushFailure?.();
+          await drainFailure();
         } catch {
           console.warn('quit_update_failure_flush_failed');
         }
