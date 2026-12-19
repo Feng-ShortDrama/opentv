@@ -994,7 +994,6 @@ export async function importProjectAssetAndAttach(
       throw error;
     }
 
-    await publishCover?.();
     emitEvent({
       type: 'node:updated',
       projectId: touchedCanvas.projectId,
@@ -1008,6 +1007,8 @@ export async function importProjectAssetAndAttach(
       canvasId: touchedCanvas.id,
       payload: { canvas: touchedCanvas },
     });
+    // Publish the committed revision before cover generation can let later edits overtake it.
+    await publishCover?.();
   }
 
   emitEvent({
