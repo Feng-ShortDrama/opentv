@@ -284,7 +284,7 @@ export async function generateViaH3NcnnCli(
   const cfg = resolveH3NcnnConfig(opts.baseUrl, opts.notes);
   if (!hasH3NcnnWeights(cfg.modelDir)) {
     throw localFailure(Object.assign(new Error(
-      `h3-ncnn-vulkan weights not found in "${cfg.modelDir}". Download nihui-szyl/h3-ncnn or run setup-h3.sh --engine h3-ncnn.`,
+      'h3-ncnn-vulkan weights not found. Open Local H3 settings and select Download Weights.',
     ), { code: 'H3_WEIGHTS_MISSING' }), 'weights');
   }
 
