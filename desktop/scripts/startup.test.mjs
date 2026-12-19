@@ -1,3 +1,4 @@
+import './sidecar-failure.test.mjs';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { execFile } from 'node:child_process';
