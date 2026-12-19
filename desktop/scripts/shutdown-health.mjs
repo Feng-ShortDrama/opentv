@@ -48,6 +48,53 @@ export function testShutdownHealth(desktopFixture) {
     return { ...f, reporter, file: path.join(f.logs, 'sentry', 'stable', 'outbox.json') };
   }
 
+  for (const reason of ['clean-exit', 'killed', 'crashed', 'oom', 'destroyed']) {
+    test('pending quit records renderer evidence without recovery for ' + reason, async t => {
+      const stopping = Promise.withResolvers();
+      const payloads = [];
+      const f = await diagnosticsFixture(t, async (_, init) => {
+        payloads.push(JSON.parse(init.body.split('\n')[2]));
+        return new Response(null);
+      }, { stopping });
+      f.window.emit('ready-to-show');
+      const read = file => JSON.parse(readFileSync(file, 'utf8'));
+      const session = path.join(f.logs, 'sentry', 'stable', 'session.json');
+      const marker = path.join(f.logs, 'crash-marker.json');
+      const contents = f.window.webContents;
+      const navigations = f.navigations.length;
+      f.app.quit();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(f.actions.includes('stop'));
+      assert.equal(f.window.isDestroyed(), false);
+      assert.equal(read(f.marker).state, 'running');
+      const fatal = reason === 'crashed' || reason === 'oom';
+      if (reason === 'destroyed') contents.emit('destroyed');
+      const details = { reason: reason === 'destroyed' ? 'crashed' : reason, exitCode: 1 };
+      contents.emit('render-process-gone', {}, details);
+      f.app.emit('render-process-gone', {}, contents, details);
+      await f.reporter.flush();
+      const observed = {
+        state: read(f.marker).state, crashed: read(session).crashed,
+        marker: existsSync(marker) ? read(marker).reason : null,
+        events: payloads.filter(item => item.level === 'fatal').length,
+      };
+      f.window.emit('session-end');
+      stopping.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      f.app.emit('quit');
+      assert.equal(f.navigations.length, navigations);
+      assert.equal(f.pages.length, 0);
+      assert.deepEqual(observed, {
+        state: fatal ? 'crashed' : 'running', crashed: fatal,
+        marker: fatal ? reason : null, events: fatal ? 1 : 0,
+      });
+      assert.equal(read(f.marker).state, fatal ? 'crashed' : 'exited');
+      assert.equal(read(session).crashed, fatal);
+      const reasonCode = reason === 'oom' ? 'renderer_oom' : 'renderer_crash';
+      assert.equal(read(f.marker).endReason, fatal ? reasonCode : 'windows_session_end');
+    });
+  }
+
   test('Sentry uses the default Electron session for both PAC and direct routes', async t => {
     const requests = [];
     const f = await diagnosticsFixture(t, async function (url, init) {
@@ -106,6 +153,7 @@ export function testShutdownHealth(desktopFixture) {
       f.window.emit('ready-to-show');
       const read = file => JSON.parse(readFileSync(file, 'utf8'));
       const session = path.join(f.logs, 'sentry', 'stable', 'session.json');
+      const navigations = f.navigations.length;
       if (late) f.window.emit('session-end');
       f.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
       f.window.emit('session-end');
@@ -117,6 +165,7 @@ export function testShutdownHealth(desktopFixture) {
       assert.ok(read(session).end);
       assert.equal(read(session).crashed, !late);
       assert.equal(read(session).errors, late ? 0 : 1);
+      if (late) assert.equal(f.navigations.length, navigations);
     });
   }
 
