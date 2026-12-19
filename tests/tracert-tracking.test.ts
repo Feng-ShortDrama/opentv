@@ -23,10 +23,7 @@ import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts'
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { cancelPendingLogin, clearOpenDesignCaches, isLoginPending, startLogin } from '../server/providers/opendesign.ts';
 import { NodeValidationError, WorkflowExecutor } from '../server/workflows/executor.ts';
-import {
-  OpenTvTracker, extractRequestTrackingContext,
-  readTrackingIdentitySync, saveInstallationAttribution,
-} from '../server/tracking.ts';
+import { OpenTvTracker, extractRequestTrackingContext, readTrackingIdentitySync, saveInstallationAttribution } from '../server/tracking.ts';
 import { publicSkillTrackingId } from '../shared/skill-catalog.ts';
 import {
   buildOpenDesignOutboundUrl,
