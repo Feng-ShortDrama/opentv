@@ -1,4 +1,4 @@
-import { invalidScultaOutput } from '../i18n/sculta.ts';
+import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
 import { contentPolicyCategory } from '../../../shared/content-policy.ts';
 import { outputPolicyNotice } from '../i18n/content-policy.ts';
@@ -163,6 +163,11 @@ function displayPolicy(raw: string) {
 
 export function isContentSafetyError(raw: string): boolean {
   return displayPolicy(raw) !== undefined;
+}
+
+export function scultaOutputError(input: unknown, t: Pick<TranslationDict, 'invalidScultaOutput'>) {
+  const match = /Sculta produced an invalid (PNG|GLB|SVG) file/.exec(extractRawMessage(input));
+  return match ? t.invalidScultaOutput(match[1]) : undefined;
 }
 
 export function formatUserError(
@@ -444,8 +449,6 @@ export function formatUserError(
   if (/linkFolder\s+requires|path\s+is\s+not\s+a\s+directory|rootDir\s+is\s+required/i.test(raw)) {
     return isZh ? '请选择有效的本地文件夹路径' : 'Choose a valid local folder path.';
   }
-  const invalidSculta = /Sculta produced an invalid (PNG|GLB|SVG) file/.exec(raw);
-  if (invalidSculta) return invalidScultaOutput[locale](invalidSculta[1]);
   if (/sculta|glbRelativePath\s+is\s+required|3d\s+model\s+not\s+found/i.test(raw)) {
     return isZh ? '3D 模型生成或加载失败，请检查参数后重试' : '3D model generation or loading failed. Please try again.';
   }

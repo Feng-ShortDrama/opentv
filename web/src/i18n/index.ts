@@ -35,6 +35,7 @@ const koNavigation = {
 
 export const navigationOverrides = { 'ja-JP': jaNavigation, 'ko-KR': koNavigation };
 const ja = { ...en,
+  invalidScultaOutput: (format: string) => `Sculta が出力した ${format} ファイルの形式が無効なため保存されませんでした。Sculta のバージョンを確認して再試行してください。`,
   plugins: { ...en.plugins, repair: '修復', staleSession: 'HTTP セッションの認証情報またはアドレスが無効です。「修復」を選んでこのアプリに再接続してください。' },
   desktopControls: { projects: '開いているプロジェクト', model: 'モデル名', script: 'モデリングスクリプト' },
   openskydive: openskydiveJa,
@@ -51,6 +52,7 @@ const ja = { ...en,
   ...jaNavigation,
 } };
 const ko = { ...en,
+  invalidScultaOutput: (format: string) => `Sculta에서 출력한 ${format} 파일 형식이 잘못되어 저장되지 않았습니다. Sculta 버전을 확인하고 다시 시도하세요.`,
   plugins: { ...en.plugins, repair: '복구', staleSession: 'HTTP 세션 인증 정보 또는 주소가 유효하지 않습니다. ‘복구’를 선택해 이 앱에 다시 연결하세요.' },
   desktopControls: { projects: '열린 프로젝트', model: '모델 이름', script: '모델링 스크립트' },
   openskydive: openskydiveKo,

@@ -1,3 +1,4 @@
+import { getTranslations } from '../web/src/i18n/index.ts';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -8,6 +9,7 @@ import { classifyNodeError } from '../web/src/utils/monetization.ts';
 import {
   extractRequiredCredits,
   formatUserError,
+  scultaOutputError,
   isContentSafetyError,
 } from '../web/src/utils/errorDisplay.ts';
 
@@ -301,7 +303,7 @@ describe('OPEND-7565: one content safety check for canvas, adaptation and server
 it('explains invalid Sculta formats in both languages', () => {
   for (const format of ['PNG', 'GLB', 'SVG']) {
     const message = `Sculta produced an invalid ${format} file.`;
-    assert.match(formatUserError(message, 'en-US'), new RegExp(`invalid ${format}`));
-    assert.match(formatUserError(message, 'zh-CN'), new RegExp(`${format} 文件格式无效`));
+    assert.match(scultaOutputError(message, getTranslations('en-US')) ?? '', new RegExp(`invalid ${format}`));
+    assert.match(scultaOutputError(message, getTranslations('zh-CN')) ?? '', new RegExp(`${format} 文件格式无效`));
   }
 });
