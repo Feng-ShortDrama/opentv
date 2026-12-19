@@ -1869,11 +1869,17 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
     };
 
-    await this.updateAssetIndex(project, (index) => {
+    const signal = opened?.signal ?? opts.signal;
+    // The index mutation commits the import. Cancellation before it owns only the new copy.
+    await this.updateAssetIndex(project, async (index) => {
+      if (signal?.aborted) {
+        await rm(absPath, { force: true });
+        signal.throwIfAborted();
+      }
       index[item.relativePath] = item;
     });
 
-    const publish = () => this.ensureProjectCover(project, kind, relativePath, absPath, opened?.signal ?? opts.signal);
+    const publish = () => this.ensureProjectCover(project, kind, relativePath, absPath, signal);
     if (opts.deferCover) opts.deferCover(publish);
     else await publish();
     return item;

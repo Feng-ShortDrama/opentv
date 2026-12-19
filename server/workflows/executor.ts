@@ -2062,10 +2062,17 @@ export class WorkflowExecutor {
     return { outputAssets: savedRefs, outputMetadataSource: measured ? 'file' as const : undefined };
   }
 
+  private async clearFailedVideoReceipt(project: ProjectMetadata, order: VideoOrder) {
+    const jobId = order.jobId ?? order.id;
+    // One pending file guards the batch. A failed take cannot release its paid siblings.
+    if (project.videoOrders?.some(other => (other.jobId ?? other.id) === jobId && other.status !== 'failed')) return;
+    await new ExecutionReceipt(project.rootDir, order.canvasId, order.nodeId).clearIfPending(jobId);
+  }
+
   private async recordVideoOrder(projectId: string, order: VideoOrder) {
     const project = await this.store.addProjectCost(projectId, order.take.costUsd ?? 0, order);
     if (order.status === 'failed') {
-      await new ExecutionReceipt(project.rootDir, order.canvasId, order.nodeId).clearIfPending(order.jobId ?? order.id);
+      await this.clearFailedVideoReceipt(project, order);
     }
     emitEvent({ type: 'project:updated', projectId, payload: { project } });
   }
@@ -2077,7 +2084,7 @@ export class WorkflowExecutor {
     const { canvasId, nodeId } = order;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
     if (order.status === 'saved' || order.status === 'failed') {
-      if (order.status === 'failed') await receipt.clearIfPending(order.jobId ?? order.id);
+      if (order.status === 'failed') await this.clearFailedVideoReceipt(project, order);
       else await receipt.finishRecovered(order.id, order.completionDigest);
       return { status: order.status };
     }
@@ -3374,9 +3381,9 @@ export class WorkflowExecutor {
           ? error.message
           : String(error);
       // Only definite submit rejections can release a dispatched operation.
-      const rejected = (error instanceof OpenDesignMediaError || error instanceof LinkError)
+      const rejected = ((error instanceof OpenDesignMediaError && error.phase === 'submit') || error instanceof LinkError)
         && [400, 401, 402, 403, 429].includes(error.status ?? 0);
-      const rejectionCode = rejected
+      const rejectionCode = rejected || (error instanceof OpenDesignMediaError && error.authExpired)
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
         : undefined;
