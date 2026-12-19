@@ -196,6 +196,7 @@ const mode = args.at(-1).split('CASE:').at(-1).split('<')[0].trim();
 fs.appendFileSync(__dirname + '/calls', mode + '\\n');
 const emit = event => console.log(JSON.stringify(event));
 if (mode === 'empty') process.exit();
+if (mode === 'example') { console.log('Log sample'); console.log('Error: file unavailable'); console.log('Check path'); process.exit(); }
 if (mode === 'blank') console.log('');
 else if (mode === 'tool') emit({type:'tool_result', callId:'x', status:'completed', result:'PRIVATE'});
 else if (mode === 'failedTool') emit({type:'tool_result', status:'error', result:'PRIVATE'});
@@ -278,4 +279,23 @@ if (args.includes('--help')) console.log('help mentions MISSING_CREDENTIAL and D
   await rm(bin);
   clearAgentDiscoveryCache();
   await assert.rejects(send(), { code: 'dsh_cli_unavailable' });
+});
+
+test('DSH preserves plain multiline answers containing example diagnostics', async t => {
+  const { runtime, projectId } = await fixture(t, 'dsh', dshScript);
+  const { id } = await runtime.createSession(projectId, { agentId: 'dsh' });
+  const result = await runtime.sendMessage(projectId, id, { content: 'CASE:example' });
+  assert.equal(result.messages.at(-1)?.content, 'Log sample\nError: file unavailable\nCheck path');
+});
+
+test('DSH text nodes reject terminal errors with partial text and accept plain log examples', async t => {
+  const { dir } = await fixture(t, 'dsh', dshScript);
+  const { generateLocalAgentText, setLocalAgentBinaryResolverForTests } = await import('../../server/providers/local-agent-text.ts');
+  setLocalAgentBinaryResolverForTests(() => path.join(dir, process.platform === 'win32' ? 'dsh.cmd' : 'dsh'));
+  t.after(() => setLocalAgentBinaryResolverForTests(null));
+  const run = (mode: string) => generateLocalAgentText({
+    agentId: 'dsh', messages: [{ role: 'user', content: 'CASE:' + mode }],
+  });
+  await assert.rejects(run('turn.failed'), { code: 'dsh_terminal_error' });
+  assert.equal((await run('example')).content, 'Log sample\nError: file unavailable\nCheck path');
 });

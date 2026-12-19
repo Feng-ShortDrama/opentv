@@ -4128,6 +4128,7 @@ ${choiceHint}
               reject(error);
               return;
             }
+            if (dsh) fullText = dsh.answer(fullText);
             if (!dsh && code !== 0) {
               reject(failure(hermesCredential ? 'MISSING_CREDENTIAL' : stderr));
               return;

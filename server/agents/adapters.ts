@@ -31,7 +31,9 @@ import {
   normalizeOpenTvToolName,
 } from '../../shared/agent-utils.ts';
 import { adoptAgentProcess, agentInvocation, resolveCliBinary, type BuiltinAgentDef } from './discovery.ts';
-import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
+import { dshFailure } from './dsh-errors.ts';
+import { DshTurn } from './dsh-turn.ts';
+import { buildDshHeadlessArgs } from './dsh-recovery.ts';
 
 const STALE_SESSION_RE =
   /(?:thread|session|conversation|rollout).*(?:not found|missing|does not exist|expired|invalid|unknown)|(?:no conversation found|no session found|could not resume|failed to resume|cannot resume|could not load|failed to load|cannot load|unknown session|session expired)/i;
@@ -2109,8 +2111,11 @@ export async function runDshHeadlessAdapter(opts: {
     mcpUrl: opts.mode === 'plan' ? undefined : opts.mcpUrl,
     cwd: opts.cwd,
   });
-  const command = await agentInvocation(opts.bin, args);
+  const command = await agentInvocation(opts.bin, args).catch(() => {
+    throw dshFailure('launch_error', 'Could not launch the DSH CLI.');
+  });
   await opts.callbacks.onStatus('connecting', 'DeepSeek Harness (dsh)');
+  opts.signal.throwIfAborted();
   const msgId = randomUUID();
 
   await new Promise<void>((resolve, reject) => {
@@ -2126,8 +2131,7 @@ export async function runDshHeadlessAdapter(opts: {
     );
     let buf = '';
     let fullText = '';
-    let stderr = '';
-    let lastErr = '';
+    const dsh = new DshTurn();
     let settled = false;
 
     const onAbort = () => {
@@ -2144,14 +2148,12 @@ export async function runDshHeadlessAdapter(opts: {
     opts.signal.addEventListener('abort', onAbort, { once: true });
 
     const handleLine = (line: string) => {
-      const parsed = parseDshOutputLine(line);
+      const parsed = dsh.line(line);
       if (parsed.kind === 'delta' && parsed.text) {
         if (parsed.snapshot && fullText.trimEnd() === parsed.text.trimEnd()) return;
         fullText += parsed.text;
         void opts.callbacks.onStatus('streaming');
         void opts.callbacks.onMessageDelta(msgId, parsed.text);
-      } else if (parsed.kind === 'error' && parsed.text) {
-        lastErr = parsed.text;
       }
     };
 
@@ -2164,14 +2166,12 @@ export async function runDshHeadlessAdapter(opts: {
       for (const line of lines) handleLine(line);
     });
     child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (chunk: string) => {
-      stderr = (stderr + chunk).slice(-8000);
-    });
-    child.once('error', (err) => {
+    child.stderr.on('data', (chunk: string) => dsh.stderr(chunk));
+    child.once('error', () => {
       opts.signal.removeEventListener('abort', onAbort);
       if (!settled) {
         settled = true;
-        reject(err);
+        reject(dshFailure('launch_error', 'Could not launch the DSH CLI.'));
       }
     });
     child.once('close', (code) => {
@@ -2179,15 +2179,10 @@ export async function runDshHeadlessAdapter(opts: {
       if (settled) return;
       if (buf.trim()) handleLine(buf);
       settled = true;
-      if (opts.signal.aborted) {
-        resolve();
-        return;
-      }
-      if (code !== 0 || (lastErr && !fullText.trim())) {
-        const detail = redactDiagnostic((lastErr || stderr).trim());
-        reject(agentExitError(detail || `DeepSeek Harness exited with code ${code ?? 'unknown'}`, code));
-        return;
-      }
+      if (opts.signal.aborted) return reject(opts.signal.reason);
+      const reason = dsh.failure(code, Boolean(fullText.trim()), false);
+      if (reason) return reject(dshFailure(reason, 'DSH text generation failed.'));
+      fullText = dsh.answer(fullText);
       void Promise.resolve(
         fullText.trim() ? opts.callbacks.onMessageComplete(msgId, fullText.trimEnd(), 'final_answer') : undefined,
       ).then(() => resolve(), reject);

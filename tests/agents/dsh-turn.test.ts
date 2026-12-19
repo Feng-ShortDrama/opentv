@@ -24,6 +24,8 @@ test('DSH requires explicit recovery after ordinary errors and never clears term
   ]) {
     assert.equal(outcome([draft, end, complete], 0, true), 'terminal_error');
   }
+  assert.equal(outcome([draft, 'Error: private']), 'reported_error');
+  assert.equal(outcome([draft, 'Error: private', complete]), undefined);
   assert.equal(outcome([error, draft]), 'reported_error');
   assert.equal(outcome([complete, error]), 'reported_error');
   assert.equal(outcome([error, complete]), undefined);

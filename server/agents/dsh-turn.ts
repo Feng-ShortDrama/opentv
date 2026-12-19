@@ -6,6 +6,9 @@ function record(value: unknown): Record<string, unknown> {
 
 // State belongs to one child. No raw errors, tool payloads or stderr in the result.
 export class DshTurn {
+  private structured = false;
+  private plainDiagnostic = false;
+  private plainAnswer = '';
   private terminal = false;
   private pending = false;
   private completed = false;
@@ -26,7 +29,10 @@ export class DshTurn {
   line(line: string) {
     this.lines++;
     this.blank = line === '';
+    let json = false;
     const parsed = parseDshOutputLine(line, (type, event) => {
+      json = true;
+      if (type) this.structured = true;
       const end = type === 'final' || type === 'done' || type === 'turn.completed' ||
         (type === 'status' && event.phase === 'turn_end');
       const fatal = type === 'fatal' || type === 'turn.failed' || type === 'run.failed';
@@ -45,16 +51,27 @@ export class DshTurn {
       }
     });
     if (parsed.kind === 'error') {
-      this.pending = true;
-      if (/^Fatal:/i.test(line.trim())) this.terminal = true;
-    }
+      if (json) this.pending = true;
+      else {
+        // Default headless stdout is assistant text. Defer diagnostic-looking
+        // lines until a clean exit so a failing CLI cannot stream its errors.
+        this.plainDiagnostic = true;
+        if (this.structured) this.pending = true;
+        this.plainAnswer += parsed.text + '\n';
+        if (this.structured && /^Fatal:/i.test(line.trim())) this.terminal = true;
+      }
+    } else if (parsed.kind === 'delta' && !this.structured) this.plainAnswer += parsed.text;
     if (parsed.toolCall?.status === 'completed') this.toolCompleted = true;
     return parsed;
   }
 
+  answer(text: string) {
+    return this.plainDiagnostic && !this.structured ? this.plainAnswer : text;
+  }
+
   failure(code: number | null, hasText: boolean, hasTool: boolean) {
     if (this.terminal) return this.credential ? 'missing_credential' : 'terminal_error';
-    if (code !== 0 || this.pending) {
+    if (code !== 0 || this.pending || (this.plainDiagnostic && !hasText && !this.completed)) {
       if (this.credential || /^(?:dsh: )?MISSING_CREDENTIAL$/m.test(this.stderrTail)) return 'missing_credential';
       if (this.provider) return 'missing_provider';
       return code !== 0 ? 'nonzero_exit' : 'reported_error';
