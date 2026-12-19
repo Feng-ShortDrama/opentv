@@ -9,8 +9,14 @@ const provider = { id: 'custom-local', kind: 'local-video', name: 'Synthetic', e
 for (const engine of ['freevideo', 'comfyui', 'sglang', 'tela', 'h3c', 'h3-ncnn'] as const) {
   const models = buildLocalVideoModels(provider, engine);
   test(`${engine} keeps local prices and engine capabilities`, () => {
-    const image = models.find(m => m.modality === 'image')!;
-    assert.equal(image.supportedModes?.includes('image-to-image'), engine === 'tela');
+    const image = models.find(m => m.modality === 'image');
+    if (engine === 'h3c' || engine === 'h3-ncnn') {
+      assert.equal(image, undefined);
+      assert.ok(models.some(m => m.modality === 'video'));
+    } else {
+      assert.ok(image);
+      assert.equal(image.supportedModes?.includes('image-to-image'), engine === 'tela');
+    }
     for (const model of models) {
       assert.equal(getModelPresentation(model).tags.some(t => t.id === 'value'), false);
       assert.equal(model.priceLabel, 'Local · Free');
