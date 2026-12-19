@@ -16,7 +16,7 @@ import { repairOnce } from '../remake/retake.ts';
 import { captureEnding, filmSequence, noteEnding, priorState, productionSequence, reviewFilm, shootingSchedule } from '../remake/production-review.ts';
 import type { TakeReviewer } from '../remake/take-observer.ts';
 import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake/keyframe-review.ts';
-import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
+import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts'; import { clearFailedVideoReceipt } from './receipt-protection.ts';
 import { MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
 import { bindExecutionProvider } from './execution-provider.ts';
