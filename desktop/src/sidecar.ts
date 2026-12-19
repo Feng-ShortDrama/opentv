@@ -294,6 +294,9 @@ export class DesktopSidecarManager {
       OPENTV_PROJECTS_DIR: this.projectsDir,
       OPENTV_API_ENV: API_ENV,
       ...(API_ENV === 'test' && process.env.OPENTV_PRISM_ENV !== 'off' ? { OPENTV_PRISM_ENV: 'dev' } : {}),
+      ...(networkEnv.OPENTV_PRISM_PRICING_RESOURCE_ID?.trim()
+        ? { OPENTV_PRISM_PRICING_RESOURCE_ID: networkEnv.OPENTV_PRISM_PRICING_RESOURCE_ID.trim() }
+        : {}),
       ...(desktopEnvironment?.candidate ? {
         AMR_HOME: desktopEnvironment.candidate.velaHome,
         OPENTV_CONFIG_PATH: path.join(desktopEnvironment.candidate.home, 'config.json'),

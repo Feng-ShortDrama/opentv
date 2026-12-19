@@ -1,19 +1,25 @@
+import { confirmedMediaQuote } from '../../shared/media-estimate.ts';
+import { draftScope } from '../../shared/canvas-drafts.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import type { OpenDesignVideoOptions } from './opendesign-video-options.ts';
 import { amrHeaders } from './amr-request.ts';
 import { contentPolicyCategory } from '../../shared/content-policy.ts';
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginError, type AuthStage } from '../../shared/account-login.ts';
-import { loginFields, type PendingLoginState, type Reauthorization, reauthSatisfied, verifyKeptRuntime, VelaLoginProgress } from './vela-login.ts';
+import {
+  loginFields, type PendingLoginState, readLoginOutput, type Reauthorization,
+  reauthSatisfied, terminateLoginTree, verifyKeptRuntime, VelaLoginProgress,
+} from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
-import { readConfigBytes, writePrivateConfig } from './private-config.ts';
+import { assertVelaProfileEndpoints, buildEndpointMismatchAccountStatus, isProfileEndpointMismatchError, readVelaProfile, recoverEndpointMismatch, resolveLegacyVelaIdentity, type VelaProfile } from './vela-profile.ts';
+export async function endpointMismatchAccountStatus(error: unknown): Promise<AccountStatus | null> { return isProfileEndpointMismatchError(error) ? buildEndpointMismatchAccountStatus({ connectorInstalled: Boolean(await resolveVelaBinary()), loginFields: pendingLogin ? loginFields(pendingLogin) : undefined, lastLoginError, errorMessage: error.message }) : null; }
+import { writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
 import { API_ENV, desktopEnvironment, endpoints } from '../../shared/api-environment.ts';
 import { downloadVideoContent, isUnconfirmedVideoTask, markPendingVideoOrder, mediaPollDelay, NEEDS_RECONCILIATION, submitImageWithRecovery, videoPollState, type VideoPollState } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
-import { execFileSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -123,25 +129,6 @@ const ACCOUNT_REMOTE_TIMEOUT_MS = 8_000;
 export interface GetAccountStatusOptions {
   workspaceId?: string;
   workspaceByUser?: Record<string, string>;
-}
-
-interface VelaProfile {
-  linkUrl?: string;
-  linkBaseUrl?: string;
-  apiUrl?: string;
-  controlKey?: string;
-  controlKeyId?: string;
-  runtimeKey?: string;
-  pendingLogin?: unknown;
-  user?: {
-    id?: string;
-    email?: string;
-    name?: string;
-  };
-}
-
-interface VelaConfigFile {
-  profiles?: Record<string, VelaProfile>;
 }
 
 export interface AccountLoginAttribution {
@@ -545,10 +532,8 @@ export function parseOpenDesignBillingSnapshot(payload: unknown): OpenDesignBill
     typeof plan?.interval === 'string' && plan.interval.trim() ? plan.interval.trim() : undefined;
   const billingMode =
     typeof obj.billingMode === 'string' && obj.billingMode.trim() ? obj.billingMode.trim() : undefined;
-  const expiresAt =
-    (typeof wallet?.expiresAt === 'string' && wallet.expiresAt.trim()) ||
-    (typeof plan?.currentPeriodEnd === 'string' && plan.currentPeriodEnd.trim()) ||
-    undefined;
+  const planPeriodEnd = typeof plan?.currentPeriodEnd === 'string' && plan.currentPeriodEnd.trim();
+  const expiresAt = (typeof wallet?.expiresAt === 'string' && wallet.expiresAt.trim()) || planPeriodEnd || undefined;
   const updatedAt =
     (typeof wallet?.updatedAt === 'string' && wallet.updatedAt.trim()) ||
     (typeof obj.updatedAt === 'string' && obj.updatedAt.trim()) ||
@@ -560,6 +545,7 @@ export function parseOpenDesignBillingSnapshot(payload: unknown): OpenDesignBill
     ...(rechargeCreditsUsd !== undefined ? { rechargeCreditsUsd } : {}),
     ...(planTier ? { planTier } : {}),
     ...(planStatus ? { planStatus } : {}),
+    ...(planPeriodEnd && Number.isFinite(Date.parse(planPeriodEnd)) ? { planPeriodEnd } : {}),
     ...(billingInterval ? { billingInterval } : {}),
     ...(billingMode ? { billingMode } : {}),
     ...(expiresAt ? { expiresAt } : {}),
@@ -645,17 +631,19 @@ function buildSelectionKey(options?: GetAccountStatusOptions): string {
   ]);
 }
 
-type AccountRequestOptions = { signal?: AbortSignal; intent?: { target: string } };
+type AccountRequestOptions = { workspaceId?: string; signal?: AbortSignal; method?: 'GET' | 'POST'; body?: unknown; headers?: Record<string, string>; intent?: { target: string } };
 
 function requestOpenDesign(input: { kind: 'catalog' } | ({ kind: 'account'; url: string; token: string } & AccountRequestOptions)) {
   const account = input.kind === 'account' ? input : undefined;
+  const payload = account?.body !== undefined ? account.body : account?.intent;
   return amrFetch(account?.url ?? 'https://go.open-design.ai/models/', {
-    method: account?.intent ? 'POST' : 'GET',
-    body: account?.intent ? JSON.stringify(account.intent) : undefined,
+    method: account?.method ?? (payload !== undefined ? 'POST' : 'GET'),
+    body: payload !== undefined ? JSON.stringify(payload) : undefined,
     headers: account ? {
-      Authorization: `Bearer ${account.token}`,
-      Accept: 'application/json',
-      ...(account.intent ? { 'Content-Type': 'application/json' } : {}),
+      ...account.headers,
+      ...(account.token ? { Authorization: `Bearer ${account.token}` } : {}),
+      Accept: 'application/json', ...buildOpenDesignWorkspaceHeaders(account.workspaceId),
+      ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
     } : undefined,
     signal: account?.signal ?? AbortSignal.timeout(account ? ACCOUNT_REMOTE_TIMEOUT_MS : 6000),
     redirect: account ? 'error' : 'follow',
@@ -668,18 +656,14 @@ export async function fetchPublicGoCatalog() {
   return response.text();
 }
 
-export async function fetchOpenDesignJson(
-  url: string,
-  token: string,
-  options: AccountRequestOptions = {},
-): Promise<{ ok: boolean; status: number; data?: unknown; networkError?: boolean }> {
+export async function fetchOpenDesignJson(url: string, token: string, options: AccountRequestOptions = {}): Promise<{
+  ok: boolean; status: number; data?: unknown; errorData?: unknown; networkError?: boolean;
+}> {
   try {
     const res = await requestOpenDesign({ kind: 'account', url, token, ...options });
-    if (!res.ok) {
-      return { ok: false, status: res.status };
-    }
-    const data = await res.json().catch(() => undefined);
-    return { ok: true, status: res.status, data };
+    const parsed = await res.json().catch(() => undefined);
+    if (!res.ok) return { ok: false, status: res.status, ...(parsed !== undefined ? { errorData: parsed } : {}) };
+    return { ok: true, status: res.status, data: parsed };
   } catch {
     return { ok: false, status: 0, networkError: true };
   }
@@ -797,7 +781,7 @@ function resolveHomeDir(): string {
   return envHome?.trim() || os.homedir();
 }
 
-function sharedOpenDesignCredentialsDir(): string {
+export function sharedOpenDesignCredentialsDir(): string {
   const home = resolveHomeDir();
   if (process.platform === 'darwin') {
     return path.join(home, 'Library', 'Application Support', 'OpenDesign', 'account', 'credentials');
@@ -833,7 +817,7 @@ function isolatedVelaHome() {
   if (!desktopEnvironment && process.env.OPENTV_DESKTOP_APP === '1') return process.env.AMR_HOME;
 }
 
-function buildVelaEnv(amrHome = isolatedVelaHome()): NodeJS.ProcessEnv {
+export function buildVelaEnv(amrHome = isolatedVelaHome()): NodeJS.ProcessEnv {
   // Keep loopback fixtures on the same upstream as the source provider.
   const { profileName, apiUrl, linkUrl } = resolveAmrProfile();
   const pin = desktopEnvironment || profileName !== 'prod';
@@ -849,74 +833,60 @@ function buildVelaEnv(amrHome = isolatedVelaHome()): NodeJS.ProcessEnv {
   };
 }
 
-function matchesEndpoint(value: unknown, expected: string) {
-  const url = nonEmptyString(value)?.replace(/\/$/, '');
-  if (!url || url === expected) return true;
-  // Source tests use local mock upstreams. Packaged clients never honor URL overrides.
-  return !desktopEnvironment && resolveAmrProfile().profileName === 'prod' && URL.canParse(url) &&
-    /^(127\.0\.0\.1|localhost|.*\.invalid)$/.test(new URL(url).hostname);
+function readVelaConfigAt(dir: string, strict = false) {
+  return readVelaProfile(dir, resolveAmrProfile(), strict);
 }
 
-async function readVelaConfigAt(dir: string): Promise<VelaProfile | null> {
-  try {
-    const raw = await readConfigBytes(path.join(dir, 'config.json'));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw.toString('utf8')) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    const profiles = (parsed as VelaConfigFile).profiles;
-    if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) return null;
-    const { profileName, apiUrl, linkUrl } = resolveAmrProfile();
-    const active = profiles[profileName];
-    if (!active || typeof active !== 'object' || Array.isArray(active)) return null;
-    if (!matchesEndpoint(active.apiUrl, apiUrl) ||
-        !matchesEndpoint(active.linkUrl, linkUrl) ||
-        !matchesEndpoint(active.linkBaseUrl, linkUrl)) {
-      throw new MissingProviderCredentialsError('Vela profile endpoints do not match the API environment.');
-    }
-    return active;
-  } catch (error) {
-    if (error instanceof MissingProviderCredentialsError) throw error;
-    return null;
-  }
-}
-
-const desktopAccount = desktopSecrets ? new DesktopAccount<VelaProfile>(
+export const desktopAccount = desktopSecrets ? new DesktopAccount<VelaProfile>(
   desktopAccountDir(),
   desktopSecrets,
 ) : undefined;
 
-async function resolveActiveCredentials(): Promise<{ amrHome?: string; profile: VelaProfile | null }> {
-  if (!desktopAccount) return resolveLegacyCredentials();
+async function resolveActiveCredentials(strict = false): Promise<{ amrHome?: string; profile: VelaProfile | null }> {
+  if (!desktopAccount) return resolveLegacyCredentials(strict);
   const profile = await desktopAccount.read(async privateFile => {
     if (privateFile || desktopEnvironment?.testChannel) {
       const dir = desktopEnvironment?.candidate?.velaHome;
-      return dir ? readVelaConfigAt(dir) : null;
+      return dir ? readVelaConfigAt(dir, strict) : null;
     }
-    const { profile } = await resolveLegacyCredentials();
+    const { profile } = await resolveLegacyCredentials(strict);
     return profile?.controlKey && !profile.pendingLogin ? profile : null;
   });
-  return { profile };
+  return { profile: assertVelaProfileEndpoints(profile, resolveAmrProfile()) };
 }
 
-async function resolveLegacyCredentials(): Promise<{
+async function resolveLegacyCredentials(strict: boolean): Promise<{
   amrHome?: string;
   profile: VelaProfile | null;
 }> {
   const isolated = isolatedVelaHome();
-  if (isolated) return { amrHome: isolated, profile: await readVelaConfigAt(isolated) };
+  if (isolated) return { amrHome: isolated, profile: await readVelaConfigAt(isolated, strict) };
   const defaultAmrDir = process.env.AMR_HOME || path.join(resolveHomeDir(), '.amr');
-  const defaultProfile = await readVelaConfigAt(defaultAmrDir);
+  const defaultProfile = await readVelaConfigAt(defaultAmrDir, strict);
   if (nonEmptyString(defaultProfile?.controlKey) && !defaultProfile?.pendingLogin) {
     return { amrHome: process.env.AMR_HOME ? defaultAmrDir : undefined, profile: defaultProfile };
   }
 
   const sharedDir = sharedOpenDesignCredentialsDir();
-  const sharedProfile = await readVelaConfigAt(sharedDir);
+  const sharedProfile = await readVelaConfigAt(sharedDir, strict);
   if (nonEmptyString(sharedProfile?.controlKey) && !sharedProfile?.pendingLogin) {
     return { amrHome: sharedDir, profile: sharedProfile };
   }
 
   return { amrHome: process.env.AMR_HOME ? defaultAmrDir : undefined, profile: defaultProfile ?? sharedProfile };
+}
+
+// A deep link can open before PAC permits whoami or workspace discovery.
+// Only bind new writes here. Recovery still requires the full account status.
+export async function localCanvasDraftScope(options: GetAccountStatusOptions) {
+  const { profile } = await resolveActiveCredentials(true);
+  if (pendingLogin || profile?.pendingLogin) return;
+  if (!profile) return draftScope({ signedIn: false });
+  const userId = nonEmptyString(profile.user?.id);
+  if (!userId || !nonEmptyString(profile.controlKey)) return;
+  // An implicit default workspace can only be identified by the remote lookup.
+  const { workspaceId } = resolveWorkspaceSelection(userId, options);
+  if (workspaceId) return draftScope({ signedIn: true, userId, workspaceId });
 }
 
 function isRejectedProfile(tokenHash: string | undefined, runtimeKey: unknown) {
@@ -1025,7 +995,7 @@ async function runVelaWhoami(
     if (!profile?.controlKey || profile.pendingLogin) return { ok: false };
     // Same endpoint as Vela whoami. Never materialize a plaintext file for refresh.
     const me = await fetchOpenDesignJson(resolveAmrProfile().apiUrl + '/api/v1/me', profile.controlKey);
-    const user = me.data as VelaProfile['user'];
+    const user = me.ok ? (me.data as VelaProfile['user']) : undefined;
     const email = nonEmptyString(user?.email);
     const userId = nonEmptyString(user?.id);
     return { ok: me.ok && Boolean(email || userId), email, userId, failed: me.status === 401 || me.status === 403 };
@@ -1128,7 +1098,7 @@ async function readVelaVersion(bin: string): Promise<string | undefined> {
 
 // Preserve the workspace selected by ProviderService. An unscoped status refresh
 // here could switch to the default workspace before checking the caller's scope.
-export async function getRechargeCredentials(expectedScope: string): Promise<{ apiUrl: string; token: string }> {
+export async function getRechargeCredentials(expectedScope: string): Promise<{ apiUrl: string; token: string; userId?: string }> {
   const { profile } = await resolveActiveCredentials();
   const token = nonEmptyString(profile?.controlKey);
   const current = cachedStatus;
@@ -1136,12 +1106,12 @@ export async function getRechargeCredentials(expectedScope: string): Promise<{ a
     throw Object.assign(new Error('Sign in to OpenDesign to recharge.'), { status: 401 });
   }
   const apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
-  const userId = nonEmptyString(profile?.user?.id);
+  const profileUserId = nonEmptyString(profile?.user?.id);
   if (!nonEmptyString(expectedScope) || expectedScope !== current.status.accountScope ||
-      token !== current.token || apiUrl !== current.apiUrl || (userId && userId !== current.status.userId)) {
+      token !== current.token || apiUrl !== current.apiUrl || (profileUserId && profileUserId !== current.status.userId)) {
     throw Object.assign(new Error('OpenDesign account changed. Refresh and try again.'), { status: 409 });
   }
-  return { apiUrl, token };
+  return { apiUrl, token, ...(nonEmptyString(current.status.userId) ?? profileUserId ? { userId: nonEmptyString(current.status.userId) ?? profileUserId } : {}) };
 }
 
 export async function getOpenDesignBearer(options?: GetAccountStatusOptions, expectedScope?: string, generation = false): Promise<{
@@ -1172,17 +1142,21 @@ export async function getOpenDesignBearer(options?: GetAccountStatusOptions, exp
   };
 }
 
+class SupersededRefresh extends MissingProviderCredentialsError {}
+
 export async function getAccountStatus(
   forceRefresh = false,
   options?: GetAccountStatusOptions,
 ): Promise<AccountStatus> {
   const bound = workflowAccount.getStore();
   if (bound && !forceRefresh) return (await bound()).status;
+  // Only reads started after a successful exit and credential handoff can finish that login.
+  const onVerified = pendingLogin?.onVerified;
   const request = ++statusRequest;
   const selectionKey = buildSelectionKey(options);
   if (
     !forceRefresh &&
-    cachedStatus &&
+    cachedStatus && !cachedStatus.status.loginPending &&
     (!cachedStatus.status.signedIn || cachedStatus.token) &&
     cachedStatus.selectionKey === selectionKey &&
     Date.now() - cachedStatus.fetchedAt < ACCOUNT_CACHE_TTL_MS &&
@@ -1220,6 +1194,7 @@ export async function getAccountStatus(
     token = signedIn ? controlKey : undefined;
     runtimeHash = hashToken(nonEmptyString(profile?.runtimeKey));
     apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
+    ({ email, userId, identityVerified, identityFailed } = await resolveLegacyVelaIdentity({ signedIn, token, apiUrl, endpoints: resolveAmrProfile(), email, userId, fetchMe: fetchOpenDesignJson }));
   } else {
     connectorInstalled = true;
     const [{ amrHome, profile }, version] = await Promise.all([
@@ -1301,13 +1276,13 @@ export async function getAccountStatus(
   const current = await resolveActiveCredentials();
   const prevStatus = cachedStatus;
   if (token !== (current.profile?.pendingLogin ? undefined : nonEmptyString(current.profile?.controlKey))) {
-    throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
+    throw new SupersededRefresh('OpenDesign account changed during refresh.');
   }
   if (request < appliedStatusRequest) {
     if (prevStatus && prevStatus.selectionKey === selectionKey && prevStatus.tokenHash === nextTokenHash) {
       return prevStatus.status;
     }
-    throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
+    throw new SupersededRefresh('OpenDesign account changed during refresh.');
   }
   appliedStatusRequest = request;
   if (reauthPending && reauthPending === reauth && !reauthRequired) reauth = undefined;
@@ -1315,16 +1290,16 @@ export async function getAccountStatus(
     if (catalogRejected) rejection.confirmed = true;
     else if (identityVerified || (!sameCredentials && !pendingLogin)) rejectedCatalog = undefined;
   }
-  const identityOrScopeChanged =
-    Boolean(prevStatus) &&
-    (prevStatus?.status.userId !== status.userId ||
-      prevStatus?.status.email !== status.email ||
-      prevStatus?.status.signedIn !== status.signedIn ||
-      prevStatus?.tokenHash !== nextTokenHash ||
-      prevStatus?.status.billingWorkspaceUnresolved !== status.billingWorkspaceUnresolved ||
-      prevStatus?.status.personalWithoutWorkspace !== status.personalWithoutWorkspace ||
-      prevStatus?.status.workspaceConfirmationRequired !== status.workspaceConfirmationRequired ||
-      prevStatus?.status.workspaceId !== status.workspaceId);
+  const sameHydratedUser = Boolean(prevStatus && !prevStatus.status.userId && status.userId &&
+    (!prevStatus.status.email || !status.email || prevStatus.status.email.toLowerCase() === status.email.toLowerCase()));
+  const identityOrScopeChanged = Boolean(prevStatus) && (
+    (prevStatus?.status.userId !== status.userId && !sameHydratedUser) ||
+    (prevStatus?.status.email !== status.email && !(sameHydratedUser && !prevStatus?.status.email)) ||
+    prevStatus?.status.signedIn !== status.signedIn || prevStatus?.tokenHash !== nextTokenHash ||
+    prevStatus?.status.billingWorkspaceUnresolved !== status.billingWorkspaceUnresolved ||
+    prevStatus?.status.personalWithoutWorkspace !== status.personalWithoutWorkspace ||
+    prevStatus?.status.workspaceConfirmationRequired !== status.workspaceConfirmationRequired ||
+    prevStatus?.status.workspaceId !== status.workspaceId);
   if (signedIn) {
     status.accountScope = identityOrScopeChanged ? randomUUID() : prevStatus?.status.accountScope ?? randomUUID();
   }
@@ -1342,6 +1317,7 @@ export async function getAccountStatus(
     apiUrl,
     selectionKey,
   };
+  if (signedIn) onVerified?.(nextTokenHash);
   return status;
 }
 
@@ -1349,22 +1325,6 @@ export async function getAccountStatus(
 export function authorizationUrl(value?: string): string | undefined {
   const profile = resolveAmrProfile();
   return safeAuthorizationUrl(value, profile.profileName === 'prod' ? undefined : new URL(profile.loginUrl).origin);
-}
-
-// The npm launcher spawns a native vela process. Stop both before the parent exits.
-function terminateLoginTree(child: ChildProcess): void {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-  try {
-    if (process.platform === 'win32') {
-      execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-        windowsHide: true, stdio: 'ignore', timeout: 3000,
-      });
-    } else {
-      process.kill(-child.pid, 'SIGKILL');
-    }
-  } catch {
-    child.kill('SIGKILL');
-  }
 }
 
 let loginGeneration = 0;
@@ -1430,17 +1390,22 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
 
   const generation = loginGeneration;
   if (hookId === 'session_expired_401' && !reauth) {
-    const { profile } = await resolveActiveCredentials();
+    const { profile } = await resolveActiveCredentials().catch(e => recoverEndpointMismatch(e, () => ({ profile: null })));
     const tokenHash = hashToken(nonEmptyString(profile?.controlKey));
     if (tokenHash && !profile?.pendingLogin && !reauth && !pendingLogin) {
       reauth = { tokenHash, runtimeHash: hashToken(nonEmptyString(profile?.runtimeKey)), controlRejected: false };
     }
   }
-  const { loginError: _previous, ...current } = await getAccountStatus(true, options?.accountScope);
+  const { loginError: _previous, ...current } = await getAccountStatus(true, options?.accountScope).catch(e => recoverEndpointMismatch(e, async (): Promise<AccountStatus> => ({ mode: 'byok', signedIn: false, connectorInstalled: Boolean(await resolveVelaBinary()), checkedAt: new Date().toISOString() })));
   if (current.signedIn) return current;
   if (generation !== loginGeneration) {
     finishOnce('cancelled', 'cancelled');
     return current;
+  }
+  if (pendingLogin?.exited) {
+    // Never reuse a dead child's URL. Its desktop handoff may still be saving credentials.
+    await pendingLogin.settled;
+    return generation === loginGeneration ? beginLogin(options) : current;
   }
   if (pendingLogin) return { ...current, ...loginFields(pendingLogin) };
   lastLoginError = undefined;
@@ -1482,7 +1447,10 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
 
   const initialUrl = Promise.withResolvers<void>();
   const cleanup = Promise.withResolvers<void>();
+  const settled = Promise.withResolvers<void>();
   const state: PendingLoginState = {
+    get exited() { return child.exitCode !== null || child.signalCode !== null; },
+    settled: settled.promise,
     id: randomUUID(),
     progress,
     cleanup: cleanup.promise,
@@ -1503,6 +1471,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     clearTimeout(expiry);
     if (pendingLogin === state) pendingLogin = null;
     initialUrl.resolve();
+    settled.resolve();
     if (!state.error) return; // Keep the verified account cached for SSE readers.
     // A connector exit alone cannot revive the same rejected credentials.
     const previous = rejectedCatalog;
@@ -1510,35 +1479,8 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     if (previous?.confirmed) rejectedCatalog = previous;
   }
 
-  // Parse complete lines, including frames after the URL. Never publish a
-  // partially received URL or mix interleaved stdout and stderr chunks.
-  function readOutput(stream: NodeJS.ReadableStream) {
-    let tail = '';
-    let labeled = false;
-    function readLine(line: string) {
-      if (pendingLogin !== state) return;
-      progress.read(line, attemptId);
-      if (state.authUrl || line.startsWith('OPEN_DESIGN_AMR_AUTH_STAGE')) return;
-      const label = /^Open this URL to continue:\s*/i;
-      if (label.test(line)) {
-        labeled = true;
-        line = line.replace(label, '');
-      }
-      if (!line) return;
-      const url = /^https:\/\/[^\s"'<>]+$/i.test(line) && authorizationUrl(line);
-      if (url) {
-        state.authUrl = url;
-        initialUrl.resolve();
-      } else if (labeled) state.stop('invalid_authorization_url');
-    }
-    stream.setEncoding('utf8');
-    stream.on('data', chunk => {
-      const lines = (tail + chunk).split('\n');
-      tail = lines.pop()!.slice(-16_384);
-      for (const line of lines) readLine(line.trim());
-    });
-    stream.on('end', () => readLine(tail.trim()));
-  }
+  const readOutput = (stream: NodeJS.ReadableStream) =>
+    readLoginOutput(stream, state, attemptId, authorizationUrl, initialUrl.resolve);
   if (child.stdout) readOutput(child.stdout);
   if (child.stderr) readOutput(child.stderr);
   child.stdin?.end();
@@ -1566,14 +1508,32 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     }
     if (pendingLogin !== state) return;
     if (code !== 0) return state.stop(progress.exitError(code, signal));
-    const { profile: kept } = reauth ? await resolveActiveCredentials().catch(() => ({ profile: null })) : { profile: null };
-    if (reauth && kept) await verifyKeptRuntime(reauth, kept, hashToken(nonEmptyString(kept.runtimeKey)), resolveAmrProfile().linkUrl);
-    const after = await getAccountStatus(true, options?.accountScope).catch(() => null);
+    const retry = reauth;
+    const { profile: kept } = await resolveActiveCredentials().catch(() => ({ profile: null }));
+    const loginTokenHash = hashToken(nonEmptyString(kept?.controlKey));
     if (pendingLogin !== state) return;
-    if (!after?.signedIn) return state.stop(reauth ? 'invalid_state' : 'credential_persist_error');  // Kept rejected credentials.
-    release();
-    emitEvent({ type: 'account:updated' });
-    finishOnce('success');
+    if (retry && kept) await verifyKeptRuntime(retry, kept, hashToken(nonEmptyString(kept.runtimeKey)), resolveAmrProfile().linkUrl);
+    if (pendingLogin !== state) return;
+    // A poll may commit a verified account before this refresh finishes fetching billing.
+    state.onVerified = tokenHash => {
+      if (pendingLogin !== state) return;
+      release();
+      if (tokenHash !== loginTokenHash) return finishOnce('cancelled', 'cancelled');
+      emitEvent({ type: 'account:updated' });
+      finishOnce('success');
+    };
+    try {
+      const after = await getAccountStatus(true, options?.accountScope);
+      if (after.signedIn) return; // The committing read already called onVerified.
+    } catch (error) {
+      if (pendingLogin !== state) return;
+      if (error instanceof SupersededRefresh) {
+        // Preserve the cache and in-flight reads belonging to the newer account or workspace.
+        release();
+        return finishOnce('cancelled', 'cancelled');
+      }
+    }
+    state.stop(reauth ? 'invalid_state' : 'credential_persist_error');
   });
 
   child.once('error', (err: NodeJS.ErrnoException) => {
@@ -1591,6 +1551,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     waitAbort.abort();
   }
 
+  if (pendingLogin === state && state.exited) await state.settled;
   if (options?.requireAuthUrl && !state.authUrl) state.stop('timeout');
   if (pendingLogin === state) return { ...current, ...loginFields(state) };
   if (state.error) return { ...current, error: state.error, loginError: state.error };
@@ -2301,11 +2262,12 @@ async function fillFixedLitePrice(model: ModelDescriptor, auth: { apiUrl: string
   const video = model.modality === 'video';
   const duration = video ? durations?.[0] : 1;
   if (!duration || (video && durations?.length !== 1)) return;
-  const cost = await fetchExactMediaUsd(auth, {
-    model: stripProviderPrefix(model.id), resolution, ...(video ? { duration } : { size: resolution }),
-  });
-  if (!cost) return;
-  model.priceUsd = cost / duration;
+  const cost = await fetchExactMediaUsd(
+    auth, { model: stripProviderPrefix(model.id), resolution, ...(video ? { duration } : { size: resolution }) }, undefined, true,
+  );
+  const amount = typeof cost === 'number' ? cost : cost?.costUsd;
+  if (!amount || amount <= 0) return;
+  model.priceUsd = amount / duration;
   model.priceUnit = video ? 'second' : 'image';
   model.priceUsdByResolution = { [resolution.toLowerCase()]: model.priceUsd };
   model.priceLabel = 'OpenDesign Cloud';
@@ -2314,24 +2276,21 @@ async function fillFixedLitePrice(model: ModelDescriptor, auth: { apiUrl: string
 export async function fetchExactMediaUsd(
   auth: { apiUrl: string; token: string; workspaceId?: string },
   spec: { model: string; resolution: string } & Record<string, unknown>,
-  expectedScope?: string,
+  expectedScope?: string, requireExact = false,
 ) {
   if (!auth.workspaceId || (expectedScope && cachedStatus?.status.accountScope !== expectedScope)) return;
   try {
     const response = await amrFetch(`${auth.apiUrl}/api/v1/media/pricing/estimate`, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${auth.token}`,
-        'Content-Type': 'application/json',
-        ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
-      },
+      headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json',
+        ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
       body: JSON.stringify({ ...spec, mode: 'exact' }),
       redirect: 'error', signal: AbortSignal.timeout(3_000),
     });
     if (response.status !== 200) return;
-    const { exact, credits, range } = await response.json();
-    if (exact !== true || range || !Number.isSafeInteger(credits) || credits <= 0) return;
-    if (!expectedScope || cachedStatus?.status.accountScope === expectedScope) return credits / CREDITS_PER_USD;
+    const raw = await response.json();
+    if (expectedScope && cachedStatus?.status.accountScope !== expectedScope) return;
+    return confirmedMediaQuote(raw, auth.workspaceId, spec.model, Date.now(), CREDITS_PER_USD, requireExact);
   } catch {
     return;
   }

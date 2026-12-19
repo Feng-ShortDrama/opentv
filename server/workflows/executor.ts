@@ -512,10 +512,7 @@ function classifyNodeStatusPatch(_status: NodeStatus, extra: Partial<CanvasNode[
   return 'transient';
 }
 
-export interface JobRetention {
-  ttlMs?: number;
-  maxFinished?: number;
-}
+export interface JobRetention { ttlMs?: number; maxFinished?: number }
 
 export class WorkflowExecutor {
   private retention: JobRetention;
@@ -753,9 +750,12 @@ export class WorkflowExecutor {
     }
   }
 
-  close() {
+  close(drained?: Promise<void>) {
     for (const controller of this.abortControllers.values()) controller.abort();
-    for (const id of this.finished.keys()) this.forgetJob(id);
+    const forget = () => this.finished.forEach((_, id) => this.forgetJob(id));
+    if (!drained) return forget();
+    this.finished.forEach(clearTimeout);
+    return drained.finally(forget);
   }
 
   forgetJob(id: string): void {
@@ -2789,7 +2789,7 @@ export class WorkflowExecutor {
           options.queueTicket ?? (batchCount > 1 ? getOpenDesignVideoQueue().allocateTicket() : undefined);
         for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
           trace.move('generate');
-          dispatched = !this.providers.checksDispatch;
+          dispatched = extraTakes.length > 0 || !this.providers.checksDispatch;
           const batchSeed = effectiveNode.data.seed !== undefined ? effectiveNode.data.seed + batchIdx : undefined;
           const orderId = batchIdx === batchCount - 1 ? jobId : `${jobId}-b${batchIdx}`;
           const res = await this.providers.generateVideo({

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, type TestContext } from 'node:test';
 import puppeteer, { type Browser, type BrowserContext, type LaunchOptions, type Page } from 'puppeteer-core';
+import { OPENTV_PRISM_PUBLIC_ORIGIN } from '../../shared/prism-templates.ts';
 
 // node:test runs each file in a fresh process. Keep the browser's home and
 // profile alive across fixture teardown, including after an unexpected disconnect.
@@ -107,6 +108,18 @@ export async function launchBrowser(t: TestContext, options: LaunchOptions) {
   async function createBrowserContext() {
     const context = await browser.createBrowserContext();
     contexts.push(context);
+    // Home fetches live campaigns directly, bypassing the offline server fixture.
+    // Puppeteer's launch blocklist conflicts with page.setOfflineMode().
+    const newPage = context.newPage.bind(context);
+    context.newPage = async () => {
+      const page = await newPage();
+      const session = await page.createCDPSession();
+      await session.send('Network.enable');
+      await session.send('Network.setBlockedURLs', {
+        urlPatterns: [{ urlPattern: `${OPENTV_PRISM_PUBLIC_ORIGIN}/resources/*/channels/default/*`, block: true }],
+      });
+      return page;
+    };
     if (artifacts) context.on('targetcreated', target => {
       void target.page().then(page => { if (page) observe(page, errors); }).catch(() => {});
     });

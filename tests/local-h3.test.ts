@@ -264,7 +264,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     const root = await makeTempDir('h3-mac-');
     const scripts = path.join(root, 'scripts', 'local-h3');
     await mkdir(scripts, { recursive: true });
-    for (const file of ['doctor-h3.mjs', 'display.mjs', 'weights.mjs', 'fl2va.json']) {
+    for (const file of ['doctor-h3.mjs', 'display.mjs', 'tela-probe.mjs', 'weights.mjs', 'fl2va.json']) {
       await copyFile(path.join(REPO_ROOT, 'scripts', 'local-h3', file), path.join(scripts, file));
     }
     await mkdir(path.join(root, 'h3'));
@@ -599,7 +599,8 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     });
     await delay(400);
     await writeFile(cfg, JSON.stringify({ providers: [{ id: 'other', apiKey: 'preserved' }] }));
-    await rm(cfg + '.lock', { recursive: true });
+    // The registrar is actively probing this directory. A Windows handle can block rmdir.
+    await rm(cfg + '.lock', { recursive: true, maxRetries: 5 });
     await registration;
     const { providers } = JSON.parse(await readFile(cfg, 'utf8'));
     assert.equal(providers[0].apiKey, 'preserved');
@@ -691,12 +692,12 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.ok(['nvidia', 'apple', 'amd', 'intel', 'unknown'].includes(report.hardware.gpuVendor));
     assert.equal(typeof report.hardware.appleSilicon, 'boolean');
 
-    assert.ok(Array.isArray(report.services) && report.services.length === 5);
+    assert.ok(Array.isArray(report.services) && report.services.length === 6);
     const engines = report.services.map((s) => s.engine).sort();
-    assert.deepEqual(engines, ['comfyui', 'freevideo', 'h3-ncnn', 'h3c', 'sglang']);
+    assert.deepEqual(engines, ['comfyui', 'freevideo', 'h3-ncnn', 'h3c', 'sglang', 'tela']);
 
     assert.ok(
-      ['freevideo', 'comfyui', 'sglang', 'h3c', 'h3-ncnn', 'cloud-fallback'].includes(report.recommendedEngine),
+      ['freevideo', 'comfyui', 'sglang', 'tela', 'h3c', 'h3-ncnn', 'cloud-fallback'].includes(report.recommendedEngine),
     );
     assert.ok(
       typeof report.recommendationCode === 'string' && report.recommendationCode.length > 0,
@@ -712,7 +713,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     clearLocalH3DoctorCache();
     const viaModule = await runLocalH3Doctor(REPO_ROOT, { refresh: true });
     assert.equal(viaModule.hardware.platform, report.hardware.platform);
-    assert.equal(viaModule.services.length, 5);
+    assert.equal(viaModule.services.length, 6);
   });
 
   it('doctor-h3.mjs does not report h3c as running while transformer shards are still downloading', async () => {
@@ -846,6 +847,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.equal(afterSecond.providers.length, 3);
     const updated = afterSecond.providers.find((p) => p.id === 'local-minimax-h3');
     assert.equal(updated?.baseUrl, 'h3c:///tmp/models/MiniMax-H3');
+    assert.equal(updated?.defaultImageModel, undefined);
     assert.ok(updated?.notes?.includes('engine=h3c'));
     assert.ok(updated?.notes?.includes('h3cBin=/tmp/h3.c/h3'));
     assert.ok(updated?.notes?.includes('h3cModelDir=/tmp/models/MiniMax-H3'));
@@ -1105,6 +1107,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     const bin = path.join(cli, 'h3');
     await mkdir(cli);
     await mkdir(path.join(root, 'models', 'MiniMax-H3'), { recursive: true });
+    await writeFile(path.join(root, 'models', 'MiniMax-H3', 'fixture.safetensors'), 'weights');
     await writeFile(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     t.mock.property(process, 'platform', 'darwin');
     const exists = syncFs.existsSync;
@@ -1180,6 +1183,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
         '  console.error("wrong cwd:", process.cwd());',
         '  process.exit(3);',
         '}',
+        'if (args.includes("--info")) process.exit(args.includes("-d") ? 0 : 1);',
         'const w = Number(args[args.indexOf("--width") + 1]);',
         'const h = Number(args[args.indexOf("--height") + 1]);',
         'if (!Number.isFinite(w) || !Number.isFinite(h) || w % 32 !== 0 || h % 32 !== 0 || w * h > 768 * 1344) {',
@@ -1205,6 +1209,8 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     };
 
     assert.equal((await testLocalVideoConnection({ ...provider, notes: 'engine=h3c' })).ok, false);
+    assert.equal((await testLocalVideoConnection(provider)).ok, false, 'empty weights directory');
+    await writeFile(path.join(mockModelDir, 'fixture.safetensors'), 'weights');
     const connRes = await testLocalVideoConnection(provider);
     assert.equal(connRes.ok, true);
     assert.ok(connRes.message.includes('h3.c'));
@@ -1225,13 +1231,15 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
       assert.equal(genRes.outputs[0].mimeType, 'video/mp4');
       assert.deepEqual(genRes.outputs[0].buffer, SYNTHETIC_MP4);
     }
+    await writeFile(mockBin, '#!/usr/bin/env node\nrequire("node:fs").writeFileSync(process.argv[process.argv.indexOf("-o")+1], "");');
+    await assert.rejects(generateLocalVideo({ ...provider, model: 'local/minimax-h3-fl2va', prompt: 'empty' }), /empty/i);
     await writeFile(path.join(install, 'verified-fl2va.json'), '{}');
     assert.equal((await testLocalVideoConnection(provider)).ok, false, 'a stale receipt must not enable legacy fallback');
   });
 
   it('detects, recommends, validates, and generates video via h3-ncnn-vulkan CLI (low-VRAM BF16 Vulkan)', {
     skip: process.platform === 'win32',
-  }, async () => {
+  }, async t => {
     // 1. Engine detection & dimension / CLI arg builders
     assert.equal(detectLocalVideoEngine({ baseUrl: 'h3ncnn:///tmp/models/h3' }), 'h3-ncnn');
     assert.equal(detectLocalVideoEngine({ notes: 'engine=h3-ncnn; h3ncnnBin=/usr/local/bin/h3-ncnn-vulkan' }), 'h3-ncnn');
@@ -1267,6 +1275,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
 
     // 2. Mock h3-ncnn-vulkan binary + model folder fixture
     const dir = await makeTempDir('h3-ncnn-mock-');
+    t.mock.method(os, 'homedir', () => dir);
     const mockBin = path.join(dir, 'h3-ncnn', 'h3-ncnn-vulkan');
     const mockModelDir = path.join(dir, 'models', 'h3-ncnn', 'h3');
     await mkdir(path.dirname(mockBin), { recursive: true });
@@ -1319,10 +1328,15 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     const models = listLocalVideoModels(provider);
     assert.equal(models[0].defaultParams?.resolution, '480p');
     assert.ok(models[0].description?.includes('h3-ncnn-vulkan'));
+    const vocab = path.join(mockModelDir, 'processor/vocab.txt');
+    await writeFile(vocab, '');
+    assert.equal((await testLocalVideoConnection(provider)).ok, false, 'zero-byte required file');
+    await writeFile(vocab, 'fixture');
 
     const connRes = await testLocalVideoConnection(provider);
     assert.equal(connRes.ok, true);
-    assert.equal(connRes.modelCount, 3);
+    assert.deepEqual(models.map(m => m.id), ['local/minimax-h3-fl2va', 'local/minimax-h3-ref2va']);
+    assert.equal(connRes.modelCount, 2);
 
     const progressLines: string[] = [];
     const genRes = await generateLocalVideo({
