@@ -96,6 +96,30 @@ export function testShutdownHealth(desktopFixture) {
     assert.equal(existsSync(f.file), false);
   });
 
+  for (const late of [true, false]) {
+    test('renderer fatal ' + (late ? 'after' : 'before') + ' session-end preserves evidence and both terminal records', async t => {
+      const payloads = [];
+      const f = await diagnosticsFixture(t, async (_, init) => {
+        payloads.push(JSON.parse(init.body.split('\n')[2]));
+        return new Response(null);
+      });
+      f.window.emit('ready-to-show');
+      const read = file => JSON.parse(readFileSync(file, 'utf8'));
+      const session = path.join(f.logs, 'sentry', 'stable', 'session.json');
+      if (late) f.window.emit('session-end');
+      f.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+      f.window.emit('session-end');
+      f.app.emit('quit');
+      await f.reporter.flush();
+      assert.equal(read(path.join(f.logs, 'crash-marker.json')).reason, 'crashed');
+      assert.ok(payloads.some(item => item.level === 'fatal' && item.tags.process_role === 'renderer'));
+      assert.equal(read(f.marker).state, late ? 'exited' : 'crashed');
+      assert.ok(read(session).end);
+      assert.equal(read(session).crashed, !late);
+      assert.equal(read(session).errors, late ? 0 : 1);
+    });
+  }
+
   test('only confirmed Windows shutdown settles a session with a surviving auxiliary window', async t => {
     const f = await desktopFixture(t, 'win32', false, 'silent');
     f.window.emit('ready-to-show');
