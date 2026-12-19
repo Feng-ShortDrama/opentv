@@ -1,4 +1,5 @@
 import { localH3WeightMessage } from '../../../shared/media-limit.ts';
+import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
 import { contentPolicyCategory } from '../../../shared/content-policy.ts';
 import { outputPolicyNotice } from '../i18n/content-policy.ts';
@@ -163,6 +164,12 @@ function displayPolicy(raw: string) {
 
 export function isContentSafetyError(raw: string): boolean {
   return displayPolicy(raw) !== undefined;
+}
+
+export function scultaOutputError(input: unknown, t: Pick<TranslationDict, 'invalidScultaOutput' | 'emptyScultaOutput'>) {
+  const match = /Sculta produced an (invalid|empty) (PNG|GLB|SVG) file/.exec(extractRawMessage(input));
+  if (!match) return undefined;
+  return match[1] === 'empty' ? t.emptyScultaOutput(match[2]) : t.invalidScultaOutput(match[2]);
 }
 
 export function formatUserError(
