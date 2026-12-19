@@ -30,10 +30,11 @@ test('DSH session failures use the current UI language even for stored mixed mes
     ['dsh_terminal_error', 'DSH response incomplete. 本地 Agent 执行失败。', '回复不完整', 'incomplete', true],
     ['dsh_reported_error', '本地 Agent 执行失败。', '执行失败', 'failed'],
     ['dsh_missing_credential', 'DeepSeek Harness 缺少凭据。', '凭据', 'credentials'],
-    ['dsh_timeout', 'Timed out', '超时', 'timed out'],
+    ['dsh_timeout', 'No progress for 120s. Check job status before retrying.', '先检查任务状态', 'Check job status before retrying'],
     ['dsh_launch_error', 'Could not launch', '无法启动', 'Could not start'],
     ['dsh_cli_unavailable', 'CLI missing', '无法启动', 'Could not start'],
     ['dsh_missing_provider', 'DSH response incomplete. Missing provider', '回复不完整', 'incomplete', true],
+    ['dsh_config_error', '当前 Agent 的模型列表已更新，请确认所选模型后重新发送。', '确认所选模型', 'confirm the selected model'],
     ['dsh_config_error', 'Check the configuration', '临时目录', 'temporary directory'],
   ] as const) {
     const chinese = render('zh-CN', code, message, partial);
