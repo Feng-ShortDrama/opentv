@@ -1,4 +1,5 @@
 import { atlasUpscalerId } from './atlas-upscaler.ts';
+import { videoDurationCapabilities, VIDEO_DURATIONS } from './video-durations.ts';
 import type { CanvasNodeData, CostTier, ModelDescriptor, ModelModality, NodeType } from './types.ts';
 
 export const CURATED_MODELS: ModelDescriptor[] = [
@@ -418,7 +419,7 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     priceLabel: '$0.045/s',
     supportedModes: ['image-to-video', 'first-last-frame'],
     defaultParams: { duration: 5, aspect_ratio: '9:16', resolution: '720p' },
-    capabilities: { durations: Array.from({length:44}, (_, i) => i + 2), defaultDuration: 5 },
+    capabilities: videoDurationCapabilities(VIDEO_DURATIONS.happywan),
     supportsAudioOutput: true,
     supportsFirstLastFrame: true,
     aliases: ['happywan'],
@@ -474,7 +475,7 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     priceLabel: '$0.065/s',
     supportedModes: ['image-to-video'],
     defaultParams: { duration: 5, aspect_ratio: '9:16', resolution: '1080p' },
-    capabilities: { durations: Array.from({length:44}, (_, i) => i + 2), defaultDuration: 5 },
+    capabilities: videoDurationCapabilities(VIDEO_DURATIONS.happywan),
     aliases: ['happywan-prime'],
   },
   {
@@ -599,7 +600,7 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     priceLabel: '$0.045/s',
     supportedModes: ['image-to-video'],
     defaultParams: { duration: 5, aspect_ratio: '9:16', resolution: '720p' },
-    capabilities: { durations: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], defaultDuration: 5 },
+    capabilities: videoDurationCapabilities(VIDEO_DURATIONS.seedanceMini),
     aliases: ['seedance-2.0', 'seedance-mini'],
   },
   {
@@ -617,7 +618,7 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     priceLabel: '$0.117/s',
     supportedModes: ['image-to-video', 'first-last-frame'],
     defaultParams: { duration: 5, aspect_ratio: '9:16', resolution: '1080p', generate_audio: true },
-    capabilities: { durations: Array.from({length:27}, (_, i) => i + 4), defaultDuration: 5 },
+    capabilities: videoDurationCapabilities(VIDEO_DURATIONS.seedance30),
     supportsAudioOutput: true,
     supportsFirstLastFrame: true,
     aliases: ['seedance-2.5-flash'],
@@ -637,7 +638,7 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     priceLabel: '$0.125/s',
     supportedModes: ['image-to-video', 'first-last-frame'],
     defaultParams: { duration: 5, aspect_ratio: '9:16', resolution: '1080p', generate_audio: true },
-    capabilities: { durations: Array.from({length:27}, (_, i) => i + 4), defaultDuration: 5 },
+    capabilities: videoDurationCapabilities(VIDEO_DURATIONS.seedance30),
     supportsAudioOutput: true,
     supportsFirstLastFrame: true,
     aliases: ['seedance', 'seedance-2.5'],
@@ -730,7 +731,7 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     priceLabel: '$0.045/s',
     supportedModes: ['video-extend'],
     defaultParams: { duration: 5 },
-    capabilities: { durations: Array.from({length:44}, (_, i) => i + 2), defaultDuration: 5 },
+    capabilities: videoDurationCapabilities(VIDEO_DURATIONS.happywan),
     aliases: ['extend', 'video-extend', 'happywan-extend'],
     featured: true,
   },
