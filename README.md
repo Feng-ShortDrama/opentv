@@ -318,7 +318,14 @@ If `GET /models` returns IDs only, even a name containing “video” can appear
 ```json
 {
   "customModels": [
-    { "id": "my-video-id", "name": "My Video", "displayName": "My Video", "modality": "video" }
+    {
+      "id": "my-video-id",
+      "name": "My Video",
+      "displayName": "My Video",
+      "modality": "video",
+      "categories": ["TEXT-TO-VIDEO"],
+      "supportedModes": ["text-to-video"]
+    }
   ]
 }
 ```

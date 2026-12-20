@@ -1,3 +1,5 @@
+import { estimateModelSeconds } from '../shared/model-presentation.ts';
+import { listCompatibleModels } from '../server/providers/compatible.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -177,4 +179,23 @@ test('video nodes keep the first frame and ordered reference images distinct', a
     referenceImages: [...frames, frames[0]] }), /at most 2/);
   await assert.rejects(service.generateVideo({ ...params, mode: 'reference-to-video' }), /Check video inputs/);
   assert.equal(forms.length, 2);
+});
+
+test('saved manual video overrides work in the model picker with an ID-only catalog', async t => {
+  const baseUrl = await listen(t, (_req, res) => {
+    res.end(JSON.stringify({ data: [{ id: 'my-video-id' }, { id: 'still' }] }));
+  });
+  // The earlier README example had no categories or supportedModes.
+  const customModels = JSON.parse(`[
+    {"id":"my-video-id","name":"My Video","displayName":"My Video","modality":"video"},
+    {"id":"still","name":"Still","displayName":"Still","modality":"video","supportedModes":["image-to-video"]},
+    {"id":"manual","name":"Manual","displayName":"Manual","modality":"video","categories":["REFERENCE-TO-VIDEO"]}
+  ]`);
+  const models = await listCompatibleModels({ providerId, baseUrl, customModels, preview: true });
+  const video = models.find(m => m.id === 'my-video-id')!;
+  assert.equal(estimateModelSeconds(video), 60);
+  assert.deepEqual(video.categories, ['TEXT-TO-VIDEO']);
+  assert.deepEqual(video.supportedModes, ['text-to-video']);
+  assert.deepEqual(models.find(m => m.id === 'still')?.categories, ['IMAGE-TO-VIDEO']);
+  assert.deepEqual(models.find(m => m.id === 'manual')?.supportedModes, ['reference-to-video']);
 });
