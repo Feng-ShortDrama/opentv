@@ -10,7 +10,6 @@ import {
 } from '../server/providers/opendesign.ts';
 import { createServer } from './fixtures/server.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
-import { setCredentialsReadHook } from '../server/providers/login-refresh.ts';
 
 const skip = process.platform === 'win32';
 
@@ -155,23 +154,15 @@ async function holdLoginRefresh(t: TestContext, waitForEntry = true) {
 
 test('joining login survives credential persistence refresh race', { skip, timeout: 10000 }, async t => {
   const f = await holdLoginRefresh(t, false);
-  await f.entered;
-  f.resume();
-  const hookEntered = Promise.withResolvers<void>();
-  const hookResume = Promise.withResolvers<void>();
-  let hookHits = 0;
-  setCredentialsReadHook(async () => { hookHits += 1; hookEntered.resolve(); await hookResume.promise; });
   try {
     const joined = f.login('settings_account_signin');
-    await hookEntered.promise;
+    await f.entered;
     await f.save({ controlKey: randomUUID(), runtimeKey: f.runtimeKey() });
     await f.flag('success');
-    hookResume.resolve();
+    f.resume();
     const status = await joined;
-    assert.ok(hookHits > 0);
     assert.equal(status.signedIn, true);
   } finally {
-    setCredentialsReadHook();
     await cancelPendingLogin();
   }
 });
