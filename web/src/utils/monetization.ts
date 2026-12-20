@@ -1,8 +1,10 @@
 import type { CanvasNodeData, ProjectMetadata, ProviderConfig } from '../../../shared/types.ts';
+import { isOpenDesignVideoDownloadError } from '../../../shared/video-download-error.ts';
 
 export type NodeMonetizationErrorCode = NonNullable<CanvasNodeData['errorCode']>;
 
 export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | undefined {
+  if (isOpenDesignVideoDownloadError(error)) return undefined;
   if (error && typeof error === 'object') {
     const status = (error as { status?: unknown }).status;
     if (status === 429) {

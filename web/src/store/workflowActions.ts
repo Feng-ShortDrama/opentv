@@ -3,6 +3,7 @@ import { getTranslations } from '../i18n';
 import type { StoreApi } from 'zustand';
 import { isWorkflowSource } from '@shared/node-validation';
 import { mediaLimitMessage } from '@shared/media-limit';
+import { isOpenDesignVideoDownloadError } from '@shared/video-download-error';
 import type { RunConfirmation } from '@shared/run-review';
 import type { CanvasDocument, CanvasNodeData, ModelDescriptor, WorkflowJob } from '@shared/types';
 import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
@@ -11,6 +12,7 @@ import { selectTextModels } from '../platform/models';
 import { trackUiClick } from '../tracking/tracert';
 import type { WorkflowErrors } from './runPreflight';
 import { canvasKey, linkBilling, type AppState } from './useAppStore';
+import { formatUserError } from '../utils/errorDisplay';
 
 export interface WorkflowActionContext {
   store: StoreApi<AppState>;
@@ -280,7 +282,9 @@ export async function runNode(
     if (detail?.code === 'node_validation_error' && detail.reason?.startsWith('media_input_')) {
       void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
     }
-    const msg = missing
+    const msg = isOpenDesignVideoDownloadError(err)
+      ? formatUserError(err, locale)
+      : missing
       ? (await import('@shared/account-models')).missingAccountModelMessage(
           missing,
           locale === 'zh-CN',
@@ -531,6 +535,8 @@ export async function runWorkflow(
       const jobErrorCode = classifyNodeError(res.job.error);
       const friendly = jobErrorCode
         ? mediaLimitMessage(jobErrorCode, locale === 'zh-CN')
+        : isOpenDesignVideoDownloadError(res.job.error)
+          ? formatUserError(res.job.error, locale)
         : undefined;
       get().pushToast(friendly ?? res.job.error, 'error');
     }
@@ -542,7 +548,9 @@ export async function runWorkflow(
     const errorCode = classifyNodeError(err);
     const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
     const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
-    const msg = limit ?? (err instanceof Error ? err.message : 'Workflow failed');
+    const msg = isOpenDesignVideoDownloadError(err)
+      ? formatUserError(err, locale)
+      : limit ?? (err instanceof Error ? err.message : 'Workflow failed');
     const detail =
       err instanceof ApiError && typeof err.body === 'object' && err.body !== null
         ? (err.body as {

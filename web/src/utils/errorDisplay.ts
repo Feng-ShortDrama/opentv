@@ -4,6 +4,10 @@ import { DISPLAY_NAMES } from '../../../shared/brand.ts';
 import { contentPolicyCategory } from '../../../shared/content-policy.ts';
 import { outputPolicyNotice } from '../i18n/content-policy.ts';
 import type { Locale } from '../i18n/locale.ts';
+import {
+  isOpenDesignVideoDownloadError,
+  videoDownloadFailureMessage,
+} from '../../../shared/video-download-error.ts';
 
 // Defer the brand pattern so mounted builds can drop this module from the store entry.
 function archivePattern() {
@@ -48,6 +52,13 @@ function extractRawMessage(input: unknown): string {
     if (typeof msg === 'string') return msg.trim();
   }
   return '';
+}
+
+function hasHttpStatus(input: unknown, status: number): boolean {
+  if (!input || typeof input !== 'object') return false;
+  const record = input as { status?: unknown; body?: unknown };
+  if (record.status === status) return true;
+  return hasHttpStatus(record.body, status);
 }
 
 function detectByokProvider(raw: string): string | undefined {
@@ -182,6 +193,16 @@ export function formatUserError(
   const weights = localH3WeightMessage(raw, isZh);
   if (weights) return weights;
   const context = opts?.context ?? 'general';
+
+  // A successful generation can still fail while retrieving the finished MP4.
+  // Keep this ahead of billing and transient HTTP branches, while preserving the
+  // normal sign-in message for an expired account during the download request.
+  if (isOpenDesignVideoDownloadError(input) || isOpenDesignVideoDownloadError(raw)) {
+    if (hasHttpStatus(input, 401) || /\bHTTP\s*401\b|session[_\s]*expired|auth[_\s]*expired/i.test(raw)) {
+      return formatByErrorCode('auth_expired', raw, isZh);
+    }
+    return videoDownloadFailureMessage(locale);
+  }
 
   if (opts?.errorCode) {
     return formatByErrorCode(opts.errorCode, raw, isZh);
