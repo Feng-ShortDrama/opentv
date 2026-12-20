@@ -7,9 +7,9 @@ import { probeH3cWeights } from '../server/providers/h3-cli.ts';
 
 const isWindows = process.platform === 'win32';
 
-async function fakeExecutable(dir: string, name: string, marker: string) {
+async function fakeExecutable(dir: string, name: string, marker: string, fail = false) {
   const file = path.join(dir, isWindows ? `${name}.cmd` : name);
-  const body = isWindows ? `@echo off\necho ${marker}\n` : `#!/bin/sh\necho ${marker}\n`;
+  const body = isWindows ? `@echo off\necho ${marker}\n${fail ? 'exit /b 1\n' : ''}` : `#!/bin/sh\necho ${marker}\n${fail ? 'exit 1\n' : ''}`;
   await writeFile(file, body);
   if (!isWindows) await chmod(file, 0o755);
   return file;
@@ -20,7 +20,7 @@ test('probe keeps bare h3 names for PATH lookup', { skip: isWindows }, async () 
   const oldPath = '/usr/bin:/bin';
   await mkdir(path.join(root, 'bin'), { recursive: true });
   const pathBin = await fakeExecutable(path.join(root, 'bin'), 'h3', 'path-h3');
-  await fakeExecutable(root, 'h3', 'cwd-hijack');
+  await fakeExecutable(root, 'h3', 'cwd-hijack', true);
   const modelDir = path.join(root, 'models');
   await mkdir(modelDir, { recursive: true });
   await writeFile(path.join(modelDir, 'weights.bin'), 'fixture');
