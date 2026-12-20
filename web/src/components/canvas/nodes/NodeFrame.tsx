@@ -124,10 +124,11 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
   const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
+  const isVideoDownloadFailure = isOpenDesignVideoDownloadError(data.errorMessage);
   const errorHookId =
-    data.errorCode === 'insufficient_balance'
+    data.errorCode === 'insufficient_balance' && !isVideoDownloadFailure
       ? 'node_402_topup'
-      : data.errorCode === 'tier_limit_exceeded'
+      : data.errorCode === 'tier_limit_exceeded' && !isVideoDownloadFailure
         ? 'node_403_upgrade'
         : data.errorCode === 'auth_expired'
           ? 'session_expired_401'
@@ -150,7 +151,6 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const tierFailure = data.errorCode === 'tier_limit_exceeded';
   const currentPlan = useAppStore(s => tierFailure && s.accountStatus?.signedIn ? planLabel(s) : undefined);
   const showTierUpgrade = currentPlan && !isPaidMultimodalPlan(currentPlan);
-  const isVideoDownloadFailure = isOpenDesignVideoDownloadError(data.errorMessage);
   const errorMessage = tierFailure && !isVideoDownloadFailure
     ? membership[locale].tierFailure
     : isVideoDownloadFailure

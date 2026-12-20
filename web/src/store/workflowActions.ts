@@ -318,7 +318,10 @@ export async function runNode(
       get().pushToast(msg, 'warning');
       return;
     }
-    if (canUpdate) get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
+    if (canUpdate) {
+      const errorMessage = isOpenDesignVideoDownloadError(err) && err instanceof Error ? err.message : msg;
+      get().updateNode(nodeId, { status: 'error', errorMessage, errorCode }, false);
+    }
     if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
       set({ sessionExpired: true });
     }

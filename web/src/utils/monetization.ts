@@ -1,10 +1,18 @@
 import type { CanvasNodeData, ProjectMetadata, ProviderConfig } from '../../../shared/types.ts';
-import { isOpenDesignVideoDownloadError } from '../../../shared/video-download-error.ts';
+import {
+  isOpenDesignVideoDownloadAuthExpiredMessage,
+  isOpenDesignVideoDownloadError,
+} from '../../../shared/video-download-error.ts';
 
 export type NodeMonetizationErrorCode = NonNullable<CanvasNodeData['errorCode']>;
 
 export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | undefined {
-  if (isOpenDesignVideoDownloadError(error)) return undefined;
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  if (isOpenDesignVideoDownloadError(error)) {
+    if (isOpenDesignVideoDownloadAuthExpiredMessage(message)) return 'auth_expired';
+    if (error && typeof error === 'object' && (error as { status?: unknown }).status === 401) return 'auth_expired';
+    return undefined;
+  }
   if (error && typeof error === 'object') {
     const status = (error as { status?: unknown }).status;
     if (status === 429) {
@@ -24,7 +32,6 @@ export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | u
     if (status === 401) return 'auth_expired';
   }
 
-  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   if (!message) return undefined;
 
   if (/\bHTTP\s*5\d\d\b|service\s*unavailable/i.test(message)) return undefined;

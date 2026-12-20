@@ -119,10 +119,10 @@ import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput'
 import { isHostChromeMode } from '../utils/hostChrome';
 import { clearUploadPreviewUrl } from '../utils/uploadPreviewCache';
 import { sanitizeUserErrorMessage } from '@shared/media-limit';
+import { isOpenDesignVideoDownloadError } from '@shared/video-download-error';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
 import type { WorkflowErrors } from './runPreflight';
 import type { WorkflowActionContext } from './workflowActions';
-
 export type { ThemeMode };
 export type { HomeTab, ViewMode };
 export type SettingsSection =
@@ -139,7 +139,6 @@ export type SettingsSection =
   | 'privacy'
   | 'help'
   | 'about';
-
 export function normalizeSettingsSection(section?: string): SettingsSection {
   switch (section) {
     case 'account':
@@ -241,6 +240,7 @@ function parseLinkBilling(raw: unknown): LinkBilling | undefined {
 
 export function linkBilling(error: unknown): LinkBilling | undefined {
   if (!(error instanceof ApiError)) return;
+  if (isOpenDesignVideoDownloadError(error)) return;
   return parseLinkBilling((error.body as { billing?: unknown } | undefined)?.billing);
 }
 

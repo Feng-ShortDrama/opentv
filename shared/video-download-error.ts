@@ -1,6 +1,7 @@
 import videoErrorCopy from './video-error-copy.json' with { type: 'json' };
 
 const VIDEO_DOWNLOAD_RE = /opendesign\s+video\s+download/i;
+const VIDEO_DOWNLOAD_AUTH_RE = /\bHTTP\s*401\b|session[_\s]*expired|auth[_\s]*expired/i;
 
 type VideoErrorRecord = {
   phase?: unknown;
@@ -19,6 +20,10 @@ function isVideoDownloadRecord(value: unknown): boolean {
 export function isOpenDesignVideoDownloadError(value: unknown): boolean {
   if (typeof value === 'string') return VIDEO_DOWNLOAD_RE.test(value);
   return isVideoDownloadRecord(value);
+}
+
+export function isOpenDesignVideoDownloadAuthExpiredMessage(value: string): boolean {
+  return VIDEO_DOWNLOAD_AUTH_RE.test(value);
 }
 
 const localeForBoolean = { false: 'en-US', true: 'zh-CN' } as const;

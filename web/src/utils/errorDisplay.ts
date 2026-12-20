@@ -125,8 +125,8 @@ function formatByErrorCode(code: UserErrorCode, raw: string, isZh: boolean): str
       : 'Video generation concurrency limit reached. Wait for a running video to finish and try again.';
   }
   return isZh
-    ? '当前生成请求较多，请稍候几秒再试（未扣费）'
-    : 'Too many requests right now. Wait a few seconds and try again (not charged).';
+    ? '当前生成请求较多，请稍候几秒再试'
+    : 'Too many requests right now. Wait a few seconds and try again.';
 }
 
 const ZH_EXACT_FALLBACKS: Array<[RegExp, string]> = [
@@ -408,12 +408,6 @@ export function formatUserError(
       ? '参考素材上传失败，请检查网络或素材格式后重试'
       : 'Reference upload failed. Check your network or file format and try again.';
   }
-  if (/opendesign\s+video\s+download/i.test(raw)) {
-    return isZh
-      ? '生成结果下载失败，请稍后重试'
-      : 'Failed to download the generated video. Please try again.';
-  }
-
   // 16. Compatible / Generic Endpoint Auth Errors
   if (/endpoint\s+returned\s+HTTP\s*(401|403)/i.test(raw)) {
     return isZh
