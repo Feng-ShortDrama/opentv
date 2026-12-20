@@ -11,11 +11,11 @@ import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 
 const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
-type Candidate = [filename: string, body: Buffer, mime?: string, status?: number | 'disconnect' | 'truncated', type?: string];
+type Candidate = [filename: string, body: Buffer, mime?: string, status?: number | 'disconnect' | 'truncated', type?: string | null];
 
 async function workflow(t: TestContext, files: Candidate[], onView?: () => void, duplicate = false) {
   const outputs = Object.fromEntries(files.map(([filename], index) => [
-    index, { [filename.endsWith('.png') ? 'images' : 'videos']: [{ filename, ...(files[index][4] ? { type: files[index][4] } : {}) }] },
+    index, { [filename.endsWith('.png') ? 'images' : 'videos']: [{ filename, ...(files[index][4] !== undefined ? { type: files[index][4] } : {}) }] },
   ]));
   if (duplicate && files[0]) {
     outputs.duplicate = { videos: [{ filename: files[0][0] }], gifs: [{ filename: files[0][0] }] };
@@ -208,6 +208,36 @@ it('does not let an unrelated formal video hide an image download error', async 
   }
   assert.ok(caught instanceof Error);
   assert.match(caught.message, /HTTP 500/);
+  assert.deepEqual(localDiagnostics('comfyui', caught, true), {
+    local_engine: 'comfyui', local_failure_source: 'output', http_status: 500,
+  });
+});
+
+for (const type of ['', null]) {
+  it(`treats ${type === null ? 'null' : 'empty'} ComfyUI output types as formal outputs`, async t => {
+    await assert.rejects(
+      generateLocalVideo(await workflow(t, [
+        ['preview.mp4', Buffer.alloc(0), 'video/mp4', 502, 'temp'],
+        ['clip.mp4', Buffer.alloc(0), 'video/mp4', 200, type],
+      ])),
+      { code: 'LOCAL_OUTPUT_INVALID' },
+    );
+  });
+}
+
+it('does not let a valid opposite-moda formal output hide a temporary video failure', async t => {
+  let caught: unknown;
+  try {
+    await generateLocalVideo(await workflow(t, [
+      ['still.png', png, 'image/png', 200, 'output'],
+      ['preview.mp4', Buffer.alloc(0), 'video/mp4', 500, 'temp'],
+    ]));
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught instanceof Error);
+  assert.match(caught.message, /HTTP 500/);
+  assert.equal('code' in caught, false);
   assert.deepEqual(localDiagnostics('comfyui', caught, true), {
     local_engine: 'comfyui', local_failure_source: 'output', http_status: 500,
   });

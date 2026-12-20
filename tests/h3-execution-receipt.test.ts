@@ -150,6 +150,11 @@ test('all other local video engines respect a failed dispatch guard before I/O',
   await writeFile(path.join(h3Models, 'fixture'), 'weights');
   await writeFile(h3Bin, '#!/usr/bin/env node\nprocess.exit(0);');
   await chmod(h3Bin, 0o755);
+  const originalSpawn = childProcess.spawn;
+  const spawnMock = t.mock.method(childProcess, 'spawn', (file: string, args: string[], opts: childProcess.SpawnOptions) =>
+    file === h3Bin ? originalSpawn(process.execPath, ['-e', 'process.exit(0)'], opts) : originalSpawn(file, args, opts));
+  syncBuiltinESMExports();
+  t.after(() => { spawnMock.mock.restore(); syncBuiltinESMExports(); });
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected HTTP'); });
   const stopped = new Error('blocked by guard');
   for (const engine of ['h3c', 'sglang', 'tela', 'freevideo', 'comfyui']) {

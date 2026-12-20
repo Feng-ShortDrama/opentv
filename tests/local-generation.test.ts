@@ -11,6 +11,8 @@ import { ProviderService } from '../server/providers/store.ts';
 import { listLocalVideoModels } from '../server/providers/local-video.ts';
 import { GenerationTrace } from '../server/generation-tracking.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 
 async function fixture(t: TestContext, engine: string, enabled = true) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'local generation-'));
@@ -121,6 +123,11 @@ test('local CLI resource errors identify the failed operation without disclosing
   await writeFile(path.join(validModelDir, 'fixture'), 'weights');
   await writeFile(validBin, '#!/usr/bin/env node\nprocess.exit(0);');
   await chmod(validBin, 0o755);
+  const originalSpawn = childProcess.spawn;
+  const spawnMock = t.mock.method(childProcess, 'spawn', (file: string, args: string[], opts: childProcess.SpawnOptions) =>
+    file === validBin ? originalSpawn(process.execPath, ['-e', 'process.exit(0)'], opts) : originalSpawn(file, args, opts));
+  syncBuiltinESMExports();
+  t.after(() => { spawnMock.mock.restore(); syncBuiltinESMExports(); });
   const inputNotes = `engine=h3c;h3cBin=${validBin};h3cModelDir=${validModelDir}`;
   for (const [opts, expected] of [
     [{ notes: 'engine=h3-ncnn' }, 'weights'],
@@ -158,6 +165,27 @@ test('custom h3.c missing weights is rejected before dispatch guard', { skip: pr
     model: 'local/minimax-h3-fl2va', prompt: 'fixture',
   }), error => {
     assert.equal(localDiagnostics(undefined, error, true).local_failure_source, 'weights');
+    assert.doesNotMatch((error as Error).message, new RegExp(home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    return true;
+  });
+});
+
+test('h3.c spawn failures are reported as executable errors without paths', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'local h3 spawn-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const parentFile = path.join(home, 'not-a-directory');
+  await writeFile(parentFile, 'fixture');
+  const bin = path.join(parentFile, 'h3');
+  const modelDir = path.join(home, 'models');
+  await mkdir(modelDir);
+  await writeFile(path.join(modelDir, 'fixture'), 'weights');
+  await assert.rejects(generateLocalVideo({
+    baseUrl: 'h3c://' + modelDir,
+    notes: `engine=h3c;h3cBin=${bin};h3cModelDir=${modelDir}`,
+    model: 'local/minimax-h3-fl2va', prompt: 'fixture',
+  }), error => {
+    assert.equal(localDiagnostics(undefined, error, true).local_failure_source, 'executable');
+    assert.match((error as Error).message, /h3\.c binary could not be started/);
     assert.doesNotMatch((error as Error).message, new RegExp(home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     return true;
   });

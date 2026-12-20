@@ -706,16 +706,14 @@ async function runComfyPromptAndDownload(opts: {
   const outputs: LocalMediaOutput[] = [];
   let formalDownloadFailure: Error | undefined, invalidFormalOutput: Error | undefined, tempDownloadFailure: Error | undefined;
   for (const item of outputItems) {
-    const filename = item.filename!;
-    const isPreview = item.type !== undefined && item.type !== 'output';
+    const filename = item.filename!, itemType = item.type || 'output', isPreview = itemType !== 'output';
     const qs = new URLSearchParams({
       filename,
       subfolder: item.subfolder || '',
-      type: item.type || 'output',
+      type: itemType,
     });
     const viewUrl = `${opts.baseUrl}/view?${qs.toString()}`;
-    let buffer: Buffer;
-    let header: string | null;
+    let buffer: Buffer, header: string | null;
     try {
       const viewRes = await fetch(viewUrl, {
         method: 'GET',
@@ -736,7 +734,7 @@ async function runComfyPromptAndDownload(opts: {
       continue;
     }
     const mimeType = matchingComfyMime(buffer, header, filename, opts.preferImages);
-    if (!mimeType) { if (!isPreview) invalidFormalOutput ??= new Error('Invalid local output media'); continue; }
+    if (!mimeType) { if (!isPreview && !matchingComfyMime(buffer, header, filename, !opts.preferImages)) invalidFormalOutput ??= new Error('Invalid local output media'); continue; }
     outputs.push({ buffer, mimeType, sourceUrl: viewUrl });
   }
   if (!outputs.length) {
@@ -921,8 +919,8 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
   if (bin !== bundledH3) try {
     if (!(await probeH3cWeights(bin, modelDir, { signal: opts.signal }))) throw localFailure(new Error('h3.c binary connected, but model weights are missing, empty, or failed verification.'), 'weights');
   } catch (error) {
-    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-    if (typeof code === 'string' && ['ENOENT', 'EACCES', 'ENOEXEC', 'EISDIR', 'EPERM'].includes(code)) throw localFailure(new Error('h3.c binary could not be started.'), 'executable');
+    const errorInfo = error as NodeJS.ErrnoException;
+    if (errorInfo.syscall === 'spawn' || ['ENOENT', 'EACCES', 'ENOEXEC', 'EISDIR', 'EPERM', 'ENOTDIR', 'EINVAL', 'ELOOP', 'ETXTBSY'].includes(String(errorInfo.code))) throw localFailure(new Error('h3.c binary could not be started.'), 'executable');
     throw error;
   }
   await opts.beforeDispatch?.();

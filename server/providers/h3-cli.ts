@@ -29,6 +29,7 @@ export async function probeH3cWeights(
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (options.signal?.aborted || (error instanceof Error && error.name === 'AbortError') ||
+        (error as NodeJS.ErrnoException).syscall === 'spawn' ||
         ['ENOENT', 'EACCES', 'ENOEXEC', 'EISDIR', 'EPERM'].includes(String(code))) {
       throw error;
     }
