@@ -17,22 +17,21 @@ async function fakeExecutable(dir: string, name: string, marker: string) {
 
 test('probe keeps bare h3 names for PATH lookup', { skip: isWindows }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-h3-probe-'));
-  const oldPath = process.env.PATH;
+  const oldPath = '/usr/bin:/bin';
   await mkdir(path.join(root, 'bin'), { recursive: true });
   const pathBin = await fakeExecutable(path.join(root, 'bin'), 'h3', 'path-h3');
   await fakeExecutable(root, 'h3', 'cwd-hijack');
   const modelDir = path.join(root, 'models');
   await mkdir(modelDir, { recursive: true });
   await writeFile(path.join(modelDir, 'weights.bin'), 'fixture');
-  process.env.PATH = `${path.dirname(pathBin)}:${oldPath ?? ''}`;
+  const testEnv = { PATH: `${path.dirname(pathBin)}:${oldPath}` };
   const previous = process.cwd();
   process.chdir(root);
   try {
-    assert.equal(await probeH3cWeights('h3', modelDir), true);
+    assert.equal(await probeH3cWeights('h3', modelDir, { cwd: root, env: testEnv }), true);
     assert.equal(resolveH3cExecutable('h3'), 'h3');
   } finally {
     process.chdir(previous);
-    process.env.PATH = oldPath;
     await rm(root, { recursive: true, force: true });
   }
 });

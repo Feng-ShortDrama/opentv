@@ -10,12 +10,12 @@ export function resolveH3cExecutable(bin: string, baseDir = process.cwd()): stri
 }
 
 // Unbundled installations may use their own layout. Let the selected CLI validate it.
-export async function probeH3cWeights(bin: string, modelDir: string): Promise<boolean> {
+export async function probeH3cWeights(bin: string, modelDir: string, options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): Promise<boolean> {
   try {
-    const executable = resolveH3cExecutable(bin);
-    const cwd = path.dirname(executable);
+    const executable = resolveH3cExecutable(bin, options.cwd);
+    const cwd = options.cwd ?? path.dirname(executable);
     if (!(await readdir(path.resolve(cwd, modelDir))).length) return false;
-    await runCommand(executable, ['--info', '-d', modelDir], { cwd, timeout: 30_000 });
+    await runCommand(executable, ['--info', '-d', modelDir], { cwd, env: options.env, timeout: 30_000 });
     return true;
   } catch {
     // fail-open: a failed probe is reported as connected but not ready, without exposing CLI output.
