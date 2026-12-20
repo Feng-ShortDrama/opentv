@@ -908,6 +908,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
 
 async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
   const { bin, modelDir } = resolveH3cPaths(opts.baseUrl, opts.notes);
+  await opts.beforeDispatch?.();
   if (bin === bundledH3) {
     await verifyBundledH3(opts.signal);
     if (!verifiedWeights(path.join(os.homedir(), '.opentv', 'local-h3'), modelDir)) {
@@ -922,7 +923,6 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
   const { width, height } = computeH3cDimensions(opts.aspectRatio, opts.resolution);
   const fps = 24;
   const frames = Math.min(362, Math.max(5, Math.round((opts.duration ?? 5) * fps)));
-  await opts.beforeDispatch?.();
   const binDir = path.dirname(bin);
   const cwd = binDir && binDir !== '.' && existsSync(binDir) ? binDir : undefined;
 
