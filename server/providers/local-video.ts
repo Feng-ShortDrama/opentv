@@ -738,12 +738,16 @@ async function runComfyPromptAndDownload(opts: {
       // A temporary preview can expire or disconnect independently of the result.
       opts.signal?.throwIfAborted();
       if (!(error instanceof Error)) throw error;
-      if (item.type !== 'temp') outputFailure ??= error;
+      const isTemp = item.type === 'temp' || /\.(?:png|jpe?g|webp|gif)$/i.test(filename);
+      if (!isTemp) outputFailure ??= error;
       else downloadFailure ??= error;
       continue;
     }
     const mimeType = matchingComfyMime(buffer, header, filename, opts.preferImages);
-    if (!mimeType) continue;
+    if (!mimeType) {
+      if (!/\.(?:png|jpe?g|webp|gif)$/i.test(filename) && item.type !== 'temp') outputFailure ??= new Error('Invalid local output media');
+      continue;
+    }
     outputs.push({ buffer, mimeType, sourceUrl: viewUrl });
   }
 

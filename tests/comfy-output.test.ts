@@ -12,10 +12,13 @@ const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
 type Candidate = [filename: string, body: Buffer, mime?: string, status?: number | 'disconnect' | 'truncated'];
 
-async function workflow(t: TestContext, files: Candidate[], onView?: () => void) {
+async function workflow(t: TestContext, files: Candidate[], onView?: () => void, duplicate = false) {
   const outputs = Object.fromEntries(files.map(([filename], index) => [
     index, { [filename.endsWith('.png') ? 'images' : 'videos']: [{ filename }] },
   ]));
+  if (duplicate && files[0]) {
+    outputs.duplicate = { videos: [{ filename: files[0][0] }], gifs: [{ filename: files[0][0] }] };
+  }
   const server = createServer((req, res) => {
     req.resume();
     const url = new URL(req.url!, 'http://localhost');
@@ -141,6 +144,20 @@ it('retains valid media before and after an expired preview but reports download
     assert.deepEqual(video.outputs.map(o => o.buffer), [mp4]);
   }
   await assert.rejects(generateLocalVideo(await workflow(t, [expired])), /HTTP 404/);
+});
+
+it('downloads a ComfyUI file once when videos and gifs both reference it', async t => {
+  let downloads = 0;
+  const opts = await workflow(t, [['clip.mp4', mp4]], () => { downloads++; }, true);
+  const result = await generateLocalVideo(opts);
+  assert.deepEqual(result.outputs.map(o => o.buffer), [mp4]);
+  assert.equal(downloads, 1);
+});
+
+it('reports invalid formal output instead of an expired temp preview failure', async t => {
+  const temp: Candidate = ['preview.png', Buffer.alloc(0), undefined, 404];
+  const output: Candidate = ['clip.mp4', Buffer.alloc(0), 'video/mp4'];
+  await assert.rejects(generateLocalVideo(await workflow(t, [temp, output])), { code: 'LOCAL_OUTPUT_INVALID' });
 });
 
 for (const failure of ['disconnect', 'truncated'] as const) {
