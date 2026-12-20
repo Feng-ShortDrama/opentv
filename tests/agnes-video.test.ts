@@ -123,21 +123,44 @@ test('polling backs off on rate limits without submitting another job or crossin
   assert.equal(calls[1].url, calls[2].url);
 });
 
-test('stopping a poll preserves the accepted video_id for a retry with the same key', async t => {
-  const pending = Response.json({ status: 'in_progress', progress: 35 });
-  const { service, calls } = await setup(t, cn, [queued(), pending, done(), new Response(mp4)]);
-  const controller = new AbortController();
-  const input = { ...request, idempotencyKey: 'take-1', model: preview };
-  const progress: number[] = [];
-  await assert.rejects(service.generateVideo({ ...input, signal: controller.signal,
-    onProgressUpdate: value => { progress.push(value); controller.abort(); },
-  }), { name: 'AbortError' });
-  assert.deepEqual(progress, [35]);
-  await service.generateVideo(input);
+test('an interrupted lookup body retries the same video_id without a second submission', async t => {
+  const interrupted = new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"status":'));
+      controller.error(new TypeError('terminated', { cause: new Error('socket closed') }));
+    },
+  }));
+  const { service, calls } = await setup(t, cn, [queued(), interrupted, done(), new Response(mp4)]);
+  const result = await service.generateVideo(request);
+  assert.equal(result.predictionId, 'video/1');
   assert.deepEqual(calls.map(c => c.method), ['POST', 'GET', 'GET', 'GET']);
-  assert.deepEqual(calls[0].body, { model: preview, prompt: request.prompt, mode: 'text', seconds: '5', size: '1080P', aspect_ratio: '16:9' });
   assert.equal(calls[1].url, calls[2].url);
 });
+
+test('malformed lookup JSON and unknown statuses fail without another request', async t => {
+  const { service, calls } = await setup(t, cn, [queued(), new Response('{'), queued(), Response.json({ status: 'other' })]);
+  await assert.rejects(service.generateVideo(request), /Invalid Agnes video response/);
+  await assert.rejects(service.generateVideo(request), /Unknown Agnes video status/);
+  assert.deepEqual(calls.map(c => c.method), ['POST', 'GET', 'POST', 'GET']);
+});
+
+for (const status of ['pending', 'in_progress']) {
+  test(`Preview ${status}: stopping and retrying with the same key reuses the accepted video_id`, async t => {
+    const pending = Response.json({ status, progress: 35 });
+    const { service, calls } = await setup(t, cn, [queued(), pending, done(), new Response(mp4)]);
+    const controller = new AbortController();
+    const input = { ...request, idempotencyKey: 'take-1', model: preview };
+    const progress: number[] = [];
+    await assert.rejects(service.generateVideo({ ...input, signal: controller.signal,
+      onProgressUpdate: value => { progress.push(value); controller.abort(); },
+    }), { name: 'AbortError' });
+    assert.deepEqual(progress, [35]);
+    await service.generateVideo(input);
+    assert.deepEqual(calls.map(c => c.method), ['POST', 'GET', 'GET', 'GET']);
+    assert.deepEqual(calls[0].body, { model: preview, prompt: request.prompt, mode: 'text', seconds: '5', size: '1080P', aspect_ratio: '16:9' });
+    assert.equal(calls[1].url, calls[2].url);
+  });
+}
 
 test('only a rejected submission rolls back dispatch, and error messages omit private response data', async t => {
   const denial = () => Response.json({ error: key }, { status: 403 });
