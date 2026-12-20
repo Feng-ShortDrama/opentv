@@ -252,6 +252,20 @@ function speechFeatures(id: string, ark: boolean, custom?: ModelDescriptor): Par
   };
 }
 
+function manualVideoFeatures(providerId: string, baseUrl: string, custom: ModelDescriptor) {
+  const ark = isArkVideoModel(providerId, baseUrl, custom.id) ? arkVideoFeatures(custom.id, custom) : undefined;
+  const categories = Array.isArray(custom.categories) ? custom.categories : [];
+  const modes = Array.isArray(custom.supportedModes) ? custom.supportedModes : [];
+  const declared = categories.filter(category => /^(text-to-video|image-to-video|reference-to-video|first-last-frame)$/i.test(category));
+  const supportedModes = ark?.supportedModes ?? (modes.length ? modes
+    : declared.length ? declared.map(category => category.toLowerCase()) : ['text-to-video']);
+  return {
+    ...ark,
+    supportedModes,
+    categories: categories.length ? categories : supportedModes.map(mode => mode.toUpperCase()),
+  };
+}
+
 export async function listCompatibleModels(opts: CatalogRequest & {
   providerId: string;
   customModels?: ModelDescriptor[];
@@ -275,8 +289,7 @@ export async function listCompatibleModels(opts: CatalogRequest & {
       ...custom,
       ...(ark && custom.modality === 'image' && arkImageFeatures(custom.id, custom)),
       ...(custom.modality === 'audio' && speechFeatures(custom.id, ark, custom)),
-      ...(custom.modality === 'video' && isArkVideoModel(opts.providerId, opts.baseUrl, custom.id) &&
-        arkVideoFeatures(custom.id, custom)),
+      ...(custom.modality === 'video' && manualVideoFeatures(opts.providerId, opts.baseUrl, custom)),
       providerId: opts.providerId,
       providerKind: 'openai-compatible',
     });
