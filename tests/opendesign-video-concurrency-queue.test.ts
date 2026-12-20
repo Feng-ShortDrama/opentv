@@ -53,7 +53,7 @@ test('download 402 does not cancel queued workflow siblings', async (t) => {
   const { project, canvas } = await studio.store.createProject({ name: 'Download sibling isolation' });
   await studio.store.updateCanvas(project.id, canvas.id, { nodes: [createVideoNode('a', 'A', 'a'), createVideoNode('b', 'B', 'b')] });
   const result = await studio.executor.runWorkflow(project.id, canvas.id, { all: true, concurrency: 1, stopOnError: false });
-  assert.equal(result.job.status, 'failed');
+  assert.equal(result.job.status, 'error');
   const after = await studio.store.getCanvas(project.id, canvas.id);
   assert.equal(after.nodes.filter((node) => node.data.status === 'error').length, 2);
 });
