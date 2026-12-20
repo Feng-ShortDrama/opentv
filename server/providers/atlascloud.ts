@@ -21,7 +21,7 @@ import type {
   ModelParamSpec,
   ProviderTestResult,
 } from '../../shared/types.ts';
-import { withDurationSchema } from './atlascloud-durations.ts';
+import { atlasVideoTimeoutMs, withDurationSchema } from './atlascloud-durations.ts';
 import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
 
 export const ATLASCLOUD_USER_AGENT = 'OpenTV/1.0';
@@ -30,7 +30,6 @@ export const DEFAULT_ATLASCLOUD_BASE_URL = 'https://api.atlascloud.ai';
 const CATALOG_CACHE_TTL_MS = 15 * 60_000;
 const SCHEMA_CACHE_TTL_MS = 60 * 60_000;
 const DEFAULT_IMAGE_TIMEOUT_MS = 180_000;
-const DEFAULT_VIDEO_TIMEOUT_MS = 300_000;
 const DEFAULT_AUDIO_TIMEOUT_MS = 180_000;
 const DEFAULT_POLL_INTERVAL_MS = 3_000;
 
@@ -1299,7 +1298,7 @@ export async function generateAtlasVideo(opts: {
     predictionId,
     modality: 'video',
     pollIntervalMs: opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
-    timeoutMs: opts.timeoutMs ?? DEFAULT_VIDEO_TIMEOUT_MS,
+    timeoutMs: opts.timeoutMs ?? atlasVideoTimeoutMs(opts.duration),
     onProgress: opts.onProgress,
     signal: opts.signal,
   });

@@ -1,7 +1,6 @@
 import { atlasUpscalerId } from './atlas-upscaler.ts';
 import { videoDurationCapabilities, VIDEO_DURATIONS } from './video-durations.ts';
 import type { CanvasNodeData, CostTier, ModelDescriptor, ModelModality, NodeType } from './types.ts';
-
 export const CURATED_MODELS: ModelDescriptor[] = [
   // ======================== TEXT / DIRECTOR / CODING ========================
   {
@@ -119,7 +118,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     supportedModes: ['chat', 'director'],
     aliases: ['mimo-v2.6-pro'],
   },
-
   // ======================== IMAGE GENERATION ========================
   {
     id: 'google/nano-banana-3/text-to-image',
@@ -296,7 +294,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     defaultParams: { aspect_ratio: '9:16' },
     aliases: ['qwen-image-3.0'],
   },
-
   // ======================== VIDEO GENERATION ========================
   {
     id: 'minimax/h3-developer/image-to-video',
@@ -790,7 +787,6 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     aliases: ['first-last', 'flux3-first-last'],
     featured: true,
   },
-
   // ======================== AUDIO / TTS / MUSIC / SFX ========================
   {
     id: 'google/gemini-2.5-flash-tts',
@@ -924,9 +920,7 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     aliases: ['seed-audio'],
   },
 ];
-
 export { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
-
 export const MODEL_ALIASES: Record<string, string> = /* @__PURE__ */ (() => {
   const map: Record<string, string> = {
     happywan: 'alibaba/happywan/image-to-video',
@@ -957,7 +951,6 @@ export const MODEL_ALIASES: Record<string, string> = /* @__PURE__ */ (() => {
   }
   return map;
 })();
-
 // Approximate pricing reference mapping for OpenDesign AMR / Link model IDs.
 const OPENDESIGN_COST_MODEL_MAP: Record<string, string> = {
   'doubao-seedance-2-5-260628': 'bytedance/seedance-2.5/image-to-video',

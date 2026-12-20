@@ -24,3 +24,10 @@ test('HappyWan quote scales linearly with seconds', () => {
   const model = CURATED_MODELS.find(m => m.id === 'alibaba/happywan/image-to-video')!;
   assert.equal(quoteModelGenerationCostUsd(model, { durationSec: 20 }), quoteModelGenerationCostUsd(model, { durationSec: 5 })! * 4);
 });
+
+test('AtlasCloud video timeout scales with requested duration and caps at 30 minutes', async () => {
+  const { atlasVideoTimeoutMs } = await import('../server/providers/atlascloud-durations.ts');
+  assert.equal(atlasVideoTimeoutMs(5), 300_000);
+  assert.ok(atlasVideoTimeoutMs(45) > 300_000);
+  assert.equal(atlasVideoTimeoutMs(200), 1_800_000);
+});
