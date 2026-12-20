@@ -7,10 +7,10 @@ const local = { id: 'local-minimax-h3', name: 'Local H3', kind: 'local-video', e
 
 test('local H3 aliases route without providerId when compatible text providers are enabled', () => {
   const providers: ProviderConfig[] = [local, { id: 'openai', name: 'OpenAI', kind: 'openai-compatible', enabled: true, baseUrl: 'https://api.example.test/v1' } as ProviderConfig];
-  for (const alias of ['local-h3', 'local-h3-ref', 'minimax-h3-local']) {
+  for (const [alias, expected] of [['local-h3', 'local/minimax-h3-fl2va'], ['local-h3-ref', 'local/minimax-h3-ref2va'], ['minimax-h3-local', 'local/minimax-h3-fl2va']] as const) {
     const routed = routedH3Model(providers, alias);
     assert.ok(routed);
-    assert.equal(routed.id, 'local/minimax-h3-fl2va');
+    assert.equal(routed.id, expected);
     assert.equal(routed.ownerId, undefined);
   }
 });
