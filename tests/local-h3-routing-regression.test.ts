@@ -27,3 +27,13 @@ test('local-h3-image stays ambiguous with a configured compatible base URL', () 
   const providers: ProviderConfig[] = [local, { id: 'openai', name: 'OpenAI', kind: 'openai-compatible', enabled: true, baseUrl: 'https://api.example.test/v1' } as ProviderConfig];
   assert.throws(() => routedH3Model(providers, 'local-h3-image'), /Ambiguous local alias/);
 });
+
+test('text modality keeps short aliases ambiguous with compatible endpoints', () => {
+  const providers = [local, { id: 'openai', name: 'OpenAI', kind: 'openai-compatible', enabled: true, baseUrl: 'https://api.example.test/v1' } as ProviderConfig];
+  assert.throws(() => routedH3Model(providers, 'local-h3', undefined, 'text'), /Ambiguous local alias/);
+});
+
+test('local custom alias and case variant remain ambiguous', () => {
+  const provider = { ...local, customModels: [{ id: 'LOCAL-H3', aliases: ['other'] }] } as ProviderConfig;
+  assert.throws(() => routedH3Model([provider], 'local-h3'), /Ambiguous local alias/);
+});
