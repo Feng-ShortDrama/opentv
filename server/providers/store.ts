@@ -95,7 +95,6 @@ import {
   clearCompatibleModelsCache,
   resetCompatibleFailures,
   configureCompatibleProxy,
-  generateArkVideo,
   generateCompatibleImage,
   generateCompatibleSfx,
   generateCompatibleSpeech,
@@ -111,7 +110,8 @@ import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
-import { checkProviderSupport, localFallback } from './provider-support.ts';
+import { generateCompatibleVideo } from './compatible-video.ts';
+import { canResolveCompatibleVideo, checkProviderSupport, localFallback } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
 import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
@@ -2539,9 +2539,7 @@ export class ProviderService {
       const readyByok = enabled.filter(
         (p) =>
           isByokProviderReady(p) &&
-          (modality !== 'video' ||
-            p.kind !== 'openai-compatible' ||
-            Boolean(p.baseUrl?.trim() && isArkVideoModel(p.id, p.baseUrl, rawModel))),
+          (modality !== 'video' || p.kind !== 'openai-compatible' || canResolveCompatibleVideo(p, rawModel)),
       );
       if (readyByok.length > 0) {
         const resolvedAlias = resolveModelAlias(rawModel);
@@ -3024,9 +3022,9 @@ export class ProviderService {
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
-      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
-      await req.onQueueState?.({ status: 'running', reason: 'direct' });
-      const result = await generateArkVideo({ ...req, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id }, this.arkTasks);
+      const result = await generateCompatibleVideo({
+        ...req, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id,
+      }, this.arkTasks);
       return {
         modelId: model.id,
         providerId: provider.id,

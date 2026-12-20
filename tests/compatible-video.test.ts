@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer, type RequestListener } from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { ProjectStore } from '../server/projects/store.ts';
+import { generateOpenAIVideo } from '../server/providers/compatible-video.ts';
+import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
+import { WorkflowExecutor } from '../server/workflows/executor.ts';
+
+const model = 'studio/image-motion';
+const providerId = 'custom-studio';
+const options = { baseUrl: 'https://studio.example/v1/', apiKey: 'mock-video-credential', model, prompt: 'Ocean waves' };
+const mp4 = execFileSync((await resolveMediaBinaries()).ffmpeg!, [
+  '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:d=1', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', '-',
+]);
+
+async function listen(t: TestContext, handler: RequestListener) {
+  const server = createServer(handler);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  return 'http://127.0.0.1:' + address.port;
+}
+
+test('catalog to saved video runs one job and strips credentials on a signed cross-origin download', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'opentv-video-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let downloadAuth: string | undefined = 'not requested';
+  const cdn = await listen(t, (req, res) => {
+    downloadAuth = req.headers.authorization;
+    res.writeHead(200, { 'Content-Type': 'video/mp4' }).end(mp4);
+  });
+  const calls: string[] = [];
+  let body = '';
+  let replayKey: string | string[] | undefined;
+  const endpoint = await listen(t, async (req, res) => {
+    if (req.headers.authorization !== 'Bearer ' + options.apiKey) return res.writeHead(401).end();
+    if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: model, type: 'video' }] }));
+    calls.push(req.method + ' ' + req.url);
+    if (req.method === 'POST') {
+      replayKey = req.headers['idempotency-key'];
+      for await (const chunk of req) body += chunk;
+      return res.end(JSON.stringify({ id: 'job/1', status: 'queued' }));
+    }
+    if (req.url?.endsWith('/content')) return res.writeHead(302, { location: cdn + '/clip' }).end();
+    res.end(JSON.stringify({ id: 'job/1', status: 'completed' }));
+  });
+  const service = new ProviderService(path.join(dir, 'config.json'));
+  await service.upsertProvider({ id: 'opendesign-account', enabled: false });
+  await service.upsertProvider({ id: providerId, kind: 'openai-compatible', baseUrl: endpoint + '/v1/', apiKey: options.apiKey });
+  const store = new ProjectStore(dir);
+  const { project, canvas } = await store.createProject({ name: 'Coast' });
+  const { node } = await store.addNode(project.id, canvas.id, {
+    type: 'video', data: { model, providerId, prompt: options.prompt, mode: 'text-to-video',
+      aspectRatio: '9:16', durationSec: 5, resolution: '720p' },
+  });
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  await executor.runNode(project.id, canvas.id, node.id, { requiredProviderId: providerId });
+  assert.deepEqual(calls, ['POST /v1/videos', 'GET /v1/videos/job%2F1', 'GET /v1/videos/job%2F1/content']);
+  assert.deepEqual(JSON.parse(body), { model, prompt: options.prompt, seconds: '5', size: '720x1280' });
+  assert.ok(replayKey);
+  assert.equal(downloadAuth, undefined);
+  const saved = (await store.getCanvas(project.id, canvas.id)).nodes.find(entry => entry.id === node.id)!;
+  assert.equal(saved.data.status, 'completed');
+  const asset = saved.data.outputAssets![0];
+  assert.equal(asset.kind, 'video');
+  assert.deepEqual(await readFile(await store.resolveAssetAbsolutePath(project.id, asset.relativePath)), mp4);
+});
+
+test('completed submissions skip polling and validate the downloaded video', async t => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    return url.endsWith('/content') ? new Response('not a movie') : Response.json({ id: 'a', status: 'completed' });
+  });
+  await assert.rejects(generateOpenAIVideo(options), /invalid video/);
+  assert.deepEqual(calls, [options.baseUrl + 'videos', options.baseUrl + 'videos/a/content']);
+});
+
+test('unsupported media and stale nodes never dispatch and cancellation stops polling', async t => {
+  let requests = 0;
+  const controller = new AbortController();
+  t.mock.method(globalThis, 'fetch', async () => {
+    requests++;
+    return Response.json({ id: 'job', status: 'in_progress', progress: 24 });
+  });
+  await assert.rejects(generateOpenAIVideo({ ...options, video: 'clip' }), /text-to-video/);
+  await assert.rejects(generateOpenAIVideo({ ...options, beforeDispatch: async () => { throw new Error('stale'); } }), /stale/);
+  const progress: number[] = [];
+  await assert.rejects(generateOpenAIVideo({
+    ...options, signal: controller.signal, onProgressUpdate: value => { progress.push(value); controller.abort(); },
+  }), { name: 'AbortError' });
+  assert.deepEqual(progress, [24]);
+  assert.equal(requests, 1);
+});
+
+test('failed and invalid jobs stop without resubmission or leaking credentials', async t => {
+  const message = options.apiKey + ' https://studio.example/error?token=secret';
+  const replies = [
+    Response.json({ error: { message } }, { status: 400 }),
+    Response.json({ id: 'a', status: 'failed', error: { message } }),
+    new Response(message),
+    Response.json({ id: '..', status: 'queued' }),
+    Response.json({ id: 'a', status: 'unknown' }),
+  ];
+  t.mock.method(globalThis, 'fetch', async () => replies.shift());
+  let rejected = 0, terminal = 0;
+  for (const expected of [/HTTP 400/, /video failed/, /Invalid compatible video response/, /invalid video job ID/, /Unknown/]) {
+    await assert.rejects(generateOpenAIVideo({ ...options, onDispatchRejected: () => rejected++,
+      onTerminalError: () => terminal++ }), (error: Error) => {
+      assert.match(error.message, expected);
+      assert.doesNotMatch(error.message, /mock-video-credential|secret/);
+      return true;
+    });
+  }
+  assert.equal(rejected, 1);
+  assert.equal(terminal, 1);
+});

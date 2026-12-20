@@ -51,15 +51,22 @@ function isRemoteByokReady(provider: ProviderConfig): boolean {
   return Boolean(provider.hasApiKey || provider.apiKey?.trim());
 }
 
-function isArkCompatibleVideoReady(
+function isCompatibleVideoReady(
   provider: ProviderConfig,
   node?: CanvasNode,
   models?: readonly ModelDescriptor[],
 ): boolean {
   const baseUrl = provider.baseUrl?.trim();
-  if (!baseUrl) return false;
-  if (!provider.hasApiKey && !provider.apiKey?.trim()) return false;
+  if (!baseUrl || (!provider.hasApiKey && !provider.apiKey?.trim())) return false;
   const nodeModel = node?.data.model?.trim();
+  if (!isArkProvider(provider.id, baseUrl)) {
+    if (node?.data.providerId && node.data.providerId !== provider.id) return false;
+    const matches = (model: ModelDescriptor) => model.modality === 'video' && model.available !== false &&
+      (!nodeModel || nodeModel === model.id || nodeModel === provider.id + '/' + model.id ||
+        model.aliases?.some(alias => alias.toLowerCase() === nodeModel.toLowerCase()));
+    return Boolean(provider.customModels?.some(matches) ||
+      models?.some(model => model.providerId === provider.id && matches(model)));
+  }
   if (nodeModel && isArkVideoModel(provider.id, baseUrl, nodeModel)) return true;
   if (
     provider.customModels?.some(
@@ -89,9 +96,8 @@ function providerCoversNodeType(
   models?: readonly ModelDescriptor[],
 ): boolean {
   if (!isRemoteByokReady(provider)) return false;
-  // OpenAI-compatible endpoints only support video generation for Ark Seedance endpoints (OPEND-7131 / OPEND-7156).
   if (nodeType === 'video' && provider.kind === 'openai-compatible') {
-    return isArkCompatibleVideoReady(provider, node, models);
+    return isCompatibleVideoReady(provider, node, models);
   }
   // Media-only providers (fal / wavespeed) do not support text/script/director LLM runs.
   if (

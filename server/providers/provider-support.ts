@@ -1,10 +1,19 @@
 import type { ProviderConfig, ModelDescriptor, ModelModality } from '../../shared/types.ts';
-import { isArkVideoModel } from '../../shared/compatible-provider.ts';
+import { isArkProvider, isArkVideoModel } from '../../shared/compatible-provider.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { detectLocalVideoEngine } from './local-video.ts';
 import { providerH3Model } from './local-video-models.ts';
 import { localFailure } from './local-diagnostics.ts';
+
+// This is a preflight check only. Non-Ark models still need an exact video
+// catalog or custom model match before dispatch.
+export function canResolveCompatibleVideo(provider: ProviderConfig, model: string) {
+  const base = provider.baseUrl ?? '';
+  return isArkProvider(provider.id, base)
+    ? isArkVideoModel(provider.id, base, model)
+    : Boolean(provider.apiKey?.trim());
+}
 
 // Known incompatibilities are preflight failures. Marking a request as dispatched
 // before these checks would leave the node waiting for a job that never existed.
@@ -17,8 +26,7 @@ export function checkProviderSupport(provider: ProviderConfig, modality: ModelMo
     ? modality === 'audio' || modality === 'text' ||
       (modality === 'image' && (engine === 'h3c' || engine === 'h3-ncnn')) ||
       Boolean(local && local.modality !== modality)
-    : provider.kind === 'openai-compatible' && modality === 'video'
-      && !isArkVideoModel(provider.id, provider.baseUrl ?? '', modelId);
+    : provider.kind === 'openai-compatible' && modality === 'video' && !canResolveCompatibleVideo(provider, modelId);
   if (unsupported) {
     const error = new MissingProviderCredentialsError(`Provider "${provider.id}" does not support ${modality} generation.`);
     if (engine) {

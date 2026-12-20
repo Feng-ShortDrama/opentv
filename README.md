@@ -311,6 +311,8 @@ Read assets/scripts/, cast distinct character voices, generate panels with gpt-i
 
 > OpenTV charges zero software subscription fees. Add your own keys under **Settings → Providers** (AtlasCloud, Fal, WaveSpeed, OpenRouter, OpenAI-compatible) or sign in to **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)**.
 
+For **OpenAI-compatible text-to-video**, enter the endpoint’s API base URL (including `/v1` if required) and key, then refresh the model list. Select a video model on a text-to-video node. The endpoint must declare `type: "video"` or `modality: "video"` in `GET /models`, or have a video model configured manually. OpenTV submits `POST /videos`, polls `GET /videos/{id}` and downloads the MP4 from `GET /videos/{id}/content`.
+
 ### 3. Automated Production Loop
 
 1. **Script Breakdown & Casting**: Extract characters, locations, props, and assign voices.
