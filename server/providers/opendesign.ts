@@ -11,7 +11,7 @@ import {
 } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
-import { refreshJoinedLogin } from './login-refresh.ts'; import { assertVelaProfileEndpoints, buildEndpointMismatchAccountStatus, isProfileEndpointMismatchError, readVelaProfile, recoverEndpointMismatch, resolveLegacyVelaIdentity, type VelaProfile } from './vela-profile.ts';
+import { afterCredentialsRead, refreshJoinedLogin } from './login-refresh.ts'; import { assertVelaProfileEndpoints, buildEndpointMismatchAccountStatus, isProfileEndpointMismatchError, readVelaProfile, recoverEndpointMismatch, resolveLegacyVelaIdentity, type VelaProfile } from './vela-profile.ts';
 export async function endpointMismatchAccountStatus(error: unknown): Promise<AccountStatus | null> { return isProfileEndpointMismatchError(error) ? buildEndpointMismatchAccountStatus({ connectorInstalled: Boolean(await resolveVelaBinary()), loginFields: pendingLogin ? loginFields(pendingLogin) : undefined, lastLoginError, errorMessage: error.message }) : null; }
 import { writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
@@ -1259,6 +1259,7 @@ export async function getAccountStatus(
   };
 
   const current = await resolveActiveCredentials();
+  await afterCredentialsRead();
   const prevStatus = cachedStatus;
   if (token !== (current.profile?.pendingLogin ? undefined : nonEmptyString(current.profile?.controlKey))) {
     throw new SupersededRefresh('OpenDesign account changed during refresh.');

@@ -20,3 +20,7 @@ export async function refreshJoinedLogin<T>(options: {
   }
   throw lastError;
 }
+
+let credentialsReadHook: (() => Promise<void>) | undefined;
+export function setCredentialsReadHook(hook?: () => Promise<void>): void { credentialsReadHook = hook; }
+export async function afterCredentialsRead(): Promise<void> { await credentialsReadHook?.(); }
