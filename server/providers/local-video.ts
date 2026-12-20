@@ -707,7 +707,7 @@ async function runComfyPromptAndDownload(opts: {
   let formalDownloadFailure: Error | undefined, invalidFormalOutput: Error | undefined, tempDownloadFailure: Error | undefined;
   for (const item of outputItems) {
     const filename = item.filename!;
-    const isPreview = item.type === 'temp' || (!opts.preferImages && item.type !== undefined && item.type !== 'output');
+    const isPreview = item.type !== undefined && item.type !== 'output';
     const qs = new URLSearchParams({
       filename,
       subfolder: item.subfolder || '',
@@ -908,7 +908,6 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
 
 async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
   const { bin, modelDir } = resolveH3cPaths(opts.baseUrl, opts.notes);
-  await opts.beforeDispatch?.();
   if (bin === bundledH3) {
     await verifyBundledH3(opts.signal);
     if (!verifiedWeights(path.join(os.homedir(), '.opentv', 'local-h3'), modelDir)) {
@@ -918,6 +917,15 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
   const { width, height } = computeH3cDimensions(opts.aspectRatio, opts.resolution);
   const fps = 24, frames = Math.min(362, Math.max(5, Math.round((opts.duration ?? 5) * fps)));
   const binDir = path.dirname(bin), cwd = binDir && binDir !== '.' && existsSync(binDir) ? binDir : undefined;
+
+  if (bin !== bundledH3) try {
+    if (!(await probeH3cWeights(bin, modelDir, { signal: opts.signal }))) throw localFailure(new Error('h3.c binary connected, but model weights are missing, empty, or failed verification.'), 'weights');
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    if (typeof code === 'string' && ['ENOENT', 'EACCES', 'ENOEXEC', 'EISDIR', 'EPERM'].includes(code)) throw localFailure(new Error('h3.c binary could not be started.'), 'executable');
+    throw error;
+  }
+  await opts.beforeDispatch?.();
 
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-h3c-'));
   try {
@@ -966,13 +974,6 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
       }
     }
 
-    if (bin !== bundledH3) try {
-      if (!(await probeH3cWeights(bin, modelDir, { signal: opts.signal }))) throw localFailure(new Error('h3.c binary connected, but model weights are missing, empty, or failed verification.'), 'weights');
-    } catch (error) {
-      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-      if (typeof code === 'string' && ['ENOENT', 'EACCES', 'ENOEXEC', 'EISDIR'].includes(code)) throw localFailure(new Error('h3.c binary could not be started.'), 'executable');
-      throw error;
-    }
     await opts.onProgress?.(`Running h3.c (${width}x${height}, ${frames} frames)...`);
 
     await new Promise<void>((resolve, reject) => {

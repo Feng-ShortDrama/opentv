@@ -32,3 +32,18 @@ test('h3.c weight probes preserve executable and cancellation errors', { skip: p
   setTimeout(() => controller.abort(), 25).unref();
   await assert.rejects(pending, error => error instanceof Error && error.name === 'AbortError');
 });
+
+test('h3.c probes classify unusable weight directories and signalled info failures as unavailable', { skip: process.platform === 'win32' }, async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-h3-cli-errors-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, 'h3');
+  await writeFile(bin, '#!/usr/bin/env node\nprocess.exit(0);');
+  await chmod(bin, 0o755);
+  const modelFile = path.join(dir, 'model-file');
+  await writeFile(modelFile, 'not a directory');
+  assert.equal(await probeH3cWeights(bin, modelFile), false);
+  const killedBin = path.join(dir, 'h3-killed');
+  await writeFile(killedBin, '#!/usr/bin/env node\nprocess.kill(process.pid, "SIGTERM");');
+  await chmod(killedBin, 0o755);
+  assert.equal(await probeH3cWeights(killedBin, path.join(dir, 'models')), false);
+});

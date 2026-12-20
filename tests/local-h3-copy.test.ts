@@ -16,7 +16,7 @@ test('only local H3 video drops the cloud cost comparison', () => {
 });
 
 test('provider connection tests localize missing H3 weights', () => {
-  const message = 'h3.c binary connected, but model weights are missing or failed verification.';
+  const message = 'h3.c binary connected, but model weights are missing, empty, or failed verification.';
   assert.match(formatProviderTestFailureMessage({ message, isLocalEndpoint: true }, {
     providerKind: 'local-video', isZh: true,
   }), /下载权重并启用/);

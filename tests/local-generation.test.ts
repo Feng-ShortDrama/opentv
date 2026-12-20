@@ -3,7 +3,7 @@ import { generateLocalVideo, testLocalVideoConnection } from '../server/provider
 import { getLocalH3LaunchStatus, startLocalH3 } from '../server/providers/h3-install.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -115,9 +115,16 @@ test('local CLI resource errors identify the failed operation without disclosing
   t.mock.method(os, 'homedir', () => home);
   const request = { prompt: 'test', model: 'local/minimax-h3-fl2va' };
   const notes = 'engine=h3c;h3cBin=' + path.join(home, 'missing');
+  const validBin = path.join(home, 'valid-h3');
+  const validModelDir = path.join(home, 'valid-models');
+  await mkdir(validModelDir);
+  await writeFile(path.join(validModelDir, 'fixture'), 'weights');
+  await writeFile(validBin, '#!/usr/bin/env node\nprocess.exit(0);');
+  await chmod(validBin, 0o755);
+  const inputNotes = `engine=h3c;h3cBin=${validBin};h3cModelDir=${validModelDir}`;
   for (const [opts, expected] of [
     [{ notes: 'engine=h3-ncnn' }, 'weights'],
-    [{ notes, image: path.join(home, 'missing.png') }, 'input'],
+    [{ notes: inputNotes, image: path.join(home, 'missing.png') }, 'input'],
     [{ notes }, 'executable'],
   ] as const) {
     await assert.rejects(generateLocalVideo({ ...request, ...opts }), error => {
@@ -127,6 +134,33 @@ test('local CLI resource errors identify the failed operation without disclosing
   }
   const { provider } = await fixture(t, 'h3-ncnn');
   assert.equal((await testLocalVideoConnection(provider)).ok, false);
+});
+
+test('custom h3.c missing weights is rejected before dispatch guard', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'local h3 preflight-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const bin = path.join(home, 'h3');
+  await writeFile(bin, '#!/usr/bin/env node\nprocess.exit(0);');
+  await chmod(bin, 0o755);
+  let dispatched = false;
+  await assert.rejects(generateLocalVideo({
+    baseUrl: 'h3c://' + path.join(home, 'missing-models'),
+    notes: `engine=h3c;h3cBin=${bin};h3cModelDir=${path.join(home, 'missing-models')}`,
+    model: 'local/minimax-h3-fl2va', prompt: 'fixture',
+    beforeDispatch: async () => { dispatched = true; },
+  }), error => localDiagnostics(undefined, error, true).local_failure_source === 'weights');
+  assert.equal(dispatched, false);
+  const modelFile = path.join(home, 'model-file');
+  await writeFile(modelFile, 'not a directory');
+  await assert.rejects(generateLocalVideo({
+    baseUrl: 'h3c://' + modelFile,
+    notes: `engine=h3c;h3cBin=${bin};h3cModelDir=${modelFile}`,
+    model: 'local/minimax-h3-fl2va', prompt: 'fixture',
+  }), error => {
+    assert.equal(localDiagnostics(undefined, error, true).local_failure_source, 'weights');
+    assert.doesNotMatch((error as Error).message, new RegExp(home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    return true;
+  });
 });
 
 test('explicit ncnn setup never registers a coincident ComfyUI service', async t => {
