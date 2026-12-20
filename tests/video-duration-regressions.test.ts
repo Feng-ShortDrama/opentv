@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { withDurationSchema } from '../server/providers/atlascloud.ts';
+import { withDurationSchema } from '../server/providers/atlascloud-durations.ts';
 import { CURATED_MODELS, quoteModelGenerationCostUsd } from '../shared/model-presets.ts';
 
 test('AtlasCloud duration schema enters descriptor capabilities', () => {
