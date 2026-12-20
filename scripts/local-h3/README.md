@@ -32,6 +32,12 @@ For two references, use `"{{REF_IMAGE_1}}"` and `"{{REF_IMAGE_2}}"` in the two l
 
 Both settings apply to ComfyUI and FreeVideo image jobs in that server process. Use a trusted graph and endpoint. OpenTV sends the graph to the configured server, so keep credentials out of it. Clear both settings and restart to restore the default behavior. Video jobs continue to use `OPENTV_LOCAL_H3_WORKFLOW`.
 
+## Use a custom ComfyUI video workflow
+
+Set `OPENTV_LOCAL_H3_WORKFLOW` to the path of a ComfyUI API graph or inline JSON and restart OpenTV. Put `"{{PROMPT}}"` and `"{{MODEL}}"` in text fields. For image inputs, use `"{{FIRST_FRAME}}"`, `"{{LAST_FRAME}}"` or `"{{REF_IMAGE_1}}"` in the corresponding loaders. Numeric inputs accept bare tokens such as `"fps": {{FPS}}`. The other numeric tokens are `{{FRAMES}}`, `{{SEED}}`, `{{WIDTH}}` and `{{HEIGHT}}`. Quoted video tokens stay strings.
+
+OpenTV checks the graph structure before uploading frames. If the file cannot be read or parsed, repair it and retry with the same MCP execution key. ComfyUI still validates the installed nodes and their inputs when the job is submitted.
+
 ## Interfaces
 
 - `POST /api/local-h3/start` accepts `engine` (auto, freevideo, comfyui, h3c or h3-ncnn), optional `port`, `mirror` (default or cn) and an optional absolute `modelFolder` for h3.c / h3-ncnn. `cn` tries hf-mirror.com before Hugging Face with identical pins.

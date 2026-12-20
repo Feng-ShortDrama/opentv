@@ -12,11 +12,14 @@ function isGraph(value: unknown): value is Graph {
     isRecord(node) && typeof node.class_type === 'string' && node.class_type.trim() && isRecord(node.inputs));
 }
 
-async function readGraph(spec: string, setting: string): Promise<Graph> {
+async function readGraph(spec: string, setting: string, numbers?: Record<string, number>): Promise<Graph> {
   let graph: unknown;
   try {
     const text = spec.startsWith('{') ? spec : await readFile(spec, 'utf8');
-    graph = JSON.parse(text.replace(/^\uFEFF/, ''));
+    // Legacy video templates allow bare numeric tokens. Preserve quotes around string inputs.
+    const json = text.replace(/^\uFEFF/, '');
+    graph = JSON.parse(numbers ? json.replace(placeholder, (token, key) =>
+      Object.hasOwn(numbers, key) ? String(numbers[key]) : token) : json);
   } catch {
     // Filesystem and JSON errors can include local paths or fragments of a private workflow.
     throw new Error(`Cannot read ${setting}. Provide a readable ComfyUI API JSON file or inline JSON.`);
@@ -44,6 +47,13 @@ function bind(value: unknown, vars: Record<string, string | number>): unknown {
   const key = /^\{\{([A-Z0-9_]+)\}\}$/.exec(value)?.[1];
   if (key && Object.hasOwn(vars, key)) return vars[key];
   return value.replace(placeholder, (token, name) => Object.hasOwn(vars, name) ? String(vars[name]) : token);
+}
+
+export async function prepareComfyVideoWorkflow(spec: string | undefined, numbers: Record<string, number>) {
+  if (!spec) return;
+  const graph = await readGraph(spec, 'OPENTV_LOCAL_H3_WORKFLOW', numbers);
+  // Keep the checked graph in memory until the server assigns the upload names.
+  return (vars: Record<string, string>) => bind(graph, vars) as Graph;
 }
 
 export async function buildComfyImageWorkflow(

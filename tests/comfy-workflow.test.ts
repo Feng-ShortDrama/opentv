@@ -6,15 +6,24 @@ import { test, type TestContext } from 'node:test';
 import graph from '../scripts/local-h3/comfy-image.example.json' with { type: 'json' };
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
-import { generateLocalImage, listLocalVideoModels } from '../server/providers/local-video.ts';
-import { makeValidPng, VALID_PNG_BUFFER } from './fixtures/media.ts';
+import { generateLocalImage, generateLocalVideo, listLocalVideoModels } from '../server/providers/local-video.ts';
+import { makeValidPng, VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
 const options = {
   baseUrl: 'http://127.0.0.1:8188', notes: 'engine=comfyui', model: 'local/minimax-h3-image',
   prompt: 'a "blue" bird\n{{SEED}}', negativePrompt: 'blur', aspectRatio: '9:16', seed: 0,
 };
 
-function backend(t: TestContext) {
+const videoOptions = {
+  baseUrl: 'http://127.0.0.1:8188', notes: 'engine=comfyui', model: 'local/minimax-h3-fl2va',
+  prompt: 'Title: "{{SEED}}"\n{{FIRST_FRAME}}', seed: 0, duration: 5,
+};
+const videoTemplate = `{"1":{"class_type":"Video","inputs":{
+  "text":"shot: {{PROMPT}}","model":"{{MODEL}}","frames":{{FRAMES}},"fps":{{FPS}},"seed":{{SEED}},
+  "size":"{{WIDTH}}x{{HEIGHT}}","label":"{{SEED}}","start":"{{FIRST_FRAME}}","end":"{{LAST_FRAME}}","ref":"{{REF_IMAGE_1}}"
+}}}`;
+
+function backend(t: TestContext, video = false) {
   const requests: string[] = [];
   const prompts: unknown[] = [];
   const uploads: Buffer[] = [];
@@ -25,14 +34,18 @@ function backend(t: TestContext) {
       const form = init.body as FormData;
       assert.equal(form.has('overwrite'), false, 'queued jobs may still need a file with the same name');
       uploads.push(Buffer.from(await (form.get('image') as Blob).arrayBuffer()));
-      return Response.json({ name: uploads.length === 1 ? 'ref "{{WIDTH}}".png' : 'ref (1).png', subfolder: 'inputs' });
+      const first = video ? 'start "{{LAST_FRAME}}".png' : 'ref "{{WIDTH}}".png';
+      return Response.json({ name: uploads.length === 1 ? first : 'ref (1).png', subfolder: 'inputs' });
     }
     if (route === '/prompt') {
       prompts.push(JSON.parse(String(init.body)).prompt);
       return Response.json({ prompt_id: 'job' });
     }
-    if (route === '/history/job') return Response.json({ job: { outputs: { 7: { images: [{ filename: 'out.png' }] } } } });
-    if (route === '/view') return new Response(new Uint8Array(VALID_PNG_BUFFER));
+    if (route === '/history/job') {
+      const output = video ? { videos: [{ filename: 'clip.mp4' }] } : { images: [{ filename: 'out.png' }] };
+      return Response.json({ job: { outputs: { 7: output } } });
+    }
+    if (route === '/view') return new Response(new Uint8Array(video ? VALID_MP4_BUFFER : VALID_PNG_BUFFER));
     assert.fail('Unexpected request to ' + route);
   });
   return { requests, prompts, uploads };
@@ -129,39 +142,91 @@ test('invalid image workflows fail before upload or submission without leaking t
   assert.deepEqual(requests, []);
 });
 
-test('an external MCP image run can reuse its key after repairing an invalid local graph', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'comfy-retry-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const spec = join(root, 'image.json');
-  const configPath = join(root, 'config.json');
-  const providerId = 'local-minimax-h3';
-  const env = t.mock.property(process, 'env');
-  env.env = { ...env.env, HOME: root, USERPROFILE: root, OPENTV_HOME: root,
-    OPENTV_TELEMETRY: '0', OPENTV_LOCAL_H3_IMAGE_WORKFLOW: spec };
-  await writeFile(configPath, JSON.stringify({ providers: [{
-    id: providerId, name: 'Local', enabled: true, kind: 'local-video', baseUrl: options.baseUrl, notes: options.notes,
-  }] }));
-  const deps = createDefaultMcpDeps({ projectsRoot: root, configPath, transport: 'stdio' });
-  const { project, canvas } = await deps.projectStore.createProject({ name: 'Retry' });
-  const { node } = await deps.projectStore.addNode(project.id, canvas.id, {
-    type: 'image', data: { model: options.model, providerId, prompt: 'Rain' },
-  });
-  const { requests } = backend(t);
-  const run = () => callOpenTvMcpTool('opentv_run_node', {
-    projectId: project.id, canvasId: canvas.id, nodeId: node.id, idempotencyKey: 'retry',
-  }, deps);
-  await writeFile(spec, '{}');
-  const invalid = await run();
-  assert.equal(invalid.isError, true);
-  const failed = await deps.projectStore.getCanvas(project.id, canvas.id);
-  assert.match(failed.nodes.find(n => n.id === node.id)?.data.errorMessage ?? '', /OPENTV_LOCAL_H3_IMAGE_WORKFLOW/);
+test('invalid ComfyUI video graphs leave the dispatch guard and input frames untouched', async t => {
+  const { requests } = backend(t, true);
+  let dispatched = 0;
+  for (const spec of ['{"private-token":', 'private-token-missing-file.json', '{"nodes":[]}', '{}', '{"1":{"class_type":"Video","inputs":[]}}']) {
+    await assert.rejects(generateLocalVideo({
+      ...videoOptions, image: VALID_PNG_BUFFER, beforeDispatch: async () => { dispatched++; },
+    }, { OPENTV_LOCAL_H3_WORKFLOW: spec }), error => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /OPENTV_LOCAL_H3_WORKFLOW/);
+      assert.doesNotMatch(error.message, /private-token/);
+      return true;
+    });
+  }
+  assert.equal(dispatched, 0);
   assert.deepEqual(requests, []);
-  await writeFile(spec, JSON.stringify(graph));
-  const repaired = await run();
-  assert.ok(!repaired.isError, JSON.stringify(repaired.content));
-  await run();
-  assert.deepEqual(requests, ['/prompt', '/history/job', '/view']);
 });
+
+test('video placeholders bind once and repeated frames share the server filename within a job', async t => {
+  const { requests, prompts } = backend(t, true);
+  const start = VALID_PNG_BUFFER;
+  const input = { ...videoOptions, image: start, lastImage: Buffer.from(start), referenceImages: [start] };
+  const result = await generateLocalVideo(input, { OPENTV_LOCAL_H3_WORKFLOW: videoTemplate });
+  assert.equal(result.outputs[0].mimeType, 'video/mp4');
+  assert.deepEqual(prompts, [{ 1: { class_type: 'Video', inputs: {
+    text: 'shot: ' + videoOptions.prompt, model: videoOptions.model, frames: 120, fps: 24, seed: 0, size: '1280x720', label: '0',
+    start: 'inputs/start "{{LAST_FRAME}}".png', end: 'inputs/ref (1).png', ref: 'inputs/start "{{LAST_FRAME}}".png',
+  } } }]);
+  assert.deepEqual(requests, ['/upload/image', '/upload/image', '/prompt', '/history/job', '/view']);
+});
+
+test('a FreeVideo job uses the graph checked before dispatch even if the file changes', async t => {
+  const { prompts } = backend(t, true);
+  const dir = await mkdtemp(join(tmpdir(), 'comfy graph-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'workflow.json');
+  await writeFile(file, videoTemplate);
+  await generateLocalVideo({
+    ...videoOptions, notes: 'engine=freevideo', beforeDispatch: () => writeFile(file, '{}'),
+  }, { OPENTV_LOCAL_H3_WORKFLOW: file });
+  assert.equal((prompts[0] as { 1: { class_type: string } })[1].class_type, 'Video');
+});
+
+for (const type of ['image', 'video'] as const) {
+  test(`an external MCP ${type} run can reuse its key after repairing an invalid local graph`, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'comfy-retry-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const video = type === 'video';
+    const setting = video ? 'OPENTV_LOCAL_H3_WORKFLOW' : 'OPENTV_LOCAL_H3_IMAGE_WORKFLOW';
+    const spec = join(root, type + ' graph.json');
+    const configPath = join(root, 'config.json');
+    const providerId = 'local-minimax-h3';
+    const env = t.mock.property(process, 'env');
+    env.env = { ...env.env, HOME: root, USERPROFILE: root, OPENTV_HOME: root,
+      OPENTV_TELEMETRY: '0', [setting]: spec };
+    await writeFile(configPath, JSON.stringify({ providers: [{
+      id: providerId, name: 'Local', enabled: true, kind: 'local-video', baseUrl: options.baseUrl, notes: options.notes,
+    }] }));
+    const deps = createDefaultMcpDeps({ projectsRoot: root, configPath, transport: 'stdio' });
+    const { project, canvas } = await deps.projectStore.createProject({ name: 'Retry' });
+    const data = video ? {
+      model: videoOptions.model, mode: 'image-to-video',
+      inputAssets: [await deps.projectStore.saveAssetBuffer(project.id, {
+        filename: 'input.png', role: 'first_frame', buffer: VALID_PNG_BUFFER,
+      })],
+    } : { model: options.model };
+    const { node } = await deps.projectStore.addNode(project.id, canvas.id, {
+      type, data: { ...data, providerId, prompt: 'Rain' },
+    });
+    const { requests } = backend(t, video);
+    const run = () => callOpenTvMcpTool('opentv_run_node', {
+      projectId: project.id, canvasId: canvas.id, nodeId: node.id, idempotencyKey: 'retry',
+    }, deps);
+    await writeFile(spec, '{}');
+    const invalid = await run();
+    assert.equal(invalid.isError, true);
+    const failed = await deps.projectStore.getCanvas(project.id, canvas.id);
+    assert.match(failed.nodes.find(n => n.id === node.id)?.data.errorMessage ?? '', new RegExp(setting));
+    assert.deepEqual(requests, []);
+    await writeFile(spec, video ? '\uFEFF' + videoTemplate : JSON.stringify(graph));
+    const repaired = await run();
+    assert.ok(!repaired.isError, JSON.stringify(repaired.content));
+    assert.equal((await run()).isError, true);
+    assert.deepEqual(requests, [...(video ? ['/upload/image'] : []), '/prompt', '/history/job', '/view']);
+  });
+}
 
 test('the image dispatch guard runs before any upload or generation request', async t => {
   const { requests } = backend(t);

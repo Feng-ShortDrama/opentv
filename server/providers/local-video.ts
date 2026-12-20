@@ -1,6 +1,6 @@
 import { probeH3cWeights, readH3Output, resolveH3cExecutable } from './h3-cli.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
-import { buildComfyImageWorkflow } from './comfy-image-workflow.ts';
+import { buildComfyImageWorkflow, prepareComfyVideoWorkflow } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
@@ -424,24 +424,6 @@ function workflowSpec(kind: 'image' | 'edit' | 'video', env: NodeJS.ProcessEnv =
   return (kind === 'image' ? env.OPENTV_LOCAL_H3_IMAGE_WORKFLOW : env.OPENTV_LOCAL_H3_WORKFLOW)?.trim();
 }
 
-async function loadCustomWorkflowTemplate(vars: Record<string, string | number>): Promise<Record<string, unknown> | null> {
-  const spec = workflowSpec('video');
-  if (!spec) return null;
-
-  let rawText = spec;
-  if (!spec.startsWith('{') && existsSync(spec)) {
-    rawText = await readFile(spec, 'utf8');
-  }
-
-  let substituted = rawText;
-  for (const [key, val] of Object.entries(vars)) {
-    const token = `{{${key}}}`;
-    const replacement = typeof val === 'number' ? String(val) : JSON.stringify(val).slice(1, -1);
-    substituted = substituted.split(token).join(replacement);
-  }
-  return JSON.parse(substituted) as Record<string, unknown>;
-}
-
 async function buildComfyVideoWorkflow(opts: {
   baseUrl: string;
   apiKey?: string;
@@ -457,20 +439,6 @@ async function buildComfyVideoWorkflow(opts: {
   refImageNames: string[];
   signal?: AbortSignal;
 }): Promise<Record<string, unknown>> {
-  const custom = await loadCustomWorkflowTemplate({
-    PROMPT: opts.prompt,
-    MODEL: opts.model,
-    WIDTH: opts.width,
-    HEIGHT: opts.height,
-    FRAMES: opts.frames,
-    FPS: opts.fps,
-    SEED: opts.seed,
-    FIRST_FRAME: opts.firstFrameName || '',
-    LAST_FRAME: opts.lastFrameName || '',
-    REF_IMAGE_1: opts.refImageNames[0] || '',
-  });
-  if (custom) return custom;
-
   // Probe /object_info softly to adapt to FreeVideo custom nodes if registered
   let objectInfoKeys: string[] = [];
   try {
@@ -1040,7 +1008,10 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
   }
 }
 
-export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
+export async function generateLocalVideo(
+  opts: LocalVideoGenerationOptions,
+  env?: NodeJS.ProcessEnv,
+): Promise<LocalGenerationResult> {
   const engine = detectLocalVideoEngine({ baseUrl: opts.baseUrl, notes: opts.notes });
   if (engine === 'h3c') {
     const release = await reserveH3('use');
@@ -1050,7 +1021,7 @@ export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Pro
     const release = await reserveH3('use');
     return generateViaH3NcnnCli({ ...opts, resolveMedia: resolveInputMedia }).finally(release);
   }
-  await opts.beforeDispatch?.();
+  if (engine === 'sglang' || engine === 'tela') await opts.beforeDispatch?.();
   if (engine === 'sglang') {
     return generateViaSglangVideo(opts);
   }
@@ -1070,6 +1041,10 @@ export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Pro
   const fps = 24;
   const frames = Math.max(24, Math.round((opts.duration ?? 5) * fps));
   const seed = opts.seed ?? Math.floor(Math.random() * 2_147_483_647);
+  const custom = await prepareComfyVideoWorkflow(workflowSpec('video', env), {
+    WIDTH: width, HEIGHT: height, FRAMES: frames, FPS: fps, SEED: seed,
+  });
+  await opts.beforeDispatch?.();
 
   let firstFrameName: string | undefined;
   let lastFrameName: string | undefined;
@@ -1083,13 +1058,16 @@ export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Pro
     await opts.onProgress?.('Uploading last frame to local server...');
     lastFrameName = await uploadComfyImage(baseUrl, opts.apiKey, opts.lastImage, 'last_frame.png', opts.signal);
   }
-  for (let i = 0; i < (opts.referenceImages?.length ?? 0); i++) {
-    const ref = opts.referenceImages![i];
-    const uploaded = await uploadComfyImage(baseUrl, opts.apiKey, ref, `ref_${i + 1}.png`, opts.signal);
-    refImageNames.push(uploaded);
+  for (const [i, ref] of (opts.referenceImages ?? []).entries()) {
+    // The canvas also includes first and last frames in its merged reference list.
+    const frame = ref === opts.image ? firstFrameName : ref === opts.lastImage ? lastFrameName : undefined;
+    refImageNames.push(frame ?? await uploadComfyImage(baseUrl, opts.apiKey, ref, `ref_${i + 1}.png`, opts.signal));
   }
 
-  const workflow = await buildComfyVideoWorkflow({
+  const workflow = custom ? custom({
+    PROMPT: opts.prompt, MODEL: opts.model,
+    FIRST_FRAME: firstFrameName ?? '', LAST_FRAME: lastFrameName ?? '', REF_IMAGE_1: refImageNames[0] ?? '',
+  }) : await buildComfyVideoWorkflow({
     baseUrl,
     apiKey: opts.apiKey,
     model: opts.model,
