@@ -332,6 +332,13 @@ If `GET /models` returns IDs only, even a name containing “video” can appear
 
 When a model advertises `capabilities.first_frame` or `capabilities.input_reference`, choose **First Frame** and connect one first frame. OpenTV sends it as `input_reference`. For models advertising `capabilities.max_reference_images`, choose **Reference** to guide a clip with ordered images. This mode uses the optional `reference_images` extension. Each local JPEG, PNG or WebP is sent as a separate multipart field.
 
+For **Agnes text-to-video**, add an OpenAI-compatible provider with the base URL for your key
+([China](https://agnes-ai.cn/zh-Hans/docs/agnes-video-25) `https://api.agnes-ai.cn/v1` or
+[international](https://agnes-ai.com/en/docs/agnes-video-25) `https://apihub.agnes-ai.com/v1`).
+Save and sync models, then select an available `agnes-video-2.5`, `agnes-video-2.5-flash` or
+`agnes-video-3.0-preview` on a video node. Flash uses 720p. For Preview, use 1080p, 16:9 and
+5 seconds. Local frames and references are unsupported. Generation may incur provider charges.
+
 ### 3. Automated Production Loop
 
 1. **Script Breakdown & Casting**: Extract characters, locations, props, and assign voices.

@@ -10,9 +10,8 @@ import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { editBody, editInputs, editResults } from './compatible-image.ts';
 import { readErrorBody } from './error-body.ts';
-import { arkVideoModes, isArkProvider } from '../../shared/compatible-provider.ts';
-import { compatibleCatalog, readCompatibleCatalog } from '../../shared/compatible-capabilities.ts';
-import { compatibleImageSpec } from '../../shared/ark-image.ts';
+import { agnesVideoFeatures, isArkProvider, isArkVideoModel } from '../../shared/compatible-provider.ts';
+import { arkImageFeatures, compatibleImageSpec } from '../../shared/ark-image.ts';
 import type { ModelDescriptor, ProviderTestResult } from '../../shared/types.ts';
 import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
@@ -292,6 +291,7 @@ export async function listCompatibleModels(opts: CatalogRequest & {
       ...(ark && custom.modality === 'image' && arkImageFeatures(custom.id, custom)),
       ...(custom.modality === 'audio' && speechFeatures(custom.id, ark, custom)),
       ...(custom.modality === 'video' && manualVideoFeatures(opts.providerId, opts.baseUrl, custom)),
+      ...(custom.modality === 'video' && agnesVideoFeatures(opts.baseUrl, custom.id)),
       providerId: opts.providerId,
       providerKind: 'openai-compatible',
     });
@@ -310,7 +310,7 @@ export async function listCompatibleModels(opts: CatalogRequest & {
       // Model names are ambiguous (e.g. video chat or image-to-video).
       // Require an explicit media type, or a manually configured video model.
       const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id)
-        : !ark && (row.modality ?? row.type) === 'video' ? compatibleVideoFeatures(row.capabilities) : undefined;
+        : agnesVideoFeatures(opts.baseUrl, id) ?? (!ark && (row.modality ?? row.type) === 'video' ? compatibleVideoFeatures(row.capabilities) : undefined);
       const modality = video ? 'video' : /tts|speech|audio/.test(lower) || nonSpeech.test(id)
         ? 'audio'
         : /dall-e|image|flux|sdxl|gpt-image|nano[-_]?banana|(?:^|\/)(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
@@ -718,7 +718,7 @@ async function arkVideoContent(opts: ArkVideoOptions) {
   ];
 }
 
-function rememberArkTask(accepted: Map<string, Promise<string>>, key: string, pending: Promise<string>) {
+export function rememberCompatibleTask(accepted: Map<string, Promise<string>>, key: string, pending: Promise<string>) {
   accepted.set(key, pending);
   const forget = () => accepted.delete(key);
   void pending.then(() => setTimeout(forget, 60 * 60_000).unref(), forget);
@@ -761,7 +761,7 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<stri
     .update(JSON.stringify([opts.baseUrl, opts.apiKey, opts.idempotencyKey, payload])).digest('hex');
   signal.throwIfAborted();
   await opts.beforeDispatch?.();
-  if (key && !accepted.has(key)) rememberArkTask(accepted, key, submit());
+  if (key && !accepted.has(key)) rememberCompatibleTask(accepted, key, submit());
   const id = await (key ? accepted.get(key)! : submit());
   for (;;) {
     const task = await taskRequest(`${tasks}/${encodeURIComponent(id)}`);

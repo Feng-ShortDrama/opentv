@@ -15,7 +15,7 @@ import {
 } from '../../shared/ui-preferences.ts';
 import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
-import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
+import { agnesVideoFeatures, compatibleMediaFallback, isArkMediaModel, isArkProvider, isCompatibleVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
 import { editInputs } from './compatible-image.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -764,7 +764,7 @@ type ModelCatalog = { models: ModelDescriptor[]; warnings: ModelCatalogWarning[]
 
 export class ProviderService {
   readonly configPath: string;
-  private readonly arkTasks = new Map<string, Promise<string>>();
+  private readonly compatibleVideoTasks = new Map<string, Promise<string>>();
   private writeQueue: Promise<void> = Promise.resolve();
   private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; retries: Array<() => number>; request: number }>();
   private readonly modelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
@@ -2096,10 +2096,7 @@ export class ProviderService {
             if (!baseUrl) return false;
             if (fallbackModality === 'text') return true;
             if (fallbackModality === 'video') {
-              return (
-                Boolean(customProvider.apiKey?.trim()) &&
-                isArkVideoModel(customProvider.id, baseUrl, resolvedId)
-              );
+              return Boolean(customProvider.apiKey?.trim()) && isCompatibleVideoModel(customProvider.id, baseUrl, resolvedId);
             }
             const hasExplicitModalityDefault =
               fallbackModality === 'image'
@@ -3024,7 +3021,7 @@ export class ProviderService {
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       const result = await generateCompatibleVideo({
         ...req, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
-      }, this.arkTasks);
+      }, this.compatibleVideoTasks);
       return {
         modelId: model.id,
         providerId: provider.id,

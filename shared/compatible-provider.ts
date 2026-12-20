@@ -15,7 +15,35 @@ export function isArkProvider(providerId: string, baseUrl: string): boolean {
 }
 
 export function requiresCompatibleKey(id: string, baseUrl = ''): boolean {
-  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl);
+  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl) || isAgnesEndpoint(baseUrl);
+}
+
+function isAgnesEndpoint(baseUrl: string): boolean {
+  const url = URL.parse(baseUrl);
+  return Boolean(url && !url.username && !url.password && !url.search && !url.hash &&
+    (url.origin === 'https://api.agnes-ai.cn' || url.origin === 'https://apihub.agnes-ai.com') &&
+    url.pathname.replace(/\/+$/, '') === '/v1');
+}
+
+export function agnesVideoFeatures(baseUrl: string, model: string) {
+  const preview = model === 'agnes-video-3.0-preview';
+  const flash = model === 'agnes-video-2.5-flash';
+  if ((!preview && !flash && model !== 'agnes-video-2.5') || !isAgnesEndpoint(baseUrl)) return;
+  // The frame and reference modes require public media URLs. Canvas files are local.
+  // For 3.0 Preview, offer the documented five-second landscape example.
+  return {
+    supportedModes: ['text-to-video'],
+    capabilities: {
+      aspectRatios: preview ? ['16:9'] : ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+      resolutions: preview ? ['1080p'] : flash ? ['720p'] : ['720p', '1080p', '2K'],
+      durations: preview ? [5] : [4, 5, 6, 7, 8, 9, 10, 11, 12],
+      defaultDuration: 5,
+    },
+  };
+}
+
+export function isCompatibleVideoModel(providerId: string, baseUrl: string, model: string): boolean {
+  return isArkVideoModel(providerId, baseUrl, model) || Boolean(agnesVideoFeatures(baseUrl, model));
 }
 
 export function isArkMediaModel(type: string, model: string): boolean {

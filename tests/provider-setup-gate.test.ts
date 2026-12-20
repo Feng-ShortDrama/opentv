@@ -86,6 +86,20 @@ test('needsProviderSetupForNode allows OpenDesign signed-in users and configured
   assert.equal(needsProviderSetupForNode(imageNode, SIGNED_OUT, comfyReady, true), false);
 });
 
+test('Agnes video readiness requires a key and the selected official channel', () => {
+  const provider: ProviderConfig = { id: 'studio', name: 'Studio', kind: 'openai-compatible', enabled: true,
+    baseUrl: 'https://api.agnes-ai.cn/v1/', hasApiKey: true };
+  const node = makeNode('clip', 'video', { providerId: provider.id, model: 'agnes-video-2.5' });
+  const blocked = (changes: Partial<ProviderConfig>) => needsProviderSetupForNode(node, SIGNED_OUT, [{ ...provider, ...changes }], true);
+  assert.equal(blocked({}), false);
+  assert.equal(blocked({ baseUrl: 'https://apihub.agnes-ai.com/v1' }), false);
+  assert.equal(blocked({ hasApiKey: false }), true);
+  assert.equal(blocked({ id: 'another-channel' }), true);
+  for (const baseUrl of ['https://api.agnes-ai.cn.example/v1', 'https://api.agnes-ai.cn/proxy/v1', 'http://api.agnes-ai.cn/v1']) {
+    assert.equal(blocked({ baseUrl }), true);
+  }
+});
+
 test('needsProviderSetupForNode allows local MiniMax H3 video runs without remote keys', () => {
   const providersWithLocalH3: ProviderConfig[] = [
     ...UNCONFIGURED_PROVIDERS,

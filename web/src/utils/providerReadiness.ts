@@ -1,5 +1,5 @@
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
-import { isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
+import { agnesVideoFeatures, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
 import { isLocalCodingAgentModel } from '../../../shared/local-agent-models.ts';
 
 const LOCAL_ONLY_NODE_TYPES = new Set<CanvasNode['type']>([
@@ -68,9 +68,12 @@ function isCompatibleVideoReady(
       models?.some(model => model.providerId === provider.id && matches(model)));
   }
   if (nodeModel && isArkVideoModel(provider.id, baseUrl, nodeModel)) return true;
+  const matchesAgnes = (id: string) => (!node?.data.providerId || node.data.providerId === provider.id) &&
+    (!nodeModel || nodeModel === id) && Boolean(agnesVideoFeatures(baseUrl, id));
+  if (nodeModel && matchesAgnes(nodeModel)) return true;
   if (
     provider.customModels?.some(
-      (model) => model.modality === 'video' && isArkVideoModel(provider.id, baseUrl, model.id),
+      (model) => model.modality === 'video' && (isArkVideoModel(provider.id, baseUrl, model.id) || matchesAgnes(model.id)),
     )
   ) {
     return true;
@@ -81,7 +84,7 @@ function isCompatibleVideoReady(
         model.providerId === provider.id &&
         model.modality === 'video' &&
         model.available !== false &&
-        isArkVideoModel(provider.id, baseUrl, model.id),
+        (isArkVideoModel(provider.id, baseUrl, model.id) || matchesAgnes(model.id)),
     )
   ) {
     return true;
