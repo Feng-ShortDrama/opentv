@@ -52,6 +52,7 @@ export function resolverSourceUrl(version, { commit, releaseTag, refType } = {})
   const tag = typeof releaseTag === 'string' ? releaseTag.trim() : '';
   if (releaseTag !== undefined && (!tag || !/^v?\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(tag))) throw new Error('Invalid release tag');
   if (commit !== undefined && (typeof commit !== 'string' || !/^[0-9a-f]{40}$/i.test(commit.trim()))) throw new Error('Invalid commit SHA');
+  if (tag && tag.replace(/^v/, '') !== version) throw new Error('Release tag does not match desktop version');
   if (tag || refType === 'tag') {
     const { updateFeedOrigin, updateFeedPrefix } = brand.internal;
     const channel = version.includes('-') ? 'test' : 'stable';
@@ -71,10 +72,11 @@ export async function stageResolver(platform, arch, desktop = path.resolve(impor
   const asset = platform === 'darwin' ? baseline.darwinDesktop : baseline[platform];
   const desktopPackage = JSON.parse(await readFile(path.join(desktop, 'package.json'), 'utf8'));
   const runtime = env ?? globalThis['process']?.env ?? {};
-  const isTag = runtime.RELEASE_TAG?.trim() || runtime.GITHUB_REF_TYPE === 'tag';
+  const releaseTag = runtime.RELEASE_TAG?.trim() || undefined;
+  const isTag = releaseTag || runtime.GITHUB_REF_TYPE === 'tag';
   let commit;
-  if (!isTag) { try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: desktop, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { commit = runtime.GITHUB_SHA?.trim(); } }
-  const sourceUrl = resolverSourceUrl(desktopPackage.version, { commit, releaseTag: runtime.RELEASE_TAG, refType: runtime.GITHUB_REF_TYPE });
+  if (!isTag) { try { const env = { ...globalThis['process']?.env }; for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[key]; commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: desktop, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env }).trim() || undefined; } catch { commit = runtime.GITHUB_SHA?.trim() || undefined; } }
+  const sourceUrl = resolverSourceUrl(desktopPackage.version, { commit, releaseTag, refType: runtime.GITHUB_REF_TYPE });
   const release = 'https://github.com/yt-dlp/yt-dlp/releases/download/' + baseline.version;
   const cache = path.join(desktop, '.media-src');
   const dir = path.join(desktop, '.stage', 'resolver');

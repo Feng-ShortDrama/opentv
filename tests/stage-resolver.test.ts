@@ -7,11 +7,11 @@ import { stageResolver } from '../desktop/scripts/stage-resolver.mjs';
 
 async function run(version: string, env: Record<string, string> = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-stage-resolver-'));
-  await writeFile(path.join(root, 'package.json'), JSON.stringify({ version }));
   try {
+    await writeFile(path.join(root, 'package.json'), JSON.stringify({ version }));
     const file = async (_cache: string, _url: string, asset: { sha256: string; size: number }, _download?: typeof fetch) => Buffer.from(asset.sha256);
     await stageResolver('linux', 'x64', root, { file, env });
-    return readFile(path.join(root, '.stage', 'resolver', 'NOTICE.txt'), 'utf8');
+    return await readFile(path.join(root, '.stage', 'resolver', 'NOTICE.txt'), 'utf8');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
