@@ -11,6 +11,7 @@ import {
 } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
+import { recoverJoinedRefresh } from './login-refresh.ts';
 import { assertVelaProfileEndpoints, buildEndpointMismatchAccountStatus, isProfileEndpointMismatchError, readVelaProfile, recoverEndpointMismatch, resolveLegacyVelaIdentity, type VelaProfile } from './vela-profile.ts';
 export async function endpointMismatchAccountStatus(error: unknown): Promise<AccountStatus | null> { return isProfileEndpointMismatchError(error) ? buildEndpointMismatchAccountStatus({ connectorInstalled: Boolean(await resolveVelaBinary()), loginFields: pendingLogin ? loginFields(pendingLogin) : undefined, lastLoginError, errorMessage: error.message }) : null; }
 import { writePrivateConfig } from './private-config.ts';
@@ -1391,11 +1392,8 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
       if (joined.exited) await joined.settled;
       if (pendingLogin === joined) return status.signedIn ? status : { ...status, ...loginFields(joined) };
     } catch (error) {
-      if (!(error instanceof SupersededRefresh)) throw error;
-      // Credential persistence can race the joining refresh. Once the login
-      // child has exited, let its verification finish before retrying so the
-      // joined caller observes the newly persisted account.
-      if (joined.exited) await joined.settled;
+      if (!await recoverJoinedRefresh(error, e => e instanceof SupersededRefresh,
+        joined.exited, joined.settled)) throw error;
     }
     return refresh();
   }
