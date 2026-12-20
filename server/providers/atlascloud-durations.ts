@@ -24,8 +24,18 @@ export function atlasVideoTimeoutMs(durationSec?: number): number {
   return Math.min(ATLAS_VIDEO_TIMEOUT_CAP_MS, Math.max(300_000, 120_000 + seconds * 15_000));
 }
 
-export async function forEachBounded<T>(items: readonly T[], limit: number, callback: (item: T) => Promise<void>) {
+export async function forEachBounded<T>(
+  items: readonly T[],
+  limit: number,
+  callback: (item: T) => Promise<void>,
+  signal?: AbortSignal,
+) {
   let cursor = 0;
-  const worker = async () => { while (cursor < items.length) await callback(items[cursor++]); };
+  const worker = async () => {
+    while (cursor < items.length) {
+      signal?.throwIfAborted();
+      await callback(items[cursor++]);
+    }
+  };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }

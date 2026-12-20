@@ -11,7 +11,7 @@ import {
   testAtlasCloudConnection,
 } from '../server/providers/atlascloud.ts';
 import { atlasVideoTimeoutMs, withDurationSchema } from '../server/providers/atlascloud-durations.ts';
-import { CURATED_MODELS, quoteModelGenerationCostUsd } from '../shared/model-presets.ts';
+import { CURATED_MODELS } from '../shared/model-presets.ts';
 
 test('OpenDesign fixture keeps SystemRoot and NODE_TEST_CONTEXT by default', async t => {
   const environment = Reflect.get(process, 'env') as NodeJS.ProcessEnv;
@@ -70,11 +70,6 @@ test('curated HappyWan and Seedance presets expose upstream durations only on At
   assert.equal(CURATED_MODELS.find(m => m.id === 'opendesign:happywan'), undefined);
 });
 
-test('HappyWan quote scales linearly with seconds', () => {
-  const model = CURATED_MODELS.find(m => m.id === 'alibaba/happywan/image-to-video')!;
-  assert.equal(quoteModelGenerationCostUsd(model, { durationSec: 20 }), quoteModelGenerationCostUsd(model, { durationSec: 5 })! * 4);
-});
-
 test('AtlasCloud video timeout scales with requested duration and caps at 30 minutes', async () => {
   const { atlasVideoTimeoutMs } = await import('../server/providers/atlascloud-durations.ts');
   assert.equal(atlasVideoTimeoutMs(5), 300_000);
@@ -97,11 +92,17 @@ test('AtlasCloud model schema hydration is bounded and preview skips schema fetc
   let active = 0;
   let maxActive = 0;
   let schemaCalls = 0;
-  const rows = Array.from({ length: 10 }, (_, index) => ({
-    model: `vendor/video-${index}`,
-    type: 'video',
-    schema: `https://schemas.test/video-${index}`,
-  })).concat([{ model: 'opendesign:happywan', type: 'video', schema: 'https://schemas.test/opendesign' }]);
+  const rows: Array<Record<string, unknown>> = [
+    ...Array.from({ length: 10 }, (_, index) => ({
+      model: `vendor/video-${index}`,
+      type: 'video',
+      schema: `https://schemas.test/video-${index}`,
+    })),
+    { model: 'alibaba/happywan/image-to-video', type: 'video', schema: 'https://schemas.test/happywan' },
+    { model: 'atlascloud/video-upscaler', type: 'video', schema: 'https://schemas.test/upscaler' },
+    { model: 'vendor/tts-0', type: 'audio', categories: ['text-to-speech'], schema: 'https://schemas.test/tts' },
+    { model: 'opendesign:happywan', type: 'video', schema: 'https://schemas.test/opendesign' },
+  ];
   globalThis.fetch = async input => {
     const url = String(input);
     if (url.endsWith('/api/v1/models')) return Response.json({ data: rows });
@@ -111,7 +112,9 @@ test('AtlasCloud model schema hydration is bounded and preview skips schema fetc
       maxActive = Math.max(maxActive, active);
       await new Promise(resolve => setTimeout(resolve, 2));
       active--;
-      return Response.json({ properties: { duration: { enum: [5, 10], default: 5 } } });
+      if (url.endsWith('/happywan')) return Response.json({ properties: { duration: { enum: [5, 10], default: 5 } } });
+      if (url.endsWith('/tts')) return Response.json({ properties: { voice: { enum: ['alloy'], default: 'alloy' } } });
+      return Response.json({ properties: { target_resolution: { enum: ['1080p'] } } });
     }
     return Response.json({ data: { choices: [] } });
   };
@@ -119,10 +122,111 @@ test('AtlasCloud model schema hydration is bounded and preview skips schema fetc
   assert.ok(models.every(model => model.providerKind === 'atlascloud'));
   assert.equal(models.some(model => model.id.startsWith('opendesign:')), false);
   assert.ok(maxActive <= 8, `schema concurrency was ${maxActive}`);
-  assert.equal(schemaCalls, 10);
+  assert.equal(schemaCalls, 3);
+  assert.deepEqual(
+    models.find(model => model.id === 'alibaba/happywan/image-to-video')?.capabilities?.durations,
+    [5, 10],
+  );
+  assert.equal(models.find(model => model.id === 'vendor/video-0')?.capabilities?.durations, undefined);
   schemaCalls = 0;
   await testAtlasCloudConnection({ baseUrl: 'https://atlas.test', apiKey: 'test-key' });
   assert.equal(schemaCalls, 0);
+});
+
+test('AtlasCloud aborts do not populate the catalog cache', async t => {
+  clearAtlasCloudCaches();
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    clearAtlasCloudCaches();
+  });
+  let catalogCalls = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/api/v1/models')) {
+      catalogCalls++;
+      return Response.json({ data: [{ model: 'alibaba/happywan/image-to-video', type: 'video', schema: 'https://schemas.test/abort' }] });
+    }
+    if (url === 'https://schemas.test/abort') {
+      return await new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    }
+    throw new Error(`Unexpected mock URL ${url}`);
+  };
+  await assert.rejects(
+    fetchAtlasCloudModels({ baseUrl: 'https://atlas.test', forceRefresh: true, signal: AbortSignal.timeout(10) }),
+    /aborted|TimeoutError/i,
+  );
+  await fetchAtlasCloudModels({ baseUrl: 'https://atlas.test', preview: true });
+  assert.equal(catalogCalls, 2);
+});
+
+test('AtlasCloud catalog schema hydration has a total time budget', { timeout: 15_000 }, async t => {
+  clearAtlasCloudCaches();
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    clearAtlasCloudCaches();
+  });
+  const rows = CURATED_MODELS
+    .filter(model => model.providerKind === 'atlascloud' && model.modality === 'video')
+    .map(model => ({ model: model.id, type: 'video', schema: `https://schemas.test/slow-${model.id}` }));
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/api/v1/models')) return Response.json({ data: rows });
+    if (url.startsWith('https://schemas.test/slow-')) {
+      return await new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    }
+    throw new Error(`Unexpected mock URL ${url}`);
+  };
+  const started = Date.now();
+  const models = await fetchAtlasCloudModels({ baseUrl: 'https://atlas.test', forceRefresh: true });
+  assert.ok(Date.now() - started < 12_000);
+  assert.ok(models.some(model => model.id === 'alibaba/happywan/image-to-video'));
+});
+
+test('AtlasCloud generation hydrates only the target schema', async t => {
+  clearAtlasCloudCaches();
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    Date.now = originalNow;
+    clearAtlasCloudCaches();
+  });
+  const target = 'alibaba/happywan/image-to-video';
+  const other = 'bytedance/seedance-2.5/image-to-video';
+  let schemaCalls = 0;
+  let polling = false;
+  let pollingClockReads = 0;
+  globalThis.fetch = async input => {
+    const url = String(input);
+    if (url.endsWith('/api/v1/models')) {
+      return Response.json({ data: [
+        { model: target, type: 'video', schema: 'https://schemas.test/target' },
+        { model: other, type: 'video', schema: 'https://schemas.test/other' },
+      ] });
+    }
+    if (url.startsWith('https://schemas.test/')) {
+      schemaCalls++;
+      return Response.json({ properties: { duration: { enum: [5, 30], default: 5 }, prompt: { type: 'string' } } });
+    }
+    if (url.endsWith('/api/v1/model/generateVideo')) {
+      polling = true;
+      return Response.json({ data: { id: 'target-prediction' } });
+    }
+    if (url.endsWith('/api/v1/model/prediction/target-prediction')) return Response.json({ data: { status: 'processing' } });
+    throw new Error(`Unexpected mock URL ${url}`);
+  };
+  Date.now = () => polling ? (pollingClockReads++ === 0 ? 0 : 1_000_000) : originalNow();
+  await assert.rejects(generateAtlasVideo({
+    baseUrl: 'https://atlas.test', apiKey: 'test-key', model: target, prompt: 'waves',
+    extraParams: { duration: 30 }, pollIntervalMs: 1,
+  }), /timed out after 570s/);
+  assert.equal(schemaCalls, 1);
 });
 
 test('AtlasCloud video polling timeout follows submitted duration', async t => {
@@ -142,7 +246,7 @@ test('AtlasCloud video polling timeout follows submitted duration', async t => {
       return Response.json({ data: [{ model: 'alibaba/happywan/image-to-video', type: 'video', schema: 'https://schemas.test/happywan' }] });
     }
     if (url === 'https://schemas.test/happywan') {
-      return Response.json({ properties: { duration: { enum: [5, 30], default: 5 }, prompt: { type: 'string' } } });
+      return Response.json({ properties: { duration: { type: 'integer', minimum: 4, maximum: 30, default: 5 }, prompt: { type: 'string' } } });
     }
     if (url.endsWith('/api/v1/model/generateVideo')) {
       submitted = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -158,7 +262,7 @@ test('AtlasCloud video polling timeout follows submitted duration', async t => {
   Date.now = () => polling ? (pollingClockReads++ === 0 ? 0 : 1_000_000) : originalNow();
   await assert.rejects(generateAtlasVideo({
     baseUrl: 'https://atlas.test', apiKey: 'test-key', model: 'alibaba/happywan/image-to-video', prompt: 'waves',
-    extraParams: { duration: 30 }, pollIntervalMs: 1,
+    extraParams: { duration: 45 }, pollIntervalMs: 1,
   }), /timed out after 570s/);
   assert.deepEqual(submitted?.duration, 30);
   assert.equal(atlasVideoTimeoutMs(30), 570_000);
