@@ -61,6 +61,7 @@ async function graph(context: TestContext) {
   // Never read the developer's workspace when binding a native session.
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-native-'));
   context.mock.property(process, 'env', {
+    TEMP: home, TMP: home, TMPDIR: home,
     HOME: home, USERPROFILE: home, AMR_HOME: path.join(home, '.amr'), OPENTV_PI_AGENT: '0', OPENTV_TELEMETRY: '0',
   });
   context.after(() => rm(home, { recursive: true, force: true }));
