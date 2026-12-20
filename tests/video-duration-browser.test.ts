@@ -6,13 +6,13 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { CURATED_MODELS } from '../shared/model-presets.ts';
-import { browserTestConfig } from './helpers/browser.ts';
+import { browserTestConfig, resolveChromeBinary } from './helpers/browser.ts';
 import { createTv104Fixture } from './helpers/opendesign-workspace-fixture.ts';
 
 const WEB_DIST_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'web', 'dist');
 
 test('PR-682: AtlasCloud video duration controls follow HappyWan and Seedance descriptors', async t => {
-  const executablePath = browserTestConfig.executablePath;
+  const executablePath = resolveChromeBinary();
   if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
   const screenshots = browserTestConfig.screenshots?.trim();
   const { runtime, studio, apiUrl, url } = await createTv104Fixture(t);
@@ -47,8 +47,11 @@ test('PR-682: AtlasCloud video duration controls follow HappyWan and Seedance de
     await page.waitForSelector('[data-testid="dock-models-btn"]');
     return page;
   };
-  const expectCost = async (page: Awaited<ReturnType<typeof browser.newPage>>) => {
-    await page.waitForFunction(() => document.querySelector('[data-testid="dock-run-btn"]')?.textContent?.trim() === '生成');
+  const expectCost = async (page: Awaited<ReturnType<typeof browser.newPage>>, duration: number) => {
+    await page.waitForFunction(expected => {
+      const readout = document.querySelector('.otv-spec-readout')?.textContent ?? '';
+      return readout.includes(`${expected}`) && document.querySelector('[data-testid="dock-run-btn"]')?.textContent?.trim() === '生成';
+    }, {}, duration);
     return Number((await page.$eval('.otv-dock-cost', element => element.textContent?.trim() ?? '')).replace(/[^0-9.]/g, ''));
   };
   const setDuration = async (page: Awaited<ReturnType<typeof browser.newPage>>, duration: number) => {
@@ -64,10 +67,10 @@ test('PR-682: AtlasCloud video duration controls follow HappyWan and Seedance de
   assert.equal(await happyPage.$eval('[data-testid="dock-params-popover"] input[type="range"]', element => element.getAttribute('max')), String(happywanMax));
   await capture(happyPage, 'happywan-duration-max.png');
   await setDuration(happyPage, 5);
-  const happy5 = await expectCost(happyPage);
+  const happy5 = await expectCost(happyPage, 5);
   await capture(happyPage, 'happywan-5s-quote.png');
   await setDuration(happyPage, 20);
-  const happy20 = await expectCost(happyPage);
+  const happy20 = await expectCost(happyPage, 20);
   await capture(happyPage, 'happywan-20s-quote.png');
   assert.ok(happy5 > 0);
   assert.ok(Math.abs(happy20 / happy5 - 4) < 0.001, `expected 20s quote to be 4x 5s quote, got ${happy5} and ${happy20}`);

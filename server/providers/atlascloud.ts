@@ -21,7 +21,7 @@ import type {
   ModelParamSpec,
   ProviderTestResult,
 } from '../../shared/types.ts';
-import { atlasVideoTimeoutMs, withDurationSchema } from './atlascloud-durations.ts';
+import { atlasVideoTimeoutMs, forEachBounded, withDurationSchema } from './atlascloud-durations.ts';
 import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
 export const ATLASCLOUD_USER_AGENT = 'OpenTV/1.0';
 export const DEFAULT_ATLASCLOUD_BASE_URL = 'https://api.atlascloud.ai';
@@ -177,6 +177,7 @@ function normalizeAtlasRow(raw: Record<string, unknown>): {
 } | null {
   const id = typeof raw.model === 'string' ? raw.model.trim() : '';
   if (!id) return null;
+  if (id.toLowerCase().startsWith('opendesign:')) return null;
   if (raw.deprecated === true || raw.removed === true) return null;
 
   const categories = Array.isArray(raw.categories)
@@ -304,7 +305,6 @@ export async function fetchAtlasCloudModels(options: {
     const payload = (await response.json()) as { data?: unknown[] };
     if (!Array.isArray(payload?.data)) throw new Error('AtlasCloud model catalog unavailable');
     const rows = payload.data;
-
     // Rebuild map putting curated featured order first, then live catalog entries.
     const liveMap = new Map<string, ModelDescriptor>();
     for (const raw of rows) {
@@ -316,14 +316,13 @@ export async function fetchAtlasCloudModels(options: {
         schemaUrls.set(normalized.descriptor.id, normalized.schemaUrl);
       }
     }
-
-    if (!options.preview) await Promise.all([...liveMap.values()].map(async model => {
+    if (!options.preview) await forEachBounded([...liveMap.values()], 8, async model => {
       const speech = model.modality === 'audio' && isAtlasTtsModel(model.id, model.categories);
       if (!speech && !atlasUpscaler(model) && model.modality !== 'video') return;
       const schema = await readAtlasSchema(model.id, schemaUrls.get(model.id), options.signal, options.forceRefresh);
       const withModelSchema = model.modality === 'video' ? withDurationSchema(model, schema) : speech ? withSpeechSchema(model, schema) : model;
       liveMap.set(model.id, atlasUpscaler(model) ? withUpscaleSchema(withModelSchema, schema) : withModelSchema);
-    }));
+    });
     const ordered: ModelDescriptor[] = [];
     for (const preset of CURATED_MODELS) {
       const live = liveMap.get(preset.id);
@@ -333,7 +332,6 @@ export async function fetchAtlasCloudModels(options: {
     for (const model of liveMap.values()) {
       ordered.push(model);
     }
-
     if (!options.preview) catalogCache = {
       baseUrl,
       fetchedAt: Date.now(),
@@ -490,6 +488,7 @@ export async function testAtlasCloudConnection(options: {
       baseUrl,
       apiKey: options.apiKey,
       forceRefresh: true,
+      preview: true,
       signal: options.signal,
     });
     // Also verify the API key against a tiny lightweight /v1/models or chat/completions auth check
@@ -1291,6 +1290,7 @@ export async function generateAtlasVideo(opts: {
   const data = extractPredictionData(submitJson, 'AtlasCloud');
   const predictionId = String(data.id || '');
   if (!predictionId) throw new Error('AtlasCloud generateVideo did not return prediction id');
+  const effectiveDuration = typeof payload.duration === 'number' ? payload.duration : Number(payload.duration);
 
   const urls = await pollAtlasPrediction({
     baseUrl,
@@ -1298,7 +1298,7 @@ export async function generateAtlasVideo(opts: {
     predictionId,
     modality: 'video',
     pollIntervalMs: opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
-    timeoutMs: opts.timeoutMs ?? atlasVideoTimeoutMs(opts.duration),
+    timeoutMs: opts.timeoutMs ?? atlasVideoTimeoutMs(effectiveDuration),
     onProgress: opts.onProgress,
     signal: opts.signal,
   });

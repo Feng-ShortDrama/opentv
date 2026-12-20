@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -93,7 +93,15 @@ export function resolveChromeBinary(): string | null {
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
   ].filter((v): v is string => Boolean(v));
-  return candidates.find((p) => existsSync(p)) ?? null;
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue;
+    if (statSync(candidate).isFile()) return candidate;
+    if (!statSync(candidate).isDirectory()) continue;
+    const binary = readdirSync(candidate, { recursive: true, withFileTypes: true })
+      .find(entry => entry.isFile() && entry.name === 'chrome' && entry.parentPath.endsWith('chrome-linux64'));
+    if (binary) return join(binary.parentPath, binary.name);
+  }
+  return null;
 }
 
 export type TestBrowser = Awaited<ReturnType<typeof launchBrowser>>;

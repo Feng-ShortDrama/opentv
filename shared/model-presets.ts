@@ -436,6 +436,7 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     priceLabel: '$0.045/s',
     supportedModes: ['text-to-video'],
     defaultParams: { duration: 5, aspect_ratio: '9:16', resolution: '720p' },
+    capabilities: { durations: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45], defaultDuration: 5 },
     aliases: ['happywan-t2v'],
   },
   {
@@ -453,6 +454,7 @@ export const CURATED_MODELS: ModelDescriptor[] = [
     priceLabel: '$0.045/s',
     supportedModes: ['reference-to-video'],
     defaultParams: { duration: 5, aspect_ratio: '9:16', resolution: '720p' },
+    capabilities: { durations: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45], defaultDuration: 5 },
     supportsReferenceImages: true,
     aliases: ['happywan-ref'],
   },
@@ -960,7 +962,6 @@ const OPENDESIGN_COST_MODEL_MAP: Record<string, string> = {
   'seedream-5.5': 'bytedance/seedream-v5.0-flash/text-to-image',
   'gpt-image-2': 'openai/gpt-image-2.6-flare/text-to-image',
 };
-
 export function resolveModelAlias(idOrAlias: string): string {
   const trimmed = idOrAlias.trim();
   if (!trimmed) return trimmed;
