@@ -1392,8 +1392,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
       if (joined.exited) await joined.settled;
       if (pendingLogin === joined) return status.signedIn ? status : { ...status, ...loginFields(joined) };
     } catch (error) {
-      if (!await recoverJoinedRefresh(error, e => e instanceof SupersededRefresh,
-        joined.exited, joined.settled)) throw error;
+      if (!await recoverJoinedRefresh(error, e => e instanceof SupersededRefresh, joined.exited, joined.settled)) throw error;
     }
     return refresh();
   }
