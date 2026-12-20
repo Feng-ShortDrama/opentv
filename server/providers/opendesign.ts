@@ -2562,7 +2562,7 @@ export class VideoSubmissionUnknownError extends Error {
   }
 }
 
-export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'poll';
+export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'poll' | 'download';
   readonly policyCategory?: string;
   readonly limitCode?: MediaLimit;
   readonly status: number;
@@ -2575,7 +2575,7 @@ export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'po
     status: number,
     errText: string,
     workspaceId?: string,
-    retryAfterMs?: number, phase: 'submit' | 'poll' = 'submit',
+    retryAfterMs?: number, phase: 'submit' | 'poll' | 'download' = 'submit',
   ) {
     const limit = status === 429 ? mediaLimitCode(errText) : undefined;
     const policy = contentPolicyCategory(errText);
@@ -3131,7 +3131,7 @@ async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSig
     async (res) => {
       if (res.status === 401 || res.status === 402 || res.status === 429) {
         const errText = await res.text().catch(() => '');
-        throw new OpenDesignMediaError('video', res.status, errText, auth.workspaceId);
+        throw new OpenDesignMediaError('video', res.status, errText, auth.workspaceId, undefined, 'download');
       }
     },
   );
