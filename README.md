@@ -311,7 +311,17 @@ Read assets/scripts/, cast distinct character voices, generate panels with gpt-i
 
 > OpenTV charges zero software subscription fees. Add your own keys under **Settings → Providers** (AtlasCloud, Fal, WaveSpeed, OpenRouter, OpenAI-compatible) or sign in to **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)**.
 
-For **OpenAI-compatible video**, enter the endpoint’s API base URL (including `/v1` if required) and key, then refresh the model list. Select a model on a video node. The endpoint must declare `type: "video"` or `modality: "video"` in `GET /models`, or have a video model configured manually. OpenTV submits `POST /videos`, polls `GET /videos/{id}` and downloads the MP4 from `GET /videos/{id}/content`.
+For **OpenAI-compatible video**, enter the endpoint’s API base URL (including `/v1` if required) and key, then refresh the model list. Select a model on a video node. The endpoint must declare `type: "video"` or `modality: "video"` in `GET /models`, or you can supply an explicit model override. OpenTV submits `POST /videos`, polls `GET /videos/{id}` and downloads the MP4 from `GET /videos/{id}/content`.
+
+If `GET /models` returns IDs only, even a name containing “video” can appear under Text after refresh. Settings has no model-type selector. To override the type, include `customModels` in the provider configuration sent to `POST /api/providers`. Use the exact ID returned by the server, set `modality` to `"video"`, and keep any existing custom entries. For example, the following is a fragment of the provider payload:
+
+```json
+{
+  "customModels": [
+    { "id": "my-video-id", "name": "My Video", "displayName": "My Video", "modality": "video" }
+  ]
+}
+```
 
 When a model advertises `capabilities.first_frame` or `capabilities.input_reference`, choose **First Frame** and connect one first frame. OpenTV sends it as `input_reference`. For models advertising `capabilities.max_reference_images`, choose **Reference** to guide a clip with ordered images. This mode uses the optional `reference_images` extension. Each local JPEG, PNG or WebP is sent as a separate multipart field.
 
