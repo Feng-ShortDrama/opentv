@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -46,24 +47,28 @@ export async function resolverFile(cache, url, { sha256, size }, download = fetc
   }
 }
 
-export function resolverSourceUrl(version) {
-  // 0.1.3 is the development package version used by non-tag builds. It
-  // predates the bundled resolver and has no published source archive.
+export function resolverSourceUrl(version, { commit, releaseTag, refType } = {}) {
   if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version)) throw new Error('Invalid desktop version');
-  if (version === '0.1.3') return 'https://github.com/nexu-io/opentv/blob/92bc49488373c1c4c89c63882b45cfee0405fc00/scripts/release/resolver-sources.py';
-  const { updateFeedOrigin, updateFeedPrefix } = brand.internal;
-  const channel = version.includes('-') ? 'test' : 'stable';
-  return `${updateFeedOrigin}/${updateFeedPrefix}/${channel}/${version}/resolver-sources.tar`;
+  if (releaseTag || refType === 'tag') {
+    const { updateFeedOrigin, updateFeedPrefix } = brand.internal;
+    const channel = version.includes('-') ? 'test' : 'stable';
+    return `${updateFeedOrigin}/${updateFeedPrefix}/${channel}/${version}/resolver-sources.tar`;
+  }
+  const sha = commit || 'main';
+  return `https://github.com/nexu-io/opentv/blob/${sha}/scripts/release/resolver-sources.py`;
 }
 
-export async function stageResolver(platform, arch, desktop = path.resolve(import.meta.dirname, '..'), { download = fetch, file = resolverFile } = {}) {
+export async function stageResolver(platform, arch, desktop = path.resolve(import.meta.dirname, '..'), { download = fetch, file = resolverFile, env } = {}) {
   if (!['win32', 'darwin', 'linux'].includes(platform) ||
       !(arch === 'x64' || (platform === 'darwin' && arch === 'arm64'))) {
     throw new Error('Unsupported video resolver target');
   }
   const asset = platform === 'darwin' ? baseline.darwinDesktop : baseline[platform];
   const desktopPackage = JSON.parse(await readFile(path.join(desktop, 'package.json'), 'utf8'));
-  const sourceUrl = resolverSourceUrl(desktopPackage.version);
+  const runtime = env ?? globalThis['process']?.env ?? {};
+  let commit = runtime.GITHUB_SHA?.trim();
+  if (!commit) { try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: desktop, encoding: 'utf8' }).trim(); } catch { /* fail-open: use the documented main fallback when git is unavailable */ } }
+  const sourceUrl = resolverSourceUrl(desktopPackage.version, { commit, releaseTag: runtime.RELEASE_TAG, refType: runtime.GITHUB_REF_TYPE });
   const release = 'https://github.com/yt-dlp/yt-dlp/releases/download/' + baseline.version;
   const cache = path.join(desktop, '.media-src');
   const dir = path.join(desktop, '.stage', 'resolver');
