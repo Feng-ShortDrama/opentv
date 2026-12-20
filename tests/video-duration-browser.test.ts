@@ -50,21 +50,23 @@ test('PR-682: AtlasCloud video duration controls follow HappyWan and Seedance de
   const expectCost = async (page: Awaited<ReturnType<typeof browser.newPage>>, duration: number) => {
     await page.waitForFunction(expected => {
       const readout = document.querySelector('.otv-spec-readout')?.textContent ?? '';
-      return readout.includes(`${expected}`) && document.querySelector('[data-testid="dock-run-btn"]')?.textContent?.trim() === '生成';
+      return readout.trim() === `${expected}s` && document.querySelector('[data-testid="dock-run-btn"]')?.textContent?.trim() === '生成';
     }, {}, duration);
     return Number((await page.$eval('.otv-dock-cost', element => element.textContent?.trim() ?? '')).replace(/[^0-9.]/g, ''));
   };
   const setDuration = async (page: Awaited<ReturnType<typeof browser.newPage>>, duration: number) => {
     const selector = '[data-testid="dock-params-popover"] input[type="range"]';
+    const min = Number(await page.$eval(selector, element => element.getAttribute('min') ?? '0'));
     await page.$eval(selector, element => (element as HTMLElement).focus());
     await page.keyboard.press('Home');
-    for (let value = 2; value < duration; value++) await page.keyboard.press('ArrowRight');
+    for (let value = min; value < duration; value++) await page.keyboard.press('ArrowRight');
   };
 
   const happyPage = await openDock(happywan.id, 'AtlasCloud HappyWan');
   await happyPage.locator('[data-testid="dock-params-btn"]').click();
   await happyPage.waitForSelector('[data-testid="dock-params-popover"] input[type="range"]');
-  assert.equal(await happyPage.$eval('[data-testid="dock-params-popover"] input[type="range"]', element => element.getAttribute('max')), String(happywanMax));
+  assert.equal(await happyPage.$eval('[data-testid="dock-params-popover"] input[type="range"]', element => element.getAttribute('max')), '45');
+  assert.equal(happywanMax, 45);
   await capture(happyPage, 'happywan-duration-max.png');
   await setDuration(happyPage, 5);
   const happy5 = await expectCost(happyPage, 5);
@@ -79,7 +81,8 @@ test('PR-682: AtlasCloud video duration controls follow HappyWan and Seedance de
   const seedancePage = await openDock(seedance.id, 'AtlasCloud Seedance 2.5');
   await seedancePage.locator('[data-testid="dock-params-btn"]').click();
   await seedancePage.waitForSelector('[data-testid="dock-params-popover"] input[type="range"]');
-  assert.equal(await seedancePage.$eval('[data-testid="dock-params-popover"] input[type="range"]', element => element.getAttribute('max')), String(seedanceMax));
+  assert.equal(await seedancePage.$eval('[data-testid="dock-params-popover"] input[type="range"]', element => element.getAttribute('max')), '30');
+  assert.equal(seedanceMax, 30);
   await capture(seedancePage, 'seedance-duration-max.png');
   await seedancePage.close();
 });

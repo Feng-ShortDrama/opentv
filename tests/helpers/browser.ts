@@ -85,21 +85,51 @@ function observe(page: Page, errors: string[]) {
 }
 
 export function resolveChromeBinary(): string | null {
+  const platform = process.platform;
+  const executableNames = platform === 'win32'
+    ? ['chrome.exe']
+    : platform === 'darwin'
+      ? ['Google Chrome for Testing', 'Google Chrome', 'Chromium']
+      : ['chrome'];
   const candidates = [
     baseEnv.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/Chromium',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
+    ...(platform === 'darwin'
+      ? [
+          '/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+          '/Applications/Chromium.app/Contents/MacOS/Chromium',
+        ]
+      : platform === 'win32'
+        ? [
+            join(baseEnv.PROGRAMFILES ?? 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'),
+            join(baseEnv['PROGRAMFILES(X86)'] ?? 'C:\\Program Files (x86)', 'Google\\Chrome\\Application\\chrome.exe'),
+          ]
+        : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']),
   ].filter((v): v is string => Boolean(v));
+  const findInDirectory = (directory: string): string | undefined => {
+    try {
+      const entries = readdirSync(directory, { recursive: true, withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile() || !executableNames.includes(entry.name)) continue;
+        const parent = 'parentPath' in entry && typeof entry.parentPath === 'string' ? entry.parentPath : directory;
+        return join(parent, entry.name);
+      }
+    } catch {
+      // fail-open: a missing or unreadable browser candidate should not block fallback discovery.
+    }
+    return undefined;
+  };
   for (const candidate of candidates) {
-    if (!existsSync(candidate)) continue;
-    if (statSync(candidate).isFile()) return candidate;
-    if (!statSync(candidate).isDirectory()) continue;
-    const binary = readdirSync(candidate, { recursive: true, withFileTypes: true })
-      .find(entry => entry.isFile() && entry.name === 'chrome' && entry.parentPath.endsWith('chrome-linux64'));
-    if (binary) return join(binary.parentPath, binary.name);
+    try {
+      if (!existsSync(candidate)) continue;
+      const stats = statSync(candidate);
+      if (stats.isFile() && executableNames.includes(candidate.split(/[\\/]/).pop() ?? '')) return candidate;
+      if (!stats.isDirectory()) continue;
+      const binary = findInDirectory(candidate);
+      if (binary) return binary;
+    } catch {
+      // fail-open: a candidate can disappear during lookup, so continue with fallback paths.
+    }
   }
   return null;
 }
