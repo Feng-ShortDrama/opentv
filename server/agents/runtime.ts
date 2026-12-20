@@ -1260,9 +1260,7 @@ export function buildAcpMcpServers(options: BuildAcpMcpServersOptions): AcpMcpSe
 
 type DeletedNode = { canvasId: string; node: CanvasNode; edges: CanvasEdge[] };
 
-let dshIdleTimeoutSecondsForTests: number | undefined;
-export function setDshIdleTimeoutForTests(seconds: number | undefined) { dshIdleTimeoutSecondsForTests = seconds; }
-
+let dshIdleTimeoutSecondsForTests: number | undefined; export function setDshIdleTimeoutForTests(seconds: number | undefined) { dshIdleTimeoutSecondsForTests = seconds; }
 export class AgentRuntime {
   private readonly autoDetect: () => boolean;
   readonly projectStore: ProjectStore;
