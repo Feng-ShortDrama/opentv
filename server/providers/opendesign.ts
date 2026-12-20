@@ -2580,7 +2580,7 @@ export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'po
     const limit = status === 429 ? mediaLimitCode(errText) : undefined;
     const policy = contentPolicyCategory(errText);
     const blocked = status === 403 && policy;
-    const code = status === 402 ? 'insufficient_balance' : status === 403 && !blocked ? 'tier_limit_exceeded' : limit;
+    const code = phase === 'download' ? (status === 429 && limit === 'rate_limited' ? 'rate_limited' : undefined) : status === 402 ? 'insufficient_balance' : status === 403 && !blocked ? 'tier_limit_exceeded' : limit;
     const requiredCredits = status === 402 ? /required\s+credits\s*[:=]\s*(\d+)/i.exec(errText)?.[1] : undefined;
     const baseMessage = mediaLimitMessage(code, false);
     const unknownState = status === 409 ? parseUnknownRequestState(errText) : undefined;
@@ -2594,13 +2594,13 @@ export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'po
           ? unknownState.taskId
             ? `OpenDesign ${modality} submission state is pending confirmation (task ${unknownState.taskId}). Do not resubmit blindly — recover or retry after confirmation. 云端提交状态待确认（任务 ID：${unknownState.taskId}），请勿重复下单，稍后可按任务 ID 恢复。`
             : `OpenDesign ${modality} submission state is unknown (HTTP 409 request_state_unknown). Check workspace orders before retrying to avoid duplicate charges. 云端提交状态未知，请先核对工作区订单再决定是否重试，避免重复扣费。`
-          : `OpenDesign ${modality} submit HTTP ${status}: ${errText.slice(0, 300)}`;
+          : `OpenDesign ${modality} ${phase} HTTP ${status}: ${errText.slice(0, 300)}`;
     super(message); this.phase = phase;
     this.policyCategory = policy;
     this.limitCode = limit;
     this.status = status;
     this.retryAfterMs = retryAfterMs;
-    if (status === 402 || (status === 403 && !blocked)) {
+    if (phase !== 'download' && (status === 402 || (status === 403 && !blocked))) {
       const destination = new URL(cleanOpenDesignOutboundUrl(status === 402 ? 'billing_recharge' : 'billing_plan'));
       if (workspaceId) destination.searchParams.set('workspaceId', workspaceId);
       this.billing = {

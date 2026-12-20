@@ -12,9 +12,10 @@ import { eventBus } from '../server/events.ts';
 import type { AppEvent, CanvasNode, VideoOrder, WorkflowJob } from '../shared/types.ts';
 import { VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
+const ORIGINAL_PATH = (Reflect.get(globalThis.process, 'env') as NodeJS.ProcessEnv).PATH;
 
-test('download HTTP failures preserve settled receipts and require manual confirmation', async t => {
-  for (const status of [401, 402, 429] as const) {
+for (const status of [401, 402, 429] as const) {
+  test(`download HTTP ${status} preserves settled receipts and requires manual confirmation`, async t => {
     const { studio, state, createVideoNode } = await createQuotaFixture(t, { downloadFailureStatus: status });
     const { project, canvas } = await studio.store.createProject({ name: `Download ${status}` });
     const node = createVideoNode('clip', 'Clip', `download-${status}`);
@@ -24,6 +25,10 @@ test('download HTTP failures preserve settled receipts and require manual confir
       guarded: true,
       onRejected: () => { rejected += 1; },
     }), /HTTP|Insufficient|Too many/);
+    await assert.rejects(
+      studio.executor.runNode(project.id, canvas.id, node.id, { guarded: true }),
+      /result is unknown/i,
+    );
     const projectAfter = await studio.store.getProject(project.id);
     const order = projectAfter.videoOrders?.[0];
     assert.ok(order, `expected settled video order, got ${JSON.stringify(projectAfter.videoOrders)}`);
@@ -31,9 +36,16 @@ test('download HTTP failures preserve settled receipts and require manual confir
     assert.equal(rejected, 0);
     const nodeAfter = (await studio.store.getCanvas(project.id, canvas.id)).nodes[0];
     assert.equal(nodeAfter.data.status, 'error');
-    assert.equal(nodeAfter.data.errorCode, status === 401 ? 'auth_expired' : status === 402 ? 'insufficient_balance' : 'rate_limited');
+    assert.notEqual(nodeAfter.data.errorCode, 'insufficient_balance');
+    if (status === 401) assert.equal(nodeAfter.data.errorCode, 'auth_expired');
+    if (status === 429) assert.equal(nodeAfter.data.errorCode, 'rate_limited');
+    assert.doesNotMatch(nodeAfter.data.errorMessage ?? '', /未扣费|No charge/i);
     assert.equal(state.videoAttempts.length, 1);
-  }
+  });
+}
+
+test('download failure fixtures restore PATH', () => {
+  assert.equal((Reflect.get(globalThis.process, 'env') as NodeJS.ProcessEnv).PATH, ORIGINAL_PATH);
 });
 
 test('OPEND-7395: 6-node batch on quota=1 clears stale errors upfront, queues cleanly, reuses uploads, rotates key on 429, and never double-bills', async (t) => {
