@@ -110,6 +110,7 @@ for (const transport of ['http', 'stdio'] as const) {
     for (const key of ['one', 'one', 'two']) assert.equal((await run(key)).isError, true);
     assert.deepEqual([stats.errors.length, stats.dispatched, stats.launches], [3, 0, 0]);
     assert.ok(stats.errors.every(message => message.includes('weights not found')));
+    for (const message of stats.errors) assert.doesNotMatch(message, /setup-h3|weights not found in/);
     await install();
     assert.equal(stats.launches, 0);
     assert.ok(!(await run('three')).isError);

@@ -9,6 +9,9 @@ import { zhStageActors, zhStageRecording } from './stage3d.ts';
 import { openskydiveZh, voiceCompanionZh, voiceLauncherZh } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
+  invalidScultaOutput: (format: string) => `生成的 ${format} 文件格式无效，未保存。请检查建模工具版本后重试。`,
+  emptyScultaOutput: (format: string) => `生成的 ${format} 文件为空，未保存。请检查模型后重试。`,
+  localMediaLabel: '本地',
   review: { captions: '字幕', version: '版本', download: '下载' },
   exportTask: zhExportTask, editorSave: zhEditorSave, stageActors: zhStageActors,
   editorCaptions: { applyAll: '应用到全部字幕', burnHint: '合成 MP4 时将字幕烧录到画面并生成 .srt 字幕文件' },
@@ -18,6 +21,15 @@ export const zh = {
   desktopControls: { projects: '已打开的项目', model: '模型名称', script: '建模脚本' },
   transcriptionUnavailable: '语音识别不可用。请设置 OPENTV_VOICE_WHISPER_URL 后重启，或使用文字输入。',
   agentFeedback: {
+    dshEmpty: 'DSH 未返回回复，也未完成任何工具调用。请重试。',
+    dshPartial: 'DSH 回复不完整。',
+    dshFailed: 'DSH 执行失败。请检查命令行工具版本、登录状态和模型配置后重试。',
+    dshCredentials: 'DSH 缺少凭据。请在启动环境中设置 DEEPSEEK_API_KEY，然后重启应用。',
+    dshTimeout: 'DSH 执行超时，请先检查任务状态再重试。',
+    dshUnavailable: '无法启动 DSH。请检查命令行工具的安装情况和可执行文件路径。',
+    dshProviderDetail: '请在 DSH 配置中设置 agent-default-model.provider。',
+    dshConfigDetail: '如果模型列表已更新，请确认所选模型后重新发送。请检查 DSH 配置文件、OPENTV_DSH_PATCH 和临时目录。',
+    dshDetails: '技术详情',
     destinationChanged: '画布或会话已变更，请返回原对话后继续。',
     modelsFailed: '模型列表加载失败。',
     reloadModels: '重新加载',

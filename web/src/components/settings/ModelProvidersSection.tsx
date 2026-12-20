@@ -441,8 +441,7 @@ export function ModelProvidersSection() {
   };
   const emptyMessage = !visibleModels.length && emptyModels();
 
-  const isBuiltinProvider = (id: string) =>
-    ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'imagineart', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
+  const isBuiltinProvider = (id: string) => ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'imagineart', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
 
   return (
     <div className="otv-sc-split otv-sc-providers" data-testid="settings-providers-panel">
@@ -575,13 +574,13 @@ export function ModelProvidersSection() {
                         ariaLabel={isZh ? '协议类型' : 'Protocol'}
                         onValueChange={(val) => setNewKind(val as ProviderKind)}
                         options={[
-                          { value: 'openai-compatible', label: 'OpenAI-Compatible', icon: <ProviderAvatar providerId="openai" size="xs" /> },
-                          { value: 'local-video', label: 'Local Video (MiniMax H3 / h3.c / ComfyUI)', icon: <ProviderAvatar providerId="minimax" size="xs" /> },
-                          { value: 'atlascloud', label: 'AtlasCloud', icon: <ProviderAvatar providerId="atlascloud" size="xs" /> },
-                          { value: 'fal', label: 'fal.ai', icon: <ProviderAvatar providerId="fal" size="xs" /> },
-                          { value: 'wavespeed', label: 'WaveSpeedAI', icon: <ProviderAvatar providerId="wavespeed" size="xs" /> },
-                          { value: 'imagineart', label: 'ImagineArt', icon: <ProviderAvatar providerId="imagineart" size="xs" /> },
-                        ]}
+                          ['openai-compatible', 'OpenAI-Compatible', 'openai'],
+                          ['local-video', 'Local Video (MiniMax H3 / h3.c / ComfyUI)', 'minimax'],
+                          ['atlascloud', 'AtlasCloud'], ['fal', 'fal.ai'],
+                          ['wavespeed', 'WaveSpeedAI'], ['imagineart', 'ImagineArt'],
+                        ].map(([value, label, icon]) => ({
+                          value, label, icon: <ProviderAvatar providerId={icon ?? value} size="xs" />,
+                        }))}
                       />
                     </div>
                     <label className="otv-sc-field">

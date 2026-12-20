@@ -1,3 +1,4 @@
+import { assertMcpTracking } from './helpers/mcp-tracking.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -6,8 +7,10 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from '
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
+import { assertDshTracking } from './helpers/dsh-tracking.ts';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import './helpers/connection-results.ts';
 import { assertTurnMetrics, startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
 import { assertLocalDiagnostics, assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
 import { checkBrowserIdentity } from './helpers/tracking-identity.ts';
@@ -15,21 +18,17 @@ import { launchBrowser } from './helpers/browser.ts';
 import { reportHome } from '../desktop/src/firstFrame.ts';
 import { startupTiming } from '../desktop/src/startup.ts';
 import { startMemorySampler } from '../desktop/src/memory-sampler.ts';
+import './helpers/sidecar-tracking.ts';
 import { createSessionHealth } from '../desktop/src/sessionHealth.ts';
 import { createServer } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { cancelPendingLogin, clearOpenDesignCaches, isLoginPending, startLogin } from '../server/providers/opendesign.ts';
 import { NodeValidationError, WorkflowExecutor } from '../server/workflows/executor.ts';
-import {
-  OpenTvTracker, extractRequestTrackingContext,
-  readTrackingIdentitySync,
-  saveInstallationAttribution,
-} from '../server/tracking.ts';
+import { OpenTvTracker, extractRequestTrackingContext, readTrackingIdentitySync, saveInstallationAttribution } from '../server/tracking.ts';
 import { publicSkillTrackingId } from '../shared/skill-catalog.ts';
 import {
-  buildOpenDesignOutboundUrl,
-  buildUtmContextAttribution,
+  buildOpenDesignOutboundUrl, buildUtmContextAttribution,
   buildUtmEventProperties,
   buildUtmSnapshotHeaders,
   classifyTrackingError,
@@ -70,6 +69,7 @@ const CHROME_PATH =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
+  it('turn_finished only emits known DSH failure pairs and retains error_category', assertDshTracking);
   it('reports one monotonic desktop launch and bounded memory totals, stopping on opt-out and quit', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const events: Array<{ event: string; properties?: Record<string, unknown> }> = [];
@@ -240,8 +240,8 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(facts[0].sidecar_ready_ms, 52);
     assert.equal(facts[0].window_revealed_ms, 71);
     assert.equal(facts[0].duration_ms, 80);
-    assert.partialDeepStrictEqual(facts[2], { session_duration_ms: 80, process_role: 'main', incident_id: 'ABCD-EFGH' });
-    assert.partialDeepStrictEqual(facts[4], { status: 'crashed', session_duration_ms: 80, process_role: 'renderer', incident_id: 'ABCD-EFGH' });
+    assert.partialDeepStrictEqual(facts[2], { end_reason: 'app_quit', session_duration_ms: 80, process_role: 'main', incident_id: 'ABCD-EFGH' });
+    assert.partialDeepStrictEqual(facts[4], { status: 'crashed', end_reason: 'renderer_crash', session_duration_ms: 80, process_role: 'renderer', incident_id: 'ABCD-EFGH' });
     assert.equal(facts[2].status, 'exited');
     assert.equal(facts[4].status, 'crashed');
     assert.equal(facts[5].outcome, 'failure');
@@ -281,13 +281,13 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(facts[0].error_category, 'interrupted');
     await utimes(dump, 1, 1);
     await run();
-    assert.partialDeepStrictEqual(facts[2], { status: 'abnormal', process_role: 'unknown', session_duration_ms: null });
+    assert.partialDeepStrictEqual(facts[2], { status: 'abnormal', end_reason: 'unclean', process_role: 'unknown', session_duration_ms: null });
     const pending = JSON.parse(await readFile(marker, 'utf8'));
     const now = Date.now();
     await writeFile(marker, JSON.stringify({ ...pending, startedAt: now - 10_000, extra: 'private' }));
     await utimes(dump, new Date(now - 5000), new Date(now - 5000));
     await start().recovered;
-    assert.partialDeepStrictEqual(facts[4], { status: 'crashed', process_role: 'unknown', session_duration_ms: 5000 });
+    assert.partialDeepStrictEqual(facts[4], { status: 'crashed', end_reason: 'crash_dump', process_role: 'unknown', session_duration_ms: 5000 });
     assert.partialDeepStrictEqual(facts[4], { release_channel: 'candidate', current_version: '0.1.3-test.3' });
     await utimes(dump, 1, 1);
     const nested = path.join(dir, 'Crashpad', 'upload-candidate-prod', 'pending');
@@ -398,7 +398,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
 
     const sanitized = sanitizeTrackingProperties({
       product: 'opentv',
-      duration_ms: 120,
+      duration_ms: 120, install_evidence: 'reported_error', error_category: 'file_busy',
       badNum: Number.NaN,
       undefKey: undefined,
       prompt: 'secret story prompt',
@@ -412,7 +412,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     });
     assert.deepEqual(sanitized, {
       product: 'opentv',
-      duration_ms: 120,
+      duration_ms: 120, install_evidence: 'reported_error', error_category: 'file_busy',
       nested: { safe: 'ok' },
     });
 
@@ -1252,22 +1252,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       }
       clearOpenDesignCaches();
     });
-    const cases = [
-      ['device_authorization_result', 'oauth_denied', 'cancelled', 'cancelled'],
-      ['device_authorization_result', 'oauth_timeout', 'timeout', 'timeout'],
-      ['device_auth_create_result', 'network_error', 'failure', 'network_error'],
-      ['browser_open_result', 'browser_open_error', 'failure', 'browser_open_error'],
-      ['credential_persist_result', 'credential_persist_error', 'failure', 'credential_persist_error'],
-      ['token_exchange_result', 'invalid_state', 'failure', 'invalid_state'],
-      ['private-stage', 'private-error', 'failure', 'runtime'],
-      ['', 'Vela CLI binary package @powerformer/vela-cli-linux-x64 is not installed or is incomplete', 'failure', 'vela_binary_missing'],
-      ['', 'device authorization was cancelled', 'cancelled', 'cancelled'],
-      ['', 'device authorization expired', 'timeout', 'timeout'],
-      ['', 'poll device authorization token: connection refused', 'failure', 'network_error'],
-      ['', '', 'failure', 'credential_persist_error', 0],
-      ['', '', 'failure', 'vela_binary_missing', 127],
-      ['', '', 'cancelled', 'cancelled', 130],
-    ] as const;
+    const { cases, checkJoiningLogin } = await import('./fixtures/login-diagnostics.ts');
     const run = () => startLogin({ onFinish: record => tracker.trackAccountSignInFinished(record) });
     const script = (body: string) => writeFile(bin, `#!/bin/sh
 [ "$1" = login ] || exit 1
@@ -1292,6 +1277,14 @@ exit ${code}`);
       assert.equal(event.properties?.is_packaged, false);
       assert.equal(event.properties?.auth_stage, stage && stage !== 'private-stage' ? stage : undefined);
       assert.equal(event.properties?.exit_code, code);
+      assert.equal(event.properties?.auth_url_ready, false);
+      assert.equal(event.properties?.auth_stop_source, code ? 'connector' : 'local');
+      assert.equal(event.properties?.auth_browser_result, kind === 'browser_open_error' ? 'failed' : 'unknown');
+      if (kind === 'network_error') assert.equal(event.properties?.auth_network_phase, 'create');
+      if (kind.includes('connection refused')) {
+        assert.equal(event.properties?.auth_network_phase, 'poll');
+        assert.equal(event.properties?.auth_network_reason, 'refused');
+      }
       assert.doesNotMatch(JSON.stringify(collector.events), /private-|OPEN_DESIGN_AMR/);
       collector.reset();
     }
@@ -1312,6 +1305,10 @@ exec sleep 30`);
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
     await waitForCondition(() => collector.events.some(e => e.event === 'account_sign_in_result'));
     assert.deepEqual(collector.events.filter(e => e.event === 'account_sign_in_result').map(e => e.properties?.outcome), ['cancelled']);
+    const cancelled = collector.events.find(e => e.event === 'account_sign_in_result')!;
+    assert.equal(cancelled.properties?.auth_stop_source, 'cancel');
+    assert.equal(cancelled.properties?.auth_url_ready, true);
+    await checkJoiningLogin(home, bin, run);
   });
 
   it('stamps platform context on all terminal events for Node and stdio MCP', async t => {
@@ -1418,19 +1415,7 @@ exec sleep 30`);
         exportKind: 'video_stitch', outcome: 'cancelled', durationMs: 1,
       });
 
-      // 4. MCP HTTP tool call triggers tool_call_finished
-      const mcpRes = await fetch(`${url}/mcp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'tools/call',
-          params: { name: 'opentv_list_projects', arguments: {} },
-        }),
-      });
-      assert.equal(mcpRes.status, 200);
-
+      await assertMcpTracking(url, created.project.id, handle.tracker, collector);
       await handle.tracker.flush(3000);
       await waitForCondition(() => collector.events.length >= 3);
 
@@ -1551,13 +1536,6 @@ exec sleep 30`);
       assert.equal(exportEvt.properties?.outcome, 'success');
       await waitForCondition(() => collector.events.some(e => e.event === 'export_finished'
         && e.properties?.export_kind === 'video_stitch' && e.properties.outcome === 'cancelled'));
-
-      const mcpEvt = collector.events.find((e) => e.event === 'tool_call_finished');
-      assert.ok(mcpEvt, 'Expected tool_call_finished event');
-      assert.equal(mcpEvt.properties?.tool_name, 'opentv_list_projects');
-      assert.equal(mcpEvt.properties?.transport, 'http');
-      assert.equal(mcpEvt.properties?.surface, 'external_mcp');
-      assert.equal(mcpEvt.properties?.outcome, 'success');
 
       // 5. Disabling telemetry via /api/settings stops all subsequent server reporting
       const disableRes = await fetch(`${url}/api/settings`, {

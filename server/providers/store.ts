@@ -134,7 +134,8 @@ import {
   type GetAccountStatusOptions, type StartLoginOptions,
 } from './opendesign.ts';
 import { DEFAULT_WAVESPEED_BASE_URL, generateWaveSpeedMedia, listWaveSpeedModels } from './wavespeed.ts';
-import { DEFAULT_IMAGINEART_BASE_URL, generateImagineArtMedia, listImagineArtModels } from './imagineart.ts';
+import { listImagineArtModels } from './imagineart.ts';
+import { checkImagineArtPreflight, generateImagineArtImage, generateImagineArtVideo, imagineArtDefaultProvider, resolveImagineArtModel, testImagineArtConnection } from './imagineart-store.ts';
 
 export interface CustomAgentConfig {
   id: string;
@@ -447,11 +448,12 @@ export class NoAccountModelError extends Error {
 
 export class ModelUnavailableError extends Error {
   readonly modelId: string;
-
-  constructor(modelId: string, message: string) {
+  readonly alternatives: string[];
+  constructor(modelId: string, message: string, alternatives: string[] = []) {
     super(message);
     this.name = 'ModelUnavailableError';
     this.modelId = modelId;
+    this.alternatives = alternatives;
   }
 }
 
@@ -527,6 +529,7 @@ function buildMissingWorkspaceModelError(
   return new ModelUnavailableError(
     modelId,
     `Model "${modelId}" is not available in the current OpenDesign workspace catalog${enHint}. Switch to an available model or switch workspaces. 当前 OpenDesign 工作区目录不含模型「${modelId}」，${zhHint}`,
+    picked.map(m => m.id),
   );
 }
 
@@ -535,11 +538,11 @@ export type { ProviderTestResult } from '../../shared/types.ts';
 let envLoaded = false;
 let loadedEnvCwd: string | undefined;
 
-export function loadLocalEnvOnce(cwd = process.cwd()): void {
-  if (envLoaded) return;
+export function loadLocalEnvOnce(cwd = process.cwd()): NodeJS.ProcessEnv {
+  const env = process.env;
+  if (envLoaded) return env;
   envLoaded = true;
   loadedEnvCwd = cwd;
-  const env = process.env;
   configureCompatibleProxy(env);
   const values = readLocalEnvValues(cwd);
   for (const [key, val] of Object.entries(values)) {
@@ -547,6 +550,7 @@ export function loadLocalEnvOnce(cwd = process.cwd()): void {
       env[key] = val;
     }
   }
+  return env;
 }
 
 export function getOpenTvConfigPath(): string {
@@ -597,12 +601,11 @@ function sanitizeProviderForClient(provider: ProviderConfig): ProviderConfig {
   };
 }
 
-function buildDefaultProviders(env = process.env): ProviderConfig[] {
-  loadLocalEnvOnce();
+function buildDefaultProviders(): ProviderConfig[] {
+  const env = loadLocalEnvOnce();
   const atlasKey = process.env.ATLASCLOUD_API_KEY?.trim() || '';
   const falKey = process.env.FAL_API_KEY?.trim() || '';
   const waveKey = process.env.WAVESPEED_API_KEY?.trim() || '';
-  const imagineKey = env.IMAGINE_API_KEY?.trim() || '';
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim() || '';
   const openAiKey = process.env.OPENAI_API_KEY?.trim() || '';
   const geminiKey = process.env.GEMINI_API_KEY?.trim() || '';
@@ -654,17 +657,7 @@ function buildDefaultProviders(env = process.env): ProviderConfig[] {
       notes: 'Ultra-fast Wan, Flux, and Seedance video/image inference.',
       updatedAt: now,
     },
-    {
-      id: 'imagineart',
-      kind: 'imagineart',
-      name: 'ImagineArt',
-      enabled: Boolean(imagineKey),
-      baseUrl: DEFAULT_IMAGINEART_BASE_URL,
-      ...(imagineKey ? { apiKey: imagineKey } : {}),
-      defaultImageModel: 'imagineart:imagineart-2.0',
-      notes: 'ImagineArt image and video models, plus partner models (Kling, Seedance, Nano Banana) through one key.',
-      updatedAt: now,
-    },
+    imagineArtDefaultProvider(env, now),
     {
       id: 'openrouter',
       kind: 'openai-compatible',
@@ -1116,8 +1109,7 @@ export class ProviderService {
               ? 'fal'
               : id === 'wavespeed'
                 ? 'wavespeed'
-                : id === 'imagineart'
-                  ? 'imagineart'
+                : id === 'imagineart' ? 'imagineart'
                 : id === 'local-minimax-h3' || id.startsWith('local-')
                   ? 'local-video'
                   : 'openai-compatible');
@@ -1409,20 +1401,9 @@ export class ProviderService {
           });
         }
       } else if (provider.kind === 'imagineart') {
-        models = await listImagineArtModels({
-          apiKey,
-          baseUrl,
-          preview: true,
-          onCatalogError: (error) => { catalogError = error; },
-        });
-        if (!models.length && catalogError !== undefined && classifyProviderConnectionError(catalogError)) {
-          return buildProviderConnectionFailure(catalogError, {
-            providerKind: 'imagineart',
-            baseUrl,
-            apiKey,
-            latencyMs: Date.now() - started,
-          });
-        }
+        const tested = await testImagineArtConnection(apiKey, baseUrl, started);
+        if (tested.failure) return tested.failure;
+        models = tested.models;
       } else if (provider.kind === 'wavespeed') {
         models = await listWaveSpeedModels({
           apiKey,
@@ -1700,7 +1681,7 @@ export class ProviderService {
       }
     }
     const defaultAtlasId = resolveDefaultAtlasModel(fallbackModality, context);
-    const localModel = routedH3Model(providers, rawId, explicitProviderId);
+    const localModel = routedH3Model(providers, rawId, explicitProviderId, fallbackModality);
     if (localModel?.ownerId && !requireProvider) explicitProviderId = localModel.ownerId;
     let resolvedId = localModel?.id ?? (rawId ? resolveModelAlias(rawId) : defaultAtlasId);
 
@@ -2029,12 +2010,7 @@ export class ProviderService {
             if (availableInModality.length === 0) {
               throw new NoAccountModelError(fallbackModality);
             }
-            throw buildMissingWorkspaceModelError(
-              resolvedId,
-              fallbackModality,
-              availableInModality,
-              context,
-            );
+            throw buildMissingWorkspaceModelError(resolvedId, fallbackModality, availableInModality, context);
           }
         }
         if (fallbackModality === 'video' && canonicalizeVideoMode(context?.mode) === 'video-extend') {
@@ -2096,26 +2072,7 @@ export class ProviderService {
       }
     }
 
-    if (resolvedId.startsWith('imagineart:')) {
-      if (pinned?.kind !== 'imagineart') checkSavedKey(providers, 'imagineart');
-      const provider = pinned?.kind === 'imagineart' ? pinned : pickProvider('imagineart', 'imagineart');
-      if (!provider?.apiKey?.trim()) throw new MissingProviderCredentialsError('ImagineArt API key is missing.');
-      if (provider) {
-        return {
-          model: {
-            id: resolvedId,
-            name: resolvedId,
-            displayName: resolvedId,
-            providerId: provider.id,
-            providerKind: 'imagineart',
-            modality: fallbackModality,
-            categories: [],
-            costTier: 'standard',
-          },
-          provider,
-        };
-      }
-    }
+    if (resolvedId.startsWith('imagineart:')) return resolveImagineArtModel(providers, pinned, pickProvider, resolvedId, fallbackModality);
 
     if (localOnly) {
       const provider = pinned ?? pickProvider('local-minimax-h3', 'local-video');
@@ -2139,9 +2096,7 @@ export class ProviderService {
           if (customProvider.kind === 'fal' || customProvider.kind === 'wavespeed') {
             return fallbackModality !== 'text';
           }
-          if (customProvider.kind === 'imagineart') {
-            return fallbackModality === 'image' || fallbackModality === 'video';
-          }
+          if (customProvider.kind === 'imagineart') return fallbackModality === 'image' || fallbackModality === 'video';
           if (customProvider.kind === 'local-video') {
             return fallbackModality === 'video' || fallbackModality === 'image';
           }
@@ -2472,7 +2427,7 @@ export class ProviderService {
       return Object.keys(filtered).length > 0 ? filtered : undefined;
     };
 
-    const localModel = routedH3Model(providers, rawModel, rawProviderId);
+    const localModel = routedH3Model(providers, rawModel, rawProviderId, modality);
     const media = !localModel && modality !== 'text' && mediaRequest(providers, modality, rawModel, rawProviderId || undefined);
     if (media && input.graphMedia) {
       if (!media.model && modality === 'audio') {
@@ -3011,30 +2966,7 @@ export class ProviderService {
       };
     }
 
-    if (provider.kind === 'imagineart') {
-      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('ImagineArt API key is missing.');
-      const res = await generateImagineArtMedia({
-        apiKey: provider.apiKey,
-        model: model.id,
-        modality: 'image',
-        prompt: req.prompt,
-        image: req.referenceImages?.[0],
-        aspectRatio: req.aspectRatio,
-        resolution: req.resolution,
-        extraParams: req.extraParams,
-        baseUrl: provider.baseUrl,
-        signal: req.signal,
-      });
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
-      return {
-        modelId: model.id,
-        providerId: provider.id,
-        predictionId: res.predictionId,
-        estimatedCostUsd: 0,
-        outputs,
-      };
-    }
+    if (provider.kind === 'imagineart') return generateImagineArtImage(provider, model, req, saveOutputIfRequested);
 
     if (provider.kind === 'local-video') {
       const res = await generateLocalImage({
@@ -3256,34 +3188,7 @@ export class ProviderService {
       };
     }
 
-    if (provider.kind === 'imagineart') {
-      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('ImagineArt API key is missing.');
-      const res = await generateImagineArtMedia({
-        apiKey: provider.apiKey,
-        model: model.id,
-        modality: 'video',
-        prompt: req.prompt,
-        image,
-        lastImage: req.lastImage,
-        audio: req.audio,
-        aspectRatio: req.aspectRatio,
-        resolution: req.resolution,
-        duration: req.duration,
-        generateAudio: req.generateAudio,
-        extraParams: req.extraParams,
-        baseUrl: provider.baseUrl,
-        signal: req.signal,
-      });
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
-      return {
-        modelId: model.id,
-        providerId: provider.id,
-        predictionId: res.predictionId,
-        estimatedCostUsd: 0,
-        outputs,
-      };
-    }
+    if (provider.kind === 'imagineart') return generateImagineArtVideo(provider, model, req, image, saveOutputIfRequested);
 
     if (provider.kind === 'local-video') {
       const res = await generateLocalVideo({
@@ -3322,6 +3227,7 @@ export class ProviderService {
 
   async generateAudio(req: AudioGenerationRequest): Promise<MediaGenerationResult> {
     currentGeneration()?.move('prepare');
+    checkImagineArtPreflight(req.model, req.requiredProviderId ?? req.providerId, 'audio');
     const { model, provider } = await this.resolveModel(req.model, 'audio', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
       mode: req.mode,

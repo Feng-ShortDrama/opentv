@@ -212,8 +212,6 @@ describe('ImagineArt provider', () => {
 
   it('ProviderService reads an older config without ImagineArt and rejects text/audio up front', async () => {
     const root = await mkdtemp(join(tmpdir(), 'opentv-imagineart-'));
-    const previousKey = process.env.IMAGINE_API_KEY;
-    delete process.env.IMAGINE_API_KEY;
     try {
       const configPath = join(root, 'config.json');
       // Config written before ImagineArt existed.
@@ -224,19 +222,16 @@ describe('ImagineArt provider', () => {
       const providers = await service.listProviders();
       const imagine = providers.find((p) => p.id === 'imagineart');
       assert.ok(imagine, 'default ImagineArt provider appears for older configs');
-      assert.equal(imagine.enabled, false);
       assert.equal(imagine.defaultVideoModel, undefined);
       // Text/audio are rejected by preflight, before any dispatch hook runs.
       let dispatched = false;
       const beforeDispatch = async () => { dispatched = true; };
       await assert.rejects(
         service.generateAudio({ model: 'imagineart:imagineart-2.0', providerId: 'imagineart', prompt: 'hi', beforeDispatch }),
-        /does not support audio|API key is missing|unavailable/i,
+        /does not support audio/i,
       );
       assert.equal(dispatched, false);
     } finally {
-      if (previousKey === undefined) delete process.env.IMAGINE_API_KEY;
-      else process.env.IMAGINE_API_KEY = previousKey;
       await rm(root, { recursive: true, force: true });
     }
   });

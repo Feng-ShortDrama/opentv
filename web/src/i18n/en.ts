@@ -9,6 +9,9 @@ import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
+  invalidScultaOutput: (format: string) => `The modeling tool produced an invalid ${format} file. Nothing was saved. Check the tool version and try again.`,
+  emptyScultaOutput: (format: string) => `The generated ${format} file is empty. Nothing was saved. Check the model and try again.`,
+  localMediaLabel: 'Local',
   review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
   exportTask: enExportTask, editorSave: enEditorSave, stageActors: enStageActors,
   editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
@@ -19,6 +22,15 @@ export const en = {
   desktopControls: { projects: 'Open projects', model: 'Model name', script: 'Model script' },
   transcriptionUnavailable: 'Speech recognition unavailable. Set OPENTV_VOICE_WHISPER_URL and restart, or use text input.',
   agentFeedback: {
+    dshEmpty: 'DSH returned no response and completed no tools. Try again.',
+    dshPartial: 'The DSH response is incomplete.',
+    dshFailed: 'DSH execution failed. Check the CLI version, sign-in status and model settings, then try again.',
+    dshCredentials: 'DSH credentials are missing. Set DEEPSEEK_API_KEY in the launch environment and restart the app.',
+    dshTimeout: 'DSH timed out. Check job status before retrying.',
+    dshUnavailable: 'Could not start DSH. Check the CLI installation and executable path.',
+    dshProviderDetail: 'Set agent-default-model.provider in the DSH configuration.',
+    dshConfigDetail: 'If the model list changed, confirm the selected model before sending again. Check the DSH profile, OPENTV_DSH_PATCH and temporary directory.',
+    dshDetails: 'Technical details',
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
     modelsFailed: 'Failed to load models.',
     reloadModels: 'Reload models',

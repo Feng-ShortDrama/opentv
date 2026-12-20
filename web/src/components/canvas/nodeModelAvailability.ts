@@ -289,16 +289,11 @@ function resolveProviderDisplayName(
     return rawName;
   }
   if (rawName) return rawName;
-  if (providerId === 'atlascloud') return 'AtlasCloud';
-  if (providerId === 'fal') return 'fal.ai';
-  if (providerId === 'wavespeed') return 'WaveSpeedAI';
-  if (providerId === 'imagineart') return 'ImagineArt';
-  if (providerId === 'openai') return 'OpenAI';
-  if (providerId === 'openrouter') return 'OpenRouter';
-  if (providerId === 'gemini') return 'Gemini';
-  if (providerId === 'deepseek') return 'DeepSeek';
-  if (providerId === 'new-api') return 'New API';
-  return providerId;
+  const names: Record<string, string> = {
+    atlascloud: 'AtlasCloud', fal: 'fal.ai', wavespeed: 'WaveSpeedAI', imagineart: 'ImagineArt',
+    openai: 'OpenAI', openrouter: 'OpenRouter', gemini: 'Gemini', deepseek: 'DeepSeek', 'new-api': 'New API',
+  };
+  return names[providerId] ?? providerId;
 }
 
 interface ExplicitByokTarget {
@@ -327,17 +322,11 @@ function resolveExplicitByokTarget(params: {
   if (isLocalCodingAgentModel(effectiveModel, rawProviderId)) return undefined;
   if (rawProviderId === 'opendesign-account') return undefined;
 
-  if (/^fal:/i.test(effectiveModel)) {
-    const provider = providers.find((p) => p.id === 'fal' || p.kind === 'fal');
-    return { providerId: provider?.id ?? 'fal', provider, kind: 'fal', strictProvider: true };
-  }
-  if (/^wavespeed:/i.test(effectiveModel)) {
-    const provider = providers.find((p) => p.id === 'wavespeed' || p.kind === 'wavespeed');
-    return { providerId: provider?.id ?? 'wavespeed', provider, kind: 'wavespeed', strictProvider: true };
-  }
-  if (/^imagineart:/i.test(effectiveModel)) {
-    const provider = providers.find((p) => p.id === 'imagineart' || p.kind === 'imagineart');
-    return { providerId: provider?.id ?? 'imagineart', provider, kind: 'imagineart', strictProvider: true };
+  for (const kind of ['fal', 'wavespeed', 'imagineart'] as const) {
+    if (new RegExp(`^${kind}:`, 'i').test(effectiveModel)) {
+      const provider = providers.find((p) => p.id === kind || p.kind === kind);
+      return { providerId: provider?.id ?? kind, provider, kind, strictProvider: true };
+    }
   }
   // If an unpinned model already resolved to a configured BYOK relay (e.g. OPEND-7178 full relay ID), preserve it.
   if (!rawProviderId && currentModelUsesConfiguredByok) {
@@ -359,14 +348,10 @@ function resolveExplicitByokTarget(params: {
     if (provider?.kind === 'atlascloud' || rawProviderId === 'atlascloud') {
       return { providerId: rawProviderId, provider, kind: 'atlascloud', strictProvider: false };
     }
-    if (provider?.kind === 'fal' || rawProviderId === 'fal') {
-      return { providerId: rawProviderId, provider, kind: 'fal', strictProvider: true };
-    }
-    if (provider?.kind === 'wavespeed' || rawProviderId === 'wavespeed') {
-      return { providerId: rawProviderId, provider, kind: 'wavespeed', strictProvider: true };
-    }
-    if (provider?.kind === 'imagineart' || rawProviderId === 'imagineart') {
-      return { providerId: rawProviderId, provider, kind: 'imagineart', strictProvider: true };
+    for (const kind of ['fal', 'wavespeed', 'imagineart'] as const) {
+      if (provider?.kind === kind || rawProviderId === kind) {
+        return { providerId: rawProviderId, provider, kind, strictProvider: true };
+      }
     }
     if (isArkProvider(rawProviderId, provider?.baseUrl ?? '')) {
       return { providerId: rawProviderId, provider, kind: 'ark', strictProvider: true };
@@ -411,12 +396,7 @@ function formatExplicitByokReason(params: {
       : `Provider "${providerName}" specified by this node is not configured. Configure it in Settings or switch to an available model.`;
   }
 
-  const needsKey =
-    target.kind === 'atlascloud' ||
-    target.kind === 'fal' ||
-    target.kind === 'wavespeed' ||
-    target.kind === 'imagineart' ||
-    target.kind === 'ark' ||
+  const needsKey = ['atlascloud', 'fal', 'wavespeed', 'imagineart', 'ark'].includes(target.kind) ||
     requiresCompatibleKey(target.providerId, provider?.baseUrl ?? '');
   const hasKey = Boolean(provider && (provider.hasApiKey || provider.apiKey?.trim()));
   const isDisabledWithKey = Boolean(provider && !provider.enabled && (!needsKey || hasKey));

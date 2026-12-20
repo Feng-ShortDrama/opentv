@@ -13,8 +13,7 @@ export function checkProviderSupport(provider: ProviderConfig, modality: ModelMo
   const trace = currentGeneration();
   if (trace && engine) trace.localEngine = engine;
   const local = providerH3Model(provider, modelId);
-  const unsupported = provider.kind === 'imagineart'
-    ? modality === 'text' || modality === 'audio'
+  const unsupported = provider.kind === 'imagineart' ? modality === 'text' || modality === 'audio'
     : provider.kind === 'local-video'
     ? modality === 'audio' || modality === 'text' ||
       (modality === 'image' && (engine === 'h3c' || engine === 'h3-ncnn')) ||
@@ -41,3 +40,4 @@ export function localFallback(provider: ProviderConfig, id: string, modality: Mo
     categories: ['local', 'free'], costTier: 'budget-10x', priceUsd: 0, priceLabel: 'Local · Free',
   };
 }
+
