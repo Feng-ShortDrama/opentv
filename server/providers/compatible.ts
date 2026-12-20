@@ -260,13 +260,17 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   const results = new Map<string, ModelDescriptor>();
   const ark = isArkProvider(opts.providerId, opts.baseUrl);
   for (const custom of opts.customModels ?? []) {
+    const agnes = custom.modality === 'video' && agnesVideoFeatures(opts.baseUrl, custom.id);
     results.set(custom.id, {
       ...custom,
       ...(ark && custom.modality === 'image' && arkImageFeatures(custom.id, custom)),
       ...(custom.modality === 'audio' && speechFeatures(custom.id, ark, custom)),
       ...(custom.modality === 'video' && isArkVideoModel(opts.providerId, opts.baseUrl, custom.id) &&
         arkVideoFeatures(custom.id, custom)),
-      ...(custom.modality === 'video' && agnesVideoFeatures(opts.baseUrl, custom.id)),
+      ...agnes,
+      ...(agnes && !Array.isArray(custom.categories) && {
+        categories: agnes.supportedModes.map(mode => mode.toUpperCase()),
+      }),
       providerId: opts.providerId,
       providerKind: 'openai-compatible',
     });
