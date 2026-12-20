@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { agentInvocation, clearAgentDiscoveryCache, discoverLocalAgents, inspectLocalAgent, waitForAgentDiscoveryIdle } from '../../server/agents/discovery.ts';
 import { sanitizeUserErrorMessage } from '../../shared/media-limit.ts';
-import { AgentRuntime } from '../../server/agents/runtime.ts';
+import { AgentRuntime, setDshIdleTimeoutForTests } from '../../server/agents/runtime.ts';
 import { ProjectStore } from '../../server/projects/store.ts';
 import { getProviderService, ProviderService } from '../../server/providers/store.ts';
 
@@ -203,6 +203,7 @@ else if (mode === 'tool') emit({type:'tool_result', callId:'x', status:'complete
 else if (mode === 'failedTool') emit({type:'tool_result', status:'error', result:'PRIVATE'});
 else if (mode === 'done') emit({type:'final',reason:{kind:'completed'},text:''});
 else if (mode === 'ok') console.log('recovered');
+else if (mode === 'hang') { fs.writeFileSync(__dirname + '/hang.pid', String(process.pid)); setInterval(() => {}, 1000); }
 else if (mode === 'preerror') { emit({type:'error',message:'PRIVATE'}); process.exit(); }
 else {
   if (mode === 'abort') {
@@ -257,6 +258,19 @@ test('DSH preserves incomplete answers, requires completion evidence and retries
   await Promise.all([assert.rejects(send('fatal')), send('ok', other.id)]);
   assert.equal((await runtime.getSession(projectId, other.id))?.state, 'idle');
   assert.deepEqual((await readFile(path.join(dir, 'calls'), 'utf8')).trim().split('\n').sort(), calls.sort());
+});
+
+test('DSH idle timeout exits child before rejecting', { timeout: 15_000 }, async t => {
+  const { runtime, projectId, dir } = await fixture(t, 'dsh', dshScript);
+  const { id } = await runtime.createSession(projectId, { agentId: 'dsh' });
+  setDshIdleTimeoutForTests(0.05);
+  t.after(() => setDshIdleTimeoutForTests(undefined));
+  const pending = runtime.sendMessage(projectId, id, { content: 'CASE:hang' });
+  const rejection = assert.rejects(pending, { code: 'dsh_timeout' });
+  await new Promise(resolve => setTimeout(resolve, 150));
+  await rejection;
+  const pid = Number(await readFile(path.join(dir, 'hang.pid'), 'utf8'));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 });
 
 test('DSH cancellation wins over errors and permits an explicit retry', { timeout: 15_000 }, async t => {
