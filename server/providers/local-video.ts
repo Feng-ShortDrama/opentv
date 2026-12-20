@@ -915,16 +915,9 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
       throw localFailure(new Error('Verify FL2VA weights in Local H3 settings.'), 'weights');
     }
   }
-  if (bin !== bundledH3) {
-    if (!(await probeH3cWeights(bin, modelDir, { signal: opts.signal }))) {
-      throw localFailure(new Error('h3.c binary connected, but model weights are missing, empty, or failed verification.'), 'weights');
-    }
-  }
   const { width, height } = computeH3cDimensions(opts.aspectRatio, opts.resolution);
-  const fps = 24;
-  const frames = Math.min(362, Math.max(5, Math.round((opts.duration ?? 5) * fps)));
-  const binDir = path.dirname(bin);
-  const cwd = binDir && binDir !== '.' && existsSync(binDir) ? binDir : undefined;
+  const fps = 24, frames = Math.min(362, Math.max(5, Math.round((opts.duration ?? 5) * fps)));
+  const binDir = path.dirname(bin), cwd = binDir && binDir !== '.' && existsSync(binDir) ? binDir : undefined;
 
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-h3c-'));
   try {
@@ -973,6 +966,13 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
       }
     }
 
+    if (bin !== bundledH3) try {
+      if (!(await probeH3cWeights(bin, modelDir, { signal: opts.signal }))) throw localFailure(new Error('h3.c binary connected, but model weights are missing, empty, or failed verification.'), 'weights');
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+      if (typeof code === 'string' && ['ENOENT', 'EACCES', 'ENOEXEC', 'EISDIR'].includes(code)) throw localFailure(new Error('h3.c binary could not be started.'), 'executable');
+      throw error;
+    }
     await opts.onProgress?.(`Running h3.c (${width}x${height}, ${frames} frames)...`);
 
     await new Promise<void>((resolve, reject) => {

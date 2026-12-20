@@ -19,14 +19,6 @@ export async function probeH3cWeights(
   const cwd = path.isAbsolute(executable) || path.basename(executable) !== executable
     ? path.dirname(executable)
     : (options.cwd ?? '.');
-  let entries;
-  try {
-    entries = await readdir(path.resolve(cwd, modelDir));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw error;
-  }
-  if (!entries.length) return false;
   try {
     await runCommand(executable, ['--info', '-d', modelDir], {
       cwd,
@@ -34,7 +26,6 @@ export async function probeH3cWeights(
       signal: options.signal,
       timeout: 30_000,
     });
-    return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (options.signal?.aborted || (error instanceof Error && error.name === 'AbortError') ||
@@ -43,6 +34,12 @@ export async function probeH3cWeights(
     }
     // A normally-started CLI that rejects --info means its model directory is not usable.
     if (typeof code === 'number') return false;
+    throw error;
+  }
+  try {
+    return Boolean((await readdir(path.resolve(cwd, modelDir))).length);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
 }
