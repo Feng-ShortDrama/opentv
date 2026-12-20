@@ -311,7 +311,9 @@ Read assets/scripts/, cast distinct character voices, generate panels with gpt-i
 
 > OpenTV charges zero software subscription fees. Add your own keys under **Settings → Providers** (AtlasCloud, Fal, WaveSpeed, OpenRouter, OpenAI-compatible) or sign in to **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)**.
 
-For **OpenAI-compatible text-to-video**, enter the endpoint’s API base URL (including `/v1` if required) and key, then refresh the model list. Select a video model on a text-to-video node. The endpoint must declare `type: "video"` or `modality: "video"` in `GET /models`, or have a video model configured manually. OpenTV submits `POST /videos`, polls `GET /videos/{id}` and downloads the MP4 from `GET /videos/{id}/content`.
+For **OpenAI-compatible video**, enter the endpoint’s API base URL (including `/v1` if required) and key, then refresh the model list. Select a model on a video node. The endpoint must declare `type: "video"` or `modality: "video"` in `GET /models`, or have a video model configured manually. OpenTV submits `POST /videos`, polls `GET /videos/{id}` and downloads the MP4 from `GET /videos/{id}/content`.
+
+When a model advertises `capabilities.first_frame` or `capabilities.input_reference`, choose **First Frame** and connect one first frame. OpenTV sends it as `input_reference`. For models advertising `capabilities.max_reference_images`, choose **Reference** to guide a clip with ordered images. This mode uses the optional `reference_images` extension. Each local JPEG, PNG or WebP is sent as a separate multipart field.
 
 ### 3. Automated Production Loop
 

@@ -9,6 +9,7 @@ import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { generateOpenAIVideo } from '../server/providers/compatible-video.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
+import { makeValidPng } from './fixtures/media.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 
 const model = 'studio/image-motion';
@@ -120,4 +121,60 @@ test('failed and invalid jobs stop without resubmission or leaking credentials',
   }
   assert.equal(rejected, 1);
   assert.equal(terminal, 1);
+});
+
+test('video nodes keep the first frame and ordered reference images distinct', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'opentv-video-inputs-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const service = new ProviderService(path.join(root, 'config.json'));
+  await service.upsertProvider({ id: 'opendesign-account', enabled: false });
+  await service.upsertProvider({ id: providerId, kind: 'openai-compatible', baseUrl: options.baseUrl, apiKey: options.apiKey });
+  const forms: FormData[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/models')) return Response.json({ data: [
+      { id: model, type: 'video', capabilities: { first_frame: true, max_reference_images: 2 } },
+      { id: 'plain', type: 'video' },
+    ] });
+    if (url.endsWith('/content')) return new Response(mp4);
+    assert.equal(url, options.baseUrl + 'videos');
+    assert.equal(new Headers(init.headers).has('content-type'), false);
+    const req = new Request(url, init);
+    forms.push(await req.formData());
+    return Response.json({ id: 'movie', status: 'completed' });
+  });
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'Input modes' });
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  const frames = [makeValidPng(10, 20, 30), makeValidPng(40, 50, 60)];
+  for (const mode of ['image-to-video', 'reference-to-video']) {
+    const first = mode === 'image-to-video';
+    const images = first ? frames.slice(0, 1) : frames;
+    const inputAssets = await Promise.all(images.map((buffer, i) => store.saveAssetBuffer(project.id, {
+      buffer, filename: `private-name-${i}.png`, kind: 'image', role: first ? 'first_frame' : 'reference',
+    })));
+    const { node } = await store.addNode(project.id, canvas.id, { type: 'video', data: {
+      providerId, model, mode, inputAssets, prompt: 'Clouds', aspectRatio: '16:9', durationSec: 5, resolution: '720p',
+    } });
+    await executor.runNode(project.id, canvas.id, node.id);
+    const form = forms.at(-1)!;
+    assert.equal(form.get('seconds'), '5');
+    assert.equal(form.get('size'), '1280x720');
+    assert.equal(form.has(first ? 'reference_images' : 'input_reference'), false);
+    const parts = form.getAll(first ? 'input_reference' : 'reference_images');
+    assert.equal(parts.length, images.length);
+    for (const [index, part] of parts.entries()) {
+      assert.ok(part instanceof File);
+      assert.equal(part.type, 'image/png');
+      assert.doesNotMatch(part.name, /private-name/);
+      assert.deepEqual(Buffer.from(await part.arrayBuffer()), images[index]);
+    }
+  }
+  const params = { providerId, model, prompt: 'Ocean' };
+  await assert.rejects(service.generateVideo({ ...params, model: 'plain', image: frames[0] }), /does not support/);
+  await assert.rejects(service.generateVideo({ ...params, mode: 'image-to-video', image: frames[0],
+    referenceImages: frames }), /Check video inputs/);
+  await assert.rejects(service.generateVideo({ ...params, mode: 'reference-to-video',
+    referenceImages: [...frames, frames[0]] }), /at most 2/);
+  await assert.rejects(service.generateVideo({ ...params, mode: 'reference-to-video' }), /Check video inputs/);
+  assert.equal(forms.length, 2);
 });

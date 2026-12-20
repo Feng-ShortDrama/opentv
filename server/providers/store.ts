@@ -3019,7 +3019,7 @@ export class ProviderService {
 
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       const result = await generateCompatibleVideo({
-        ...req, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id,
+        ...req, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
       }, this.arkTasks);
       return {
         modelId: model.id,
