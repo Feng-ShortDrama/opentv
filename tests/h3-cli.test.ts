@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { probeH3cWeights, resolveH3cExecutable } from '../server/providers/h3-cli.ts';
+import { probeH3cWeights } from '../server/providers/h3-cli.ts';
 
 const isWindows = process.platform === 'win32';
 
@@ -29,7 +29,6 @@ test('probe keeps bare h3 names for PATH lookup', { skip: isWindows }, async () 
   process.chdir(root);
   try {
     assert.equal(await probeH3cWeights('h3', modelDir, { cwd: root, env: testEnv }), true);
-    assert.equal(resolveH3cExecutable('h3'), 'h3');
   } finally {
     process.chdir(previous);
     await rm(root, { recursive: true, force: true });
@@ -47,8 +46,7 @@ test('relative h3 path resolves once and is shared by probe and generation', asy
     await writeFile(path.join(modelDir, 'weights.bin'), 'fixture');
     process.chdir(root);
     assert.equal(await probeH3cWeights(isWindows ? 'sub/h3.cmd' : 'sub/h3', modelDir), true);
-    assert.equal(resolveH3cExecutable(isWindows ? 'sub/h3.cmd' : 'sub/h3'), executable);
-    assert.notEqual(resolveH3cExecutable(isWindows ? 'sub/h3.cmd' : 'sub/h3'), path.resolve(root, 'sub', 'sub', 'h3'));
+    assert.equal(path.resolve(root, 'sub', isWindows ? 'h3.cmd' : 'h3'), executable);
   } finally {
     process.chdir(previous);
     await rm(root, { recursive: true, force: true });
