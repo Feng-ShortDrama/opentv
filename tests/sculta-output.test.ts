@@ -102,3 +102,18 @@ test('Sculta rejects mismatched formats before publishing any assets', async t =
   await f.cli('eval', `write('--out', 'glTF'); write('--draw', '<?xml version="1.0"?> <!-- drawing --> <svg/>');`);
   assert.ok((await f.build(true)).blueprintAsset);
 });
+
+test('Sculta paired renders do not require an unused stdin pipe', async t => {
+  const f = await fixture(t);
+  await mkdir(path.join(f.root, 'assets', 'scripts'), { recursive: true });
+  await writeFile(path.join(f.root, 'assets', 'scripts', 'input.sculta'), 'box()');
+  await f.cli('render', `write('--out', Buffer.from('${png}', 'base64')); process.exit(0);`);
+  const result = await f.render();
+  assert.ok(result.previewAsset);
+});
+
+test('Sculta preserves stdout diagnostics when stdin closes after a failed process', async t => {
+  const f = await fixture(t);
+  await f.cli('render', "process.stdout.write('stdout diagnostic'); process.exit(1);");
+  await assert.rejects(f.render(), /stdout diagnostic/);
+});

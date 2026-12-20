@@ -1,4 +1,4 @@
-import { probeH3cWeights, readH3Output } from './h3-cli.ts';
+import { probeH3cWeights, readH3Output, resolveH3cExecutable } from './h3-cli.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
@@ -213,7 +213,7 @@ function resolveH3cPaths(baseUrl?: string, notes?: string): { bin: string; model
     modelDir = path.join(defaultInstallDir, 'models', 'MiniMax-H3');
   }
 
-  return { bin, modelDir };
+  return { bin: resolveH3cExecutable(bin), modelDir };
 }
 
 export async function testLocalVideoConnection(
@@ -704,10 +704,10 @@ async function runComfyPromptAndDownload(opts: {
 
   const outputItems = extractComfyOutputs(completedEntry, opts.preferImages);
   const outputs: LocalMediaOutput[] = [];
-  let downloadFailure: Error | undefined;
-  let outputFailure: Error | undefined;
+  let formalDownloadFailure: Error | undefined, invalidFormalOutput: Error | undefined, tempDownloadFailure: Error | undefined;
   for (const item of outputItems) {
     const filename = item.filename!;
+    const isPreview = item.type === 'temp' || (!opts.preferImages && item.type !== undefined && item.type !== 'output');
     const qs = new URLSearchParams({
       filename,
       subfolder: item.subfolder || '',
@@ -732,23 +732,18 @@ async function runComfyPromptAndDownload(opts: {
       // A temporary preview can expire or disconnect independently of the result.
       opts.signal?.throwIfAborted();
       if (!(error instanceof Error)) throw error;
-      if (item.type === 'temp' || /\.(?:png|jpe?g|webp|gif)$/i.test(filename)) downloadFailure ??= error;
-      else outputFailure ??= error;
+      if (isPreview) tempDownloadFailure ??= error; else formalDownloadFailure ??= error;
       continue;
     }
     const mimeType = matchingComfyMime(buffer, header, filename, opts.preferImages);
-    if (!mimeType) { if (!/\.(?:png|jpe?g|webp|gif)$/i.test(filename) && item.type !== 'temp') outputFailure ??= new Error('Invalid local output media'); continue; }
+    if (!mimeType) { if (!isPreview) invalidFormalOutput ??= new Error('Invalid local output media'); continue; }
     outputs.push({ buffer, mimeType, sourceUrl: viewUrl });
   }
   if (!outputs.length) {
-    if (outputFailure) throw Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID', cause: outputFailure }); if (downloadFailure) throw downloadFailure;
-    const kind = opts.preferImages ? 'image' : 'video';
-    throw Object.assign(new Error(`Local generation completed without usable ${kind} output`), {
-      code: 'LOCAL_OUTPUT_INVALID',
-    });
+    if (formalDownloadFailure) throw formalDownloadFailure; if (invalidFormalOutput) throw Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID', cause: invalidFormalOutput }); if (tempDownloadFailure) throw tempDownloadFailure;
+    const kind = opts.preferImages ? 'image' : 'video'; throw Object.assign(new Error(`Local generation completed without usable ${kind} output`), { code: 'LOCAL_OUTPUT_INVALID' });
   }
-  await opts.onProgress?.('Local generation complete');
-  return { outputs, predictionId: promptId };
+  await opts.onProgress?.('Local generation complete'); return { outputs, predictionId: promptId };
 }
 
 async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
@@ -919,7 +914,11 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
       throw localFailure(new Error('Verify FL2VA weights in Local H3 settings.'), 'weights');
     }
   }
-  if (bin !== bundledH3 && existsSync(bin) && !(await probeH3cWeights(bin, modelDir))) throw localFailure(new Error('h3.c binary connected, but model weights are missing, empty, or failed verification.'), 'weights');
+  if (bin !== bundledH3) {
+    if (!(await probeH3cWeights(bin, modelDir, { signal: opts.signal }))) {
+      throw localFailure(new Error('h3.c binary connected, but model weights are missing, empty, or failed verification.'), 'weights');
+    }
+  }
   const { width, height } = computeH3cDimensions(opts.aspectRatio, opts.resolution);
   const fps = 24;
   const frames = Math.min(362, Math.max(5, Math.round((opts.duration ?? 5) * fps)));

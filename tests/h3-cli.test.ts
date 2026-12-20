@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { probeH3cWeights, resolveH3cExecutable } from '../server/providers/h3-cli.ts';
+
+test('resolveH3cExecutable preserves PATH names and resolves path-bearing names once', () => {
+  const root = path.join(os.tmpdir(), 'opentv-h3-cli-root');
+  assert.equal(resolveH3cExecutable('h3', root), 'h3');
+  assert.equal(resolveH3cExecutable(path.join('sub', 'h3'), root), path.join(root, 'sub', 'h3'));
+  assert.equal(resolveH3cExecutable(path.join(root, 'h3')), path.join(root, 'h3'));
+});
+
+test('h3.c weight probes preserve executable and cancellation errors', { skip: process.platform === 'win32' }, async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-h3-cli-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const modelDir = path.join(dir, 'models');
+  await mkdir(modelDir);
+  await writeFile(path.join(modelDir, 'fixture'), 'weights');
+
+  await assert.rejects(
+    probeH3cWeights(path.join(dir, 'missing-h3'), modelDir),
+    error => error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT',
+  );
+
+  const slow = path.join(dir, 'slow-h3');
+  await writeFile(slow, '#!/usr/bin/env node\nsetTimeout(() => {}, 30000);\n');
+  await chmod(slow, 0o755);
+  const controller = new AbortController();
+  const pending = probeH3cWeights(slow, modelDir, { signal: controller.signal });
+  setTimeout(() => controller.abort(), 25).unref();
+  await assert.rejects(pending, error => error instanceof Error && error.name === 'AbortError');
+});
