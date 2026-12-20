@@ -33,11 +33,19 @@ function videoPayload(opts: Options) {
   return { model: opts.model, prompt: opts.prompt, mode: 'text', seconds: String(seconds), size, aspect_ratio: ratio, seed };
 }
 
-async function readJob(response: Response, signal: AbortSignal): Promise<Job> {
-  const job = await response.json().catch(() => {
+function interrupted(error: unknown, timeout: AbortSignal) {
+  return timeout.aborted || (error instanceof TypeError && !!error.cause);
+}
+
+async function readJob(response: Response, signal: AbortSignal, lookupTimeout?: AbortSignal): Promise<Job | undefined> {
+  let job: Job;
+  try {
+    job = await response.json();
+  } catch (error) {
     signal.throwIfAborted();
+    if (lookupTimeout && interrupted(error, lookupTimeout)) return undefined;
     throw new Error('Invalid Agnes video response.');
-  });
+  }
   if (!job || typeof job !== 'object') throw new Error('Invalid Agnes video response.');
   return job;
 }
@@ -46,7 +54,8 @@ async function poll(opts: Options, id: string, signal: AbortSignal) {
   const url = new URL('/agnesapi', opts.baseUrl);
   url.searchParams.set('video_id', id);
   url.searchParams.set('model_name', opts.model);
-  const interval = opts.model === 'agnes-video-3.0-preview' ? 10_000 : 2_000;
+  const preview = opts.model === 'agnes-video-3.0-preview';
+  const interval = preview ? 10_000 : 2_000;
   let wait = 0;
   for (;;) {
     if (wait) await delay(wait, undefined, { signal });
@@ -55,18 +64,22 @@ async function poll(opts: Options, id: string, signal: AbortSignal) {
       headers: compatHeaders(opts.apiKey), redirect: 'error', signal: AbortSignal.any([signal, timeout]),
     }).catch(error => {
       signal.throwIfAborted();
-      if (!timeout.aborted && !(error instanceof TypeError && error.cause)) throw error;
+      if (!interrupted(error, timeout)) throw error;
       return null;
     });
     // Only retry retrieval. A second POST could start a second paid job.
-    if (!response || response.status === 408 || response.status === 429 || response.status >= 500) {
-      await response?.body?.cancel();
+    if (response && !response.ok) {
+      if (response.status !== 408 && response.status !== 429 && response.status < 500) {
+        throw new Error(`Agnes video lookup failed (HTTP ${response.status}).`);
+      }
+      await response.body?.cancel();
+    }
+    const job = response?.ok ? await readJob(response, signal, timeout) : undefined;
+    if (!job) {
       const retrySeconds = Number(response?.headers.get('retry-after'));
       wait = Math.min(60_000, Math.max(interval, wait * 2, Number.isFinite(retrySeconds) ? retrySeconds * 1000 : 0));
       continue;
     }
-    if (!response.ok) throw new Error(`Agnes video lookup failed (HTTP ${response.status}).`);
-    const job = await readJob(response, signal);
     if (job.video_id !== undefined && job.video_id !== id) throw new Error('Mismatched Agnes video ID.');
     if (job.status === 'completed') return job.url;
     if (job.status === 'failed') {
@@ -74,7 +87,9 @@ async function poll(opts: Options, id: string, signal: AbortSignal) {
       opts.onTerminalError?.(error);
       throw error;
     }
-    if (job.status !== 'queued' && job.status !== 'in_progress') throw new Error('Unknown Agnes video status.');
+    if (job.status !== 'queued' && job.status !== 'in_progress' && !(preview && job.status === 'pending')) {
+      throw new Error('Unknown Agnes video status.');
+    }
     await opts.onProgress?.(job.status);
     if (typeof job.progress === 'number' && Number.isFinite(job.progress)) {
       opts.onProgressUpdate?.(Math.max(0, Math.min(99, job.progress)));
@@ -98,7 +113,7 @@ export async function generateAgnesVideo(opts: Options, accepted: Map<string, Pr
       if (response.status >= 400 && response.status < 500 && ![408, 409].includes(response.status)) opts.onDispatchRejected?.();
       throw new Error(`Agnes video submission failed (HTTP ${response.status}).`);
     }
-    const { video_id: id } = await readJob(response, signal);
+    const id = (await readJob(response, signal))?.video_id;
     if (typeof id !== 'string' || !id.trim()) throw new Error('Agnes did not return a video_id.');
     return id;
   };
