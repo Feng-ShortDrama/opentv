@@ -5,7 +5,10 @@ import { contentPolicyCategory } from '../../../shared/content-policy.ts';
 import { outputPolicyNotice } from '../i18n/content-policy.ts';
 import type { Locale } from '../i18n/locale.ts';
 import {
+  isOpenDesignVideoDownloadAuthExpiredMessage,
   isOpenDesignVideoDownloadError,
+  videoDownloadAdaptRecoveryMessage,
+  videoDownloadAuthExpiredMessage,
   videoDownloadFailureMessage,
 } from '../../../shared/video-download-error.ts';
 
@@ -44,6 +47,13 @@ export function extractRequiredCredits(message?: string | null): number | undefi
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+export function humanizeVideoDownloadErrorForAdaptation(raw: string): string | undefined {
+  if (!isOpenDesignVideoDownloadError(raw)) return undefined;
+  return isOpenDesignVideoDownloadAuthExpiredMessage(raw)
+    ? videoDownloadAuthExpiredMessage(true)
+    : videoDownloadAdaptRecoveryMessage(true);
+}
+
 function extractRawMessage(input: unknown): string {
   if (typeof input === 'string') return input.trim();
   if (input instanceof Error) return (input.message || '').trim();
@@ -59,6 +69,12 @@ function hasHttpStatus(input: unknown, status: number): boolean {
   const record = input as { status?: unknown; body?: unknown };
   if (record.status === status) return true;
   return hasHttpStatus(record.body, status);
+}
+
+function hasAuthExpired(input: unknown): boolean {
+  if (!input || typeof input !== 'object') return false;
+  const record = input as { authExpired?: unknown; body?: unknown };
+  return record.authExpired === true || hasAuthExpired(record.body);
 }
 
 function detectByokProvider(raw: string): string | undefined {
@@ -198,7 +214,12 @@ export function formatUserError(
   // Keep this ahead of billing and transient HTTP branches, while preserving the
   // normal sign-in message for an expired account during the download request.
   if (isOpenDesignVideoDownloadError(input) || isOpenDesignVideoDownloadError(raw)) {
-    if (hasHttpStatus(input, 401) || /\bHTTP\s*401\b|session[_\s]*expired|auth[_\s]*expired/i.test(raw)) {
+    if (
+      opts?.errorCode === 'auth_expired' ||
+      hasHttpStatus(input, 401) ||
+      hasAuthExpired(input) ||
+      /\bHTTP\s*401\b|session[_\s]*expired|auth[_\s]*expired/i.test(raw)
+    ) {
       return formatByErrorCode('auth_expired', raw, isZh);
     }
     return videoDownloadFailureMessage(locale);

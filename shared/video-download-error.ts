@@ -34,6 +34,12 @@ export function videoDownloadFailureMessage(locale: string | boolean): string {
   return messages[key] ?? messages['en-US'];
 }
 
+export function videoDownloadAdaptRecoveryMessage(locale: string | boolean): string {
+  const key = typeof locale === 'boolean' ? localeForBoolean[String(locale) as 'false' | 'true'] : locale;
+  const messages = videoErrorCopy.videoDownloadAdaptRecovery as Record<string, string>;
+  return messages[key] ?? messages['en-US'];
+}
+
 export function videoDownloadAuthExpiredMessage(locale: string | boolean): string {
   const key = typeof locale === 'boolean' ? localeForBoolean[String(locale) as 'false' | 'true'] : locale;
   const messages = videoErrorCopy.videoDownloadAuthExpired as Record<string, string>;

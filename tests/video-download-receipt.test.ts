@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { formatConsumerAgentError, formatAgentToolSummary } from '../shared/agent-utils.ts';
 import { classifyNodeError, nodeErrorHookId } from '../web/src/utils/monetization.ts';
-import { formatUserError } from '../web/src/utils/errorDisplay.ts';
-import { isOpenDesignVideoDownloadError } from '../shared/video-download-error.ts';
+import { formatUserError, humanizeVideoDownloadErrorForAdaptation } from '../web/src/utils/errorDisplay.ts';
+import { isOpenDesignVideoDownloadError, videoDownloadAdaptRecoveryMessage } from '../shared/video-download-error.ts';
 import { classifyDiagnosticError } from '../server/diagnostics.ts';
 import { OpenDesignMediaError } from '../server/providers/opendesign.ts';
 import { operationFailure } from '../server/workflows/http-jobs.ts';
@@ -47,6 +47,8 @@ test('video download HTTP 401 remains an expired-session message', () => {
   assert.match(formatConsumerAgentError(raw, false).summary, /session expired/i);
   assert.equal(classifyNodeError(new Error(raw)), 'auth_expired');
   assert.equal(classifyNodeError({ phase: 'download', status: 401 }), 'auth_expired');
+  assert.match(formatUserError(raw, 'zh-CN', { errorCode: 'auth_expired' }), /登录已过期/);
+  assert.match(formatUserError({ phase: 'download', message: raw, body: { authExpired: true } }, 'zh-CN'), /登录已过期/);
 });
 
 test('download phase objects bypass billing classification and still get the recovery copy', () => {
@@ -68,8 +70,17 @@ test('download phase objects bypass billing classification and still get the rec
     status: 402,
     phase: 'download',
   });
+  assert.equal(operationFailure(new OpenDesignMediaError('video', 403, 'tier_limit_exceeded', undefined, undefined, 'download')), undefined);
+  assert.equal(operationFailure(new OpenDesignMediaError('video', 409, 'conflict', undefined, undefined, 'download')), undefined);
   assert.equal(classifyDiagnosticError('OpenDesign video download HTTP 429: {"code":"rate_limited"}').category, 'media_error');
   assert.equal(classifyDiagnosticError({ phase: 'download', status: 401, message: 'session expired' }).category, 'auth_required');
+});
+
+test('adaptation download failures use recovery copy and preserve auth copy', () => {
+  assert.match(videoDownloadAdaptRecoveryMessage(true), /可取回原视频/);
+  assert.match(videoDownloadAdaptRecoveryMessage(false), /retrieve the original video/i);
+  assert.match(humanizeVideoDownloadErrorForAdaptation('OpenDesign video download HTTP 429: rate_limited')!, /可取回原视频/);
+  assert.match(humanizeVideoDownloadErrorForAdaptation('OpenDesign video download HTTP 401: session expired')!, /登录已过期/);
 });
 
 test('video download toast never carries a billing card that hides its recovery copy', async () => {
