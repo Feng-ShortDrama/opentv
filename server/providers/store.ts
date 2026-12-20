@@ -1672,7 +1672,7 @@ export class ProviderService {
       }
     }
     const defaultAtlasId = resolveDefaultAtlasModel(fallbackModality, context);
-    const localModel = routedH3Model(providers, rawId, explicitProviderId);
+    const localModel = routedH3Model(providers, rawId, explicitProviderId, fallbackModality);
     if (localModel?.ownerId && !requireProvider) explicitProviderId = localModel.ownerId;
     let resolvedId = localModel?.id ?? (rawId ? resolveModelAlias(rawId) : defaultAtlasId);
 
@@ -2414,7 +2414,7 @@ export class ProviderService {
       return Object.keys(filtered).length > 0 ? filtered : undefined;
     };
 
-    const localModel = routedH3Model(providers, rawModel, rawProviderId);
+    const localModel = routedH3Model(providers, rawModel, rawProviderId, modality);
     const media = !localModel && modality !== 'text' && mediaRequest(providers, modality, rawModel, rawProviderId || undefined);
     if (media && input.graphMedia) {
       if (!media.model && modality === 'audio') {
