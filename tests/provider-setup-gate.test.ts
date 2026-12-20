@@ -435,3 +435,23 @@ test('ProviderSetupModal blocks Escape and Cmd/Ctrl+, while home-launch resume i
   await page.keyboard.press('Escape');
   await page.waitForSelector('[data-testid="provider-setup-modal"]', { hidden: true });
 });
+
+test('a compatible video catalog only unlocks the selected model on its own keyed provider', () => {
+  const provider: ProviderConfig = {
+    id: 'custom', name: 'Studio', enabled: true, hasApiKey: true, kind: 'openai-compatible', baseUrl: 'https://studio.example/v1',
+  };
+  const model: ModelDescriptor = {
+    id: 'clip', name: 'Clip', displayName: 'Clip', modality: 'video', providerId: provider.id,
+    providerKind: provider.kind, categories: ['TEXT-TO-VIDEO'], costTier: 'standard',
+  };
+  const node = makeNode('clip', 'video', { providerId: provider.id, model: model.id });
+  const blocked = (entry: ModelDescriptor, channel = provider) =>
+    needsProviderSetupForNode(node, SIGNED_OUT, [channel], true, [entry]);
+  assert.equal(blocked(model), false);
+  assert.equal(blocked({ ...model, modality: 'text' }), true);
+  assert.equal(blocked({ ...model, id: 'other' }), true);
+  assert.equal(blocked({ ...model, available: false }), true);
+  assert.equal(blocked(model, { ...provider, hasApiKey: false }), true);
+  assert.equal(blocked(model, { ...provider, id: 'other' }), true);
+  assert.equal(needsProviderSetupForWorkflow([node], undefined, SIGNED_OUT, [{ ...provider, customModels: [model] }], true), false);
+});

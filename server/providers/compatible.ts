@@ -24,7 +24,7 @@ function cleanBaseUrl(baseUrl: string): string {
   return trimmed;
 }
 
-function compatHeaders(apiKey?: string, extra: Record<string, string> = {}): Record<string, string> {
+export function compatHeaders(apiKey?: string, extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     'User-Agent': 'OpenTV/1.0',
     ...extra,
@@ -35,7 +35,7 @@ function compatHeaders(apiKey?: string, extra: Record<string, string> = {}): Rec
   return headers;
 }
 
-async function compatibleFetch(url: string | URL, init: RequestInit): Promise<Response> {
+export async function compatibleFetch(url: string | URL, init: RequestInit): Promise<Response> {
   if (!proxyOptions) return fetch(url, init);
   if (!dispatcher) initializeCompatibleProxy((await import('undici')).default);
   const options = dispatcher ? { ...init, dispatcher } : init;
@@ -69,7 +69,7 @@ type CatalogRequest = {
 
 const retryDelays = [5000, 10_000, 20_000, 40_000, 80_000];
 
-type CatalogResponse = { status: number; ok: boolean; data?: Array<{ id?: string }> };
+type CatalogResponse = { status: number; ok: boolean; data?: Array<{ id?: string; type?: string; modality?: string }> };
 type CatalogFlight = { waiters: number; request: Promise<CatalogResponse>; controller: AbortController; previewOnly: boolean; manual: boolean };
 const pending = new Map<string, CatalogFlight>();
 const failures = new Map<string, { count: number; retryAt: number }>();
@@ -246,7 +246,7 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   customModels?: ModelDescriptor[];
   onCatalogFailure?: (error?: unknown, retryAt?: () => number) => void;
 }): Promise<ModelDescriptor[]> {
-  const customSig = (opts.customModels ?? []).map((m) => m.id).join(',');
+  const customSig = JSON.stringify(opts.customModels ?? []);
   const key = catalogKey(opts);
   // A probe can restore discovery before an aggregate cache entry expires.
   const retryAt = () => failures.get(key)?.retryAt ?? 0;
@@ -281,7 +281,10 @@ export async function listCompatibleModels(opts: CatalogRequest & {
       const id = typeof row?.id === 'string' ? row.id.trim() : '';
       if (!id || results.has(id)) continue;
       const lower = id.toLowerCase();
-      const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id) : undefined;
+      // Model names are ambiguous (e.g. video chat or image-to-video).
+      // Require an explicit media type, or a manually configured video model.
+      const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id)
+        : !ark && (row.modality ?? row.type) === 'video' ? { supportedModes: ['text-to-video'] } : undefined;
       const modality = video ? 'video' : /tts|speech|audio/.test(lower) || nonSpeech.test(id)
         ? 'audio'
         : /dall-e|image|flux|sdxl|gpt-image|nano[-_]?banana|(?:^|\/)(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
@@ -521,7 +524,7 @@ export async function generateCompatibleText(opts: CompatibleTextOptions, reques
   };
 }
 
-function compatibleErrorDetail(body: unknown, apiKey?: string) {
+export function compatibleErrorDetail(body: unknown, apiKey?: string) {
   const error = (body as ArkTask | null)?.error ?? body as ArkTask['error'];
   const message = typeof error === 'string' ? error :
     [error?.code, error?.message].filter(value => typeof value === 'string').join(' ');
