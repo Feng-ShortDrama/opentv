@@ -6,9 +6,10 @@ import { localFailure, localFileFailure } from './local-diagnostics.ts';
 // Unbundled installations may use their own layout. Let the selected CLI validate it.
 export async function probeH3cWeights(bin: string, modelDir: string): Promise<boolean> {
   try {
-    const cwd = path.dirname(bin);
+    const resolvedBin = path.resolve(bin);
+    const cwd = path.dirname(resolvedBin);
     if (!(await readdir(path.resolve(cwd, modelDir))).length) return false;
-    await runCommand(bin, ['--info', '-d', modelDir], { cwd, timeout: 30_000 });
+    await runCommand(resolvedBin, ['--info', '-d', modelDir], { cwd, timeout: 30_000 });
     return true;
   } catch {
     // fail-open: a failed probe is reported as connected but not ready, without exposing CLI output.
