@@ -205,7 +205,7 @@ else if (mode === 'done') emit({type:'final',reason:{kind:'completed'},text:''})
 else if (mode === 'ok') console.log('recovered');
 else if (mode === 'hang') {
   const pids = [process.pid];
-  if (process.platform === 'win32') pids.push(require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], {stdio:'ignore'}).pid);
+  if (process.platform === 'win32') pids.push(require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {stdio:'ignore'}).pid);
   process.on('SIGTERM', () => {});
   fs.writeFileSync(__dirname + '/hang.pids', JSON.stringify(pids));
   emit({type:'assistant.delta',delta:'draft'}); setInterval(() => {}, 1000);
@@ -215,7 +215,7 @@ else {
   if (mode === 'abort') {
     const pids = [process.pid];
     if (process.platform === 'win32') {
-      const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'inherit' });
+      const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit' });
       pids.push(worker.pid);
     }
     fs.writeFileSync(__dirname + '/abort.pids', JSON.stringify(pids));
@@ -271,8 +271,15 @@ test('DSH idle timeout exits child before rejecting', { timeout: 15_000 }, async
   const { id } = await runtime.createSession(projectId, { agentId: 'dsh' });
   setDshIdleTimeoutForTests(1);
   t.after(() => setDshIdleTimeoutForTests(undefined));
+  let sawDraft!: () => void;
+  const draft = new Promise<void>(resolve => { sawDraft = resolve; });
+  const unsubscribe = runtime.subscribeSession(projectId, id, session => {
+    if (session.messages.some(message => message.content === 'draft')) sawDraft();
+  });
+  t.after(unsubscribe);
   const pending = runtime.sendMessage(projectId, id, { content: 'CASE:hang' });
   const rejection = assert.rejects(pending, { code: 'dsh_timeout' });
+  await draft;
   await rejection;
   const saved = await runtime.getSession(projectId, id);
   assert.equal(saved?.messages.at(-1)?.phase, 'partial_answer');
