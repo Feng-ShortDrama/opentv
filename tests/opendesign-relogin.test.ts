@@ -128,7 +128,7 @@ async function setup(t: TestContext, initial: 'runtime' | 'control' | 'none' = '
 }
 
 // Hold only the login child's first refresh. Studio and MCP can still poll normally.
-async function holdLoginRefresh(t: TestContext) {
+async function holdLoginRefresh(t: TestContext, waitForEntry = true) {
   const f = await setup(t, 'none');
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
@@ -147,15 +147,18 @@ async function holdLoginRefresh(t: TestContext) {
   assert.ok(login.authUrl);
   await f.save();
   await f.flag('success');
-  await entered.promise;
+  if (waitForEntry) await entered.promise;
   await f.unflag('success');
-  return { ...f, firstLogin: login, outcomes, resume: resume.resolve };
+  return { ...f, firstLogin: login, outcomes, resume: resume.resolve, entered: entered.promise };
 }
 
 test('joining login survives credential persistence refresh race', { skip, timeout: 10000 }, async t => {
-  const f = await holdLoginRefresh(t);
+  const f = await holdLoginRefresh(t, false);
   try {
     const joined = f.login('settings_account_signin');
+    await f.entered;
+    await f.save({ controlKey: randomUUID(), runtimeKey: f.runtimeKey() });
+    await f.flag('success');
     f.resume();
     const status = await joined;
     assert.equal(status.signedIn, true);
