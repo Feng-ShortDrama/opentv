@@ -24,6 +24,34 @@ Use a fresh canvas and a [connected agent](../../README.md#technical-guide). Scu
 
 [Sculta guide / 建模指南](../../skills/opentv-3d-sculta/SKILL.md) · [Original cassette prop / 原创磁带道具](../last-ferry/cassette.sculta)
 
+### Last train · 末班车
+
+[![Subway platform with three columns, a clock and an orange bench / 地铁站台、三根立柱、时钟与橙色长椅](subway-platform.png)](subway-platform.glb?raw=1)
+
+The [subway platform source](subway-platform.sculta) leaves the roof and both ends open. Pass its contents as `code` to `opentv_build_3d_sculta` with `unit: "m"` and `views: "iso"`. Use the returned GLB path in `opentv_stage_update` on a fresh canvas.
+
+[地铁站台源码](subway-platform.sculta)保留了顶部和两端的取景空间。将源码全文作为 `code` 传给 `opentv_build_3d_sculta`，设置 `unit: "m"` 和 `views: "iso"`，再将返回的 GLB 路径交给 `opentv_stage_update`，放到新画布上。
+
+**Reveal a waiting passenger / 让候车人从柱后出现**
+
+In Stage 3D the track bed sits at ground level, so the platform is 1.4 m higher. Place a figure in front of the first orange seat. Set both cameras to a 38° field of view. Keep the target fixed and track two metres left to reveal the figure behind the middle column.
+
+在 3D 片场中，轨道路基底面与地面齐平，站台比地面高 1.4 米。把人物放在第一张橙色座椅前方，将两个机位的视场角都设为 38°，固定目标点，向左横移两米，让人物从中间的立柱后露出。
+
+| Stage 3D (Y up) / 片场坐标（Y 轴朝上） | [x, y, z] (m) |
+| --- | --- |
+| Passenger / 人物 | `[0, 1.4, -2.25]` |
+| Target / 目标点 | `[0, 2.35, -2.25]` |
+| A · Hidden / 遮挡 | `[0, 2.95, 2.25]` |
+| B · Reveal / 显露 | `[-2, 2.95, 2.25]` |
+
+Rebuild from the repository root / 在仓库根目录重新生成模型和预览
+
+```sh
+npx -y -p sculta-3d@0.4.7 sculta eval --scene --strict --unit m --view iso --size 768 \
+  --out subway-platform.glb --render subway-platform.png examples/sets/subway-platform.sculta
+```
+
 <a id="sound"></a>
 
 ## Night Shift · 夜班
