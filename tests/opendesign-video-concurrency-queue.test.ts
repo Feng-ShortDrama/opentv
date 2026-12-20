@@ -60,7 +60,7 @@ test('download 402 does not cancel queued workflow siblings', async (t) => {
 
 async function runWorkspaceFatalQueueCase(
   t: Parameters<typeof createQuotaFixture>[0],
-  failure: 'ordinary-402' | 'undefined' | 'submit-402',
+  failure: 'ordinary-402' | 'undefined' | 'submit-402' | 'download-402',
 ) {
   const { studio, createVideoNode } = await createQuotaFixture(t);
   const { project, canvas } = await studio.store.createProject({ name: `Workspace fatal ${failure}` });
@@ -75,7 +75,9 @@ async function runWorkspaceFatalQueueCase(
         ? Object.assign(new Error('ordinary provider failure'), { status: 402 })
         : failure === 'submit-402'
           ? new OpenDesignMediaError('video', 402, 'insufficient balance', undefined, undefined, 'submit')
-          : undefined;
+          : failure === 'download-402'
+            ? new OpenDesignMediaError('video', 402, 'download failed', undefined, undefined, 'download')
+            : undefined;
       input.onTerminalError?.(error);
       throw error;
     }
@@ -117,6 +119,15 @@ test('OpenDesign submit 402 still cancels queued workflow siblings', async (t) =
   assert.equal(after.nodes.find((node) => node.id === 'a')?.data.status, 'error');
   assert.equal(after.nodes.find((node) => node.id === 'b')?.data.status, 'idle');
   assert.equal(studio.executor.listJobs(project.id).find((job) => job.nodeId === 'b')?.status, 'cancelled');
+});
+
+test('OpenDesign download 402 does not cancel queued workflow siblings from terminal callback', async (t) => {
+  const { studio, project, canvas } = await runWorkspaceFatalQueueCase(t, 'download-402');
+  const result = await studio.executor.runWorkflow(project.id, canvas.id, { all: true, concurrency: 1, stopOnError: false });
+  assert.equal(result.job.status, 'error');
+  const after = await studio.store.getCanvas(project.id, canvas.id);
+  assert.equal(after.nodes.find((node) => node.id === 'a')?.data.status, 'error');
+  assert.equal(after.nodes.find((node) => node.id === 'b')?.data.status, 'completed');
 });
 
 test('OPEND-7395: 6-node batch on quota=1 clears stale errors upfront, queues cleanly, reuses uploads, rotates key on 429, and never double-bills', async (t) => {

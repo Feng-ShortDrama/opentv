@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { classifyTrackingError } from '../shared/tracking-config.ts';
+import { structuredTrackingError } from '../shared/tracking-error.ts';
 
 it('separates HTTP 5xx and gateway failures from local runtime errors', () => {
   for (let status = 500; status < 600; status++) {
@@ -41,6 +42,11 @@ it('uses explicit provider statuses before gateway wording and unrelated numbers
     assert.equal(classifyTrackingError(message), category, message);
     assert.equal(classifyTrackingError(new Error(message)), category, message);
   }
+});
+
+it('does not classify a download-phase 402 as insufficient balance', () => {
+  assert.equal(structuredTrackingError({ status: 402, phase: 'download' }), undefined);
+  assert.equal(structuredTrackingError({ status: 402, phase: 'submit' }), 'insufficient_balance');
 });
 
 it('preserves rate limits and non-HTTP failures, including unrelated numbers', () => {

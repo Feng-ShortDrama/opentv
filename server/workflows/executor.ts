@@ -86,6 +86,10 @@ import {
 } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 
+function isWorkspaceFatalError(error: unknown): boolean {
+  return (error instanceof OpenDesignMediaError && (error.status === 401 || (error.status === 402 && error.phase !== 'download'))) || (error instanceof LinkError && (error.status === 401 || error.status === 402));
+}
+
 export interface ExecutionTrackingContext {
   ctx?: RequestTrackingContext;
   caller?: TrackingCaller;
@@ -4344,9 +4348,7 @@ export class WorkflowExecutor {
                     !signal.aborted,
                   );
                   if (childCancelled) return;
-                  const workspaceFatal =
-                    (err instanceof OpenDesignMediaError || err instanceof LinkError) &&
-                    (err.status === 401 || err.status === 402);
+                  const workspaceFatal = isWorkspaceFatalError(err);
                   if (stopOnError || workspaceFatal || err instanceof CanvasRevisionConflictError || pendingVideoStopsQueue(err, isAdaptation)) {
                     if (!stopQueuedController.signal.aborted) stopQueuedController.abort(siblingStopReason);
                   }
@@ -4414,7 +4416,7 @@ export class WorkflowExecutor {
             executedNodes += 1;
             failedNodes += 1;
             if (firstFailureError === undefined) firstFailureError = reason;
-            const workspaceFatal = (reason instanceof OpenDesignMediaError && (reason.status === 401 || (reason.status === 402 && reason.phase !== 'download'))) || (reason instanceof LinkError && (reason.status === 401 || reason.status === 402));
+            const workspaceFatal = isWorkspaceFatalError(reason);
             let adaptationPauseError: Error | undefined;
             if (isAdaptation) {
               if (
