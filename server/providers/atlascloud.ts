@@ -320,9 +320,9 @@ export async function fetchAtlasCloudModels(options: {
 
     if (!options.preview) await Promise.all([...liveMap.values()].map(async model => {
       const speech = model.modality === 'audio' && isAtlasTtsModel(model.id, model.categories);
-      if (!speech && !atlasUpscaler(model)) return;
+      if (!speech && !atlasUpscaler(model) && model.modality !== 'video') return;
       const schema = await readAtlasSchema(model.id, schemaUrls.get(model.id), options.signal, options.forceRefresh);
-      liveMap.set(model.id, speech ? withSpeechSchema(model, schema) : withUpscaleSchema(model, schema));
+      liveMap.set(model.id, model.modality === 'video' ? withDurationSchema(model, schema) : speech ? withSpeechSchema(model, schema) : withUpscaleSchema(model, schema));
     }));
     const ordered: ModelDescriptor[] = [];
     for (const preset of CURATED_MODELS) {
@@ -369,6 +369,17 @@ export function withSpeechSchema(
       acceptsVoiceId: !voices.length && spec.type === 'string',
     },
   };
+}
+
+export function withDurationSchema(model: ModelDescriptor, schema: Record<string, AtlasCloudModelSchemaProperty> | null): ModelDescriptor {
+  if (model.modality !== 'video' || !schema?.duration) return model;
+  const durations = Array.from(new Set((schema.duration.enum ?? []).map(value => Number(value))
+    .filter(value => Number.isFinite(value) && value > 0))).sort((a, b) => a - b);
+  if (!durations.length) return model;
+  const defaultDuration = typeof schema.duration.default === 'number' && durations.includes(schema.duration.default)
+    ? schema.duration.default : durations[0];
+  return { ...model, capabilities: { ...model.capabilities, durations, defaultDuration },
+    defaultParams: { ...model.defaultParams, duration: defaultDuration } };
 }
 
 export function withUpscaleSchema(
