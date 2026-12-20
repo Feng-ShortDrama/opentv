@@ -14,7 +14,10 @@ const apiKey = 'fixture-only';
 async function setup(t: TestContext, providerId: string, baseUrl: string, reply: (url: string, init: RequestInit) => Response) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-gemini-'));
   const fixture = manageOpenDesignFixture(t, home);
-  fixture.setEnvironment({ HOME: home, USERPROFILE: home, OPENTV_HOME: home });
+  fixture.setEnvironment({
+    HOME: home, USERPROFILE: home, OPENTV_HOME: home,
+    TEMP: home, TMP: home, TMPDIR: home,
+  });
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url === baseUrl + '/models') return Response.json({ data: [{ id: model }] });
