@@ -248,7 +248,7 @@ export async function testLocalVideoConnection(
       const weightsPresent = bin === bundledH3 || await probeH3cWeights(bin, modelDir);
       return {
         ok: weightsPresent,
-        message: weightsPresent ? 'h3.c ready' : 'h3.c binary connected, but model weights are missing or failed verification.',
+        message: weightsPresent ? 'h3.c ready' : 'h3.c binary connected, but model weights are missing, empty, or failed verification.',
         modelCount: weightsPresent ? modelCount : 0,
         latencyMs: Date.now() - startedAt,
       };
@@ -919,7 +919,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
       throw localFailure(new Error('Verify FL2VA weights in Local H3 settings.'), 'weights');
     }
   }
-  if (bin !== bundledH3 && existsSync(bin) && !(await probeH3cWeights(bin, modelDir))) throw localFailure(new Error('h3.c binary connected, but model weights are missing or failed verification.'), 'weights');
+  if (bin !== bundledH3 && existsSync(bin) && !(await probeH3cWeights(bin, modelDir))) throw localFailure(new Error('h3.c binary connected, but model weights are missing, empty, or failed verification.'), 'weights');
   const { width, height } = computeH3cDimensions(opts.aspectRatio, opts.resolution);
   const fps = 24;
   const frames = Math.min(362, Math.max(5, Math.round((opts.duration ?? 5) * fps)));
