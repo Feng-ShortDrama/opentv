@@ -4,6 +4,7 @@ export type NodeMonetizationErrorCode = NonNullable<CanvasNodeData['errorCode']>
 
 export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | undefined {
   if (error && typeof error === 'object') {
+    if ((error as { phase?: unknown }).phase === 'download') return undefined;
     const status = (error as { status?: unknown }).status;
     if (status === 429) {
       const code = (error as { body?: { code?: unknown } }).body?.code;
