@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import { canvasFixture, loadUi } from './helpers/agent-context-fixture.ts';
 import { createServer } from './fixtures/server.ts';
@@ -266,7 +267,17 @@ test('quick account resolution never flashes a read-only message for an implicit
   });
   const page = await browser.newPage();
   await page.setRequestInterception(true);
-  page.on('request', req => new URL(req.url()).origin === url ? req.continue() : req.abort());
+  let delayedWorkspace = false;
+  page.on('request', async req => {
+    const { origin, pathname } = new URL(req.url());
+    if (origin !== url) return req.abort();
+    // Loading the route can take longer than the draft notice delay.
+    if (pathname.startsWith('/assets/WorkspaceLayout-') && pathname.endsWith('.js')) {
+      delayedWorkspace = true;
+      await delay(750);
+    }
+    return req.continue();
+  });
   await page.exposeFunction('releaseProxy', () => gate.resolve());
   await page.evaluateOnNewDocument(() => {
     let released = false;
@@ -280,6 +291,7 @@ test('quick account resolution never flashes a read-only message for an implicit
   });
   await page.goto(url + '/?projectId=' + project.id + '&canvasId=' + canvas.id, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.otv-workspace:not([inert]) .react-flow');
+  assert.ok(delayedWorkspace);
   assert.equal(await page.evaluate(() => document.body.dataset.flashed), undefined);
 });
 

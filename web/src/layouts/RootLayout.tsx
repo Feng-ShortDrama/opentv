@@ -68,11 +68,6 @@ export function RootLayout() {
   const toasts = useAppStore((s) => s.toasts);
   const checkingDraft = useAppStore(s => s.route === 'workspace' && isCanvasDraftChecking(s));
   const [showDraftNotice, setShowDraftNotice] = useState(false);
-  useEffect(() => {
-    if (!checkingDraft) return setShowDraftNotice(false);
-    const timer = window.setTimeout(() => setShowDraftNotice(true), 300);
-    return () => window.clearTimeout(timer);
-  }, [checkingDraft]);
   const draftNotice = checkingDraft && showDraftNotice;
   const canLogin = useAppStore(s => s.canLogin);
   const t = useI18n();
@@ -517,7 +512,7 @@ export function RootLayout() {
             resetKey={location.pathname}
             onGoHome={() => void navigate('/')}
           >
-            <Outlet />
+            <Outlet context={setShowDraftNotice} />
           </LazyBoundary>
         </BillingProvider>
       </ProjectActionsProvider>
