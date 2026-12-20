@@ -4,23 +4,26 @@ export async function refreshJoinedLogin<T>(options: {
   isExited: () => boolean;
   settled: Promise<unknown>;
   isCurrent: () => boolean;
+  isTerminal?: (status: T) => boolean;
   merge: (status: T) => T;
 }): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  let supersededAttempts = 0;
+  let rechecked = false;
+  while (true) {
+    const wasCurrent = options.isCurrent();
     try {
       const status = await options.refresh();
       if (options.isExited()) await options.settled;
+      if (wasCurrent && !options.isCurrent() && !rechecked && !options.isTerminal?.(status)) {
+        rechecked = true;
+        continue;
+      }
       return options.isCurrent() ? options.merge(status) : status;
     } catch (error) {
-      lastError = error;
       if (!options.isSuperseded(error)) throw error;
+      supersededAttempts += 1;
       if (options.isExited()) await options.settled;
+      if (supersededAttempts >= 3) throw error;
     }
   }
-  throw lastError;
 }
-
-let credentialsReadHook: (() => Promise<void>) | undefined;
-export function setCredentialsReadHook(hook?: () => Promise<void>): void { credentialsReadHook = hook; }
-export async function afterCredentialsRead(): Promise<void> { await credentialsReadHook?.(); }

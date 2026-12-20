@@ -10,6 +10,7 @@ import {
 } from '../server/providers/opendesign.ts';
 import { createServer } from './fixtures/server.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
+import { refreshJoinedLogin } from '../server/providers/login-refresh.ts';
 
 const skip = process.platform === 'win32';
 
@@ -152,17 +153,90 @@ async function holdLoginRefresh(t: TestContext, waitForEntry = true) {
   return { ...f, firstLogin: login, outcomes, resume: resume.resolve, entered: entered.promise };
 }
 
+test('joined refresh retries superseded reads before a settled success', { skip }, async () => {
+  type Probe = { signedIn: boolean };
+  class SupersededProbeError extends Error {}
+  let current = true;
+  let exited = false;
+  let calls = 0;
+  const settled = Promise.withResolvers<void>();
+  const result = await refreshJoinedLogin<Probe>({
+    refresh: async () => {
+      calls += 1;
+      if (calls < 3) {
+        throw new SupersededProbeError();
+      }
+      exited = true;
+      current = false;
+      settled.resolve();
+      return { signedIn: true };
+    },
+    isSuperseded: error => error instanceof SupersededProbeError,
+    isExited: () => exited,
+    settled: settled.promise,
+    isCurrent: () => current,
+    isTerminal: status => status.signedIn,
+    merge: status => status,
+  });
+  assert.equal(calls, 3);
+  assert.equal(result.signedIn, true);
+});
+
+test('joined refresh rechecks the settled login state', { skip }, async () => {
+  type Probe = { signedIn: boolean; loginPending?: boolean; loginError?: string };
+  let current = true;
+  let exited = false;
+  let calls = 0;
+  const result = await refreshJoinedLogin<Probe>({
+    refresh: async () => {
+      calls += 1;
+      if (calls === 1) {
+        exited = true;
+        current = false;
+        return { signedIn: false, loginPending: true };
+      }
+      return { signedIn: false, loginError: 'cancelled' };
+    },
+    isSuperseded: () => false,
+    isExited: () => exited,
+    settled: Promise.resolve(),
+    isCurrent: () => current,
+    merge: status => status,
+  });
+  assert.equal(calls, 2);
+  assert.equal(result.loginPending, undefined);
+  assert.equal(result.loginError, 'cancelled');
+});
+
 test('joining login survives credential persistence refresh race', { skip, timeout: 10000 }, async t => {
-  const f = await holdLoginRefresh(t, false);
+  const f = await setup(t, 'none');
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const fetch = globalThis.fetch;
+  let paused = false;
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    if (!paused && request.url.endsWith('/api/v1/workspaces')) {
+      paused = true;
+      entered.resolve();
+      await resume.promise;
+    }
+    return fetch(input, init);
+  });
+  const oldControlKey = randomUUID();
   try {
+    const firstLogin = await f.login('settings_account_signin');
+    assert.ok(firstLogin.authUrl);
+    await f.save({ controlKey: oldControlKey, runtimeKey: f.runtimeKey() });
     const joined = f.login('settings_account_signin');
-    await f.entered;
+    await entered.promise;
+    assert.equal(isLoginPending(), true);
     await f.save({ controlKey: randomUUID(), runtimeKey: f.runtimeKey() });
-    await f.flag('success');
-    f.resume();
+    resume.resolve();
     const status = await joined;
     assert.equal(status.signedIn, true);
   } finally {
+    resume.resolve();
     await cancelPendingLogin();
   }
 });
