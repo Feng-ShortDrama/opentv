@@ -141,7 +141,6 @@ export class SessionProviderMismatchError extends Error {
     super('Select the new model and open a blank conversation before sending.');
   }
 }
-
 function runKey(projectId: string, sessionId: string) {
   return JSON.stringify([projectId, sessionId]);
 }
