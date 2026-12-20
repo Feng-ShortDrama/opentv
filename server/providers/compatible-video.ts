@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isArkProvider } from '../../shared/compatible-provider.ts';
+import type { ModelDescriptor } from '../../shared/types.ts';
+import { modelMatchesMediaMode } from '../../shared/model-capabilities.ts';
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
-import { compatibleErrorDetail, compatibleFetch, compatHeaders, generateArkVideo } from './compatible.ts';
+import { compatibleErrorDetail, compatibleFetch, compatHeaders, generateArkVideo, readCompatibleImage } from './compatible.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { readErrorBody } from './error-body.ts';
 import type { VideoGenerationRequest } from './store.ts';
 
-type Options = VideoGenerationRequest & { baseUrl: string; model: string; apiKey?: string };
+type Options = VideoGenerationRequest & { baseUrl: string; model: string; apiKey?: string; descriptor?: ModelDescriptor };
 type Job = { id?: string; status?: string; progress?: number; error?: unknown };
 
 function videoSize(ratio = '16:9', resolution = '720p') {
@@ -22,22 +24,64 @@ function videoSize(ratio = '16:9', resolution = '720p') {
   return Math.round(w * scale / 2) * 2 + 'x' + Math.round(h * scale / 2) * 2;
 }
 
-function videoPayload(opts: Options) {
-  if (normalizeVideoMode(opts.mode) !== 'text-to-video' || opts.image || opts.lastImage ||
-    opts.referenceImages?.length || opts.audio || opts.video || opts.generateAudio) {
-    throw new Error('Compatible video requires text-to-video without reference media or audio controls.');
+function videoInputs(opts: Options) {
+  const refs = opts.referenceImages ?? [];
+  const mode = opts.mode ? normalizeVideoMode(opts.mode)
+    : opts.image ? 'image-to-video' : refs.length ? 'reference-to-video' : 'text-to-video';
+  if (opts.lastImage || opts.audio || opts.video || opts.generateAudio) {
+    throw new Error('Compatible text-to-video and image inputs cannot include end frames, video or audio controls.');
   }
+  if (mode === 'text-to-video' && !opts.image && !refs.length) return;
+  const model = opts.descriptor;
+  if (!model || !modelMatchesMediaMode(model, 'video', mode)) {
+    throw new Error(`Compatible video model does not support ${mode}.`);
+  }
+  // The workflow includes the direct first frame in the merged reference list.
+  if (mode === 'image-to-video' && opts.image && refs.every(ref => ref === opts.image)) {
+    return { field: 'input_reference', images: [opts.image] };
+  }
+  if (mode === 'reference-to-video' && !opts.image && refs.length) {
+    const max = model.capabilities?.maxInputImages ?? 1;
+    if (refs.length > max) throw new Error(`Compatible video accepts at most ${max} reference images.`);
+    return { field: 'reference_images', images: refs };
+  }
+  throw new Error('Check video inputs. Supply one first frame or a separate set of reference images.');
+}
+
+async function videoPayload(opts: Options) {
+  const inputs = videoInputs(opts);
   if (Object.values(opts.extraParams ?? {}).some(value => value !== undefined)) {
     throw new Error('Compatible video does not support extra parameters such as seed or negative prompt.');
   }
   if (!opts.prompt.trim() || (opts.duration !== undefined && (!Number.isInteger(opts.duration) || opts.duration <= 0))) {
     throw new Error('Compatible video requires a prompt and a positive whole number of seconds.');
   }
-  return {
+  const fields = {
     model: opts.model, prompt: opts.prompt,
     seconds: opts.duration === undefined ? undefined : String(opts.duration),
     size: videoSize(opts.aspectRatio, opts.resolution),
   };
+  if (!inputs) return JSON.stringify(fields);
+  const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) if (value !== undefined) form.set(name, value);
+  let total = 0;
+  for (const [index, input] of inputs.images.entries()) {
+    opts.signal?.throwIfAborted();
+    const source = await readCompatibleImage(input);
+    if (typeof source === 'string') {
+      const url = new URL(source);
+      if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Use an HTTPS image URL without credentials.');
+      form.append(inputs.field, source);
+      continue;
+    }
+    const { bytes, format } = source;
+    if (!['jpeg', 'png', 'webp'].includes(format)) throw new Error('Use JPEG, PNG or WebP video inputs.');
+    total += bytes.length;
+    if (total > 64 * 1024 * 1024) throw new Error('Compatible video inputs exceed 64 MiB.');
+    const file = new Blob([new Uint8Array(bytes)], { type: `image/${format}` });
+    form.append(inputs.field, file, `input-${index + 1}.${format}`);
+  }
+  return form;
 }
 
 async function readJob(response: Response, opts: Options, submission = false): Promise<Job> {
@@ -90,11 +134,11 @@ export async function generateOpenAIVideo(opts: Options) {
   const timeout = AbortSignal.timeout(90 * 60_000);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   signal.throwIfAborted();
-  const body = JSON.stringify(videoPayload(opts));
+  const body = await videoPayload(opts);
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) throw new Error('Install FFmpeg before generating compatible videos.');
   const url = opts.baseUrl.trim().replace(/\/+$/, '') + '/videos';
-  const headers = compatHeaders(opts.apiKey, { 'Content-Type': 'application/json' });
+  const headers = compatHeaders(opts.apiKey, typeof body === 'string' ? { 'Content-Type': 'application/json' } : {});
   if (opts.idempotencyKey) headers['Idempotency-Key'] = createHash('sha256').update(opts.idempotencyKey).digest('hex');
   signal.throwIfAborted();
   await opts.beforeDispatch?.();

@@ -72,7 +72,9 @@ type CatalogRequest = {
 
 const retryDelays = [5000, 10_000, 20_000, 40_000, 80_000];
 
-type CatalogResponse = { status: number; ok: boolean; data?: Array<{ id?: string; type?: string; modality?: string }> };
+type VideoInputs = { first_frame?: boolean; input_reference?: boolean; max_reference_images?: number };
+type CatalogRow = { id?: string; type?: string; modality?: string; capabilities?: VideoInputs };
+type CatalogResponse = { status: number; ok: boolean; data?: CatalogRow[] };
 type CatalogFlight = { waiters: number; request: Promise<CatalogResponse>; controller: AbortController; previewOnly: boolean; manual: boolean };
 const pending = new Map<string, CatalogFlight>();
 const failures = new Map<string, { count: number; retryAt: number }>();
@@ -198,6 +200,59 @@ export function clearCompatibleModelsCache(providerId?: string): void {
   }
 }
 
+function compatibleVideoFeatures(caps?: VideoInputs) {
+  const supportedModes = ['text-to-video'];
+  if (caps?.first_frame === true || caps?.input_reference === true) supportedModes.push('image-to-video');
+  const limit = caps?.max_reference_images;
+  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1) return { supportedModes };
+  supportedModes.push('reference-to-video');
+  return { supportedModes, supportsReferenceImages: true, capabilities: { maxInputImages: limit } };
+}
+
+function arkVideoModes(model: string): string[] {
+  if (/-t2v-/i.test(model)) return ['text-to-video'];
+  const modes = ['image-to-video'];
+  if (!/-i2v-/i.test(model)) modes.push('text-to-video');
+  if (!/-1-0-pro/i.test(model)) modes.push('first-last-frame');
+  if (!/-1-[05]-/.test(model) || /-1-0-lite-i2v-/i.test(model)) modes.push('reference-to-video');
+  return modes;
+}
+
+function arkVideoFeatures(model: string, custom?: ModelDescriptor) {
+  const modes = custom?.supportedModes?.length ? custom.supportedModes : arkVideoModes(model);
+  return {
+    supportedModes: modes,
+    supportsFirstLastFrame: custom?.supportsFirstLastFrame ?? modes.includes('first-last-frame'),
+    supportsReferenceImages: custom?.supportsReferenceImages ?? modes.includes('reference-to-video'),
+    supportsAudioOutput: custom?.supportsAudioOutput ?? !model.includes('-1-0-'),
+    capabilities: {
+      aspectRatios: ['adaptive', '16:9', '9:16', '1:1', '4:3', '3:4'],
+      ...(/-(flash|fast|mini)-/i.test(model) && { resolutions: ['480p', '720p'] }),
+      ...custom?.capabilities,
+    },
+  };
+}
+
+const standardVoices = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'];
+const miniVoices = [...standardVoices, 'ballad', 'verse', 'marin', 'cedar'];
+const nonSpeech = /whisper|transcrib|transcription|recognition|(?:^|[-_/])(?:asr|stt|realtime)(?:[-_/]|$)|seed-audio|gpt-(?:4o-)?audio/i;
+
+function speechFeatures(id: string, ark: boolean, custom?: ModelDescriptor): Partial<ModelDescriptor> {
+  const voices = /^tts-1(?:-hd)?$/.test(id) ? standardVoices
+    : /^gpt-4o-mini-tts(?:-2025-12-15)?$/.test(id) ? miniVoices : undefined;
+  const declared = custom?.categories.includes('TEXT-TO-SPEECH') || custom?.supportedModes?.includes('text-to-speech');
+  if (ark || nonSpeech.test(id) || (!voices && !declared)) {
+    const reason = 'No compatible TTS endpoint. 此模型不支持当前渠道的语音合成（TTS），请选择可用模型。';
+    return { available: false, categories: [], supportedModes: [], disabledReason: reason, unavailableReason: reason };
+  }
+  return {
+    categories: ['TEXT-TO-SPEECH'], supportedModes: ['text-to-speech'],
+    ...(voices && !custom?.capabilities?.voices?.length && !custom?.capabilities?.defaultVoice && {
+      capabilities: { ...custom?.capabilities, voices: [...voices], defaultVoice: 'alloy' },
+    }),
+  };
+}
+
 export async function listCompatibleModels(opts: CatalogRequest & {
   providerId: string;
   customModels?: ModelDescriptor[];
@@ -229,7 +284,7 @@ export async function listCompatibleModels(opts: CatalogRequest & {
       // Model names are ambiguous (e.g. video chat or image-to-video).
       // Require an explicit media type, or a manually configured video model.
       const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id)
-        : !ark && (row.modality ?? row.type) === 'video' ? { supportedModes: ['text-to-video'] } : undefined;
+        : !ark && (row.modality ?? row.type) === 'video' ? compatibleVideoFeatures(row.capabilities) : undefined;
       const modality = video ? 'video' : /tts|speech|audio/.test(lower) || nonSpeech.test(id)
         ? 'audio'
         : /dall-e|image|flux|sdxl|gpt-image|nano[-_]?banana|(?:^|\/)(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
@@ -487,20 +542,26 @@ export function compatibleErrorDetail(body: unknown, apiKey?: string) {
 const maxImageBytes = 30 * 1024 * 1024;
 
 export async function arkImageInput(input: string | Buffer, validateOnly = false) {
+  const source = await readCompatibleImage(input, validateOnly);
+  if (typeof source === 'string') return source;
+  return validateOnly ? source.format : toAtlasMediaInput(source.bytes, `image/${source.format}`);
+}
+
+export async function readCompatibleImage(input: string | Buffer, validateOnly = false) {
   let bytes: Buffer;
   if (typeof input === 'string') {
     const value = input.trim();
     if (/^https?:\/\//i.test(value) && URL.canParse(value)) return value;
     if (/^data:/i.test(value)) {
       if (!/^data:image\/(?:png|jpeg|webp|gif|bmp|tiff|heic|heif);base64,[a-z0-9+/]+=*$/i.test(value)) {
-        throw new Error('Invalid Ark source image data URL.');
+        throw new Error('Invalid source image data URL.');
       }
       bytes = Buffer.from(value.slice(value.indexOf(',') + 1), 'base64');
     } else {
-      const file = await open(value, 'r').catch(() => { throw new Error('Cannot read Ark source image. 请检查原图文件。'); });
+      const file = await open(value, 'r').catch(() => { throw new Error('Cannot read source image. 请检查原图文件。'); });
       try {
         const info = await file.stat();
-        if (!info.isFile() || info.size > maxImageBytes) throw new Error('Invalid Ark source image. 请选择不超过 30 MB 的图片。');
+        if (!info.isFile() || info.size > maxImageBytes) throw new Error('Invalid source image. 请选择不超过 30 MB 的图片。');
         bytes = validateOnly ? (await file.read(Buffer.alloc(Math.min(info.size, 12)))).buffer : await file.readFile();
       } finally {
         await file.close();
@@ -514,8 +575,8 @@ export async function arkImageInput(input: string | Buffer, validateOnly = false
     : header.startsWith('RIFF') && header.endsWith('WEBP') ? 'webp' : header.startsWith('GIF8') ? 'gif'
     : header.startsWith('BM') ? 'bmp' : /^(II\x2a\x00|MM\x00\x2a)/.test(header) ? 'tiff'
     : /ftyp(heic|heix)/.test(header) ? 'heic' : /ftyp(mif1|heif)/.test(header) ? 'heif' : undefined;
-  if (!format || bytes.length > maxImageBytes) throw new Error('Invalid or oversized Ark source image. 请选择不超过 30 MB 的有效图片。');
-  return validateOnly ? format : toAtlasMediaInput(bytes, `image/${format}`);
+  if (!format || bytes.length > maxImageBytes) throw new Error('Invalid or oversized source image. 请选择不超过 30 MB 的有效图片。');
+  return { bytes, format };
 }
 
 export async function generateCompatibleImage(opts: ImageGenerationRequest & {
