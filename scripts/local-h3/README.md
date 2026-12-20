@@ -15,6 +15,21 @@ Windows setup checks the pinned release size, SHA-256 and Windows Authenticode t
 
 Downloads are streamed into sibling partial files. After cancellation select the same folder and retry. A server that ignores Range restarts that file. A digest failure discards the bad partial. Existing versions remain until a verified replacement is ready. After stopping setup, remove only unwanted `.part` or `.part.exe` files to discard partial downloads. Avoid deleting shared model folders.
 
+## Use a custom ComfyUI image workflow
+
+If your server does not have the `MiniMaxH3ImageGenerate` node, you can use a working ComfyUI image graph with the Local H3 image model.
+
+For a standard text-to-image checkpoint, copy [the sample graph](./comfy-image.example.json), replace `your-checkpoint.safetensors` with the checkpoint name shown in ComfyUI, and go to step 4. The sample requires a checkpoint that provides a model, CLIP and a VAE.
+
+1. Run your own graph once in ComfyUI and use **File → Export (API)**. Keep the checkpoint, node IDs, links and a `SaveImage` output. The regular editor export with a `nodes` array cannot be submitted to `/prompt`.
+2. In the positive text encoder's inputs, replace the prompt text with `"{{PROMPT}}"`. You can also use it inside a string such as `"Portrait of {{PROMPT}}"`. Set the negative encoder text to `"{{NEGATIVE_PROMPT}}"` if needed. It defaults to an empty string.
+3. To use the canvas dimensions and seed, set the corresponding input values to `"{{WIDTH}}"`, `"{{HEIGHT}}"` and `"{{SEED}}"`. Keep the quotes in the JSON file. OpenTV sends whole numeric placeholders as numbers.
+4. Set `OPENTV_LOCAL_H3_IMAGE_WORKFLOW` in the server environment to the absolute path of the edited JSON file, then restart OpenTV. For example, in PowerShell run `$env:OPENTV_LOCAL_H3_IMAGE_WORKFLOW = 'C:\Workflows\portrait.json'` before `npm run dev`. Inline API JSON also works.
+
+For **image-to-image**, export a separate editing graph. Set the `image` input of its `LoadImage` node to `"{{REF_IMAGE_1}}"` and use the same prompt placeholders. Point `OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW` at this file and restart. This enables image-to-image on the local model. OpenTV uploads the first reference once and binds the filename returned by ComfyUI. Text-only jobs continue to use the text-to-image graph.
+
+Both settings apply to ComfyUI and FreeVideo image jobs in that server process. Use a trusted graph and endpoint. OpenTV sends the graph to the configured server, so keep credentials out of it. Clear both settings and restart to restore the default behavior. Video jobs continue to use `OPENTV_LOCAL_H3_WORKFLOW`.
+
 ## Interfaces
 
 - `POST /api/local-h3/start` accepts `engine` (auto, freevideo, comfyui, h3c or h3-ncnn), optional `port`, `mirror` (default or cn) and an optional absolute `modelFolder` for h3.c / h3-ncnn. `cn` tries hf-mirror.com before Hugging Face with identical pins.

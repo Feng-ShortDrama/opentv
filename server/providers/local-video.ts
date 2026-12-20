@@ -1,5 +1,6 @@
 import { probeH3cWeights, readH3Output, resolveH3cExecutable } from './h3-cli.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
+import { buildComfyImageWorkflow } from './comfy-image-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
@@ -166,8 +167,8 @@ export function detectLocalVideoEngine(
   return 'freevideo';
 }
 
-export function listLocalVideoModels(provider: ProviderConfig): ModelDescriptor[] {
-  return buildLocalVideoModels(provider, detectLocalVideoEngine(provider));
+export function listLocalVideoModels(provider: ProviderConfig, env?: NodeJS.ProcessEnv): ModelDescriptor[] {
+  return buildLocalVideoModels(provider, detectLocalVideoEngine(provider), Boolean(workflowSpec('edit', env)));
 }
 
 function resolveH3cPaths(baseUrl?: string, notes?: string): { bin: string; modelDir: string } {
@@ -417,8 +418,13 @@ async function uploadComfyImage(
   return json.subfolder ? `${json.subfolder}/${json.name}` : json.name;
 }
 
+function workflowSpec(kind: 'image' | 'edit' | 'video', env: NodeJS.ProcessEnv = process.env) {
+  if (kind === 'edit') return env.OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW?.trim();
+  return (kind === 'image' ? env.OPENTV_LOCAL_H3_IMAGE_WORKFLOW : env.OPENTV_LOCAL_H3_WORKFLOW)?.trim();
+}
+
 async function loadCustomWorkflowTemplate(vars: Record<string, string | number>): Promise<Record<string, unknown> | null> {
-  const spec = process.env.OPENTV_LOCAL_H3_WORKFLOW?.trim();
+  const spec = workflowSpec('video');
   if (!spec) return null;
 
   let rawText = spec;
@@ -1106,6 +1112,7 @@ export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Pro
 
 export async function generateLocalImage(
   opts: LocalImageGenerationOptions,
+  env?: NodeJS.ProcessEnv,
 ): Promise<LocalGenerationResult> {
   const engine = detectLocalVideoEngine({ baseUrl: opts.baseUrl, notes: opts.notes });
   const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution, engine === 'tela' ? 32 : 16);
@@ -1167,37 +1174,12 @@ export async function generateLocalImage(
   const baseUrl = cleanHttpBaseUrl(opts.baseUrl);
   const seed = opts.seed ?? Math.floor(Math.random() * 2_147_483_647);
 
-  let refName: string | undefined;
-  if (opts.referenceImages?.[0]) {
-    refName = await uploadComfyImage(baseUrl, opts.apiKey, opts.referenceImages[0], 'ref_image.png', opts.signal);
-  }
-
-  const workflow: Record<string, unknown> = {
-    '1': {
-      class_type: 'MiniMaxH3ImageGenerate',
-      inputs: {
-        prompt: opts.prompt,
-        ...(opts.negativePrompt ? { negative_prompt: opts.negativePrompt } : {}),
-        width,
-        height,
-        seed,
-        ...(refName ? { reference_image: ['3', 0] } : {}),
-      },
-    },
-    '2': {
-      class_type: 'SaveImage',
-      inputs: {
-        images: ['1', 0],
-        filename_prefix: 'opentv_h3_img',
-      },
-    },
-  };
-  if (refName) {
-    workflow['3'] = {
-      class_type: 'LoadImage',
-      inputs: { image: refName },
-    };
-  }
+  const reference = opts.referenceImages?.[0];
+  const workflow = await buildComfyImageWorkflow(
+    workflowSpec(reference ? 'edit' : 'image', env),
+    { prompt: opts.prompt, negativePrompt: opts.negativePrompt, width, height, seed },
+    reference ? () => uploadComfyImage(baseUrl, opts.apiKey, reference, 'ref_image.png', opts.signal) : undefined,
+  );
 
   return runComfyPromptAndDownload({
     baseUrl,

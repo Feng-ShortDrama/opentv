@@ -57,10 +57,12 @@ export function routedH3Model(providers: ProviderConfig[], raw: string, provider
 export function buildLocalVideoModels(
   provider: ProviderConfig,
   engine: LocalVideoEngine,
+  hasImageEditWorkflow = false,
 ): ModelDescriptor[] {
   const providerId = provider.id || 'local-minimax-h3';
   const isNcnn = engine === 'h3-ncnn';
   const isTela = engine === 'tela';
+  const canEdit = isTela || (hasImageEditWorkflow && (engine === 'comfyui' || engine === 'freevideo'));
   const curated: ModelDescriptor[] = [
     {
       id: h3Models[0].id,
@@ -133,7 +135,7 @@ export function buildLocalVideoModels(
       priceUsd: 0,
       priceUnit: 'image',
       priceLabel: 'Local · Free',
-      supportedModes: isTela ? ['text-to-image', 'image-to-image'] : ['text-to-image'],
+      supportedModes: canEdit ? ['text-to-image', 'image-to-image'] : ['text-to-image'],
       aliases: [...h3Models[2].aliases],
     },
   ];

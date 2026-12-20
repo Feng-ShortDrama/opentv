@@ -2959,9 +2959,9 @@ export class ProviderService {
         apiKey: provider.apiKey,
         notes: provider.notes,
         model: model.id,
-        prompt: req.prompt,
-        aspectRatio: req.aspectRatio,
-        resolution: req.resolution, referenceImages: req.referenceImages,
+        prompt: req.prompt, negativePrompt: req.negativePrompt,
+        aspectRatio: req.aspectRatio, resolution: req.resolution,
+        referenceImages: req.referenceImages,
         signal: req.signal,
         onProgress: req.onProgress,
       });

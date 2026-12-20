@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import graph from '../scripts/local-h3/comfy-image.example.json' with { type: 'json' };
+import { ProviderService } from '../server/providers/store.ts';
+import { generateLocalImage, listLocalVideoModels } from '../server/providers/local-video.ts';
+
+const options = {
+  baseUrl: 'http://127.0.0.1:8188', notes: 'engine=comfyui', model: 'local/minimax-h3-image',
+  prompt: 'a "blue" bird\n{{SEED}}', negativePrompt: 'blur', aspectRatio: '9:16', seed: 0,
+};
+
+function backend(t: TestContext) {
+  const requests: string[] = [];
+  const prompts: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const route = new URL(url).pathname;
+    requests.push(route);
+    if (route === '/upload/image') return Response.json({ name: 'ref "{{WIDTH}}".png', subfolder: 'inputs' });
+    if (route === '/prompt') {
+      prompts.push(JSON.parse(String(init.body)).prompt);
+      return Response.json({ prompt_id: 'job' });
+    }
+    if (route === '/history/job') return Response.json({ job: { outputs: { 7: { images: [{ filename: 'out.png' }] } } } });
+    if (route === '/view') return new Response(Buffer.from('89504e470d0a1a0a', 'hex'));
+    assert.fail('Unexpected request to ' + route);
+  });
+  return { requests, prompts };
+}
+
+test('binds a ComfyUI image API graph once, preserving numeric fields, links and literal prompt text', async t => {
+  const { prompts, requests } = backend(t);
+  const result = await generateLocalImage(options, { OPENTV_LOCAL_H3_IMAGE_WORKFLOW: JSON.stringify(graph) });
+  assert.deepEqual(requests, ['/prompt', '/history/job', '/view']);
+  assert.deepEqual(prompts, [{
+    ...graph,
+    '2': { ...graph['2'], inputs: { clip: ['1', 1], text: options.prompt } },
+    '3': { ...graph['3'], inputs: { clip: ['1', 1], text: options.negativePrompt } },
+    '4': { ...graph['4'], inputs: { width: 720, height: 1280, batch_size: 1 } },
+    '5': { ...graph['5'], inputs: { ...graph['5'].inputs, seed: 0 } },
+  }]);
+  assert.equal(result.outputs[0].mimeType, 'image/png');
+});
+
+test('loads a graph from a path with spaces and binds the returned upload name without injecting H3 nodes', async t => {
+  const { prompts, requests } = backend(t);
+  const dir = await mkdtemp(join(tmpdir(), 'local workflow '));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'image.json');
+  const template = {
+    ...graph,
+    '2': { ...graph['2'], inputs: { clip: ['1', 1], text: 'Portrait: {{PROMPT}}' } },
+    '4': { class_type: 'VAEEncode', inputs: { pixels: ['8', 0], vae: ['1', 2] } },
+    '8': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_1}}' } },
+  };
+  await writeFile(path, JSON.stringify(template));
+  await generateLocalImage({ ...options, referenceImages: [Buffer.from('ref')] }, { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: path, OPENTV_LOCAL_H3_IMAGE_WORKFLOW: 'unused.json' });
+  assert.deepEqual(requests, ['/upload/image', '/prompt', '/history/job', '/view']);
+  const submitted = prompts[0] as typeof template;
+  assert.deepEqual(Object.keys(submitted), Object.keys(template));
+  assert.equal(submitted['2'].inputs.text, 'Portrait: ' + options.prompt);
+  assert.deepEqual(submitted['8'], { class_type: 'LoadImage', inputs: { image: 'inputs/ref "{{WIDTH}}".png' } });
+});
+
+test('the video override alone leaves the built-in image graph intact', async t => {
+  const { prompts } = backend(t);
+  await generateLocalImage(options, { OPENTV_LOCAL_H3_WORKFLOW: 'missing-video.json' });
+  assert.equal((prompts[0] as Record<string, { class_type: string }>)['1'].class_type, 'MiniMaxH3ImageGenerate');
+});
+
+test('invalid image workflows fail before upload or submission without leaking template contents', async t => {
+  const { requests } = backend(t);
+  for (const spec of ['{"private-text":', '{"nodes":[]}', '{}', 'private-text-handled-as-a-missing-file.json']) {
+    await assert.rejects(generateLocalImage({ ...options, referenceImages: [Buffer.from('ref')] },
+      { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: spec }), error => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW/);
+      assert.doesNotMatch(error.message, /private-text/);
+      return true;
+    });
+  }
+  assert.deepEqual(requests, []);
+});
+
+test('rejects missing prompt and mismatched references before sending any data', async t => {
+  const { requests } = backend(t);
+  const plain = { '1': { class_type: 'CLIPTextEncode', inputs: { '{{PROMPT}}': 'static text' } } };
+  const withRef = { ...graph, '8': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_1}}' } } };
+  const env = (template: unknown) => ({
+    OPENTV_LOCAL_H3_IMAGE_WORKFLOW: JSON.stringify(template),
+    OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: JSON.stringify(template),
+  });
+  await assert.rejects(generateLocalImage(options, env(plain)), /PROMPT/);
+  await assert.rejects(generateLocalImage(options, env(withRef)), /REF_IMAGE_1/);
+  await assert.rejects(generateLocalImage({ ...options, referenceImages: [Buffer.from('ref')] }, env(graph)), /REF_IMAGE_1/);
+  assert.deepEqual(requests, []);
+});
+
+test('the local provider forwards negative prompts to the built-in image graph', async t => {
+  const { prompts } = backend(t);
+  const dir = await mkdtemp(join(tmpdir(), 'comfy-service-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const service = new ProviderService(join(dir, 'config.json'));
+  const id = 'local-minimax-h3';
+  await service.upsertProvider({ id, kind: 'local-video', name: 'Local', enabled: true,
+    baseUrl: options.baseUrl, notes: options.notes });
+  await service.generateImage({ providerId: id, requiredProviderId: id, model: options.model,
+    prompt: options.prompt, negativePrompt: options.negativePrompt });
+  const submitted = prompts[0] as Record<string, { inputs: Record<string, unknown> }>;
+  assert.equal(submitted['1'].inputs.negative_prompt, options.negativePrompt);
+});
+
+test('only an edit workflow enables image references for ComfyUI and FreeVideo', () => {
+  const modes = (engine: string, env: NodeJS.ProcessEnv) => listLocalVideoModels({
+    id: 'local-minimax-h3', name: 'Local', enabled: true, kind: 'local-video', notes: 'engine=' + engine,
+  }, env).find(m => m.modality === 'image')?.supportedModes;
+  const edit = { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: 'edit.json' };
+  for (const engine of ['comfyui', 'freevideo']) {
+    assert.deepEqual(modes(engine, {}), ['text-to-image']);
+    assert.deepEqual(modes(engine, { OPENTV_LOCAL_H3_IMAGE_WORKFLOW: 'text.json' }), ['text-to-image']);
+    assert.deepEqual(modes(engine, edit), ['text-to-image', 'image-to-image']);
+  }
+  assert.deepEqual(modes('sglang', edit), ['text-to-image']);
+  assert.deepEqual(modes('tela', {}), ['text-to-image', 'image-to-image']);
+});
