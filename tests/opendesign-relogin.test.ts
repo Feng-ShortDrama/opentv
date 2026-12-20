@@ -152,6 +152,18 @@ async function holdLoginRefresh(t: TestContext) {
   return { ...f, firstLogin: login, outcomes, resume: resume.resolve };
 }
 
+test('joining login survives credential persistence refresh race', { skip, timeout: 10000 }, async t => {
+  const f = await holdLoginRefresh(t);
+  try {
+    const joined = f.login('settings_account_signin');
+    f.resume();
+    const status = await joined;
+    assert.equal(status.signedIn, true);
+  } finally {
+    await cancelPendingLogin();
+  }
+});
+
 test('login refresh: after sign-in and external logout a new login gets a fresh child', { skip, timeout: 10000 }, async t => {
   const f = await holdLoginRefresh(t);
   try {
