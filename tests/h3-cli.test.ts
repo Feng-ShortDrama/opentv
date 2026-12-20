@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -42,6 +42,10 @@ test('h3.c probes classify unusable weight directories and signalled info failur
   const modelFile = path.join(dir, 'model-file');
   await writeFile(modelFile, 'not a directory');
   assert.equal(await probeH3cWeights(bin, modelFile), false);
+  const loop = path.join(dir, 'loop');
+  await symlink(loop, loop);
+  assert.equal(await probeH3cWeights(bin, loop), false);
+  assert.equal(await probeH3cWeights(bin, path.join(dir, 'x'.repeat(5000))), false);
   const killedBin = path.join(dir, 'h3-killed');
   await writeFile(killedBin, '#!/usr/bin/env node\nprocess.kill(process.pid, "SIGTERM");');
   await chmod(killedBin, 0o755);

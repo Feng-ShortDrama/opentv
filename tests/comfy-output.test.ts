@@ -243,6 +243,18 @@ it('does not let a valid opposite-moda formal output hide a temporary video fail
   });
 });
 
+for (const [label, filename, mime] of [['extension', 'clip.mp4', undefined], ['content type', 'clip.bin', 'video/mp4']] as const) {
+  it(`rejects a target-declared but byte-mislabeled formal output before ${label} preview failure`, async t => {
+    await assert.rejects(
+      generateLocalVideo(await workflow(t, [
+        ['preview.png', Buffer.alloc(0), undefined, 404, 'temp'],
+        [filename, png, mime, 200, 'output'],
+      ])),
+      { code: 'LOCAL_OUTPUT_INVALID' },
+    );
+  });
+}
+
 for (const failure of ['disconnect', 'truncated'] as const) {
   it(`keeps a usable clip after a preview ${failure} and rejects isolated failures`, async t => {
     const bad: Candidate = ['broken.png', png, undefined, failure];

@@ -734,7 +734,8 @@ async function runComfyPromptAndDownload(opts: {
       continue;
     }
     const mimeType = matchingComfyMime(buffer, header, filename, opts.preferImages);
-    if (!mimeType) { if (!isPreview && !matchingComfyMime(buffer, header, filename, !opts.preferImages)) invalidFormalOutput ??= new Error('Invalid local output media'); continue; }
+    const declaredTarget = matchingComfyMime(Buffer.from([0]), null, filename, opts.preferImages) || matchingComfyMime(Buffer.from([0]), header, '', opts.preferImages);
+    if (!mimeType) { if (!isPreview && (declaredTarget || !matchingComfyMime(buffer, header, filename, !opts.preferImages))) invalidFormalOutput ??= new Error('Invalid local output media'); continue; }
     outputs.push({ buffer, mimeType, sourceUrl: viewUrl });
   }
   if (!outputs.length) {
@@ -920,7 +921,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
     if (!(await probeH3cWeights(bin, modelDir, { signal: opts.signal }))) throw localFailure(new Error('h3.c binary connected, but model weights are missing, empty, or failed verification.'), 'weights');
   } catch (error) {
     const errorInfo = error as NodeJS.ErrnoException;
-    if (errorInfo.syscall === 'spawn' || ['ENOENT', 'EACCES', 'ENOEXEC', 'EISDIR', 'EPERM', 'ENOTDIR', 'EINVAL', 'ELOOP', 'ETXTBSY'].includes(String(errorInfo.code))) throw localFailure(new Error('h3.c binary could not be started.'), 'executable');
+    if (errorInfo.syscall === 'spawn' || String(errorInfo.syscall ?? '').startsWith('spawn ')) throw localFailure(new Error('h3.c binary could not be started.'), 'executable');
     throw error;
   }
   await opts.beforeDispatch?.();

@@ -29,18 +29,17 @@ export async function probeH3cWeights(
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (options.signal?.aborted || (error instanceof Error && error.name === 'AbortError') ||
-        (error as NodeJS.ErrnoException).syscall === 'spawn' ||
-        ['ENOENT', 'EACCES', 'ENOEXEC', 'EISDIR', 'EPERM'].includes(String(code))) {
+        (error as NodeJS.ErrnoException).syscall === 'spawn' || String((error as NodeJS.ErrnoException).syscall ?? '').startsWith('spawn ')) {
       throw error;
     }
     // A normally-started CLI that rejects --info means its model directory is not usable.
-    if (typeof code === 'number' || code === null) return false;
+    if (typeof code === 'number' || code === null || typeof code === 'string') return false;
     throw error;
   }
   try {
     return Boolean((await readdir(path.resolve(cwd, modelDir))).length);
   } catch (error) {
-    if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+    if (typeof (error as NodeJS.ErrnoException).code === 'string') return false;
     throw error;
   }
 }

@@ -191,6 +191,33 @@ test('h3.c spawn failures are reported as executable errors without paths', { sk
   });
 });
 
+test('h3.c asynchronous spawn failures are executable errors without paths', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'local h3 async spawn-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const bin = path.join(home, 'h3');
+  const modelDir = path.join(home, 'models');
+  await mkdir(modelDir);
+  await writeFile(path.join(modelDir, 'fixture'), 'weights');
+  const originalSpawn = childProcess.spawn;
+  const spawnMock = t.mock.method(childProcess, 'spawn', (file: string, args: string[], opts: childProcess.SpawnOptions) => {
+    if (file !== bin) return originalSpawn(file, args, opts);
+    const child = originalSpawn(process.execPath, ['-e', 'process.exit(0)'], opts);
+    queueMicrotask(() => child.emit('error', Object.assign(new Error(`spawn ${bin} failed`), { code: 'UNKNOWN', syscall: `spawn ${bin}` })));
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { spawnMock.mock.restore(); syncBuiltinESMExports(); });
+  await assert.rejects(generateLocalVideo({
+    baseUrl: 'h3c://' + modelDir,
+    notes: `engine=h3c;h3cBin=${bin};h3cModelDir=${modelDir}`,
+    model: 'local/minimax-h3-fl2va', prompt: 'fixture',
+  }), error => {
+    assert.equal(localDiagnostics(undefined, error, true).local_failure_source, 'executable');
+    assert.equal((error as Error).message, 'h3.c binary could not be started.');
+    return true;
+  });
+});
+
 test('explicit ncnn setup never registers a coincident ComfyUI service', async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'local setup-'));
   t.after(() => rm(home, { recursive: true, force: true }));
