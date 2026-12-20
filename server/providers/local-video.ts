@@ -624,6 +624,10 @@ function extractComfyOutputs(
       }
     }
   }
+  // The canvas and saveToPath use the first result. A lower PreviewImage node ID can put a thumbnail first.
+  if (preferImages) {
+    found.sort((a, b) => Number(a.type === 'temp') - Number(b.type === 'temp'));
+  }
   return found;
 }
 

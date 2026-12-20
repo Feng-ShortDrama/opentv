@@ -85,6 +85,21 @@ it('isolates concurrent requests and retains matching outputs across preview and
   assert.equal(video.outputs[0].mimeType, 'video/mp4');
 });
 
+it('puts saved images before temporary previews without losing either group or changing batch order', async t => {
+  const files: Candidate[] = [
+    ['small.png', png, 'image/png', 200, 'temp'],
+    ['first.png', png, 'image/png', 200, 'output'],
+    ['crop.png', png, 'image/png', 200, 'temp'],
+    ['second.png', png],
+  ];
+  const names = async (candidates: Candidate[]) => {
+    const result = await generateLocalImage(await workflow(t, candidates));
+    return result.outputs.map(o => new URL(o.sourceUrl!).searchParams.get('filename'));
+  };
+  assert.deepEqual(await names(files), ['first.png', 'second.png', 'small.png', 'crop.png']);
+  assert.deepEqual(await names([files[0]]), ['small.png']);
+});
+
 it('preserves legacy image and video formats without specific MIME headers', async t => {
   const formats = [
     ['a.jpg', 'image/jpeg'], ['b.jpeg', 'image/jpeg'], ['c.webp', 'image/webp'], ['d.gif', 'image/gif'],
