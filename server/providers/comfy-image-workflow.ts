@@ -44,21 +44,27 @@ function bind(value: unknown, vars: Record<string, string | number>): unknown {
 
 export async function buildComfyImageWorkflow(
   spec: string | undefined,
-  input: { prompt: string; negativePrompt?: string; width: number; height: number; seed: number },
+  input: { prompt: string; negativePrompt?: string; width: number; height: number; seed: number; beforeDispatch?: () => Promise<void> },
   upload?: () => Promise<string>,
 ): Promise<Graph> {
   const { prompt, negativePrompt, width, height, seed } = input;
-  if (spec) {
-    const setting = upload ? 'OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW' : 'OPENTV_LOCAL_H3_IMAGE_WORKFLOW';
-    const graph = await readGraph(spec, setting);
+  const setting = upload ? 'OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW' : 'OPENTV_LOCAL_H3_IMAGE_WORKFLOW';
+  const graph = spec ? await readGraph(spec, setting) : undefined;
+  if (graph) {
     const inputs = Object.values(graph).map(node => node.inputs);
     if (!containsInput(inputs, '{{PROMPT}}')) throw new Error(`${setting} needs a {{PROMPT}} input.`);
     if (containsInput(inputs, '{{REF_IMAGE_1}}') !== Boolean(upload)) {
       throw new Error(`Use {{REF_IMAGE_1}} only in the image edit workflow. Check ${setting}.`);
     }
+  }
+
+  // A broken local template must not consume an MCP execution key. Guard the first request, including uploads.
+  await input.beforeDispatch?.();
+  const refName = await upload?.();
+  if (graph) {
     const vars = {
       PROMPT: prompt, NEGATIVE_PROMPT: negativePrompt ?? '', WIDTH: width, HEIGHT: height, SEED: seed,
-      REF_IMAGE_1: upload ? await upload() : '',
+      REF_IMAGE_1: refName ?? '',
     };
     for (const node of Object.values(graph)) {
       node.inputs = bind(node.inputs, vars) as ComfyNode['inputs'];
@@ -66,8 +72,7 @@ export async function buildComfyImageWorkflow(
     return graph;
   }
 
-  const refName = await upload?.();
-  const graph: Graph = {
+  const builtin: Graph = {
     '1': {
       class_type: 'MiniMaxH3ImageGenerate',
       inputs: {
@@ -77,6 +82,6 @@ export async function buildComfyImageWorkflow(
     },
     '2': { class_type: 'SaveImage', inputs: { images: ['1', 0], filename_prefix: 'opentv_h3_img' } },
   };
-  if (refName) graph['3'] = { class_type: 'LoadImage', inputs: { image: refName } };
-  return graph;
+  if (refName) builtin['3'] = { class_type: 'LoadImage', inputs: { image: refName } };
+  return builtin;
 }

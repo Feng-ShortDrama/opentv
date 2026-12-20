@@ -65,6 +65,7 @@ export interface LocalVideoGenerationOptions {
 }
 
 export interface LocalImageGenerationOptions {
+  beforeDispatch?: () => Promise<void>;
   baseUrl?: string;
   apiKey?: string;
   notes?: string;
@@ -1117,6 +1118,7 @@ export async function generateLocalImage(
   const engine = detectLocalVideoEngine({ baseUrl: opts.baseUrl, notes: opts.notes });
   const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution, engine === 'tela' ? 32 : 16);
 
+  if (engine === 'tela' || engine === 'sglang') await opts.beforeDispatch?.();
   if (engine === 'tela') {
     return generateViaTelaImage({
       ...opts,
@@ -1177,7 +1179,7 @@ export async function generateLocalImage(
   const reference = opts.referenceImages?.[0];
   const workflow = await buildComfyImageWorkflow(
     workflowSpec(reference ? 'edit' : 'image', env),
-    { prompt: opts.prompt, negativePrompt: opts.negativePrompt, width, height, seed },
+    { prompt: opts.prompt, negativePrompt: opts.negativePrompt, width, height, seed, beforeDispatch: opts.beforeDispatch },
     reference ? () => uploadComfyImage(baseUrl, opts.apiKey, reference, 'ref_image.png', opts.signal) : undefined,
   );
 

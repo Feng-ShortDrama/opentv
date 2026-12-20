@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import graph from '../scripts/local-h3/comfy-image.example.json' with { type: 'json' };
+import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { generateLocalImage, listLocalVideoModels } from '../server/providers/local-video.ts';
+import { VALID_PNG_BUFFER } from './fixtures/media.ts';
 
 const options = {
   baseUrl: 'http://127.0.0.1:8188', notes: 'engine=comfyui', model: 'local/minimax-h3-image',
@@ -28,7 +30,7 @@ function backend(t: TestContext) {
       return Response.json({ prompt_id: 'job' });
     }
     if (route === '/history/job') return Response.json({ job: { outputs: { 7: { images: [{ filename: 'out.png' }] } } } });
-    if (route === '/view') return new Response(Buffer.from('89504e470d0a1a0a', 'hex'));
+    if (route === '/view') return new Response(new Uint8Array(VALID_PNG_BUFFER));
     assert.fail('Unexpected request to ' + route);
   });
   return { requests, prompts };
@@ -85,6 +87,54 @@ test('invalid image workflows fail before upload or submission without leaking t
       return true;
     });
   }
+  assert.deepEqual(requests, []);
+});
+
+test('an external MCP image run can reuse its key after repairing an invalid local graph', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'comfy-retry-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const spec = join(root, 'image.json');
+  const configPath = join(root, 'config.json');
+  const providerId = 'local-minimax-h3';
+  const env = t.mock.property(process, 'env');
+  env.env = { ...env.env, HOME: root, USERPROFILE: root, OPENTV_HOME: root,
+    OPENTV_TELEMETRY: '0', OPENTV_LOCAL_H3_IMAGE_WORKFLOW: spec };
+  await writeFile(configPath, JSON.stringify({ providers: [{
+    id: providerId, name: 'Local', enabled: true, kind: 'local-video', baseUrl: options.baseUrl, notes: options.notes,
+  }] }));
+  const deps = createDefaultMcpDeps({ projectsRoot: root, configPath, transport: 'stdio' });
+  const { project, canvas } = await deps.projectStore.createProject({ name: 'Retry' });
+  const { node } = await deps.projectStore.addNode(project.id, canvas.id, {
+    type: 'image', data: { model: options.model, providerId, prompt: 'Rain' },
+  });
+  const { requests } = backend(t);
+  const run = () => callOpenTvMcpTool('opentv_run_node', {
+    projectId: project.id, canvasId: canvas.id, nodeId: node.id, idempotencyKey: 'retry',
+  }, deps);
+  await writeFile(spec, '{}');
+  const invalid = await run();
+  assert.equal(invalid.isError, true);
+  const failed = await deps.projectStore.getCanvas(project.id, canvas.id);
+  assert.match(failed.nodes.find(n => n.id === node.id)?.data.errorMessage ?? '', /OPENTV_LOCAL_H3_IMAGE_WORKFLOW/);
+  assert.deepEqual(requests, []);
+  await writeFile(spec, JSON.stringify(graph));
+  const repaired = await run();
+  assert.ok(!repaired.isError, JSON.stringify(repaired.content));
+  await run();
+  assert.deepEqual(requests, ['/prompt', '/history/job', '/view']);
+});
+
+test('the image dispatch guard runs before any upload or generation request', async t => {
+  const { requests } = backend(t);
+  const stopped = new Error('cancelled before dispatch');
+  const beforeDispatch = async () => { throw stopped; };
+  for (const engine of ['comfyui', 'freevideo', 'tela', 'sglang']) {
+    const input = { ...options, notes: 'engine=' + engine, beforeDispatch };
+    await assert.rejects(generateLocalImage(input, {}), err => err === stopped);
+  }
+  const edit = { ...graph, '8': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_1}}' } } };
+  await assert.rejects(generateLocalImage({ ...options, beforeDispatch, referenceImages: [VALID_PNG_BUFFER] },
+    { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: JSON.stringify(edit) }), err => err === stopped);
   assert.deepEqual(requests, []);
 });
 

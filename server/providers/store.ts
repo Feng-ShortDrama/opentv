@@ -2812,8 +2812,8 @@ export class ProviderService {
     checkProviderSupport(provider, 'image', model.id);
     req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
     if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
-    // OpenDesign validates the catalog and uploads references before submitting a task.
-    if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
+    // OpenDesign and local image workflows perform their own preflight before dispatch.
+    if (provider.kind !== 'opendesign-account' && provider.kind !== 'local-video') await req.beforeDispatch?.();
 
     if (req.referenceImages?.length && provider.kind !== 'openai-compatible') {
       for (const ref of req.referenceImages) {
@@ -2958,7 +2958,7 @@ export class ProviderService {
         baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
         apiKey: provider.apiKey,
         notes: provider.notes,
-        model: model.id,
+        model: model.id, beforeDispatch: req.beforeDispatch,
         prompt: req.prompt, negativePrompt: req.negativePrompt,
         aspectRatio: req.aspectRatio, resolution: req.resolution,
         seed: typeof req.extraParams?.seed === 'number' ? req.extraParams.seed : undefined,
