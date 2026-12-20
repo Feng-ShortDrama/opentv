@@ -4,7 +4,6 @@ export type NodeMonetizationErrorCode = NonNullable<CanvasNodeData['errorCode']>
 
 export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | undefined {
   if (error && typeof error === 'object') {
-    if ((error as { phase?: unknown }).phase === 'download') return undefined;
     const status = (error as { status?: unknown }).status;
     if (status === 429) {
       const code = (error as { body?: { code?: unknown } }).body?.code;
@@ -18,7 +17,7 @@ export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | u
     if (billingCode === 'tier_limit_exceeded') return 'tier_limit_exceeded';
     if (body?.authExpired === true) return 'auth_expired';
 
-    if (status === 402 && (error as { phase?: unknown }).phase !== 'download') return 'insufficient_balance';
+    if (status === 402) return 'insufficient_balance';
     if (status === 403) return 'tier_limit_exceeded';
     if (status === 401) return 'auth_expired';
   }

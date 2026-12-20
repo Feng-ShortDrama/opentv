@@ -14,19 +14,6 @@ import {
 } from '../web/src/utils/errorDisplay.ts';
 
 describe('createOpenDesignTaskFailureError', () => {
-  it('keeps settled video download failures neutral', () => {
-    const err = new OpenDesignMediaError('video', 402, 'download failed', undefined, undefined, 'download');
-    const zh = formatUserError(`OpenDesign video download HTTP 402: ${err.message}`, 'zh-CN');
-    const en = formatUserError(`OpenDesign video download HTTP 402: ${err.message}`, 'en-US');
-    assert.doesNotMatch(`${zh} ${en}`, /未扣费|not charged|insufficient/i);
-    assert.notEqual(classifyNodeError(err), 'insufficient_balance');
-    const auth = new OpenDesignMediaError('video', 401, 'expired', undefined, undefined, 'download');
-    assert.doesNotMatch(formatUserError(`OpenDesign video download HTTP 401: ${auth.message}`, 'en-US'), /not charged|insufficient/i);
-    for (const body of ['video_concurrency_limit_exceeded', 'tier_limit_exceeded']) {
-      const limited = new OpenDesignMediaError('video', 429, body, undefined, undefined, 'download');
-      assert.equal(limited.limitCode, 'rate_limited');
-    }
-  });
   it('maps async poll insufficient_balance JSON error to OpenDesignMediaError 402', () => {
     const err = createOpenDesignTaskFailureError('image', 'failed', {
       code: 'insufficient_balance',

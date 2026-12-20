@@ -224,10 +224,6 @@ export function formatUserError(
       : 'Enable and configure a model provider in Settings → Model Providers first.';
   }
 
-  if (/opendesign\s+video\s+download/i.test(raw)) {
-    return isZh ? '视频已生成，但下载失败，请稍后重试。' : 'Video was generated, but download failed. Please try again.';
-  }
-
   // 1. Billing / Credits / Quota (402)
   if (/\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i.test(raw)) {
     if (byokProvider) {
