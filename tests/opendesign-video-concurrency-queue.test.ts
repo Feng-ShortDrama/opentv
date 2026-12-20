@@ -13,6 +13,14 @@ import type { AppEvent, CanvasNode, VideoOrder, WorkflowJob } from '../shared/ty
 import { VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 
+test('download HTTP 401/429 errors are marked download phase so settled receipts stay pending', () => {
+  for (const status of [401, 429]) {
+    const error = new OpenDesignMediaError('video', status, '', 'workspace', undefined, 'download');
+    assert.equal(error.phase, 'download');
+    assert.notEqual(error.phase, 'submit');
+  }
+});
+
 test('OPEND-7395: 6-node batch on quota=1 clears stale errors upfront, queues cleanly, reuses uploads, rotates key on 429, and never double-bills', async (t) => {
   const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 1 });
 
