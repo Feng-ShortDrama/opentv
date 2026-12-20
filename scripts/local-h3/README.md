@@ -26,7 +26,9 @@ For a standard text-to-image checkpoint, copy [the sample graph](./comfy-image.e
 3. To use the canvas dimensions and seed, set the corresponding input values to `"{{WIDTH}}"`, `"{{HEIGHT}}"` and `"{{SEED}}"`. Keep the quotes in the JSON file. OpenTV sends whole numeric placeholders as numbers.
 4. Set `OPENTV_LOCAL_H3_IMAGE_WORKFLOW` in the server environment to the absolute path of the edited JSON file, then restart OpenTV. For example, in PowerShell run `$env:OPENTV_LOCAL_H3_IMAGE_WORKFLOW = 'C:\Workflows\portrait.json'` before `npm run dev`. Inline API JSON also works.
 
-For **image-to-image**, export a separate editing graph. Set the `image` input of its `LoadImage` node to `"{{REF_IMAGE_1}}"` and use the same prompt placeholders. Point `OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW` at this file and restart. This enables image-to-image on the local model. OpenTV uploads the first reference once and binds the filename returned by ComfyUI. Text-only jobs continue to use the text-to-image graph.
+For **image-to-image**, export a separate editing graph. Set the `image` input of its `LoadImage` node to `"{{REF_IMAGE_1}}"` and use the same prompt placeholders. Point `OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW` at this file and restart. Text-only jobs continue to use the text-to-image graph.
+
+For two references, use `"{{REF_IMAGE_1}}"` and `"{{REF_IMAGE_2}}"` in the two loaders. Number the slots in canvas input order, followed by any consistency references. Reuse a slot to feed the same image to several nodes. OpenTV checks the slot count and numbering before uploading, then uploads each reference once and binds the filename returned by ComfyUI.
 
 Both settings apply to ComfyUI and FreeVideo image jobs in that server process. Use a trusted graph and endpoint. OpenTV sends the graph to the configured server, so keep credentials out of it. Clear both settings and restart to restore the default behavior. Video jobs continue to use `OPENTV_LOCAL_H3_WORKFLOW`.
 

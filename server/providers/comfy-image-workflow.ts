@@ -25,10 +25,14 @@ async function readGraph(spec: string, setting: string): Promise<Graph> {
   return graph;
 }
 
-function containsInput(value: unknown, token: string): boolean {
-  if (typeof value === 'string') return value.includes(token);
-  if (Array.isArray(value) || isRecord(value)) return Object.values(value).some(item => containsInput(item, token));
-  return false;
+const placeholder = /\{\{([A-Z0-9_]+)\}\}/g;
+
+function collectInputs(value: unknown, names: Set<string>) {
+  if (typeof value === 'string') {
+    for (const match of value.matchAll(placeholder)) names.add(match[1]);
+  } else if (Array.isArray(value) || isRecord(value)) {
+    for (const item of Object.values(value)) collectInputs(item, names);
+  }
 }
 
 function bind(value: unknown, vars: Record<string, string | number>): unknown {
@@ -39,39 +43,44 @@ function bind(value: unknown, vars: Record<string, string | number>): unknown {
   // Keep numeric inputs numeric. Never expand tokens inside a prompt or an uploaded filename.
   const key = /^\{\{([A-Z0-9_]+)\}\}$/.exec(value)?.[1];
   if (key && Object.hasOwn(vars, key)) return vars[key];
-  return value.replace(/\{\{([A-Z0-9_]+)\}\}/g, (token, name) => Object.hasOwn(vars, name) ? String(vars[name]) : token);
+  return value.replace(placeholder, (token, name) => Object.hasOwn(vars, name) ? String(vars[name]) : token);
 }
 
 export async function buildComfyImageWorkflow(
   spec: string | undefined,
   input: { prompt: string; negativePrompt?: string; width: number; height: number; seed: number; beforeDispatch?: () => Promise<void> },
-  upload?: () => Promise<string>,
+  uploads: Array<() => Promise<string>>,
 ): Promise<Graph> {
   const { prompt, negativePrompt, width, height, seed } = input;
-  const setting = upload ? 'OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW' : 'OPENTV_LOCAL_H3_IMAGE_WORKFLOW';
+  const setting = uploads.length ? 'OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW' : 'OPENTV_LOCAL_H3_IMAGE_WORKFLOW';
   const graph = spec ? await readGraph(spec, setting) : undefined;
   if (graph) {
-    const inputs = Object.values(graph).map(node => node.inputs);
-    if (!containsInput(inputs, '{{PROMPT}}')) throw new Error(`${setting} needs a {{PROMPT}} input.`);
-    if (containsInput(inputs, '{{REF_IMAGE_1}}') !== Boolean(upload)) {
-      throw new Error(`Use {{REF_IMAGE_1}} only in the image edit workflow. Check ${setting}.`);
+    const names = new Set<string>();
+    for (const node of Object.values(graph)) collectInputs(node.inputs, names);
+    if (!names.has('PROMPT')) throw new Error(`${setting} needs a {{PROMPT}} input.`);
+    const slots = [...names].filter(name => name.startsWith('REF_IMAGE_'));
+    if (!uploads.length && slots.length) throw new Error(`Use {{REF_IMAGE_1}} only in the image edit workflow. Check ${setting}.`);
+    if (slots.length !== uploads.length || uploads.some((_, i) => !names.has('REF_IMAGE_' + (i + 1)))) {
+      throw new Error(`${setting} must have one slot per image, numbered from {{REF_IMAGE_1}} without gaps. Expected ${uploads.length}, found ${slots.length}.`);
     }
+  } else if (uploads.length > 1) {
+    throw new Error(`For multiple references, set ${setting} with slots {{REF_IMAGE_1}}, {{REF_IMAGE_2}} and so on.`);
   }
 
   // A broken local template must not consume an MCP execution key. Guard the first request, including uploads.
   await input.beforeDispatch?.();
-  const refName = await upload?.();
   if (graph) {
-    const vars = {
+    const vars: Record<string, string | number> = {
       PROMPT: prompt, NEGATIVE_PROMPT: negativePrompt ?? '', WIDTH: width, HEIGHT: height, SEED: seed,
-      REF_IMAGE_1: refName ?? '',
     };
+    for (const [i, upload] of uploads.entries()) vars['REF_IMAGE_' + (i + 1)] = await upload();
     for (const node of Object.values(graph)) {
       node.inputs = bind(node.inputs, vars) as ComfyNode['inputs'];
     }
     return graph;
   }
 
+  const refName = await uploads[0]?.();
   const builtin: Graph = {
     '1': {
       class_type: 'MiniMaxH3ImageGenerate',

@@ -7,7 +7,7 @@ import graph from '../scripts/local-h3/comfy-image.example.json' with { type: 'j
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { generateLocalImage, listLocalVideoModels } from '../server/providers/local-video.ts';
-import { VALID_PNG_BUFFER } from './fixtures/media.ts';
+import { makeValidPng, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
 const options = {
   baseUrl: 'http://127.0.0.1:8188', notes: 'engine=comfyui', model: 'local/minimax-h3-image',
@@ -17,13 +17,15 @@ const options = {
 function backend(t: TestContext) {
   const requests: string[] = [];
   const prompts: unknown[] = [];
+  const uploads: Buffer[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     const route = new URL(url).pathname;
     requests.push(route);
     if (route === '/upload/image') {
       const form = init.body as FormData;
       assert.equal(form.has('overwrite'), false, 'queued jobs may still need a file with the same name');
-      return Response.json({ name: 'ref "{{WIDTH}}".png', subfolder: 'inputs' });
+      uploads.push(Buffer.from(await (form.get('image') as Blob).arrayBuffer()));
+      return Response.json({ name: uploads.length === 1 ? 'ref "{{WIDTH}}".png' : 'ref (1).png', subfolder: 'inputs' });
     }
     if (route === '/prompt') {
       prompts.push(JSON.parse(String(init.body)).prompt);
@@ -33,7 +35,7 @@ function backend(t: TestContext) {
     if (route === '/view') return new Response(new Uint8Array(VALID_PNG_BUFFER));
     assert.fail('Unexpected request to ' + route);
   });
-  return { requests, prompts };
+  return { requests, prompts, uploads };
 }
 
 test('binds a ComfyUI image API graph once, preserving numeric fields, links and literal prompt text', async t => {
@@ -68,6 +70,43 @@ test('loads a graph from a path with spaces and binds the returned upload name w
   assert.deepEqual(Object.keys(submitted), Object.keys(template));
   assert.equal(submitted['2'].inputs.text, 'Portrait: ' + options.prompt);
   assert.deepEqual(submitted['8'], { class_type: 'LoadImage', inputs: { image: 'inputs/ref "{{WIDTH}}".png' } });
+});
+
+test('numbered edit inputs follow canvas order and reuse uploads for repeated slots', async t => {
+  const { prompts, uploads } = backend(t);
+  const edit = {
+    '1': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_2}}' } },
+    '2': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_1}}' } },
+    '3': { class_type: 'CustomEdit', inputs: { text: '{{PROMPT}}', refs: ['{{REF_IMAGE_1}}', '{{REF_IMAGE_2}}'] } },
+  };
+  const referenceImages = [makeValidPng(255, 0, 0), makeValidPng(0, 0, 255)];
+  await generateLocalImage({ ...options, referenceImages, prompt: 'literal {{REF_IMAGE_2}}' },
+    { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: JSON.stringify(edit) });
+  assert.deepEqual(uploads, referenceImages);
+  const submitted = prompts[0] as typeof edit;
+  const first = 'inputs/ref "{{WIDTH}}".png', second = 'inputs/ref (1).png';
+  assert.equal(submitted['1'].inputs.image, second);
+  assert.equal(submitted['2'].inputs.image, first);
+  assert.deepEqual(submitted['3'].inputs, { text: 'literal {{REF_IMAGE_2}}', refs: [first, second] });
+});
+
+test('missing, extra or non-contiguous image slots fail before dispatch or upload', async t => {
+  const { requests } = backend(t);
+  let dispatched = 0;
+  for (const [refs, slots] of [[2, [1]], [1, [1, 2]], [2, [1, 3]], [2, [1, 1]], [0, [2]], [1, [0]]] as const) {
+    const edit = { '1': { class_type: 'CustomEdit', inputs: {
+      text: '{{PROMPT}}', refs: slots.map(n => '{{REF_IMAGE_' + n + '}}'),
+    } } };
+    const spec = JSON.stringify(edit);
+    await assert.rejects(generateLocalImage({
+      ...options, referenceImages: Array(refs).fill(VALID_PNG_BUFFER), beforeDispatch: async () => { dispatched++; },
+    }, { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: spec, OPENTV_LOCAL_H3_IMAGE_WORKFLOW: spec }), /REF_IMAGE/);
+  }
+  await assert.rejects(generateLocalImage({
+    ...options, referenceImages: [VALID_PNG_BUFFER, VALID_PNG_BUFFER], beforeDispatch: async () => { dispatched++; },
+  }, {}), /OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW/);
+  assert.equal(dispatched, 0);
+  assert.deepEqual(requests, []);
 });
 
 test('the video override alone leaves the built-in image graph intact', async t => {

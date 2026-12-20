@@ -1180,11 +1180,11 @@ export async function generateLocalImage(
   const baseUrl = cleanHttpBaseUrl(opts.baseUrl);
   const seed = opts.seed ?? Math.floor(Math.random() * 2_147_483_647);
 
-  const reference = opts.referenceImages?.[0];
+  const references = opts.referenceImages ?? [];
   const workflow = await buildComfyImageWorkflow(
-    workflowSpec(reference ? 'edit' : 'image', env),
+    workflowSpec(references.length ? 'edit' : 'image', env),
     { prompt: opts.prompt, negativePrompt: opts.negativePrompt, width, height, seed, beforeDispatch: opts.beforeDispatch },
-    reference ? () => uploadComfyImage(baseUrl, opts.apiKey, reference, 'ref_image.png', opts.signal) : undefined,
+    references.map(ref => () => uploadComfyImage(baseUrl, opts.apiKey, ref, 'ref_image.png', opts.signal)),
   );
 
   return runComfyPromptAndDownload({
