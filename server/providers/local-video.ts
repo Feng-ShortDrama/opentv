@@ -26,7 +26,7 @@ import {
   testTelaConnection,
   validateHttpEndpointUrl,
 } from './h3-tela.ts';
-import { matchingComfyMime } from './comfy-output.ts';
+import { matchingComfyMime, readComfyHistoryEntry } from './comfy-output.ts';
 import { buildLocalVideoModels } from './local-video-models.ts';
 export { buildH3NcnnArgs, computeH3NcnnDimensions, hasH3NcnnWeights, resolveH3NcnnConfig };
 export { DEFAULT_TELA_URL, isTelaEndpointUrl, pickTelaCheckpointId, validateHttpEndpointUrl };
@@ -659,7 +659,7 @@ async function runComfyPromptAndDownload(opts: {
 
   const deadline = Date.now() + 15 * 60_000;
   let pollDelayMs = 150;
-  let completedEntry: Record<string, unknown> | null = null;
+  let outputItems: ComfyHistoryOutputItem[] | undefined;
 
   while (Date.now() < deadline) {
     if (opts.signal?.aborted) {
@@ -672,22 +672,12 @@ async function runComfyPromptAndDownload(opts: {
       signal: withTimeout(opts.signal, 15_000),
     });
 
-    if (histRes.ok) {
-      const histJson = (await histRes.json().catch(() => null)) as Record<string, Record<string, unknown>> | null;
-      const entry = histJson?.[promptId];
-      if (entry && typeof entry === 'object') {
-        const statusObj = entry.status as { status_str?: string; completed?: boolean; messages?: unknown[] } | undefined;
-        const statusStr = statusObj?.status_str?.toLowerCase();
-        if (statusStr === 'error' || statusStr === 'failed') {
-          throw new Error(
-            `Local generation failed (${promptId}): ${JSON.stringify(statusObj?.messages ?? statusObj)}`,
-          );
-        }
-        const items = extractComfyOutputs(entry, opts.preferImages);
-        if (statusObj?.completed === true || statusStr === 'success' || items.length > 0) {
-          completedEntry = entry;
-          break;
-        }
+    const history = await readComfyHistoryEntry(histRes, promptId);
+    if (history) {
+      const items = extractComfyOutputs(history.entry, opts.preferImages);
+      if (history.completed || items.length > 0) {
+        outputItems = items;
+        break;
       }
     }
 
@@ -698,11 +688,10 @@ async function runComfyPromptAndDownload(opts: {
     pollDelayMs = Math.min(1500, Math.round(pollDelayMs * 1.6));
   }
 
-  if (!completedEntry) {
+  if (!outputItems) {
     throw new Error(`Local generation timed out waiting for job ${promptId}`);
   }
 
-  const outputItems = extractComfyOutputs(completedEntry, opts.preferImages);
   const outputs: LocalMediaOutput[] = [];
   let formalDownloadFailure: Error | undefined, invalidFormalOutput: Error | undefined, tempDownloadFailure: Error | undefined;
   for (const item of outputItems) {
