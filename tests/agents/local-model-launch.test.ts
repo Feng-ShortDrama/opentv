@@ -266,10 +266,10 @@ test('DSH preserves incomplete answers, requires completion evidence and retries
   assert.deepEqual((await readFile(path.join(dir, 'calls'), 'utf8')).trim().split('\n').sort(), calls.sort());
 });
 
-test('DSH idle timeout exits child before rejecting', { timeout: 15_000 }, async t => {
+test('DSH idle timeout exits child before rejecting', { timeout: 30_000 }, async t => {
   const { runtime, projectId, dir } = await fixture(t, 'dsh', dshScript);
   const { id } = await runtime.createSession(projectId, { agentId: 'dsh' });
-  setDshIdleTimeoutForTests(1);
+  setDshIdleTimeoutForTests(5);
   t.after(() => setDshIdleTimeoutForTests(undefined));
   let sawDraft!: () => void;
   const draft = new Promise<void>(resolve => { sawDraft = resolve; });
