@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { estimateModelSeconds } from '../shared/model-presentation.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { listCompatibleModels } from '../server/providers/compatible.ts';
@@ -84,6 +85,21 @@ test('an identical model name on a relay stays text-only and cannot dispatch to 
   assert.equal((await service.listModels({ providerId }))[0].modality, 'text');
   await assert.rejects(service.generateVideo(request), /does not support video/);
   assert.deepEqual(calls, []);
+});
+
+test('saved Agnes video entries without categories can open in the model picker', async t => {
+  const { service } = await setup(t);
+  const saved = JSON.parse('{"id":"agnes-video-2.5","name":"My Video","displayName":"My Video","modality":"video"}');
+  await service.upsertProvider({ id: providerId, customModels: [saved] });
+  const [row] = await service.listModels({ providerId });
+  assert.equal(row.id, model);
+  assert.equal(estimateModelSeconds(row), 60);
+  assert.deepEqual(row.categories, ['TEXT-TO-VIDEO']);
+  assert.deepEqual(row.supportedModes, ['text-to-video']);
+
+  await service.upsertProvider({ id: providerId, customModels: [{ ...saved, categories: ['TEXT-TO-VIDEO', 'FAST'] }] });
+  const [custom] = await service.listModels({ providerId });
+  assert.deepEqual(custom.categories, ['TEXT-TO-VIDEO', 'FAST']);
 });
 
 test('manual model types take priority even if the ID is unchanged after a sync', async t => {
