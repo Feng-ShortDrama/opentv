@@ -2577,7 +2577,7 @@ export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'po
     workspaceId?: string,
     retryAfterMs?: number, phase: 'submit' | 'poll' | 'download' = 'submit',
   ) {
-    const limit = status === 429 ? mediaLimitCode(errText) : undefined;
+    const limit = status === 429 ? (phase === 'download' ? 'rate_limited' : mediaLimitCode(errText)) : undefined;
     const policy = contentPolicyCategory(errText);
     const blocked = status === 403 && policy;
     const code = phase === 'download' ? (status === 429 && limit === 'rate_limited' ? 'rate_limited' : undefined) : status === 402 ? 'insufficient_balance' : status === 403 && !blocked ? 'tier_limit_exceeded' : limit;

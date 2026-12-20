@@ -1447,7 +1447,7 @@ function humanizeRawAgentError(raw: string, isZh: boolean): string | undefined {
   if (/\btier_limit_exceeded\b/i.test(trimmed)) {
     return mediaLimitMessage('tier_limit_exceeded', isZh);
   }
-  if (/\binsufficient_balance\b|\bHTTP\s*402\b/i.test(trimmed)) {
+  if (/\bHTTP\s*402\b/i.test(trimmed) && !/opendesign\s+video\s+download/i.test(trimmed) || /\binsufficient_balance\b/i.test(trimmed)) {
     return mediaLimitMessage('insufficient_balance', isZh);
   }
   if (/\bCANVAS_REVISION_CONFLICT\b/i.test(trimmed)) {

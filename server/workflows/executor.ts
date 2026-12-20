@@ -4416,7 +4416,7 @@ export class WorkflowExecutor {
             if (firstFailureError === undefined) firstFailureError = reason;
             const workspaceFatal =
               (reason instanceof OpenDesignMediaError || reason instanceof LinkError) &&
-              (reason.status === 401 || reason.status === 402);
+              (reason as { status?: number }).status === 401 || ((reason as { status?: number }).status === 402 && (!(reason instanceof OpenDesignMediaError) || reason.phase !== 'download'));
             let adaptationPauseError: Error | undefined;
             if (isAdaptation) {
               if (
