@@ -9,7 +9,7 @@ async function run(version: string, env: Record<string, string> = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-stage-resolver-'));
   await writeFile(path.join(root, 'package.json'), JSON.stringify({ version }));
   try {
-    const file = async (_cache: string, _url: string, asset: { name?: string }) => Buffer.from(asset.name ?? 'fixture');
+    const file = async (_cache: string, _url: string, asset: { sha256: string; size: number }, _download?: typeof fetch) => Buffer.from(asset.sha256);
     await stageResolver('linux', 'x64', root, { file, env });
     return readFile(path.join(root, '.stage', 'resolver', 'NOTICE.txt'), 'utf8');
   } finally {

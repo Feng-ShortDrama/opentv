@@ -58,7 +58,9 @@ export function resolverSourceUrl(version, { commit, releaseTag, refType } = {})
   return `https://github.com/nexu-io/opentv/blob/${sha}/scripts/release/resolver-sources.py`;
 }
 
-export async function stageResolver(platform, arch, desktop = path.resolve(import.meta.dirname, '..'), { download = fetch, file = resolverFile, env } = {}) {
+/** @param {{ download?: typeof fetch, file?: typeof resolverFile, env?: Record<string, string> }} options */
+export async function stageResolver(platform, arch, desktop = path.resolve(import.meta.dirname, '..'), options = {}) {
+  const { download = fetch, file = resolverFile, env } = options;
   if (!['win32', 'darwin', 'linux'].includes(platform) ||
       !(arch === 'x64' || (platform === 'darwin' && arch === 'arm64'))) {
     throw new Error('Unsupported video resolver target');
