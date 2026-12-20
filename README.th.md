@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://go.open-design.ai/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=opentv&amp;utm_content=readme_en"><img src="docs/assets/readme/badges/opendesign-go.svg" alt="OpenDesign Go model subscriptions" /></a>
+  <a href="https://go.open-design.ai/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=opentv&amp;utm_content=readme_th"><img src="docs/assets/readme/badges/opendesign-go.svg" alt="OpenDesign Go model subscriptions" /></a>
   <a href="https://discord.com/invite/M7NnHS9gNa"><img src="docs/assets/readme/badges/discord.svg" alt="Join the OpenTV Discord" /></a>
   <a href="https://x.com/OpenDesignHQ"><img src="docs/assets/readme/badges/x-opendesignhq.svg" alt="OpenDesign on X (@OpenDesignHQ)" /></a>
   <a href="https://x.com/OpenDesignDevs"><img src="docs/assets/readme/badges/x-opendesigndevs.svg" alt="OpenDesign Developers on X (@OpenDesignDevs)" /></a>
@@ -35,8 +35,8 @@
 - 🤖 **BYOA แบบเนทีฟ — กำกับซีรีส์สั้นเรื่องเต็มด้วย Coding Agent ของคุณเอง** สั่งงานตั้งแต่การแตกบท, DAG บนแคนวาสไร้ขอบเขต, คีย์เฟรม, วิดีโอ, ลิปซิงก์ ไปจนถึงการมาสเตอร์ด้วย FFmpeg ได้โดยตรงจาก **GPT-6.3 Astra** (อ่านเฟรม / 3D / ซับไตเติล), **Codex**, **Claude Code**, **DeepSeek (DSH)**, **Antigravity** หรือ **WorkBuddy** ผ่าน **49 Headless MCP tools**
 - 🎬 **เวิร์กโฟลว์ซีรีส์สั้นกว่า 210 แบบ รีมิกซ์ได้ในคลิกเดียว** เริ่มจากเทมเพลตสำเร็จรูปกว่า 210 แบบ ทั้งซีรีส์สั้น, มอชันคอมิก, โฆษณาลิปซิงก์ และเทมเพลต A/B — เปลี่ยนนักแสดง สไตล์ภาพ เสียงพากย์ และภาษาได้ในไม่กี่นาที
 - 🌍 **ทำซีรีส์สั้นเรื่องเดียว สร้างรายได้ทั่วโลก:** 🎨 สร้าง → 🗣️ แปลและพากย์ → 💰 กระจายเผยแพร่ ผลิตด้วยต้นทุน 1/10 ด้วย **MiniMax H3**, **HappyWan**, **MAGI-2** และ **Nano Banana 3** แล้วต่อยอดสตอรีบอร์ดต้นฉบับเดียวเป็นเสียงพากย์ EN/JA/KO/ES, ลิปซิงก์ และ SRT — สร้างรายได้พร้อมกันบน **ReelShort, DramaBox, PineDrama, BUMP, Vigloo, Hongguo, TikTok และ Instagram Reels**
-- 💻 **Local-First และรันพร้อมกันได้ไม่จำกัด** โฟลเดอร์ในเครื่องธรรมดา + แอปเดสก์ท็อป Electron แบบเนทีฟ ใช้งานได้ **โดยไม่ต้องล็อกอิน 100% ด้วย BYOK** (โมเดล `631+` ตัว) หรือล็อกอินด้วย **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)** เพื่อเข้าถึง LLM ระดับแนวหน้าและโมเดล multimodal แบบรวมศูนย์
-- 🎥 **[Seedance 2.6 พร้อมใช้งานบน OpenTV แล้ว · ลดสูงสุด 85.7% บนเดสก์ท็อป](https://open-design.ai/pricing/?utm_source=github&utm_medium=referral&utm_campaign=seedance_26_launch&utm_content=readme_opentv_multimodal_en)** — แผน Pro, Max และ Ultra แบบรายเดือนและรายปีรวม Seedance 2.6 ราคาครึ่งหนึ่งเป็นเวลา 7 วัน สำหรับแผน Ultra รายปีของ OpenTV ($200/เดือนในปีแรก) หากใช้เครดิต multimodal ทั้งหมดในช่วงโปรโมชัน จะลดต้นทุนวิดีโอ 720p ได้สูงสุด 85.7% เมื่อเทียบกับราคาทางการ [โปรโมชันบนเว็บ · ลดสูงสุด 60% สำหรับแผนรายปี · DeepSeek พร้อม Go เพียง $8 ในเดือนแรก](https://open-design.ai/pricing/?utm_source=github&utm_medium=referral&utm_campaign=seedance_26_launch&utm_content=readme_opentv_multimodal_plans_en)
+- 💻 **Local-First และรันพร้อมกันได้ไม่จำกัด** โฟลเดอร์ในเครื่องธรรมดา + แอปเดสก์ท็อป Electron แบบเนทีฟ ใช้งานได้ **โดยไม่ต้องล็อกอิน 100% ด้วย BYOK** (โมเดล `631+` ตัว) หรือล็อกอินด้วย **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_th)** เพื่อเข้าถึง LLM ระดับแนวหน้าและโมเดล multimodal แบบรวมศูนย์
+- 🎥 **[Seedance 2.6 พร้อมใช้งานบน OpenTV แล้ว · ลดสูงสุด 85.7% บนเดสก์ท็อป](https://open-design.ai/pricing/?utm_source=github&utm_medium=referral&utm_campaign=seedance_26_launch&utm_content=readme_opentv_multimodal_th)** — แผน Pro, Max และ Ultra แบบรายเดือนและรายปีรวม Seedance 2.6 ราคาครึ่งหนึ่งเป็นเวลา 7 วัน สำหรับแผน Ultra รายปีของ OpenTV ($200/เดือนในปีแรก) หากใช้เครดิต multimodal ทั้งหมดในช่วงโปรโมชัน จะลดต้นทุนวิดีโอ 720p ได้สูงสุด 85.7% เมื่อเทียบกับราคาทางการ [โปรโมชันบนเว็บ · ลดสูงสุด 60% สำหรับแผนรายปี · DeepSeek พร้อม Go เพียง $8 ในเดือนแรก](https://open-design.ai/pricing/?utm_source=github&utm_medium=referral&utm_campaign=seedance_26_launch&utm_content=readme_opentv_multimodal_plans_th)
 
 <a id="workspace"></a>
 
@@ -309,7 +309,7 @@ Read assets/scripts/, cast distinct character voices, generate panels with gpt-i
 
 </details>
 
-> OpenTV ไม่คิดค่าบริการซอฟต์แวร์ใด ๆ เพิ่มคีย์ของคุณเองได้ที่ **Settings → Providers** (AtlasCloud, Fal, WaveSpeed, OpenRouter, OpenAI-compatible) หรือล็อกอินด้วย **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)**
+> OpenTV ไม่คิดค่าบริการซอฟต์แวร์ใด ๆ เพิ่มคีย์ของคุณเองได้ที่ **Settings → Providers** (AtlasCloud, Fal, WaveSpeed, OpenRouter, OpenAI-compatible) หรือล็อกอินด้วย **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_th)**
 
 ### 3. วงจรการผลิตอัตโนมัติ
 
