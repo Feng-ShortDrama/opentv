@@ -31,3 +31,8 @@ test('AtlasCloud video timeout scales with requested duration and caps at 30 min
   assert.ok(atlasVideoTimeoutMs(45) > 300_000);
   assert.equal(atlasVideoTimeoutMs(200), 1_800_000);
 });
+
+test('HappyWan duration catalog exposes choices beyond the legacy 10 second fallback', () => {
+  const model = CURATED_MODELS.find(m => m.id === 'alibaba/happywan/image-to-video')!;
+  assert.ok(Math.max(...(model.capabilities?.durations ?? [])) > 10);
+});
