@@ -48,6 +48,16 @@ test('download failure fixtures restore PATH', () => {
   assert.equal((Reflect.get(globalThis.process, 'env') as NodeJS.ProcessEnv).PATH, ORIGINAL_PATH);
 });
 
+test('download 402 does not cancel queued workflow siblings', async (t) => {
+  const { studio, createVideoNode } = await createQuotaFixture(t, { videoQuota: 1, downloadFailureStatus: 402 });
+  const { project, canvas } = await studio.store.createProject({ name: 'Download sibling isolation' });
+  await studio.store.updateCanvas(project.id, canvas.id, { nodes: [createVideoNode('a', 'A', 'a'), createVideoNode('b', 'B', 'b')] });
+  const result = await studio.executor.runWorkflow(project.id, canvas.id, { all: true, concurrency: 1, stopOnError: false });
+  assert.equal(result.job.status, 'failed');
+  const after = await studio.store.getCanvas(project.id, canvas.id);
+  assert.equal(after.nodes.filter((node) => node.data.status === 'error').length, 2);
+});
+
 test('OPEND-7395: 6-node batch on quota=1 clears stale errors upfront, queues cleanly, reuses uploads, rotates key on 429, and never double-bills', async (t) => {
   const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 1 });
 
