@@ -19,7 +19,8 @@ export function structuredTrackingError(error: unknown): string | undefined {
     const billingCode = typeof rec.billing?.code === 'string' ? rec.billing.code.toLowerCase() : '';
     const errCode = typeof rec.code === 'string' ? rec.code.toLowerCase() : '';
     const status = typeof rec.status === 'number' ? rec.status : typeof rec.statusCode === 'number' ? rec.statusCode : undefined;
-    if (billingCode === 'insufficient_balance' || errCode === 'insufficient_balance' || (status === 402 && rec.phase !== 'download')) {
+    if (status === 402 && rec.phase === 'download') return 'runtime';
+    if (billingCode === 'insufficient_balance' || errCode === 'insufficient_balance' || status === 402) {
       return 'insufficient_balance';
     }
     if (billingCode === 'tier_limit_exceeded' || errCode === 'tier_limit_exceeded') {

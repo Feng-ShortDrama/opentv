@@ -48,6 +48,22 @@ test('download failure fixtures restore PATH', () => {
   assert.equal((Reflect.get(globalThis.process, 'env') as NodeJS.ProcessEnv).PATH, ORIGINAL_PATH);
 });
 
+for (const code of ['video_concurrency_limit_exceeded', 'tier_limit_exceeded'] as const) {
+  test(`download HTTP 429 ${code} keeps rate-limit classification after settlement`, async t => {
+    const { studio, createVideoNode } = await createQuotaFixture(t, {
+      downloadFailureStatus: 429,
+      downloadFailureCode: code,
+    });
+    const { project, canvas } = await studio.store.createProject({ name: `Download 429 ${code}` });
+    const node = createVideoNode('clip', 'Clip', `download-${code}`);
+    await studio.store.updateCanvas(project.id, canvas.id, { nodes: [node] });
+    await assert.rejects(studio.executor.runNode(project.id, canvas.id, node.id, { guarded: true }), /HTTP|Too many/);
+    const nodeAfter = (await studio.store.getCanvas(project.id, canvas.id)).nodes[0];
+    assert.equal(nodeAfter.data.errorCode, 'rate_limited');
+    assert.doesNotMatch(nodeAfter.data.errorMessage ?? '', /未扣费|No charge/i);
+  });
+}
+
 test('download 402 does not cancel queued workflow siblings', async (t) => {
   const { studio, createVideoNode } = await createQuotaFixture(t, { videoQuota: 1, downloadFailureStatus: 402 });
   const { project, canvas } = await studio.store.createProject({ name: 'Download sibling isolation' });
