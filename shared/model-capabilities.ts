@@ -1,4 +1,4 @@
-import { KEY_REQUIRED_PRESETS } from './compatible-provider.ts';
+import { requiresCompatibleKey } from './compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
 import { atlasUpscaler } from './atlas-upscaler.ts';
 import { canUseBuiltInVoice, speechSelection, type SpeechData } from './speech-selection.ts';
@@ -1042,7 +1042,7 @@ function hasCredentialedNonAtlasProvider(
     }
     if (p.kind === 'openai-compatible') {
       if (!p.baseUrl?.trim()) return false;
-      return !(p.id && KEY_REQUIRED_PRESETS.has(p.id)) || Boolean(p.hasApiKey || p.apiKey?.trim());
+      return !requiresCompatibleKey(p.id ?? '', p.baseUrl) || Boolean(p.hasApiKey || p.apiKey?.trim());
     }
     return false;
   });

@@ -9,7 +9,7 @@ import { appendTextPath } from './text-url.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { readErrorBody } from './error-body.ts';
-import { isArkProvider, isArkVideoModel } from '../../shared/compatible-provider.ts';
+import { agnesVideoFeatures, isArkProvider, isArkVideoModel } from '../../shared/compatible-provider.ts';
 import { arkImageFeatures, compatibleImageSpec } from '../../shared/ark-image.ts';
 import type { ModelDescriptor, ProviderTestResult } from '../../shared/types.ts';
 import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
@@ -24,7 +24,7 @@ function cleanBaseUrl(baseUrl: string): string {
   return trimmed;
 }
 
-function compatHeaders(apiKey?: string, extra: Record<string, string> = {}): Record<string, string> {
+export function compatHeaders(apiKey?: string, extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     'User-Agent': 'OpenTV/1.0',
     ...extra,
@@ -35,7 +35,7 @@ function compatHeaders(apiKey?: string, extra: Record<string, string> = {}): Rec
   return headers;
 }
 
-async function compatibleFetch(url: string | URL, init: RequestInit): Promise<Response> {
+export async function compatibleFetch(url: string | URL, init: RequestInit): Promise<Response> {
   if (!proxyOptions) return fetch(url, init);
   if (!dispatcher) initializeCompatibleProxy((await import('undici')).default);
   const options = dispatcher ? { ...init, dispatcher } : init;
@@ -246,7 +246,7 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   customModels?: ModelDescriptor[];
   onCatalogFailure?: (error?: unknown, retryAt?: () => number) => void;
 }): Promise<ModelDescriptor[]> {
-  const customSig = (opts.customModels ?? []).map((m) => m.id).join(',');
+  const customSig = JSON.stringify(opts.customModels ?? []);
   const key = catalogKey(opts);
   // A probe can restore discovery before an aggregate cache entry expires.
   const retryAt = () => failures.get(key)?.retryAt ?? 0;
@@ -266,6 +266,7 @@ export async function listCompatibleModels(opts: CatalogRequest & {
       ...(custom.modality === 'audio' && speechFeatures(custom.id, ark, custom)),
       ...(custom.modality === 'video' && isArkVideoModel(opts.providerId, opts.baseUrl, custom.id) &&
         arkVideoFeatures(custom.id, custom)),
+      ...(custom.modality === 'video' && agnesVideoFeatures(opts.baseUrl, custom.id)),
       providerId: opts.providerId,
       providerKind: 'openai-compatible',
     });
@@ -281,7 +282,7 @@ export async function listCompatibleModels(opts: CatalogRequest & {
       const id = typeof row?.id === 'string' ? row.id.trim() : '';
       if (!id || results.has(id)) continue;
       const lower = id.toLowerCase();
-      const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id) : undefined;
+      const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id) : agnesVideoFeatures(opts.baseUrl, id);
       const modality = video ? 'video' : /tts|speech|audio/.test(lower) || nonSpeech.test(id)
         ? 'audio'
         : /dall-e|image|flux|sdxl|gpt-image|nano[-_]?banana|(?:^|\/)(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
@@ -653,7 +654,7 @@ async function arkVideoContent(opts: ArkVideoOptions) {
   ];
 }
 
-function rememberArkTask(accepted: Map<string, Promise<string>>, key: string, pending: Promise<string>) {
+export function rememberCompatibleTask(accepted: Map<string, Promise<string>>, key: string, pending: Promise<string>) {
   accepted.set(key, pending);
   const forget = () => accepted.delete(key);
   void pending.then(() => setTimeout(forget, 60 * 60_000).unref(), forget);
@@ -696,7 +697,7 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<stri
     .update(JSON.stringify([opts.baseUrl, opts.apiKey, opts.idempotencyKey, payload])).digest('hex');
   signal.throwIfAborted();
   await opts.beforeDispatch?.();
-  if (key && !accepted.has(key)) rememberArkTask(accepted, key, submit());
+  if (key && !accepted.has(key)) rememberCompatibleTask(accepted, key, submit());
   const id = await (key ? accepted.get(key)! : submit());
   for (;;) {
     const task = await taskRequest(`${tasks}/${encodeURIComponent(id)}`);

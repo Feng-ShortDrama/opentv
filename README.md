@@ -311,6 +311,13 @@ Read assets/scripts/, cast distinct character voices, generate panels with gpt-i
 
 > OpenTV charges zero software subscription fees. Add your own keys under **Settings → Providers** (AtlasCloud, Fal, WaveSpeed, OpenRouter, OpenAI-compatible) or sign in to **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)**.
 
+For **Agnes text-to-video**, add an OpenAI-compatible provider with the base URL for your key
+([China](https://agnes-ai.cn/zh-Hans/docs/agnes-video-25) `https://api.agnes-ai.cn/v1` or
+[international](https://agnes-ai.com/en/docs/agnes-video-25) `https://apihub.agnes-ai.com/v1`).
+Save and sync models, then select an available `agnes-video-2.5`, `agnes-video-2.5-flash` or
+`agnes-video-3.0-preview` on a video node. Flash uses 720p. For Preview, use 1080p, 16:9 and
+5 seconds. Local frames and references are unsupported. Generation may incur provider charges.
+
 ### 3. Automated Production Loop
 
 1. **Script Breakdown & Casting**: Extract characters, locations, props, and assign voices.

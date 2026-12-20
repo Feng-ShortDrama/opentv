@@ -15,7 +15,7 @@ import {
 } from '../../shared/ui-preferences.ts';
 import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
-import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
+import { agnesVideoFeatures, compatibleMediaFallback, isArkMediaModel, isArkProvider, isCompatibleVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -765,7 +765,7 @@ type ModelCatalog = { models: ModelDescriptor[]; warnings: ModelCatalogWarning[]
 
 export class ProviderService {
   readonly configPath: string;
-  private readonly arkTasks = new Map<string, Promise<string>>();
+  private readonly compatibleVideoTasks = new Map<string, Promise<string>>();
   private writeQueue: Promise<void> = Promise.resolve();
   private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; retries: Array<() => number>; request: number }>();
   private readonly modelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
@@ -2092,10 +2092,7 @@ export class ProviderService {
             if (!baseUrl) return false;
             if (fallbackModality === 'text') return true;
             if (fallbackModality === 'video') {
-              return (
-                Boolean(customProvider.apiKey?.trim()) &&
-                isArkVideoModel(customProvider.id, baseUrl, resolvedId)
-              );
+              return Boolean(customProvider.apiKey?.trim()) && isCompatibleVideoModel(customProvider.id, baseUrl, resolvedId);
             }
             const hasExplicitModalityDefault =
               fallbackModality === 'image'
@@ -2536,7 +2533,7 @@ export class ProviderService {
           isByokProviderReady(p) &&
           (modality !== 'video' ||
             p.kind !== 'openai-compatible' ||
-            Boolean(p.baseUrl?.trim() && isArkVideoModel(p.id, p.baseUrl, rawModel))),
+            Boolean(p.baseUrl?.trim() && isCompatibleVideoModel(p.id, p.baseUrl, rawModel))),
       );
       if (readyByok.length > 0) {
         const resolvedAlias = resolveModelAlias(rawModel);
@@ -3020,9 +3017,11 @@ export class ProviderService {
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
-      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
+      const agnes = agnesVideoFeatures(provider.baseUrl, model.id);
+      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError(agnes ? 'Agnes API key is missing.' : 'Volcengine Ark API key is missing.');
       await req.onQueueState?.({ status: 'running', reason: 'direct' });
-      const result = await generateArkVideo({ ...req, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id }, this.arkTasks);
+      const generate = agnes ? (await import('./agnes-video.ts')).generateAgnesVideo : generateArkVideo;
+      const result = await generate({ ...req, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id }, this.compatibleVideoTasks);
       return {
         modelId: model.id,
         providerId: provider.id,

@@ -1,5 +1,5 @@
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
-import { isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
+import { agnesVideoFeatures, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
 import { isLocalCodingAgentModel } from '../../../shared/local-agent-models.ts';
 
 const LOCAL_ONLY_NODE_TYPES = new Set<CanvasNode['type']>([
@@ -51,7 +51,7 @@ function isRemoteByokReady(provider: ProviderConfig): boolean {
   return Boolean(provider.hasApiKey || provider.apiKey?.trim());
 }
 
-function isArkCompatibleVideoReady(
+function isCompatibleVideoReady(
   provider: ProviderConfig,
   node?: CanvasNode,
   models?: readonly ModelDescriptor[],
@@ -61,9 +61,12 @@ function isArkCompatibleVideoReady(
   if (!provider.hasApiKey && !provider.apiKey?.trim()) return false;
   const nodeModel = node?.data.model?.trim();
   if (nodeModel && isArkVideoModel(provider.id, baseUrl, nodeModel)) return true;
+  const matchesAgnes = (id: string) => (!node?.data.providerId || node.data.providerId === provider.id) &&
+    (!nodeModel || nodeModel === id) && Boolean(agnesVideoFeatures(baseUrl, id));
+  if (nodeModel && matchesAgnes(nodeModel)) return true;
   if (
     provider.customModels?.some(
-      (model) => model.modality === 'video' && isArkVideoModel(provider.id, baseUrl, model.id),
+      (model) => model.modality === 'video' && (isArkVideoModel(provider.id, baseUrl, model.id) || matchesAgnes(model.id)),
     )
   ) {
     return true;
@@ -74,7 +77,7 @@ function isArkCompatibleVideoReady(
         model.providerId === provider.id &&
         model.modality === 'video' &&
         model.available !== false &&
-        isArkVideoModel(provider.id, baseUrl, model.id),
+        (isArkVideoModel(provider.id, baseUrl, model.id) || matchesAgnes(model.id)),
     )
   ) {
     return true;
@@ -89,9 +92,8 @@ function providerCoversNodeType(
   models?: readonly ModelDescriptor[],
 ): boolean {
   if (!isRemoteByokReady(provider)) return false;
-  // OpenAI-compatible endpoints only support video generation for Ark Seedance endpoints (OPEND-7131 / OPEND-7156).
   if (nodeType === 'video' && provider.kind === 'openai-compatible') {
-    return isArkCompatibleVideoReady(provider, node, models);
+    return isCompatibleVideoReady(provider, node, models);
   }
   // Media-only providers (fal / wavespeed) do not support text/script/director LLM runs.
   if (
