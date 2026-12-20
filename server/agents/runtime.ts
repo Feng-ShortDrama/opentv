@@ -4053,7 +4053,7 @@ ${choiceHint}
           const timeout = setTimeout(() => {
             if (settled) return;
             settled = true;
-            const message = `No progress for ${idleSeconds}s. Check job status before retrying.`;
+            const message = `${dsh && fullText.trim() ? 'DSH response incomplete. ' : ''}No progress for ${idleSeconds}s. Check job status before retrying.`;
             abortSignal.removeEventListener('abort', onAbort);
             void stopAndCloseChild(child).then(
               () => reject(dsh ? dshFailure('timeout', message) : new Error(message)), reject,

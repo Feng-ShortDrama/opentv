@@ -206,8 +206,9 @@ else if (mode === 'ok') console.log('recovered');
 else if (mode === 'hang') {
   const pids = [process.pid];
   if (process.platform === 'win32') pids.push(require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], {stdio:'ignore'}).pid);
+  process.on('SIGTERM', () => {});
   fs.writeFileSync(__dirname + '/hang.pids', JSON.stringify(pids));
-  process.on('SIGTERM', () => {}); emit({type:'assistant.delta',delta:'draft'}); setInterval(() => {}, 1000);
+  emit({type:'assistant.delta',delta:'draft'}); setInterval(() => {}, 1000);
 }
 else if (mode === 'preerror') { emit({type:'error',message:'PRIVATE'}); process.exit(); }
 else {
@@ -268,11 +269,14 @@ test('DSH preserves incomplete answers, requires completion evidence and retries
 test('DSH idle timeout exits child before rejecting', { timeout: 15_000 }, async t => {
   const { runtime, projectId, dir } = await fixture(t, 'dsh', dshScript);
   const { id } = await runtime.createSession(projectId, { agentId: 'dsh' });
-  setDshIdleTimeoutForTests(0.35);
+  setDshIdleTimeoutForTests(1);
   t.after(() => setDshIdleTimeoutForTests(undefined));
   const pending = runtime.sendMessage(projectId, id, { content: 'CASE:hang' });
   const rejection = assert.rejects(pending, { code: 'dsh_timeout' });
   await rejection;
+  const saved = await runtime.getSession(projectId, id);
+  assert.equal(saved?.messages.at(-1)?.phase, 'partial_answer');
+  assert.match(saved?.error ?? '', /incomplete/);
   const pids: number[] = JSON.parse(await readFile(path.join(dir, 'hang.pids'), 'utf8'));
   for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 });
