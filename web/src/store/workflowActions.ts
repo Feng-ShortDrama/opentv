@@ -319,7 +319,8 @@ export async function runNode(
       return;
     }
     if (canUpdate) {
-      const errorMessage = isOpenDesignVideoDownloadError(err) && err instanceof Error ? err.message : msg;
+      const rawErrorMessage = err instanceof Error ? err.message : '';
+      const errorMessage = isOpenDesignVideoDownloadError(rawErrorMessage) ? rawErrorMessage : msg;
       get().updateNode(nodeId, { status: 'error', errorMessage, errorCode }, false);
     }
     if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {

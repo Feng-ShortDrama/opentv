@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
 import { formatConsumerAgentError, formatAgentToolSummary } from '../shared/agent-utils.ts';
-import { classifyNodeError } from '../web/src/utils/monetization.ts';
+import { classifyNodeError, nodeErrorHookId } from '../web/src/utils/monetization.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
 import { isOpenDesignVideoDownloadError } from '../shared/video-download-error.ts';
 import { classifyDiagnosticError } from '../server/diagnostics.ts';
+import { OpenDesignMediaError } from '../server/providers/opendesign.ts';
+import { operationFailure } from '../server/workflows/http-jobs.ts';
+import { ApiError } from '../web/src/api/job-poll.ts';
+import { linkBilling } from '../web/src/utils/linkBilling.ts';
 
 const forbidden = /未扣费|not charged|no charge/i;
 
@@ -17,18 +19,19 @@ function assertDownloadFailureCopy(text: string, locale: 'zh-CN' | 'en-US') {
 }
 
 test('video download failures never use pre-charge quota copy for 402 or 429 responses', () => {
-  const cases = [
-    'OpenDesign video download HTTP 402: {"code":"insufficient_balance"}',
-    'OpenDesign video download HTTP 429: {"code":"video_concurrency_limit_exceeded"}',
-    'OpenDesign video download HTTP 429: {"code":"tier_limit_exceeded"}',
-  ];
-  for (const raw of cases) {
-    assert.equal(classifyNodeError(new Error(raw)), undefined);
-    assertDownloadFailureCopy(formatUserError(raw, 'zh-CN', { errorCode: 'insufficient_balance' }), 'zh-CN');
-    assertDownloadFailureCopy(formatUserError(raw, 'en-US', { errorCode: 'rate_limited' }), 'en-US');
-    assertDownloadFailureCopy(formatConsumerAgentError(raw, true).summary, 'zh-CN');
-    assertDownloadFailureCopy(formatConsumerAgentError(raw, false).summary, 'en-US');
-    assertDownloadFailureCopy(formatAgentToolSummary({ tool: 'opentv_run_workflow', summary: raw }, true)!, 'zh-CN');
+  for (const body of ['{"code":"video_concurrency_limit_exceeded"}', '{"code":"tier_limit_exceeded"}', '{"code":"rate_limited"}']) {
+    const serverError = new OpenDesignMediaError('video', 429, body, undefined, undefined, 'download');
+    assert.match(serverError.message, /OpenDesign video download HTTP 429/i);
+    const failure = operationFailure(serverError);
+    assert.deepEqual(failure, { status: 429, code: 'rate_limited', phase: 'download' });
+    const apiError = new ApiError(serverError.message, 429, failure);
+    assert.equal(isOpenDesignVideoDownloadError(apiError), true);
+    assert.equal(classifyNodeError(apiError), undefined);
+    assertDownloadFailureCopy(formatUserError(apiError, 'zh-CN'), 'zh-CN');
+    assertDownloadFailureCopy(formatUserError(apiError, 'en-US'), 'en-US');
+    assertDownloadFailureCopy(formatConsumerAgentError(serverError.message, true).summary, 'zh-CN');
+    assertDownloadFailureCopy(formatConsumerAgentError(serverError.message, false).summary, 'en-US');
+    assertDownloadFailureCopy(formatAgentToolSummary({ tool: 'opentv_run_workflow', summary: serverError.message }, true)!, 'zh-CN');
   }
 });
 
@@ -57,22 +60,33 @@ test('download phase objects bypass billing classification and still get the rec
   assert.equal(classifyNodeError(error), undefined);
   assertDownloadFailureCopy(formatUserError(error, 'zh-CN'), 'zh-CN');
   assert.equal(classifyDiagnosticError({ ...error, message: 'OpenDesign video download HTTP 402: {"code":"insufficient_balance"}' }).category, 'media_error');
-  assert.notEqual(classifyDiagnosticError('OpenDesign video download HTTP 402: {"code":"insufficient_balance"}').category, 'insufficient_balance');
+  assert.deepEqual(classifyDiagnosticError('HTTP 500 OpenDesign video download HTTP 402: {"code":"insufficient_balance"}'), {
+    category: 'media_error',
+    httpStatus: 500,
+  });
+  assert.deepEqual(operationFailure(new OpenDesignMediaError('video', 402, '{"code":"insufficient_balance"}', undefined, undefined, 'download')), {
+    status: 402,
+    phase: 'download',
+  });
+  assert.equal(classifyDiagnosticError('OpenDesign video download HTTP 429: {"code":"rate_limited"}').category, 'media_error');
+  assert.equal(classifyDiagnosticError({ phase: 'download', status: 401, message: 'session expired' }).category, 'auth_required');
 });
 
 test('video download toast never carries a billing card that hides its recovery copy', async () => {
-  const source = await readFile(path.join(process.cwd(), 'web/src/store/useAppStore.ts'), 'utf8');
-  const start = source.indexOf('export function linkBilling');
-  const end = source.indexOf('\n}', start);
-  assert.ok(start >= 0 && end > start);
-  assert.match(source.slice(start, end), /isOpenDesignVideoDownloadError/);
+  const error = new ApiError('OpenDesign video download HTTP 402: {"code":"insufficient_balance"}', 402, {
+    status: 402,
+    phase: 'download',
+    billing: { code: 'insufficient_balance', rechargeUrl: 'https://go.open-design.ai/' },
+  });
+  assert.equal(isOpenDesignVideoDownloadError(error), true);
+  assert.equal(classifyNodeError(error), undefined);
+  assert.equal(linkBilling(error), undefined);
+  assert.equal(nodeErrorHookId('insufficient_balance', true), null);
+  assert.equal(nodeErrorHookId('tier_limit_exceeded', true), null);
+  assert.equal(nodeErrorHookId('insufficient_balance', false), 'node_402_topup');
 });
 
-test('NodeFrame does not report a paywall exposure when its video download CTA is hidden', async () => {
-  const source = await readFile(path.join(process.cwd(), 'web/src/components/canvas/nodes/NodeFrame.tsx'), 'utf8');
-  const hookStart = source.indexOf('const errorHookId =');
-  const hookEnd = source.indexOf('const [errorEntryId', hookStart);
-  assert.ok(hookStart >= 0 && hookEnd > hookStart);
-  assert.match(source.slice(hookStart, hookEnd), /isVideoDownloadFailure/);
-  assert.ok(source.indexOf('const isVideoDownloadFailure =') < hookStart);
+test('download auth errors retain auth classification through nested API response objects', () => {
+  assert.equal(classifyNodeError({ phase: 'download', message: 'OpenDesign video download HTTP 401: session expired' }), 'auth_expired');
+  assert.equal(classifyNodeError({ body: { phase: 'download', status: 401, authExpired: true } }), 'auth_expired');
 });

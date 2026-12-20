@@ -7,7 +7,10 @@ import type { LocalAgentInfo, WorkflowJob } from '../shared/types.ts';
 import { BUILTIN_LOCAL_AGENTS } from './agents/discovery.ts';
 import type { MediaToolStatus } from './media/ffmpeg.ts';
 import type { ProviderService } from './providers/store.ts';
-import { isOpenDesignVideoDownloadError } from '../shared/video-download-error.ts';
+import {
+  isOpenDesignVideoDownloadAuthExpiredMessage,
+  isOpenDesignVideoDownloadError,
+} from '../shared/video-download-error.ts';
 
 // Even the suffix of a home-relative path can contain private directory names.
 function homeMarker(file: unknown) {
@@ -196,9 +199,12 @@ export function classifyDiagnosticError(raw: unknown): {
   const lower = withoutUrls.toLowerCase();
 
   // A settled video can fail while downloading its finished MP4. Its response
-  // may contain the original 402 billing keyword, which must not be classified
-  // as a pre-charge balance rejection.
-  if (httpStatus === 402 && isOpenDesignVideoDownloadError(raw)) {
+  // may contain the original billing keyword or an outer HTTP 500 wrapper.
+  // Classify it before generic balance and rate-limit rules.
+  if (isOpenDesignVideoDownloadError(raw)) {
+    if (httpStatus === 401 || isOpenDesignVideoDownloadAuthExpiredMessage(withoutUrls)) {
+      return { category: 'auth_required', httpStatus };
+    }
     return { category: 'media_error', httpStatus };
   }
   if (httpStatus === 402 || /insufficient[_\s-]?balance|not enough credit|余额不足|top[\s-]?up/.test(lower)) {

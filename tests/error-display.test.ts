@@ -96,7 +96,7 @@ describe('formatUserError', () => {
     );
     assert.equal(
       formatUserError('OpenDesign image submit HTTP 429: too many requests', 'zh-CN'),
-      '当前生成请求较多，请稍候几秒再试',
+      '当前生成请求较多，请稍候几秒再试（未扣费）',
     );
     assert.equal(
       formatUserError('OpenDesign video submit HTTP 503: Service Unavailable', 'zh-CN'),

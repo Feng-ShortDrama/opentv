@@ -21,7 +21,7 @@ import { validateCanvasNodeMediaHealth } from '@shared/node-validation';
 import { isOpenDesignVideoDownloadError } from '@shared/video-download-error';
 import type { CanvasNodeData, NodeType } from '@shared/types';
 import { membership } from '@/i18n/membership';
-import { isPaidMultimodalPlan } from '@/utils/monetization';
+import { isPaidMultimodalPlan, nodeErrorHookId } from '@/utils/monetization';
 import { planLabel, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { formatUserError, isContentSafetyError } from '@/utils/errorDisplay';
@@ -125,14 +125,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isError = data.status === 'error';
   const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
   const isVideoDownloadFailure = isOpenDesignVideoDownloadError(data.errorMessage);
-  const errorHookId =
-    data.errorCode === 'insufficient_balance' && !isVideoDownloadFailure
-      ? 'node_402_topup'
-      : data.errorCode === 'tier_limit_exceeded' && !isVideoDownloadFailure
-        ? 'node_403_upgrade'
-        : data.errorCode === 'auth_expired'
-          ? 'session_expired_401'
-          : null;
+  const errorHookId = nodeErrorHookId(data.errorCode, isVideoDownloadFailure);
   const [errorEntryId, setErrorEntryId] = useState<string>(() => createTrackingEntryId());
   useElementViewed(
     Boolean(isError && errorHookId) && (pricingEnabled || data.errorCode === 'auth_expired'),

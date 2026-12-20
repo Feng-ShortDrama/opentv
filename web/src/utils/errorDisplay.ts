@@ -125,8 +125,8 @@ function formatByErrorCode(code: UserErrorCode, raw: string, isZh: boolean): str
       : 'Video generation concurrency limit reached. Wait for a running video to finish and try again.';
   }
   return isZh
-    ? '当前生成请求较多，请稍候几秒再试'
-    : 'Too many requests right now. Wait a few seconds and try again.';
+    ? '当前生成请求较多，请稍候几秒再试（未扣费）'
+    : 'Too many requests right now. Wait a few seconds and try again (not charged).';
 }
 
 const ZH_EXACT_FALLBACKS: Array<[RegExp, string]> = [
