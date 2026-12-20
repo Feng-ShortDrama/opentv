@@ -158,7 +158,7 @@ paths and fragments are rejected.
 ## OpenDesign Cloud connector
 
 Keep npm optional dependencies enabled. The root lock pins
-`@powerformer/vela-cli` 0.1.14. Native builds for macOS arm64/x64, Windows
+`@powerformer/vela-cli` 0.1.15. Native builds for macOS arm64/x64, Windows
 x64 and Linux x64 copy its platform-specific vela executable into
 `resources/app-server/connector`. The prebuild check fails before Vite if a native package is missing.
 To recover from `npm ci --omit=optional`, run `npm ci --include=optional`
