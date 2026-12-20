@@ -23,7 +23,6 @@ import type {
 } from '../../shared/types.ts';
 import { atlasVideoTimeoutMs, withDurationSchema } from './atlascloud-durations.ts';
 import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
-
 export const ATLASCLOUD_USER_AGENT = 'OpenTV/1.0';
 export const DEFAULT_ATLASCLOUD_BASE_URL = 'https://api.atlascloud.ai';
 
@@ -322,7 +321,8 @@ export async function fetchAtlasCloudModels(options: {
       const speech = model.modality === 'audio' && isAtlasTtsModel(model.id, model.categories);
       if (!speech && !atlasUpscaler(model) && model.modality !== 'video') return;
       const schema = await readAtlasSchema(model.id, schemaUrls.get(model.id), options.signal, options.forceRefresh);
-      liveMap.set(model.id, model.modality === 'video' ? withDurationSchema(model, schema) : speech ? withSpeechSchema(model, schema) : withUpscaleSchema(model, schema));
+      const withModelSchema = model.modality === 'video' ? withDurationSchema(model, schema) : speech ? withSpeechSchema(model, schema) : model;
+      liveMap.set(model.id, atlasUpscaler(model) ? withUpscaleSchema(withModelSchema, schema) : withModelSchema);
     }));
     const ordered: ModelDescriptor[] = [];
     for (const preset of CURATED_MODELS) {
