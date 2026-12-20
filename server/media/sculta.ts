@@ -337,6 +337,10 @@ async function runSubprocess(
 
     child.on('close', (code) => {
       if (stopping && !settled) return;
+      if (stdinError && code !== 0 && !stderrChunks.length) {
+        finish(Object.assign(new Error('Sculta failed to receive stdin.'), { code: 'process', cause: stdinError }));
+        return;
+      }
       if (code === 0 && stdinError) {
         finish(Object.assign(new Error('Sculta failed to receive stdin.'), { code: 'process', cause: stdinError }));
         return;
