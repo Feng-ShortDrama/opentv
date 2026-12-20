@@ -49,12 +49,15 @@ export async function resolverFile(cache, url, { sha256, size }, download = fetc
 
 export function resolverSourceUrl(version, { commit, releaseTag, refType } = {}) {
   if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version)) throw new Error('Invalid desktop version');
-  if (releaseTag || refType === 'tag') {
+  const tag = typeof releaseTag === 'string' ? releaseTag.trim() : '';
+  if (releaseTag !== undefined && (!tag || !/^v?\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(tag))) throw new Error('Invalid release tag');
+  if (commit !== undefined && (typeof commit !== 'string' || !/^[0-9a-f]{40}$/i.test(commit.trim()))) throw new Error('Invalid commit SHA');
+  if (tag || refType === 'tag') {
     const { updateFeedOrigin, updateFeedPrefix } = brand.internal;
     const channel = version.includes('-') ? 'test' : 'stable';
     return `${updateFeedOrigin}/${updateFeedPrefix}/${channel}/${version}/resolver-sources.tar`;
   }
-  const sha = commit || 'main';
+  const sha = commit?.trim() || 'main';
   return `https://github.com/nexu-io/opentv/blob/${sha}/scripts/release/resolver-sources.py`;
 }
 
@@ -68,8 +71,9 @@ export async function stageResolver(platform, arch, desktop = path.resolve(impor
   const asset = platform === 'darwin' ? baseline.darwinDesktop : baseline[platform];
   const desktopPackage = JSON.parse(await readFile(path.join(desktop, 'package.json'), 'utf8'));
   const runtime = env ?? globalThis['process']?.env ?? {};
-  let commit = runtime.GITHUB_SHA?.trim();
-  if (!commit) { try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: desktop, encoding: 'utf8' }).trim(); } catch { /* fail-open: use the documented main fallback when git is unavailable */ } }
+  const isTag = runtime.RELEASE_TAG?.trim() || runtime.GITHUB_REF_TYPE === 'tag';
+  let commit;
+  if (!isTag) { try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: desktop, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { commit = runtime.GITHUB_SHA?.trim(); } }
   const sourceUrl = resolverSourceUrl(desktopPackage.version, { commit, releaseTag: runtime.RELEASE_TAG, refType: runtime.GITHUB_REF_TYPE });
   const release = 'https://github.com/yt-dlp/yt-dlp/releases/download/' + baseline.version;
   const cache = path.join(desktop, '.media-src');
