@@ -203,7 +203,12 @@ else if (mode === 'tool') emit({type:'tool_result', callId:'x', status:'complete
 else if (mode === 'failedTool') emit({type:'tool_result', status:'error', result:'PRIVATE'});
 else if (mode === 'done') emit({type:'final',reason:{kind:'completed'},text:''});
 else if (mode === 'ok') console.log('recovered');
-else if (mode === 'hang') { fs.writeFileSync(__dirname + '/hang.pid', String(process.pid)); setInterval(() => {}, 1000); }
+else if (mode === 'hang') {
+  const pids = [process.pid];
+  if (process.platform === 'win32') pids.push(require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], {stdio:'ignore'}).pid);
+  fs.writeFileSync(__dirname + '/hang.pids', JSON.stringify(pids));
+  process.on('SIGTERM', () => {}); emit({type:'assistant.delta',delta:'draft'}); setInterval(() => {}, 1000);
+}
 else if (mode === 'preerror') { emit({type:'error',message:'PRIVATE'}); process.exit(); }
 else {
   if (mode === 'abort') {
@@ -263,14 +268,13 @@ test('DSH preserves incomplete answers, requires completion evidence and retries
 test('DSH idle timeout exits child before rejecting', { timeout: 15_000 }, async t => {
   const { runtime, projectId, dir } = await fixture(t, 'dsh', dshScript);
   const { id } = await runtime.createSession(projectId, { agentId: 'dsh' });
-  setDshIdleTimeoutForTests(0.05);
+  setDshIdleTimeoutForTests(0.35);
   t.after(() => setDshIdleTimeoutForTests(undefined));
   const pending = runtime.sendMessage(projectId, id, { content: 'CASE:hang' });
   const rejection = assert.rejects(pending, { code: 'dsh_timeout' });
-  await new Promise(resolve => setTimeout(resolve, 150));
   await rejection;
-  const pid = Number(await readFile(path.join(dir, 'hang.pid'), 'utf8'));
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  const pids: number[] = JSON.parse(await readFile(path.join(dir, 'hang.pids'), 'utf8'));
+  for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 });
 
 test('DSH cancellation wins over errors and permits an explicit retry', { timeout: 15_000 }, async t => {
@@ -357,8 +361,8 @@ async function textNodeRunner(t: TestContext) {
   const { generateLocalAgentText, setLocalAgentBinaryResolverForTests } = await import('../../server/providers/local-agent-text.ts');
   setLocalAgentBinaryResolverForTests(() => path.join(dir, process.platform === 'win32' ? 'dsh.cmd' : 'dsh'));
   t.after(() => setLocalAgentBinaryResolverForTests(null));
-  const run = (mode: string, signal?: AbortSignal) => generateLocalAgentText({
-    agentId: 'dsh', messages: [{ role: 'user', content: 'CASE:' + mode }], signal,
+  const run = (mode: string, signal?: AbortSignal, onDelta?: (delta: string) => void) => generateLocalAgentText({
+    agentId: 'dsh', messages: [{ role: 'user', content: 'CASE:' + mode }], signal, onDelta,
   });
   return Object.assign(run, { dir });
 }
@@ -366,15 +370,10 @@ async function textNodeRunner(t: TestContext) {
 test('DSH text node cancellation waits for the child process to exit', { timeout: 15_000 }, async t => {
   const run = await textNodeRunner(t);
   const controller = new AbortController();
-  const pending = run('abort', controller.signal);
+  const pending = run('abort', controller.signal, delta => { if (delta === 'draft') controller.abort(); });
   const pidsPath = path.join(run.dir, 'abort.pids');
-  for (let i = 0; i < 100; i++) {
-    try { await stat(pidsPath); break; } catch { await new Promise(resolve => setTimeout(resolve, 20)); }
-  }
-  controller.abort();
   await assert.rejects(pending, /conversation stopped|aborted/i);
   const pids: number[] = JSON.parse(await readFile(pidsPath, 'utf8'));
-  if (process.platform === 'win32') t.skip('Windows process-tree assertion requires a Windows runner');
   for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 });
 
