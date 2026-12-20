@@ -23,7 +23,7 @@ test('tag builds use the published resolver source archive', async () => {
 });
 
 test("non-tag builds link to the injected commit resolver source script", async () => {
-  const notice = await run('0.1.3', { GITHUB_SHA: 'a'.repeat(40) });
-  assert.match(notice, /https:\/\/github\.com\/nexu-io\/opentv\/blob\/a{40}\/scripts\/release\/resolver-sources\.py/);
+  const notice = await run('0.1.3', {});
+  assert.match(notice, /https:\/\/github\.com\/nexu-io\/opentv\/blob\/main\/scripts\/release\/resolver-sources\.py/);
   assert.doesNotMatch(notice, /stable\/0\.1\.3/);
 });

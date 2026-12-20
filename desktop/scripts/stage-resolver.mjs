@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -73,10 +72,7 @@ export async function stageResolver(platform, arch, desktop = path.resolve(impor
   const desktopPackage = JSON.parse(await readFile(path.join(desktop, 'package.json'), 'utf8'));
   const runtime = env ?? globalThis['process']?.env ?? {};
   const releaseTag = runtime.RELEASE_TAG?.trim() || undefined;
-  const isTag = releaseTag || runtime.GITHUB_REF_TYPE === 'tag';
-  let commit;
-  if (!isTag) { try { const env = { ...globalThis['process']?.env }; for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[key]; commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: desktop, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env }).trim() || undefined; } catch { commit = runtime.GITHUB_SHA?.trim() || undefined; } }
-  const sourceUrl = resolverSourceUrl(desktopPackage.version, { commit, releaseTag, refType: runtime.GITHUB_REF_TYPE });
+  const sourceUrl = resolverSourceUrl(desktopPackage.version, { releaseTag, refType: runtime.GITHUB_REF_TYPE });
   const release = 'https://github.com/yt-dlp/yt-dlp/releases/download/' + baseline.version;
   const cache = path.join(desktop, '.media-src');
   const dir = path.join(desktop, '.stage', 'resolver');
