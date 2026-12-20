@@ -213,7 +213,7 @@ function resolveH3cPaths(baseUrl?: string, notes?: string): { bin: string; model
     modelDir = path.join(defaultInstallDir, 'models', 'MiniMax-H3');
   }
 
-  return { bin, modelDir };
+  return { bin: path.basename(bin) !== bin ? path.resolve(bin) : bin, modelDir };
 }
 
 export async function testLocalVideoConnection(

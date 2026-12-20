@@ -1,5 +1,4 @@
 import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
-import { isArkVideoModel } from '../../shared/compatible-provider.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import type { LocalVideoEngine } from './local-video.ts';
 
@@ -42,8 +41,7 @@ export function routedH3Model(providers: ProviderConfig[], raw: string, provider
     const dynamic = providers.some(p => p.enabled && p.kind === 'openai-compatible' && (
       p.customModels?.some(m => m.modality === model.modality &&
         (m.id.toLowerCase() === alias || m.aliases?.some(a => a.toLowerCase() === alias))) ||
-      (model.modality === 'video' && isArkVideoModel(p.id, p.baseUrl ?? '', alias)) ||
-      (model.modality === 'image' && Boolean(p.baseUrl))
+      (model.modality === 'image' && Boolean(p.baseUrl?.trim()))
     ));
     if (dynamic || providers.some(p => p.enabled && p.kind !== 'local-video' && p.customModels?.some(m =>
       m.id.toLowerCase() === alias || m.aliases?.some(a => a.toLowerCase() === alias)))) {

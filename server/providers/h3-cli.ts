@@ -6,9 +6,10 @@ import { localFailure, localFileFailure } from './local-diagnostics.ts';
 // Unbundled installations may use their own layout. Let the selected CLI validate it.
 export async function probeH3cWeights(bin: string, modelDir: string): Promise<boolean> {
   try {
-    const resolvedBin = path.resolve(bin);
-    const cwd = path.dirname(resolvedBin);
-    if (!(await readdir(path.resolve(cwd, modelDir))).length) return false;
+    const hasPath = path.basename(bin) !== bin;
+    const resolvedBin = hasPath ? path.resolve(bin) : bin;
+    const cwd = hasPath ? path.dirname(resolvedBin) : undefined;
+    if (!(await readdir(path.resolve(cwd ?? process.cwd(), modelDir))).length) return false;
     await runCommand(resolvedBin, ['--info', '-d', modelDir], { cwd, timeout: 30_000 });
     return true;
   } catch {
