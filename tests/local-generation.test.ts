@@ -146,6 +146,7 @@ test('local CLI resource errors identify the failed operation without disclosing
 test('custom h3.c missing weights is rejected before dispatch guard', { skip: process.platform === 'win32' }, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'local h3 preflight-'));
   t.after(() => rm(home, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => home);
   const bin = path.join(home, 'h3');
   await writeFile(bin, '#!/usr/bin/env node\nprocess.exit(0);');
   await chmod(bin, 0o755);
@@ -173,6 +174,7 @@ test('custom h3.c missing weights is rejected before dispatch guard', { skip: pr
 test('h3.c spawn failures are reported as executable errors without paths', { skip: process.platform === 'win32' }, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'local h3 spawn-'));
   t.after(() => rm(home, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => home);
   const parentFile = path.join(home, 'not-a-directory');
   await writeFile(parentFile, 'fixture');
   const bin = path.join(parentFile, 'h3');
@@ -194,6 +196,7 @@ test('h3.c spawn failures are reported as executable errors without paths', { sk
 test('h3.c asynchronous spawn failures are executable errors without paths', { skip: process.platform === 'win32' }, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'local h3 async spawn-'));
   t.after(() => rm(home, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => home);
   const bin = path.join(home, 'h3');
   const modelDir = path.join(home, 'models');
   await mkdir(modelDir);

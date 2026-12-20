@@ -33,7 +33,7 @@ export async function probeH3cWeights(
       throw error;
     }
     // A normally-started CLI that rejects --info means its model directory is not usable.
-    if (typeof code === 'number' || code === null || typeof code === 'string') return false;
+    if (typeof code === 'number' || code === null) return false;
     throw error;
   }
   try {

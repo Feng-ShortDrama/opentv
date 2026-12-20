@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -50,4 +52,23 @@ test('h3.c probes classify unusable weight directories and signalled info failur
   await writeFile(killedBin, '#!/usr/bin/env node\nprocess.kill(process.pid, "SIGTERM");');
   await chmod(killedBin, 0o755);
   assert.equal(await probeH3cWeights(killedBin, path.join(dir, 'models')), false);
+});
+
+test('h3.c probes preserve unexpected Node errors instead of treating them as missing weights', { skip: process.platform === 'win32' }, async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-h3-cli-unexpected-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, 'h3');
+  const modelDir = path.join(dir, 'models');
+  await mkdir(modelDir);
+  await writeFile(path.join(modelDir, 'fixture'), 'weights');
+  const originalSpawn = childProcess.spawn;
+  const spawnMock = t.mock.method(childProcess, 'spawn', (file: string, args: string[], opts: childProcess.SpawnOptions) => {
+    if (file !== bin) return originalSpawn(file, args, opts);
+    const child = originalSpawn(process.execPath, ['-e', 'process.exit(0)'], opts);
+    queueMicrotask(() => child.emit('error', Object.assign(new Error('unexpected Node failure'), { code: 'ERR_INVALID_ARG_TYPE' })));
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { spawnMock.mock.restore(); syncBuiltinESMExports(); });
+  await assert.rejects(probeH3cWeights(bin, modelDir), error => (error as NodeJS.ErrnoException).code === 'ERR_INVALID_ARG_TYPE');
 });
