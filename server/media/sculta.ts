@@ -298,6 +298,8 @@ async function runSubprocess(
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let settled = false;
+    let stdinError: Error | undefined;
+    let stopping = false;
 
     const finish = (err: Error | null, res?: ExecResult) => {
       if (settled) return;
@@ -310,8 +312,9 @@ async function runSubprocess(
       else resolve(res!);
     };
 
-    const onAbort = () => {
-      void stopChild(child);
+    const onAbort = async () => {
+      stopping = true;
+      await stopChild(child);
       finish(new Error('Sculta execution cancelled'));
     };
 
@@ -321,8 +324,8 @@ async function runSubprocess(
 
     const timeoutMs = opts.timeoutMs ?? 120_000;
     const timer = setTimeout(() => {
-      void stopChild(child);
-      finish(new Error(`Sculta timed out after ${Math.round(timeoutMs / 1000)}s`));
+      stopping = true;
+      void stopChild(child).then(() => finish(new Error(`Sculta timed out after ${Math.round(timeoutMs / 1000)}s`)));
     }, timeoutMs);
 
     child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
@@ -333,6 +336,11 @@ async function runSubprocess(
     });
 
     child.on('close', (code) => {
+      if (stopping && !settled) return;
+      if (code === 0 && stdinError) {
+        finish(Object.assign(new Error('Sculta failed to receive stdin.'), { code: 'process', cause: stdinError }));
+        return;
+      }
       finish(null, {
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: Buffer.concat(stderrChunks).toString('utf8'),
@@ -341,10 +349,9 @@ async function runSubprocess(
     });
 
     // A pending write can fail even after cancellation or child exit.
-    child.stdin.on('error', () => {
+    child.stdin.on('error', (err) => {
       if (settled) return;
-      finish(Object.assign(new Error('Sculta failed to receive stdin.'), { code: 'process' }));
-      void stopChild(child);
+      stdinError = err;
     });
 
     if (opts.stdinText !== undefined) {

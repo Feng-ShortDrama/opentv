@@ -614,7 +614,11 @@ function extractComfyOutputs(
       if (!Array.isArray(list)) continue;
       for (const item of list) {
         if (item && typeof item === 'object' && typeof (item as ComfyHistoryOutputItem).filename === 'string') {
-          found.push(item as ComfyHistoryOutputItem);
+          const candidate = item as ComfyHistoryOutputItem;
+          const key = `${candidate.type || 'output'}\0${candidate.subfolder || ''}\0${candidate.filename}`;
+          if (!found.some((existing) => `${existing.type || 'output'}\0${existing.subfolder || ''}\0${existing.filename}` === key)) {
+            found.push(candidate);
+          }
         }
       }
     }
@@ -707,6 +711,7 @@ async function runComfyPromptAndDownload(opts: {
   const outputItems = extractComfyOutputs(completedEntry, opts.preferImages);
   const outputs: LocalMediaOutput[] = [];
   let downloadFailure: Error | undefined;
+  let outputFailure: Error | undefined;
   for (const item of outputItems) {
     const filename = item.filename!;
     const qs = new URLSearchParams({
@@ -733,7 +738,8 @@ async function runComfyPromptAndDownload(opts: {
       // A temporary preview can expire or disconnect independently of the result.
       opts.signal?.throwIfAborted();
       if (!(error instanceof Error)) throw error;
-      downloadFailure ??= error;
+      if (item.type !== 'temp') outputFailure ??= error;
+      else downloadFailure ??= error;
       continue;
     }
     const mimeType = matchingComfyMime(buffer, header, filename, opts.preferImages);
@@ -742,6 +748,7 @@ async function runComfyPromptAndDownload(opts: {
   }
 
   if (!outputs.length) {
+    if (outputFailure) throw Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID', cause: outputFailure });
     if (downloadFailure) throw downloadFailure;
     const kind = opts.preferImages ? 'image' : 'video';
     throw Object.assign(new Error(`Local generation completed without usable ${kind} output`), {
@@ -919,6 +926,9 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
     if (!verifiedWeights(path.join(os.homedir(), '.opentv', 'local-h3'), modelDir)) {
       throw localFailure(new Error('Verify FL2VA weights in Local H3 settings.'), 'weights');
     }
+  }
+  if (bin !== bundledH3 && !(await probeH3cWeights(bin, modelDir))) {
+    throw localFailure(new Error('h3.c binary connected, but model weights are missing or failed verification.'), 'weights');
   }
   const { width, height } = computeH3cDimensions(opts.aspectRatio, opts.resolution);
   const fps = 24;
