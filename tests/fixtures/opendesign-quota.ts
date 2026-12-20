@@ -29,6 +29,7 @@ interface QuotaFixtureOptions {
   unpricedDownloadFailure?: boolean;
   /** Additional video models in the catalog, with the Magi-2 capabilities. */
   extraVideoModels?: string[];
+  downloadFailureStatus?: 401 | 402 | 429;
 }
 
 export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptions = {}) {
@@ -310,6 +311,7 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
 
     if (req.method === 'GET' && /^\/api\/v1\/media\/videos\/tasks\/[^/]+\/content$/.test(url)) {
       if (opts.unpricedDownloadFailure) return json({ error: 'missing' }, 404);
+      if (opts.downloadFailureStatus) return json({ error: 'download_failed' }, opts.downloadFailureStatus);
       res.writeHead(200, { 'Content-Type': 'video/mp4' });
       res.end(VALID_MP4_BUFFER);
       return;

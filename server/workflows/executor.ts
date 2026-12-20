@@ -3376,7 +3376,7 @@ export class WorkflowExecutor {
       // Only definite submit rejections can release a dispatched operation.
       const rejected = ((error instanceof OpenDesignMediaError && error.phase === 'submit') || error instanceof LinkError)
         && [400, 401, 402, 403, 429].includes(error.status ?? 0);
-      const rejectionCode = rejected || (error instanceof OpenDesignMediaError && error.authExpired)
+      const rejectionCode = rejected || (error instanceof OpenDesignMediaError && (error.phase === 'download' || error.authExpired))
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
         : undefined;

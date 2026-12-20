@@ -13,11 +13,26 @@ import type { AppEvent, CanvasNode, VideoOrder, WorkflowJob } from '../shared/ty
 import { VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 
-test('download HTTP 401/429 errors are marked download phase so settled receipts stay pending', () => {
-  for (const status of [401, 429]) {
-    const error = new OpenDesignMediaError('video', status, '', 'workspace', undefined, 'download');
-    assert.equal(error.phase, 'download');
-    assert.notEqual(error.phase, 'submit');
+test('download HTTP failures preserve settled receipts and require manual confirmation', async t => {
+  for (const status of [401, 402, 429] as const) {
+    const { studio, state, createVideoNode } = await createQuotaFixture(t, { downloadFailureStatus: status });
+    const { project, canvas } = await studio.store.createProject({ name: `Download ${status}` });
+    const node = createVideoNode('clip', 'Clip', `download-${status}`);
+    await studio.store.updateCanvas(project.id, canvas.id, { nodes: [node] });
+    let rejected = 0;
+    await assert.rejects(studio.executor.runNode(project.id, canvas.id, node.id, {
+      guarded: true,
+      onRejected: () => { rejected += 1; },
+    }), /HTTP|Insufficient|Too many/);
+    const projectAfter = await studio.store.getProject(project.id);
+    const order = projectAfter.videoOrders?.[0];
+    assert.ok(order, `expected settled video order, got ${JSON.stringify(projectAfter.videoOrders)}`);
+    assert.equal(await new ExecutionReceipt(project.rootDir, canvas.id, node.id).pendingJob(), order.jobId);
+    assert.equal(rejected, 0);
+    const nodeAfter = (await studio.store.getCanvas(project.id, canvas.id)).nodes[0];
+    assert.equal(nodeAfter.data.status, 'error');
+    assert.equal(nodeAfter.data.errorCode, status === 401 ? 'auth_expired' : status === 402 ? 'insufficient_balance' : 'rate_limited');
+    assert.equal(state.videoAttempts.length, 1);
   }
 });
 
