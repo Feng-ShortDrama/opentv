@@ -2961,9 +2961,9 @@ export class ProviderService {
         model: model.id,
         prompt: req.prompt, negativePrompt: req.negativePrompt,
         aspectRatio: req.aspectRatio, resolution: req.resolution,
+        seed: typeof req.extraParams?.seed === 'number' ? req.extraParams.seed : undefined,
         referenceImages: req.referenceImages,
-        signal: req.signal,
-        onProgress: req.onProgress,
+        signal: req.signal, onProgress: req.onProgress,
       });
       const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
       return {

@@ -399,7 +399,7 @@ async function uploadComfyImage(
   const uint8 = new Uint8Array(resolved.buffer);
   form.append('image', new Blob([uint8], { type: resolved.mimeType }), resolved.filename);
   form.append('type', 'input');
-  form.append('overwrite', 'true');
+  // Let ComfyUI rename collisions. Queued graphs may still reference the previous upload.
 
   const res = await fetch(`${baseUrl}/upload/image`, {
     method: 'POST',

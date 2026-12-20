@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import graph from '../scripts/local-h3/comfy-image.example.json' with { type: 'json' };
-import { ProviderService } from '../server/providers/store.ts';
+import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { generateLocalImage, listLocalVideoModels } from '../server/providers/local-video.ts';
 
 const options = {
@@ -18,7 +18,11 @@ function backend(t: TestContext) {
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     const route = new URL(url).pathname;
     requests.push(route);
-    if (route === '/upload/image') return Response.json({ name: 'ref "{{WIDTH}}".png', subfolder: 'inputs' });
+    if (route === '/upload/image') {
+      const form = init.body as FormData;
+      assert.equal(form.has('overwrite'), false, 'queued jobs may still need a file with the same name');
+      return Response.json({ name: 'ref "{{WIDTH}}".png', subfolder: 'inputs' });
+    }
     if (route === '/prompt') {
       prompts.push(JSON.parse(String(init.body)).prompt);
       return Response.json({ prompt_id: 'job' });
@@ -98,7 +102,7 @@ test('rejects missing prompt and mismatched references before sending any data',
   assert.deepEqual(requests, []);
 });
 
-test('the local provider forwards negative prompts to the built-in image graph', async t => {
+test('the workflow adapter preserves negative prompts and explicit image seeds including zero', async t => {
   const { prompts } = backend(t);
   const dir = await mkdtemp(join(tmpdir(), 'comfy-service-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -106,10 +110,14 @@ test('the local provider forwards negative prompts to the built-in image graph',
   const id = 'local-minimax-h3';
   await service.upsertProvider({ id, kind: 'local-video', name: 'Local', enabled: true,
     baseUrl: options.baseUrl, notes: options.notes });
-  await service.generateImage({ providerId: id, requiredProviderId: id, model: options.model,
-    prompt: options.prompt, negativePrompt: options.negativePrompt });
-  const submitted = prompts[0] as Record<string, { inputs: Record<string, unknown> }>;
-  assert.equal(submitted['1'].inputs.negative_prompt, options.negativePrompt);
+  const adapter = createWorkflowProviderAdapter(service);
+  for (const seed of [0, 1]) {
+    await adapter.generateImage({ providerId: id, requiredProviderId: id, model: options.model,
+      prompt: options.prompt, negativePrompt: options.negativePrompt, seed });
+  }
+  const submitted = prompts as Array<Record<string, { inputs: Record<string, unknown> }>>;
+  assert.deepEqual(submitted.map(graph => graph['1'].inputs.seed), [0, 1]);
+  assert.equal(submitted[0]['1'].inputs.negative_prompt, options.negativePrompt);
 });
 
 test('only an edit workflow enables image references for ComfyUI and FreeVideo', () => {
