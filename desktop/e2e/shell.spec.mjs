@@ -4,6 +4,7 @@ import { findFreePort } from '../src/sidecar-ports.ts';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test, expect, candidate } from './fixture.mjs';
+import { draftInput, rendererEntries, rendererStorage } from './renderer-storage.mjs';
 import { connectorVersion } from './connector-version.mjs';
 
 test.use({ nativeShell: true });
@@ -268,11 +269,6 @@ test('API popups download authenticated content in the Studio window', async ({ 
   await stop();
 });
 
-// Before account bootstrap resolves, the composer accepts edits in memory only.
-function draftInput(session) {
-  return session.ui('home-composer-input').and(session.page.locator('[data-draft-ready="true"]'));
-}
-
 test('managed development sidecars retain the draft when the port changes', async ({ desktop }) => {
   const first = await desktop.start();
   await draftInput(first).fill('A development draft');
@@ -283,18 +279,6 @@ test('managed development sidecars retain the draft when the port changes', asyn
   await expect(draftInput(next)).toHaveValue('A development draft');
   await next.stop();
 });
-
-async function rendererEntries(session) {
-  const client = await session.page.context().newCDPSession(session.page);
-  try {
-    const { entries } = await client.send('DOMStorage.getDOMStorageItems', {
-      storageId: { securityOrigin: session.origin, isLocalStorage: true },
-    });
-    return entries;
-  } finally {
-    await client.detach();
-  }
-}
 
 async function seedLegacyStorage(first, port, draft) {
   const key = 'od.opentv.v1.homeDraft';
@@ -370,10 +354,8 @@ test('same-port retry retires a committed source before accepting a deletion', a
   await draftInput(first).fill('new custom');
   // Native appData can survive across tests. Model the committed copy on
   // both origins explicitly instead of assuming the active one lacks this key.
-  const storageId = { securityOrigin: first.origin, isLocalStorage: true };
   const key = 'legacy.preference';
-  const client = await first.page.context().newCDPSession(first.page);
-  await client.send('DOMStorage.setDOMStorageItem', { storageId, key, value: 'keep' });
+  await rendererStorage(first, 'DOMStorage.setDOMStorageItem', { key, value: 'keep' });
   const profile = await seedLegacyStorage(first, previous, 'old draft');
   await first.stop();
   // Simulate interruption after the target write and before source cleanup.
@@ -383,8 +365,7 @@ test('same-port retry retires a committed source before accepting a deletion', a
   expect(retry.origin).toBe(first.origin);
   await expect(draftInput(retry)).toHaveValue('new custom');
   expect(await rendererEntries(retry)).toContainEqual([key, 'keep']);
-  const retryClient = await retry.page.context().newCDPSession(retry.page);
-  await retryClient.send('DOMStorage.removeDOMStorageItem', { storageId, key });
+  await rendererStorage(retry, 'DOMStorage.removeDOMStorageItem', { key });
   expect(new Map(await rendererEntries(retry)).has(key)).toBe(false);
   await draftInput(retry).fill('');
   await retry.stop();

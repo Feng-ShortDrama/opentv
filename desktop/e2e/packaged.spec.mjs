@@ -7,6 +7,7 @@ import { checkLoopbackConnections, packagedChecks, sampleMemory } from './startu
 import { mediaEnv } from './lifecycle.mjs';
 import { seedProject, verifyProject } from './install.mjs';
 import { test, expect, candidate, missing, version } from './fixture.mjs';
+import { draftInput, rendererEntries, rendererStorage } from './renderer-storage.mjs';
 
 async function checkExport(origin, project, health, home, apiToken) {
   const clip = path.join(home, 'sample.mp4');
@@ -95,15 +96,41 @@ test('installed sidecar, MCP, media, saved project and clean restart', async ({ 
   await verifyProject(seed, desktop.config);
 });
 
+async function storedDraft(session) {
+  return new Map(await rendererEntries(session)).get('od.opentv.v1.homeDraft');
+}
+
+async function fillDraft(desktop, session, value) {
+  if (!desktop.env.OPENTV_E2E_PUBLIC_VERSION) return draftInput(session).fill(value);
+
+  // Older public builds have no readiness attribute and never replay early edits.
+  // Clear a missed edit so filling the same text triggers a fresh change event.
+  const input = session.ui('home-composer-input');
+  await expect.poll(async () => {
+    await input.fill(value);
+    const stored = await storedDraft(session);
+    if (stored !== value) await input.clear();
+    return stored;
+  }).toBe(value);
+}
+
+async function expectDraft(desktop, session, value) {
+  if (!desktop.env.OPENTV_E2E_PUBLIC_VERSION) return expect(draftInput(session)).toHaveValue(value);
+
+  // An empty input alone could match before the saved draft has loaded.
+  await expect.poll(() => storedDraft(session)).toBe(value);
+  await expect(session.ui('home-composer-input')).toHaveValue(value);
+}
+
 test('home drafts follow the renderer across sidecar ports', async ({ desktop }) => {
   const first = await desktop.start();
   const draft = 'A draft </script> with spaces';
-  await first.ui('home-composer-input').fill(draft);
+  await fillDraft(desktop, first, draft);
   await first.stop();
   desktop.env.OPENTV_PORT = '0';
   const next = await desktop.start();
   expect(next.origin).not.toBe(first.origin);
-  await expect(next.ui('home-composer-input')).toHaveValue(draft);
+  await expectDraft(desktop, next, draft);
   await next.stop();
 });
 
@@ -113,8 +140,8 @@ for (const [state, savedDraft] of [['missing', null], ['cleared', ''], ['edited'
     if (desktop.env.OPENTV_PORT === '41730') desktop.env.OPENTV_PORT = '41731';
     const current = await desktop.start();
     if (savedDraft !== null) {
-      await current.ui('home-composer-input').fill('Original draft');
-      await current.ui('home-composer-input').fill(savedDraft);
+      await fillDraft(desktop, current, 'Original draft');
+      await fillDraft(desktop, current, savedDraft);
     }
     await current.stop();
     const root = desktop.env.XDG_CONFIG_HOME;
@@ -130,7 +157,7 @@ for (const [state, savedDraft] of [['missing', null], ['cleared', ''], ['edited'
     desktop.env.OPENTV_PORT = '41730';
     const previous = await desktop.start();
     expect(new URL(previous.origin).port).toBe('41730');
-    await previous.ui('home-composer-input').fill('Edited after downgrade');
+    await fillDraft(desktop, previous, 'Edited after downgrade');
     await previous.stop();
     renameSync(saved, marker);
     const cache = path.join(path.dirname(marker), 'compile-cache', '0.1.3');
@@ -139,13 +166,12 @@ for (const [state, savedDraft] of [['missing', null], ['cleared', ''], ['edited'
 
     desktop.env.OPENTV_PORT = '0';
     const upgraded = await desktop.start();
-    const recovered = await upgraded.ui('home-composer-input').inputValue();
-    await upgraded.ui('home-composer-input').fill('');
+    await expectDraft(desktop, upgraded, savedDraft ?? 'Edited after downgrade');
+    await fillDraft(desktop, upgraded, '');
     await upgraded.stop();
     const next = await desktop.start();
-    await expect(next.ui('home-composer-input')).toHaveValue('');
+    await expectDraft(desktop, next, '');
     await next.stop();
-    expect(recovered).toBe(savedDraft ?? 'Edited after downgrade');
   });
 }
 
@@ -155,11 +181,8 @@ for (const port of ['49201', '41730']) {
     desktop.env.OPENTV_PORT = port;
     const first = await desktop.start();
     expect(new URL(first.origin).port).toBe(port);
-    await first.ui('home-composer-input').fill('Before upgrade');
-    const cdp = await first.page.context().newCDPSession(first.page);
-    await cdp.send('DOMStorage.setDOMStorageItem', {
-      storageId: { securityOrigin: first.origin, isLocalStorage: true }, key: 'test.preference', value: 'original',
-    });
+    await fillDraft(desktop, first, 'Before upgrade');
+    await rendererStorage(first, 'DOMStorage.setDOMStorageItem', { key: 'test.preference', value: 'original' });
     await first.stop();
     const root = desktop.env.XDG_CONFIG_HOME;
     const markers = readdirSync(root, { recursive: true }).filter(file => path.basename(file) === 'renderer-port');
@@ -169,22 +192,16 @@ for (const port of ['49201', '41730']) {
     desktop.env.OPENTV_PORT = '0';
     const next = await desktop.start();
     expect(next.origin).not.toBe(first.origin);
-    const read = async session => {
-      const client = await session.page.context().newCDPSession(session.page);
-      const { entries } = await client.send('DOMStorage.getDOMStorageItems', {
-        storageId: { securityOrigin: session.origin, isLocalStorage: true },
-      });
-      return [await session.ui('home-composer-input').inputValue(), new Map(entries).get('test.preference')];
-    };
-    const migrated = await read(next);
+    await expectDraft(desktop, next, 'Before upgrade');
+    expect(await rendererEntries(next)).toContainEqual(['test.preference', 'original']);
     await next.stop();
 
     desktop.env.OPENTV_PORT = port;
     const back = await desktop.start();
     expect(back.origin).toBe(first.origin);
-    const returned = await read(back);
+    await expectDraft(desktop, back, 'Before upgrade');
+    expect(await rendererEntries(back)).toContainEqual(['test.preference', 'original']);
     await back.stop();
-    expect([migrated, returned]).toEqual([['Before upgrade', 'original'], ['Before upgrade', 'original']]);
   });
 }
 
