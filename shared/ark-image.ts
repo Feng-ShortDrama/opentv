@@ -63,18 +63,19 @@ export function standardImageFeatures(id: string, declared: CompatibleModelDecla
   };
 }
 
+// Missing input blocks dispatch, but model availability must allow wiring the source later.
 export function compatibleImageSpec(
   providerId: string, baseUrl: string, entry: ModelDescriptor | string,
   params: { aspectRatio?: string; resolution?: string; mode?: string }, count?: number,
-): { error?: string; size?: string; edit?: 'multipart' | 'json' } {
+): { error?: string; inputError?: string; size?: string; edit?: 'multipart' | 'json' } {
   const ark = isArkProvider(providerId, baseUrl);
   const model = typeof entry === 'string' ? entry : entry.id;
   const features = ark ? arkImageFeatures(model, typeof entry === 'string' ? undefined : entry) : undefined;
   const profile = features?.capabilities;
   const mode = canonicalizeImageMode(params.mode) ?? 'text-to-image';
   const required = mode === 'upscale' ? mode : count || mode === 'image-to-image' ? 'image-to-image' : 'text-to-image';
+  if (count !== undefined && (!Number.isInteger(count) || count < 0)) return { error: 'Invalid image count.' };
   if (!ark) {
-    if (count !== undefined && (!Number.isInteger(count) || count < 0)) return { error: 'Invalid image count.' };
     if (params.mode?.trim() && !canonicalizeImageMode(params.mode)) return { error: 'Unsupported image mode.' };
     const descriptor = typeof entry === 'string' ? undefined : entry;
     if (descriptor && (descriptor.available === false || descriptor.modality !== 'image' ||
@@ -92,7 +93,7 @@ export function compatibleImageSpec(
       return { error: `${model} does not support ${required} on this endpoint.` };
     }
     if (required === 'text-to-image') return {};
-    if (count === 0) return { error: 'Image editing requires a source image.' };
+    if (count === 0) return { inputError: 'Image editing requires a source image.' };
     if (count !== undefined && count > max) return { error: `${model} supports at most ${max} images.` };
     return { edit };
   }
@@ -105,8 +106,7 @@ export function compatibleImageSpec(
   if (params.mode?.trim() && !canonicalizeImageMode(params.mode)) {
     return { error: `Ark does not support image mode ${params.mode}.` };
   }
-  if (mode !== 'text-to-image' && count === 0) return { error: `Ark ${mode} requires a source image. 请连接原图。` };
-  if (mode === 'upscale' && count !== undefined && count !== 1) {
+  if (mode === 'upscale' && count !== undefined && count > 1) {
     return { error: 'Ark upscale requires exactly one source image. 高清放大仅支持一张原图。' };
   }
   if (profile && count && count > profile.maxInputImages) {
@@ -122,5 +122,6 @@ export function compatibleImageSpec(
   if (!profile.resolutions.includes(resolution) || typeof size !== 'string') {
     return { error: `Ark ${model} does not support ${ratio} ${resolution}. 请选择支持的画幅和分辨率（${profile.resolutions.join(' / ')}）。` };
   }
+  if (mode !== 'text-to-image' && count === 0) return { inputError: `Ark ${mode} requires a source image. 请连接原图。` };
   return { size };
 }

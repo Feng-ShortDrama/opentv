@@ -111,9 +111,10 @@ export async function editResults(response: Response, signal: AbortSignal, downl
   let remaining = maxBatch;
   for (const entry of data.slice(0, 4)) {
     signal.throwIfAborted();
-    const bytes = typeof entry?.b64_json === 'string' ? decode(entry.b64_json)
+    const base64 = typeof entry?.b64_json === 'string' ? entry.b64_json.trim() : '';
+    const bytes = base64 ? decode(base64)
       : typeof entry?.url === 'string' ? await readBounded(
-        await download(imageUrl(entry.url), { redirect: 'error', signal }), Math.min(remaining, maxFile)) : undefined;
+        await download(imageUrl(entry.url.trim()), { redirect: 'error', signal }), Math.min(remaining, maxFile)) : undefined;
     if (!bytes || bytes.length > remaining) throw new Error('Invalid image edit result.');
     remaining -= bytes.length;
     outputs.push(await checkedImage(bytes, signal));

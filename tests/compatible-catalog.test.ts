@@ -66,6 +66,17 @@ test('manual overrides keep ordering and aliases, but a disable in any source wi
   assert.ok(models.every(m => m.providerId === relay.providerId));
 });
 
+test('a hand-written image model without declared metadata keeps the channel usable without granting edits', () => {
+  const legacy = manual('custom-image', 'image');
+  Object.assign(legacy, { compatible: { source: 'manual', protocol: 'openai-images-edit' } });
+  const rows = readCompatibleCatalog([{ id: 'custom-image', protocol: 'openai-images-edit' }, { id: 'gpt-image-2' }]);
+  const [custom, known] = compatibleCatalog({ ...relay, customModels: [legacy] }, rows);
+  assert.equal(isModelAvailable(custom), true);
+  assert.deepEqual(custom.supportedModes, ['text-to-image']);
+  assert.equal(custom.compatible?.protocol, 'images');
+  assert.equal(known.capabilities?.supportsImageEdits, true);
+});
+
 test('the same image declaration cannot bypass either the relay sender or the Ark profile', () => {
   const rows = readCompatibleCatalog([{ id: image, type: 'image', capabilities: { image_edits: true, max_input_images: 99 } }]);
   const [native] = compatibleCatalog(ark, rows);

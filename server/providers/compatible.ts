@@ -514,8 +514,8 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
 }): Promise<Array<{ buffer: Buffer; mimeType: string }>> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
   const refs = opts.referenceImages ?? [];
-  const { size = opts.size, error, edit } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
-  if (error) throw new Error(error);
+  const { size = opts.size, error, inputError, edit } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
+  if (error || inputError) throw new Error(error ?? inputError);
   const prompt = refs.length && !opts.prompt.trim() ? 'Enhance details while preserving the original subject and composition.' : opts.prompt;
   if (edit) {
     const endpoint = URL.parse(baseUrl);
