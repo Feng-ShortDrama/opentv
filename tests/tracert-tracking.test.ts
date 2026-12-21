@@ -2977,13 +2977,11 @@ exec sleep 30`);
         assert.equal(gen.properties?.caller, 'ui');
         assert.equal(gen.properties?.work_id, project.id);
       }
-      assert.equal(wfRuns[0].properties?.total_nodes, 2);
-      assert.equal(wfRuns[0].properties?.executed_nodes, 2);
-      assert.equal(wfRuns[0].properties?.succeeded_nodes, 2);
-      assert.equal(wfRuns[0].properties?.failed_nodes, 0);
-      assert.equal(wfRuns[0].properties?.cancelled_nodes, 0);
-      assert.equal(wfRuns[0].properties?.caller, 'ui');
-      assert.equal(wfRuns[0].properties?.work_id, project.id);
+      assert.partialDeepStrictEqual(wfRuns[0].properties, {
+        total_nodes: 2, executed_nodes: 2, succeeded_nodes: 2, failed_nodes: 0, cancelled_nodes: 0,
+        caller: 'ui', work_id: project.id,
+      });
+      assert.equal(wfRuns[0].properties?.failure_stage, undefined);
 
       // 5. External MCP calls emit business events with caller='external_mcp'
       collector.reset();
@@ -3151,12 +3149,13 @@ exec sleep 30`);
           collector.events.filter((e) => e.event === 'generation_finished').length >= 2,
       );
       const mixedSummary = collector.events.find((e) => e.event === 'workflow_run_finished');
-      assert.equal(mixedSummary?.properties?.total_nodes, 2);
-      assert.equal(mixedSummary?.properties?.executed_nodes, 2, 'Workflow summary must tally every settled node before throwing');
-      assert.equal(mixedSummary?.properties?.succeeded_nodes, 1);
-      assert.equal(mixedSummary?.properties?.failed_nodes, 1);
-      assert.equal(mixedSummary?.properties?.cancelled_nodes, 0);
-      assert.equal(mixedSummary?.properties?.outcome, 'failure');
+      const failed = collector.events.find(e => e.event === 'generation_finished' && e.properties?.outcome === 'failure');
+      assert.ok(failed?.properties?.generation_id);
+      assert.partialDeepStrictEqual(mixedSummary?.properties, {
+        total_nodes: 2, executed_nodes: 2, succeeded_nodes: 1, failed_nodes: 1, cancelled_nodes: 0,
+        outcome: 'failure', error_category: 'runtime', failed_node_type: 'image', failure_stage: 'generate',
+        failed_generation_id: failed.properties.generation_id, failure_reason: 'other',
+      });
 
       // 8. Stdio MCP deps seed surface='external_mcp' for business terminal events (not 'server')
       collector.reset();

@@ -119,14 +119,12 @@ import type { VideoReceipt, VideoOrderUpdate } from './media-recovery.ts';
 import { assertCompatibleFrameMode, generateCompatibleVideo, recoverCompatibleVideo } from './compatible-video.ts';
 import { canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, localFallback, pinnedCompatibleVideo } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
+import { unavailableLocalImage } from './local-image.ts';
 import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
 import {
-  DEFAULT_LOCAL_H3_URL,
-  detectLocalVideoEngine,
-  generateLocalImage, generateLocalVideo,
-  listLocalVideoModels,
-  testLocalVideoConnection,
+  DEFAULT_LOCAL_H3_URL, detectLocalVideoEngine, generateLocalImage, generateLocalVideo,
+  listLocalVideoModels, preflightLocalImage, testLocalVideoConnection,
 } from './local-video.ts';
 import {
   clearOpenDesignCaches, withWorkflowAccount, hasWorkflowAccount,
@@ -1722,6 +1720,7 @@ export class ProviderService {
     const enabled = providers.filter(p => p.enabled && (!requireProvider || p.id === explicitProviderId)
       && (!localOnly || p.kind === 'local-video'));
     if (localOnly && !enabled.length) {
+      if (localModel?.id === 'local/minimax-h3-image' && fallbackModality === 'image') unavailableLocalImage();
       throw new MissingProviderCredentialsError('Local model requires an enabled local-video provider. No fallback is authorized.');
     }
     if (localOnly) {
@@ -2820,7 +2819,7 @@ export class ProviderService {
     req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
     checkCompatibleLimits(model, req);
     if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
-    if (provider.kind !== 'opendesign-account' && provider.kind !== 'openai-compatible') await req.beforeDispatch?.();
+    if (provider.kind !== 'opendesign-account' && provider.kind !== 'openai-compatible' && provider.kind !== 'local-video') await req.beforeDispatch?.();
 
     if (req.referenceImages?.length && provider.kind !== 'openai-compatible') {
       for (const ref of req.referenceImages) {
@@ -2962,15 +2961,10 @@ export class ProviderService {
 
     if (provider.kind === 'local-video') {
       const res = await generateLocalImage({
-        baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
-        apiKey: provider.apiKey,
-        notes: provider.notes,
-        model: model.id,
-        prompt: req.prompt,
-        aspectRatio: req.aspectRatio,
-        resolution: req.resolution, referenceImages: req.referenceImages,
-        signal: req.signal,
-        onProgress: req.onProgress,
+        baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL, apiKey: provider.apiKey, notes: provider.notes,
+        model: model.id, prompt: req.prompt, aspectRatio: req.aspectRatio, resolution: req.resolution,
+        referenceImages: req.referenceImages, signal: req.signal,
+        beforeDispatch: req.beforeDispatch, onProgress: req.onProgress,
       });
       const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
       return {
@@ -3436,6 +3430,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       nodes: CanvasNode[],
       signal?: AbortSignal,
       contexts?: ReadonlyMap<string, ResolveModelContext>,
+      workflowPreflight = false,
     ) {
       const providers = await service.listProviders();
       const atlasHasKey = providers.some(p => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
@@ -3500,9 +3495,13 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         const checkCompatible = compatibleProviders.length && !rawModel.startsWith('opendesign:') &&
           (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
             compatibleProviders.some(provider => provider.id === data.providerId));
-        if (type === 'image' && (context.hasReferenceImages || context.consistencyImagePaths?.length || checkCompatible)) {
+        const localImage = workflowPreflight && localH3Model(rawModel)?.modality === 'image';
+        if (type === 'image' && (localImage || context.hasReferenceImages || context.consistencyImagePaths?.length || checkCompatible)) {
           const key = JSON.stringify([data.providerId, rawModel, context.mode, context.hasReferenceImages, context.requireProvider]);
           const binding = imageBindings.get(key) ?? await resolveBinding();
+          if (!imageBindings.has(key) && localImage && binding.provider.kind === 'local-video' && binding.model.id === 'local/minimax-h3-image') {
+            await preflightLocalImage({ ...binding.provider, baseUrl: binding.provider.baseUrl || DEFAULT_LOCAL_H3_URL }, Boolean(context.hasReferenceImages), signal);
+          }
           imageBindings.set(key, binding);
           if (binding.provider.kind === 'openai-compatible') {
             const paths = withConsistencyImages(binding.model, binding.provider, context.imagePaths, context.consistencyImagePaths);

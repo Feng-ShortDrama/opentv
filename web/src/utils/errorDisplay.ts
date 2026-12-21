@@ -1,3 +1,4 @@
+import { localImageMessage } from '../i18n/local-image.ts';
 import { extractRequiredCredits, localH3WeightMessage, requiredCreditsLabel } from '../../../shared/media-limit.ts';
 import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
@@ -200,7 +201,7 @@ export function formatUserError(
 ): string {
   const isZh = locale === 'zh-CN';
   const raw = extractRawMessage(input);
-  const weights = localH3WeightMessage(raw, isZh);
+  const weights = localImageMessage(raw, locale) ?? localH3WeightMessage(raw, isZh);
   if (weights) return weights;
   const context = opts?.context ?? 'general';
 

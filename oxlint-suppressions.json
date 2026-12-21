@@ -1276,17 +1276,14 @@
     }
   },
   "server/providers/local-video.ts": {
-    "od/no-cjk-literal": {
-      "count": 2
-    },
     "od/no-process-env": {
       "count": 3
     },
     "od/no-raw-fetch": {
-      "count": 15
+      "count": 12
     },
     "od/no-swallowed-catch": {
-      "count": 11
+      "count": 10
     }
   },
   "server/providers/media-model.ts": {
@@ -2946,7 +2943,7 @@
       "count": 12
     },
     "od/no-locale-branch": {
-      "count": 13
+      "count": 12
     },
     "unicorn/no-useless-spread": {
       "count": 1

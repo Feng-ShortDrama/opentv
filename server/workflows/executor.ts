@@ -126,6 +126,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     nodes: CanvasNode[],
     signal?: AbortSignal,
     contexts?: ReadonlyMap<string, NodeModelValidationContext>,
+    workflowPreflight?: boolean,
   ): Promise<void>;
   resolveNodeModelBinding?(input: NodeModelBindingInput): Promise<NodeModelBindingResult>;
 
@@ -2145,8 +2146,8 @@ export class WorkflowExecutor {
     nodeId: string,
     options: RunNodeOptions = {},
     workflowRevision?: ExecutionRevision,
+    trace = new GenerationTrace(this.tracker),
   ): Promise<{ node: CanvasNode; canvas: CanvasDocument; job: WorkflowJob }> {
-    const trace = new GenerationTrace(this.tracker);
     const run = () => trace.run(() => this.executeNode(trace, projectId, canvasId, nodeId, options, workflowRevision));
     if (workflowRevision) return run();
     return this.providers.withWorkflowAccount?.(run) ?? run();
@@ -3843,6 +3844,10 @@ export class WorkflowExecutor {
   ): Promise<{ canvas: CanvasDocument; job: WorkflowJob }> {
     const wfStartMs = Date.now();
     const project = await this.store.getProject(projectId);
+    const workflowTracking = {
+      workId: project.id, chatId: options.tracking?.chatId, turnId: options.tracking?.turnId,
+      caller: options.tracking?.caller ?? 'ui', ctx: options.tracking?.ctx,
+    } as const;
     const initialCanvas = await this.store.getCanvas(projectId, canvasId);
     // Validate the scope before any deduplication. Never expand a missing selection.
     const scope = parseWorkflowScope(options);
@@ -3977,23 +3982,20 @@ export class WorkflowExecutor {
         for (const node of batch) planned.add(node.id);
       }
       try {
-        if (validatedNodes.length) await this.providers.validateMediaBindings?.(validatedNodes, options.signal, validationContexts);
+        if (validatedNodes.length) await this.providers.validateMediaBindings?.(validatedNodes, options.signal, validationContexts, true);
       } catch (error) {
         if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
           this.tracker?.trackWorkflowRunFinished({
-            workId: project.id,
-            chatId: options.tracking?.chatId,
-            turnId: options.tracking?.turnId,
-            caller: options.tracking?.caller ?? 'ui',
+            ...workflowTracking,
             totalNodes,
             executedNodes: 0,
+            failureStage: 'preflight',
             succeededNodes: 0,
             failedNodes: 0,
             cancelledNodes: 0,
             durationMs: Date.now() - wfStartMs,
             outcome: options.signal?.aborted ? 'cancelled' : 'failure',
             error,
-            ctx: options.tracking?.ctx,
           });
         }
         throw error;
@@ -4033,10 +4035,7 @@ export class WorkflowExecutor {
         finishedAt: new Date().toISOString(),
       });
       this.tracker?.trackWorkflowRunFinished({
-        workId: project.id,
-        chatId: options.tracking?.chatId,
-        turnId: options.tracking?.turnId,
-        caller: options.tracking?.caller ?? 'ui',
+        ...workflowTracking,
         totalNodes: 0,
         executedNodes: 0,
         succeededNodes: 0,
@@ -4044,7 +4043,6 @@ export class WorkflowExecutor {
         cancelledNodes: 0,
         durationMs: Date.now() - wfStartMs,
         outcome: 'success',
-        ctx: options.tracking?.ctx,
       });
       return { canvas: initialCanvas, job };
     }
@@ -4062,7 +4060,8 @@ export class WorkflowExecutor {
     let executedNodes = 0;
     let succeededNodes = 0, failedNodes = 0, heldNodes = 0;
     let cancelledNodes = 0;
-    let firstFailureError: unknown;
+    type Failure = ReturnType<GenerationTrace['failureDetails']> & { error: unknown };
+    let firstFailure: Failure | undefined, stoppingFailure: Failure | undefined;
     let totalCostUsd = 0;
     // Parallel editors can overlap. Keep the workflow locked until the last
     // editor has attached its final asset to the canvas.
@@ -4301,6 +4300,7 @@ export class WorkflowExecutor {
             }
             preReg.startedRun = true;
           }
+          const trace = new GenerationTrace(this.tracker);
           try {
             const res = await this.runNode(
               project.id,
@@ -4356,7 +4356,7 @@ export class WorkflowExecutor {
                   runScope: 'workflow',
                 },
               },
-              revision,
+              revision, trace,
             );
             executedNodes += 1;
             succeededNodes += 1;
@@ -4405,7 +4405,8 @@ export class WorkflowExecutor {
             }
             executedNodes += 1;
             failedNodes += 1;
-            if (firstFailureError === undefined) firstFailureError = reason;
+            const detail = { error: reason, ...trace.failureDetails(node.type) };
+            firstFailure ??= detail;
             const workspaceFatal = isWorkspaceFatalError(reason);
             let adaptationPauseError: Error | undefined;
             if (isAdaptation) {
@@ -4437,12 +4438,15 @@ export class WorkflowExecutor {
               if (!stopQueuedController.signal.aborted) stopQueuedController.abort(siblingStopReason);
               if (!hasPendingThrow) {
                 pendingThrow = adaptationPauseError ?? reason;
+                stoppingFailure = { ...detail, error: pendingThrow };
                 hasPendingThrow = true;
               }
             } else {
               unavailable.add(node.id);
-              if (reason instanceof VideoPendingError) unconfirmedVideo ??= reason;
-              else failures.push(`${node.data.label} · ${reason instanceof Error ? reason.message : String(reason)}`);
+              if (reason instanceof VideoPendingError) {
+                if (!unconfirmedVideo) stoppingFailure = detail;
+                unconfirmedVideo ??= reason;
+              } else failures.push(`${node.data.label} · ${reason instanceof Error ? reason.message : String(reason)}`);
             }
           } finally {
             onQueueEntered?.();
@@ -4604,10 +4608,7 @@ export class WorkflowExecutor {
             ? 'cancelled'
             : 'success';
       this.tracker?.trackWorkflowRunFinished({
-        workId: project.id,
-        chatId: options.tracking?.chatId,
-        turnId: options.tracking?.turnId,
-        caller: options.tracking?.caller ?? 'ui',
+        ...workflowTracking,
         totalNodes,
         executedNodes,
         succeededNodes,
@@ -4615,8 +4616,7 @@ export class WorkflowExecutor {
         cancelledNodes,
         durationMs: Date.now() - wfStartMs,
         outcome: wfOutcome,
-        ...(failedNodes > 0 ? { error: firstFailureError } : {}),
-        ctx: options.tracking?.ctx,
+        ...firstFailure,
       });
       return { canvas: finalCanvas, job };
     } catch (error) {
@@ -4635,10 +4635,7 @@ export class WorkflowExecutor {
       }, { failedNodes: failedNodes + heldNodes, succeededNodes, cancelledNodes });
       if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
         this.tracker?.trackWorkflowRunFinished({
-          workId: project.id,
-          chatId: options.tracking?.chatId,
-          turnId: options.tracking?.turnId,
-          caller: options.tracking?.caller ?? 'ui',
+          ...workflowTracking,
           totalNodes,
           executedNodes,
           succeededNodes,
@@ -4646,8 +4643,8 @@ export class WorkflowExecutor {
           cancelledNodes,
           durationMs: Date.now() - wfStartMs,
           outcome: isCancelled ? 'cancelled' : 'failure',
+          ...(stoppingFailure?.error === error ? stoppingFailure : {}),
           error,
-          ctx: options.tracking?.ctx,
         });
       }
       throw error;
