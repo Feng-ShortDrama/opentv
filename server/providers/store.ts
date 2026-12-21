@@ -119,7 +119,7 @@ import { matchMedia, mediaRequest, missingMediaModel, usesCompatibleVideo, video
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
 import type { VideoOrderUpdate } from './media-recovery.ts';
-import { confirmedSyncRequest, assertLipsyncAudioSupport, canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, localFallback, pinnedCompatibleVideo } from './provider-support.ts';
+import { preflightSyncVideo, confirmedSyncRequest, assertLipsyncAudioSupport, canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, localFallback, pinnedCompatibleVideo } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
 import { unavailableLocalImage } from './local-image.ts';
 import { localFailure } from './local-diagnostics.ts';
@@ -3345,6 +3345,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
   };
   return {
     checksDispatch: true,
+    preflightSyncVideo: preflightSyncVideo.bind(null, service),
     usesCompatibleVideo: (node: CanvasNode) => usesCompatibleVideo(service, node),
     withWorkflowAccount: <T>(run: () => Promise<T>) => service.withWorkflowAccount(undefined, run),
     listModels: service.listModels.bind(service),

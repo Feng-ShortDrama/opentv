@@ -1070,7 +1070,6 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     }
     return findDockSelection(models, nodeModality, modelId, node.data.providerId);
   }, [models, allLocalAgentTextModels, modelId, nodeModality, node.data.providerId, providers, accountStatus]);
-  const sync = currentModel?.compatible?.protocol === 'sync-lipsync';
   const atlasHasApiKey = providers.some(p => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   const odModelsForModality = useMemo(
     () =>
@@ -1234,6 +1233,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     node.type === 'video' && isStrictVideoTaskMode(activeVideoMode)
       ? activeVideoMode
       : undefined;
+  const sync = strictVideoMode === 'lipsync' && currentModel?.compatible?.protocol === 'sync-lipsync';
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
     const list = (modelTab === 'text' ? textModels : models).filter((m) => {

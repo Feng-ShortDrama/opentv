@@ -1,8 +1,8 @@
 import { NodeValidationError } from '../../shared/node-validation.ts';
-import type { VideoGenerationRequest } from './store.ts';
+import type { ProviderService, ResolveModelContext, VideoGenerationRequest } from './store.ts';
 import { syncDestination } from '../../shared/sync-lipsync.ts';
 import { modelMatchesMediaMode } from '../../shared/model-capabilities.ts';
-import type { CanvasNodeData, ProviderConfig, ModelDescriptor, ModelModality } from '../../shared/types.ts';
+import type { CanvasNode, CanvasNodeData, ProviderConfig, ModelDescriptor, ModelModality } from '../../shared/types.ts';
 import { compatibleCatalog } from '../../shared/compatible-capabilities.ts';
 import { compatibleVideoProtocol } from '../../shared/compatible-provider.ts';
 import { currentGeneration } from '../generation-tracking.ts';
@@ -66,6 +66,25 @@ function requireSyncConsent(model: ModelDescriptor, provider: ProviderConfig | u
       (data.batchCount ?? 1) !== 1 || binding !== syncDestination(provider, model)?.binding) {
     throw new NodeValidationError('Confirm the current Sync destination before sending both files.');
   }
+}
+
+// In continue-on-error workflows ordinary input and configuration errors belong
+// to the individual node. Only a resolved Sync route needs a workflow-wide check.
+export async function preflightSyncVideo(service: ProviderService, { data }: CanvasNode, context: ResolveModelContext,
+  signal?: AbortSignal) {
+  const providers = await service.listProviders();
+  if (!providers.some(p => p.enabled && p.kind === 'openai-compatible' &&
+      (!data.providerId || data.providerId === p.id || data.providerId === 'atlascloud'))) return;
+  const binding = await service.resolveModel(data.model, 'video', data.providerId, signal, context).catch(error => {
+    signal?.throwIfAborted();
+    if (error instanceof MissingProviderCredentialsError || error instanceof ModelUnavailableError ||
+        error instanceof NodeValidationError) return;
+    throw error;
+  });
+  if (binding?.model.compatible?.protocol !== 'sync-lipsync') return;
+  const { assertCompatibleFrameMode } = await import('./compatible-video.ts');
+  assertCompatibleFrameMode(binding.model, context);
+  requireSyncConsent(binding.model, binding.provider, data, context.syncBinding);
 }
 
 export function confirmedSyncRequest(req: VideoGenerationRequest, model: ModelDescriptor, provider: ProviderConfig,

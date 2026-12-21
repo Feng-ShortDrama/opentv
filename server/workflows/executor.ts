@@ -99,6 +99,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
   withWorkflowAccount?<T>(run: () => Promise<T>): Promise<T>;
   reviewFrames?: FrameReviewer;
   reviewVideo?: TakeReviewer;
+  preflightSyncVideo?(node: CanvasNode, context: NodeModelValidationContext, signal?: AbortSignal): Promise<void>;
   preflightAdaptationMedia?(nodes: CanvasNode[], signal?: AbortSignal): Promise<void>;
   validateMediaBindings?(
     nodes: CanvasNode[],
@@ -3918,21 +3919,20 @@ export class WorkflowExecutor {
       for (const batch of batches) {
         for (const original of batch) {
           const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
-          if (!stopOnError && (requested.type !== 'video' || resolveCanvasVideoMode(initialCanvas, requested) !== 'lipsync')) continue;
+          if (!stopOnError && requested.type !== 'video') continue;
           if (restoreOnlyVideoOrder(project, initialCanvas, requested)) continue;
           const { node, requiredProviderId } = bindExecutionProvider(requested, options);
+          const syncBinding = options.expectedVideoSpecs?.[node.id]?.syncBinding;
+          if (!stopOnError) {
+            await this.providers.preflightSyncVideo?.(node, { mode: resolveCanvasVideoMode(initialCanvas, node),
+              requireProvider: !!requiredProviderId, syncBinding }, options.signal);
+            continue;
+          }
           try {
-            const { context } = await this.prepareAndValidateNodeInputs(
-              project,
-              initialCanvas,
-              node,
-              planned,
-              options.signal,
-              options.canAccessProject,
-            );
+            const { context } = await this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned, options.signal, options.canAccessProject);
             validatedNodes.push(node);
             if (requiredProviderId) context.requireProvider = true;
-            validationContexts.set(node.id, { ...context, syncBinding: options.expectedVideoSpecs?.[node.id]?.syncBinding });
+            validationContexts.set(node.id, { ...context, syncBinding });
           } catch (error) {
             if (error instanceof NodeValidationError) {
               const formatted = formatWorkflowValidationIssue(

@@ -251,6 +251,9 @@ async function download(url: string, apiKey: string | undefined, signal: AbortSi
 
 export function assertCompatibleFrameMode(model: ModelDescriptor,
   { mode, frameIssue: issue, aspectRatio }: Pick<VideoGenerationRequest, 'mode' | 'frameIssue' | 'aspectRatio'>) {
+  if (model.compatible?.protocol === 'sync-lipsync' && canonicalizeVideoMode(mode) !== 'lipsync') {
+    throw new NodeValidationError(validationMessage('video_lipsync_model_conflict', 'en-US'), 'video_lipsync_model_conflict');
+  }
   if (canonicalizeVideoMode(mode) === 'upscale' && !model.supportedModes?.includes('upscale')) {
     throw new NodeValidationError(validationMessage('video_upscale_unsupported', 'en-US'), 'video_upscale_unsupported');
   }

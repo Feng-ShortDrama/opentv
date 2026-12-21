@@ -537,13 +537,14 @@ for (const scenario of ['missing', 'stale', 'batch', 'continue on error', 'confi
     const executor = new WorkflowExecutor(store, { ...adapter, generateVideo: paid });
     const syncBinding = scenario === 'missing' || scenario === 'continue on error' ? undefined :
       scenario === 'stale' ? req.syncBinding.replace('studio.invalid', 'old.invalid') : req.syncBinding;
-    const run = executor.runWorkflow(...ids, { all: true, concurrency: 1, stopOnError: scenario !== 'continue on error',
+    const run = (stopOnError: boolean) => executor.runWorkflow(...ids, { all: true, concurrency: 1, stopOnError,
       expectedVideoSpecs: { [lip.id]: { durationSec: 5, resolution: '720p', syncBinding } } });
     if (scenario === 'confirmed') {
-      await assert.rejects(run, /Paid upstream invoked/);
+      await assert.rejects(run(true), /Paid upstream invoked/);
       assert.equal(paid.mock.callCount(), 1);
     } else {
-      await assert.rejects(run, /Confirm the current Sync destination/);
+      await assert.rejects(run(scenario !== 'continue on error'), /Confirm the current Sync destination/);
+      if (scenario === 'batch' || scenario === 'stale') await assert.rejects(run(false), /Confirm the current Sync destination/);
       assert.equal(paid.mock.callCount(), 0);
     }
     assert.deepEqual(calls, []);
@@ -570,3 +571,56 @@ test('an unconfirmed Sync node blocks a paid voice track even before the audio e
   assert.equal(paid.mock.callCount(), 0);
   assert.deepEqual(calls, []);
 });
+
+for (const scenario of ['missing Atlas input', 'bad Atlas video', 'missing Atlas key', 'missing confirmed Sync input']) {
+  test('continue-on-error completes a healthy sibling with ' + scenario, async t => {
+    const { dir, service, calls, req } = await setup(t);
+    const store = new ProjectStore(dir);
+    const { project, canvas } = await store.createProject({ name: 'Independent nodes' });
+    const ids = [project.id, canvas.id] as const;
+    const sync = scenario === 'missing confirmed Sync input';
+    if (scenario !== 'missing Atlas key') await service.upsertProvider({ id: 'atlascloud', enabled: true, apiKey });
+    const inputAssets = scenario.includes('input') ? [] : [
+      await store.saveAssetBuffer(project.id, { kind: 'video', filename: 'clip.mp4',
+        buffer: scenario === 'bad Atlas video' ? Buffer.from('bad') : video }),
+      await store.saveAssetBuffer(project.id, { kind: 'audio', filename: 'voice.wav', buffer: audio }),
+    ];
+    const { node: broken } = await store.addNode(...ids, { type: 'video', data: {
+      model: sync ? model : 'veed/lipsync', providerId: sync ? providerId : 'atlascloud', mode: 'lipsync', inputAssets,
+    } });
+    const { node: good } = await store.addNode(...ids, { type: 'text', data: { prompt: 'Healthy sibling' } });
+    const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+    const result = await executor.runWorkflow(...ids, { all: true, stopOnError: false, concurrency: 1,
+      expectedVideoSpecs: sync ? { [broken.id]: { durationSec: 5, resolution: '720p', syncBinding: req.syncBinding } } : undefined });
+    const healthy = result.canvas.nodes.find(n => n.id === good.id)!.data;
+    assert.equal(healthy.status, 'completed');
+    assert.equal(healthy.outputText, 'Healthy sibling');
+    assert.notEqual(result.canvas.nodes.find(n => n.id === broken.id)!.data.status, 'completed');
+    assert.deepEqual(calls, []);
+  });
+}
+
+for (const stopOnError of [true, false]) for (const mode of ['text-to-video', undefined]) {
+  test('Sync mode conflict blocks paid upstream with ' + (mode ?? 'unrecognized alias') + ', stopOnError=' + stopOnError, async t => {
+    const { dir, service, calls } = await setup(t);
+    const selected = mode ? model : 'studio-dub';
+    if (!mode) await service.upsertProvider({ id: providerId, customModels: [{ ...manual, id: selected, categories: [] }] });
+    const store = new ProjectStore(dir);
+    const { project, canvas } = await store.createProject({ name: 'Wrong mode' });
+    const ids = [project.id, canvas.id] as const;
+    await service.upsertProvider({ id: 'writer', baseUrl: 'https://writer.invalid/v1', apiKey,
+      customModels: [{ id: 'writer-model', providerId: 'writer', name: 'Writer', displayName: 'Writer',
+        modality: 'text', providerKind: 'openai-compatible', categories: [], costTier: 'standard' }] });
+    const { node: upstream } = await store.addNode(...ids, { type: 'text', data: {
+      mode: 'llm', model: 'writer-model', providerId: 'writer', prompt: 'Test',
+    } });
+    const { node: target } = await store.addNode(...ids, { type: 'video', data: { model: selected, providerId, mode, prompt: 'Test' } });
+    await store.connectNodes(...ids, { source: upstream.id, target: target.id });
+    const paid = t.mock.fn(async () => { throw new Error('Paid upstream invoked'); });
+    const executor = new WorkflowExecutor(store, { ...createWorkflowProviderAdapter(service), generateText: paid });
+    await assert.rejects(executor.runWorkflow(...ids, { all: true, stopOnError }),
+      { name: 'NodeValidationError', code: 'video_lipsync_model_conflict' });
+    assert.equal(paid.mock.callCount(), 0);
+    assert.deepEqual(calls, []);
+  });
+}

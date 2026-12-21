@@ -25,10 +25,15 @@ test('Sync settings and send prompts use the canvas mode name in every locale', 
   }
 });
 
-for (const implicit of [false, true]) for (const [locale, serviceName, question] of [
+for (const [scenario, model, mode] of [
+  ['Explicit', 'sync-3', 'lipsync'], ['Inferred', 'sync-3', undefined],
+  ['Mismatched', 'sync-3', 'text-to-video'], ['Alias', 'studio-dub', undefined],
+] as const) for (const [locale, serviceName, question] of [
   ['zh-CN', '唇形同步服务', '服务可能收费。确认发送这两份素材进行唇形同步？'],
   ['en-US', 'Lip-Sync service', 'The service may charge for this task. Send both files for Lip-Sync?'],
-] as const) test((implicit ? 'Inferred' : 'Explicit') + ' Sync disclosure and cancellation in ' + locale, async t => {
+] as const) test(scenario + ' Sync dock in ' + locale, async t => {
+  const implicit = scenario === 'Inferred';
+  const mismatch = scenario === 'Mismatched' || scenario === 'Alias';
   const { executablePath, screenshots } = browserTestConfig;
   if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
   const { ffmpeg } = await resolveMediaBinaries();
@@ -45,7 +50,6 @@ for (const implicit of [false, true]) for (const [locale, serviceName, question]
   await studio.providers.upsertProvider({ id: 'opendesign-account', enabled: false });
   await studio.providers.upsertProvider({ id: 'atlascloud', enabled: true, apiKey: 'fixture' });
   const providerId = 'studio';
-  const model = 'sync-3';
   await studio.providers.upsertProvider({ id: providerId, name: 'Studio', baseUrl: 'https://studio.invalid/v2', apiKey: 'fixture',
     customModels: [{ id: model, name: model, displayName: model, providerId, providerKind: 'openai-compatible',
       modality: 'video', costTier: 'standard', categories: [],
@@ -65,7 +69,8 @@ for (const implicit of [false, true]) for (const [locale, serviceName, question]
     makeValidWav(1) });
   const { node } = await store.addNode(project.id, canvas.id, {
     type: 'video', position: { x: 160, y: 100 }, data: { label: 'Studio', model,
-      ...(!implicit && { providerId, mode: 'lipsync' }), inputAssets: [video, audio] },
+      ...(!implicit && { providerId, mode }),
+      inputAssets: mismatch ? [] : [video, audio] },
   });
   const { node: legacy } = await store.addNode(project.id, canvas.id, {
     type: 'video', position: { x: 570, y: 100 }, data: { label: 'Legacy', mode: 'lipsync', model: 'veed/lipsync' },
@@ -80,6 +85,20 @@ for (const implicit of [false, true]) for (const [locale, serviceName, question]
   await page.waitForSelector(selector);
   await page.$eval(selector, el => (el as HTMLElement).click());
   await page.waitForSelector('.otv-param-dock');
+  if (mismatch) {
+    if (screenshots) await page.screenshot({ path: path.join(screenshots, locale + '-' + scenario + '.png') });
+    assert.equal(await page.$eval('[data-testid="dock-modes-btn"]', el => el.textContent?.trim()),
+      getGenerationModeLabel('text-to-video', locale === 'zh-CN'));
+    assert.equal(await page.$('[data-testid="lip-service"]'), null);
+    const editor = await page.$('.otv-param-dock .otv-dock-prompt-area [contenteditable="true"]');
+    assert.ok(editor && await editor.isVisible(), 'The prompt editor must remain visible');
+    await page.click('[data-testid="dock-modes-btn"]');
+    const menu = await page.waitForSelector('[data-testid="dock-modes-popover"]', { visible: true });
+    const labels = await menu!.$$eval('button', buttons => buttons.map(button => button.textContent?.trim()));
+    assert.ok(labels.includes(getGenerationModeLabel('lipsync', locale === 'zh-CN')));
+    assert.equal(posts, 0);
+    return;
+  }
   const prefix = locale + (implicit ? '-inferred' : '');
   if (screenshots) await page.screenshot({ path: path.join(screenshots, prefix + '-dock.png') });
   assert.equal(await page.$eval('[data-testid="dock-modes-btn"]', el => el.textContent?.trim()),
