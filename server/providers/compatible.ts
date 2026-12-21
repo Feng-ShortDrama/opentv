@@ -20,7 +20,7 @@ import type { ModelDescriptor, ProviderTestResult } from '../../shared/types.ts'
 import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
-import { downloadMediaOutput, toAtlasMediaInput } from './atlascloud.ts';
+import { toAtlasMediaInput } from './atlascloud.ts';
 import { sendCompatibleMusic } from './compatible-music.ts';
 import { sendCompatibleSfx } from './compatible-sfx.ts';
 import type { AudioGenerationRequest, ImageGenerationRequest, VideoGenerationRequest } from './store.ts';
@@ -563,6 +563,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
     await validateProviderMediaInput(input, 'image', { signal: opts.signal });
   }
   const images = await Promise.all(refs.map(input => arkImageInput(input)));
+  const { generationResults } = await import('./compatible-image.ts');
   opts.signal?.throwIfAborted();
   await opts.beforeDispatch?.();
   opts.signal?.throwIfAborted();
@@ -583,23 +584,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
     const body = res.headers.get('content-type')?.includes('json') ? await readErrorBody(res) : await res.text().catch(() => '');
     throw new Error(`Compatible image failed (HTTP ${res.status}): ${compatibleErrorDetail(body, opts.apiKey)}`);
   }
-  const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
-  const items = Array.isArray(json?.data) ? json.data : [];
-  if (!items.length) throw new Error('Compatible endpoint returned no images');
-
-  const out: Array<{ buffer: Buffer; mimeType: string }> = [];
-  for (const item of items.slice(0, 4)) {
-    const base64 = typeof item?.b64_json === 'string' ? item.b64_json.trim() : '';
-    if (base64) {
-      const buffer = Buffer.from(base64, 'base64');
-      out.push({ buffer, mimeType: buffer[0] === 0xff && buffer[1] === 0xd8 ? 'image/jpeg' : 'image/png' });
-    } else if (typeof item?.url === 'string' && item.url.trim()) {
-      const downloaded = await downloadMediaOutput(item.url.trim(), { signal: opts.signal });
-      out.push({ buffer: downloaded.buffer, mimeType: downloaded.mimeType });
-    }
-  }
-  if (!out.length) throw new Error('Compatible endpoint returned no images');
-  return out;
+  return generationResults(res, opts.signal);
 }
 
 interface ArkTask {

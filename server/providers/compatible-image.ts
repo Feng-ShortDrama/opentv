@@ -1,4 +1,5 @@
 import { open } from 'node:fs/promises';
+import { downloadMediaOutput } from './atlascloud.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 
 const maxFile = 30 * 1024 * 1024;
@@ -120,4 +121,24 @@ export async function editResults(response: Response, signal: AbortSignal, downl
     outputs.push(await checkedImage(bytes, signal));
   }
   return outputs;
+}
+
+export async function generationResults(res: Response, signal?: AbortSignal) {
+  const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
+  const items = Array.isArray(json?.data) ? json.data : [];
+  if (!items.length) throw new Error('Compatible endpoint returned no images');
+
+  const out: Array<{ buffer: Buffer; mimeType: string }> = [];
+  for (const item of items.slice(0, 4)) {
+    const base64 = typeof item?.b64_json === 'string' ? item.b64_json.trim() : '';
+    if (base64) {
+      const buffer = Buffer.from(base64, 'base64');
+      out.push({ buffer, mimeType: buffer[0] === 0xff && buffer[1] === 0xd8 ? 'image/jpeg' : 'image/png' });
+    } else if (typeof item?.url === 'string' && item.url.trim()) {
+      const downloaded = await downloadMediaOutput(item.url.trim(), { signal });
+      out.push({ buffer: downloaded.buffer, mimeType: downloaded.mimeType });
+    }
+  }
+  if (!out.length) throw new Error('Compatible endpoint returned no images');
+  return out;
 }
