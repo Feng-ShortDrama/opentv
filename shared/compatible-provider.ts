@@ -1,4 +1,6 @@
 import type { CompatibleProtocol, ModelDescriptor, ModelModality, ProviderConfig } from './types.ts';
+import { isBailianVideoModelName, isBailianBaseUrl } from './bailian.ts';
+export { isBailianBaseUrl };
 
 export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api', 'volcengine-ark']);
 
@@ -15,7 +17,7 @@ export function isArkProvider(providerId: string, baseUrl: string): boolean {
 }
 
 export function requiresCompatibleKey(id: string, baseUrl = ''): boolean {
-  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl) || isAgnesEndpoint(baseUrl);
+  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl) || isAgnesEndpoint(baseUrl) || isBailianBaseUrl(baseUrl);
 }
 
 function isAgnesEndpoint(baseUrl: string): boolean {
@@ -68,6 +70,9 @@ export function permitsOpenAIVideo(id: string, declared?: CompatibleProtocol) {
 // Dedicated hosts never fall through to the generic Videos API.
 export function compatibleVideoProtocol(providerId: string, baseUrl: string, model: string) {
   if (!baseUrl.trim()) return 'unsupported';
+  // Bailian serves only its documented video models through the native DashScope
+  // adapter; other compatible-video senders must not treat this host as generic.
+  if (isBailianBaseUrl(baseUrl)) return isBailianVideoModelName(model) ? 'openai-videos' : 'unsupported';
   if (isArkProvider(providerId, baseUrl)) {
     return isArkVideoModel(providerId, baseUrl, model) && !isAgnesEndpoint(baseUrl) ? 'ark-video' : 'unsupported';
   }
@@ -95,6 +100,11 @@ export function isArkVideoModel(providerId: string, baseUrl: string, model: stri
   // A catalog prefix or a provider path identifies the family for canvas
   // validation, but does not make that ID a native Ark model.
   return seedanceId.test(model) && isArkProvider(providerId, baseUrl);
+}
+
+/** OpenAI-compatible providers that serve native video APIs: Ark Seedance and Alibaba Bailian. */
+export function isCompatibleVideoTarget(providerId: string, baseUrl: string, model?: string): boolean {
+  return isArkVideoModel(providerId, baseUrl, model ?? '') || isBailianBaseUrl(baseUrl);
 }
 
 // Never send an explicit account or explicitly pinned provider+model request to a different endpoint.

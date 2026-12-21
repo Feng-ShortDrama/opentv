@@ -1,5 +1,6 @@
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
 import { compatibleVideoProtocol, permitsOpenAIVideo, isArkProvider, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
+import { bailianVideoSpec, isBailianBaseUrl } from '../../../shared/bailian.ts';
 import { isLocalCodingAgentModel } from '../../../shared/local-agent-models.ts';
 
 const LOCAL_ONLY_NODE_TYPES = new Set<CanvasNode['type']>([
@@ -75,6 +76,9 @@ function isCompatibleVideoReady(
   if (manual.some(available)) return true;
   if (!nodeModel) return false;
   const bare = nodeModel.startsWith(provider.id + '/') ? nodeModel.slice(provider.id.length + 1) : nodeModel;
+  // Documented Bailian models are known without a loaded catalog (the catalog
+  // still decides readiness above whenever it lists entries or rejects the key).
+  if (isBailianBaseUrl(baseUrl)) return Boolean(bailianVideoSpec(bare));
   const protocol = compatibleVideoProtocol(provider.id, baseUrl, bare);
   return protocol === 'ark-video' || protocol === 'agnes-video';
 }

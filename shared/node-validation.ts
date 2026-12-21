@@ -3,6 +3,8 @@ import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
 import { hasAnySelectedPreset } from './node-presets.ts';
 import { getFrameReferenceConflictModel, isModelAvailable, matchOpenDesignModel, modelMatchesMediaMode } from './model-capabilities.ts';
 import { isSeedanceModel } from './compatible-provider.ts';
+import { bailianVideoValidationIssue } from './bailian-validation.ts';
+import { bailianVideoSpec, isBailianVideoNode } from './bailian.ts';
 import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscaleSpec } from './model-presets.ts';
 import {
   collectCanvasMediaRefs, isWorkflowSource,
@@ -30,20 +32,9 @@ export {
 
 export type NormalizedImageMode = 'text-to-image' | 'image-to-image' | 'upscale';
 
-export type NormalizedVideoMode =
-  | 'text-to-video'
-  | 'image-to-video'
-  | 'first-last-frame'
-  | 'reference-to-video'
-  | 'video-extend'
-  | 'video-to-video'
-  | 'upscale'
-  | 'lipsync';
+export type NormalizedVideoMode = 'text-to-video' | 'image-to-video' | 'first-last-frame' | 'reference-to-video' | 'video-extend' | 'video-to-video' | 'upscale' | 'lipsync';
 
-export type NormalizedAudioMode =
-  | 'text-to-speech'
-  | 'text-to-sfx'
-  | 'text-to-music';
+export type NormalizedAudioMode = 'text-to-speech' | 'text-to-sfx' | 'text-to-music';
 
 export type NodeValidationLocale = 'zh-CN' | 'en-US' | 'ja-JP' | 'ko-KR';
 
@@ -58,11 +49,11 @@ export type NodeValidationReasonCode =
   | 'upscale_invalid_spec'
   | 'video_t2v_missing_prompt'
   | 'video_i2v_missing_first_frame'
-  | 'video_frame_reference_conflict'
+  | 'video_frame_reference_conflict' | 'video_last_frame_unsupported'
   | 'video_flf_missing_frames'
   | 'video_flf_missing_first_frame'
   | 'video_flf_missing_last_frame'
-  | 'video_ref_missing_image'
+  | 'video_ref_missing_image' | 'video_ref_media_unsupported' | 'video_ref_video_url_required'
   | 'video_extend_missing_video'
   | 'video_upscale_missing_video'
   | 'video_v2v_missing_video'
@@ -177,6 +168,9 @@ const VALIDATION_MESSAGES: Record<
     zh: '全能参考视频模式需要连接上游图片节点或上传参考图。',
     en: 'Reference-to-video requires an upstream image node or an uploaded reference image.',
   },
+  video_last_frame_unsupported: { zh: 'This model does not support a last-frame image. Remove the last frame or choose a model that supports first-last-frame.', en: 'This model does not support a last-frame image. Remove the last frame or choose a model that supports first-last-frame.' },
+  video_ref_media_unsupported: { zh: 'This model does not accept reference video or audio. Keep image references only.', en: 'This model does not accept reference video or audio. Keep image references only.' },
+  video_ref_video_url_required: { zh: 'Reference video needs a publicly accessible URL. A local canvas video cannot be submitted as a reference video yet; use reference images or remove the local video.', en: 'Reference video needs a publicly accessible URL. A local canvas video cannot be submitted as a reference video yet; use reference images or remove the local video.' },
   video_extend_missing_video: {
     zh: '视频续写模式需要连接上游视频节点或上传源视频。',
     en: 'Video extend requires an upstream video node or an uploaded source video.',
@@ -528,13 +522,16 @@ export function normalizeVideoMode(
   mode?: string,
   model?: string,
   hasDirectImage?: boolean,
+  bailianVideo = true,
 ): NormalizedVideoMode {
   const explicitMode = parseExplicitVideoMode(mode);
-  const resolvedModelId = resolveModelAlias(model ?? '');
+  const bailianSpec = bailianVideo ? bailianVideoSpec(model ?? '') : undefined;
+  const resolvedModelId = bailianSpec ? (model ?? '').trim() : resolveModelAlias(model ?? '');
   const modelLower = resolvedModelId.toLowerCase();
   const curated = resolvedModelId ? findCuratedModel(resolvedModelId) : undefined;
   const modelSupportsI2V =
     Boolean(curated?.supportedModes?.includes('image-to-video')) ||
+    Boolean(bailianSpec?.supportedModes.includes('image-to-video')) ||
     modelLower.includes('ref2va');
 
   // Unambiguous specialized models enforce their required mode even if node.data.mode holds a stale default.
@@ -544,14 +541,13 @@ export function normalizeVideoMode(
   }
   if (modelLower.includes('video-extend')) return 'video-extend';
   if (modelLower.includes('video-to-video')) return 'video-to-video';
-  if (
-    modelLower.includes('reference-to-video') ||
-    modelLower.includes('ref2v')
-  ) {
+  if (modelLower.includes('reference-to-video') || modelLower.includes('ref2v')) {
     return explicitMode === 'image-to-video' && modelSupportsI2V
       ? 'image-to-video'
       : 'reference-to-video';
   }
+  const dedicatedVideo = bailianSpec ? /(?:^|[-_/])(t2v|i2v|r2v)(?:$|[-_/])/.exec(modelLower)?.[1] : undefined;
+  if (dedicatedVideo) return dedicatedVideo === 't2v' ? 'text-to-video' : dedicatedVideo === 'i2v' ? 'image-to-video' : 'reference-to-video';
   if (modelLower.includes('first-last-frame')) {
     return explicitMode === 'image-to-video' && modelSupportsI2V
       ? 'image-to-video'
@@ -807,11 +803,15 @@ export function validateResolvedNodeInputs(
       return null;
     }
     case 'video': {
-      const videoMode = input.videoMode ?? normalizeVideoMode(
-        node.data.mode,
-        node.data.model,
-        input.directImageCount > 0,
-      );
+      const videoMode = input.videoMode ?? normalizeVideoMode(node.data.mode, node.data.model, input.directImageCount > 0, isBailianVideoNode(node, input.models));
+      const bailianIssue = bailianVideoValidationIssue(input, videoMode);
+      if (bailianIssue === 'valid') return null;
+      if (bailianIssue) {
+        const message = bailianIssue.modelName
+          ? `${bailianIssue.modelName} ${validationMessage('video_frame_reference_conflict', locale)}`
+          : undefined;
+        return message ? { ...makeIssue(bailianIssue.code, videoMode), message } : makeIssue(bailianIssue.code, videoMode);
+      }
       if (videoMode === 'text-to-video') {
         if (!trimmedPrompt) {
           return makeIssue('video_t2v_missing_prompt', videoMode);
@@ -1022,7 +1022,7 @@ export function connectedImageAssets(source: CanvasNode, targetType: NodeType, h
   }
 }
 
-export function resolveCanvasVideoMode(canvas: CanvasDocument | undefined, node: CanvasNode, hasImage = false) {
+export function resolveCanvasVideoMode(canvas: CanvasDocument | undefined, node: CanvasNode, hasImage = false, models?: readonly ModelDescriptor[]) {
   const { mode, model, inputAssets } = node.data;
   const seedance = isSeedanceModel(model ?? '');
   const expectsFrame = !hasImage && !parseExplicitVideoMode(mode) && (
@@ -1030,7 +1030,7 @@ export function resolveCanvasVideoMode(canvas: CanvasDocument | undefined, node:
     getOrderedIncomingEntries(canvas, node.id).some(({ source, edge }) =>
       isFramePort(edge.targetHandle) || (seedance && getNodeOutputPorts(source.type).some(port => port.channel === 'image')))
   );
-  return normalizeVideoMode(mode, model, hasImage || expectsFrame);
+  return normalizeVideoMode(mode, model, hasImage || expectsFrame, isBailianVideoNode(node, models));
 }
 
 export function lipsyncConflictIssue(node: CanvasNode, locale: NodeValidationLocale = 'zh-CN'): NodeValidationIssue {
@@ -1446,7 +1446,7 @@ export function validateCanvasNodeInputs(
 
   const { firstFrame, lastFrame } = resolveFirstLastFrameEntries(imageEntries);
   const videoMode = effectiveNode.type === 'video'
-    ? resolveCanvasVideoMode(canvas, effectiveNode, imageEntries.length > 0) : undefined;
+    ? resolveCanvasVideoMode(canvas, effectiveNode, imageEntries.length > 0, options.models) : undefined;
 
   const resolvedIssue = validateResolvedNodeInputs(
     {

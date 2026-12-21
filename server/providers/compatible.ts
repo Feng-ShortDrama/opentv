@@ -16,6 +16,7 @@ import { readErrorBody } from './error-body.ts';
 import { arkVideoModes, isArkProvider } from '../../shared/compatible-provider.ts';
 import { compatibleCatalog, readCompatibleCatalog } from '../../shared/compatible-capabilities.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
+import { BAILIAN_VIDEO_SPECS, bailianVideoDescriptor, bailianVideoSpec, isBailianBaseUrl } from '../../shared/bailian.ts';
 import type { ModelDescriptor, ProviderTestResult } from '../../shared/types.ts';
 import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
@@ -180,10 +181,16 @@ export async function testCompatibleConnection(opts: CatalogRequest): Promise<Pr
 
 const COMPATIBLE_MODELS_TTL_MS = 60_000;
 const compatibleModelsCache = new Map<string, { fetchedAt: number; rows: ReturnType<typeof readCompatibleCatalog> }>();
+// A rejected Bailian credential (HTTP 401/403) is remembered per credential-bound
+// catalog key so a backoff lookup, which performs no GET, cannot advertise the
+// documented video models as available again. A successful retry or a changed
+// key clears it. resetCompatibleFailures() drops it when the provider is saved.
+const bailianAuthRejections = new Map<string, number>();
 
 export function resetCompatibleFailures(providerId: string): void {
   const matches = (key: string) => key.slice(0, key.lastIndexOf(':')) === providerId;
   for (const key of failures.keys()) if (matches(key)) failures.delete(key);
+  for (const key of bailianAuthRejections.keys()) if (matches(key)) bailianAuthRejections.delete(key);
   for (const [key, flight] of pending) {
     if (!matches(key)) continue;
     pending.delete(key);
@@ -201,13 +208,44 @@ export function clearCompatibleModelsCache(providerId?: string): void {
   }
 }
 
+// Token Plan serves text through /compatible-mode/v1 but video through native
+// DashScope endpoints, and /models may echo video IDs without modality metadata.
+// Expose the documented Bailian video models as video descriptors regardless of
+// how the compatible catalog classified them, then mask them after an auth rejection.
+function bailianVideoCatalog(
+  models: ModelDescriptor[],
+  providerId: string,
+  authRejectedStatus?: number,
+): ModelDescriptor[] {
+  const merged = new Map<string, ModelDescriptor>();
+  for (const model of models) {
+    const spec = bailianVideoSpec(model.id);
+    merged.set(model.id, spec ? bailianVideoDescriptor(spec, providerId) : model);
+  }
+  for (const spec of BAILIAN_VIDEO_SPECS) {
+    if (!merged.has(spec.id)) merged.set(spec.id, bailianVideoDescriptor(spec, providerId));
+  }
+  const list = [...merged.values()];
+  if (authRejectedStatus) {
+    const reason = `Provider rejected the API key (HTTP ${authRejectedStatus}).`;
+    for (const model of list) {
+      if (model.modality !== 'video') continue;
+      model.available = false;
+      model.disabledReason = reason;
+      model.unavailableReason = reason;
+    }
+  }
+  return list;
+}
+
 export async function listCompatibleModels(opts: CatalogRequest & {
   providerId: string;
   customModels?: ModelDescriptor[];
   onCatalogFailure?: (error?: unknown, retryAt?: () => number) => void;
 }): Promise<ModelDescriptor[]> {
-  function resolve(rows: ReturnType<typeof readCompatibleCatalog>) {
-    const models = compatibleCatalog(opts, rows);
+  const bailian = isBailianBaseUrl(opts.baseUrl);
+  function resolve(rows: ReturnType<typeof readCompatibleCatalog>, authRejectedStatus?: number) {
+    let models = compatibleCatalog(opts, rows);
     if (!opts.apiKey?.trim()) {
       for (const model of models) {
         if (model.available === false) continue;
@@ -217,6 +255,7 @@ export async function listCompatibleModels(opts: CatalogRequest & {
         model.disabledReason = model.unavailableReason = video ? 'Compatible videos require an API key.' : 'Sound effects require an API key.';
       }
     }
+    if (bailian) models = bailianVideoCatalog(models, opts.providerId, authRejectedStatus);
     return models;
   }
   const key = catalogKey(opts);
@@ -228,22 +267,26 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   // including callers sharing a single in-flight request.
   const cached = compatibleModelsCache.get(key);
   if (useCache && cached && !failures.has(key) && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
-    return resolve(cached.rows);
+    return resolve(cached.rows, bailianAuthRejections.get(key));
   }
-  let data: CatalogResponse['data'];
   try {
-    ({ data } = await catalogResponse(opts));
+    const catalog = await catalogResponse(opts);
+    if (catalog.status === 401 || catalog.status === 403) {
+      if (bailian) bailianAuthRejections.set(key, catalog.status);
+    } else if (catalog.data) {
+      bailianAuthRejections.delete(key);
+    }
+    if (!catalog.data) {
+      opts.onCatalogFailure?.(undefined, retryAt);
+      return resolve(new Map(), bailianAuthRejections.get(key));
+    }
+    const rows = readCompatibleCatalog(catalog.data);
+    if (!opts.preview) compatibleModelsCache.set(key, { fetchedAt: Date.now(), rows });
+    return resolve(rows, bailianAuthRejections.get(key));
   } catch (error) {
     opts.onCatalogFailure?.(error, retryAt);
-    return resolve(new Map());
+    return resolve(new Map(), bailianAuthRejections.get(key));
   }
-  if (!data) {
-    opts.onCatalogFailure?.(undefined, retryAt);
-    return resolve(new Map());
-  }
-  const rows = readCompatibleCatalog(data);
-  if (!opts.preview) compatibleModelsCache.set(key, { fetchedAt: Date.now(), rows });
-  return resolve(rows);
 }
 
 export interface CompatibleTextOptions {

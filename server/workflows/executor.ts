@@ -21,6 +21,7 @@ import { MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingEr
 import { outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
 import { bindExecutionProvider } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
+import { bailianVideoSpec } from '../../shared/bailian.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { getAllSelectedPresetIds, hasDelimitedPresetSnippet } from '../../shared/node-presets.ts';
@@ -2778,8 +2779,7 @@ export class WorkflowExecutor {
             : combinedPrompt ||
               'smooth cinematic camera movement, natural atmospheric motion';
 
-        const usesVideoInput =
-          isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
+        const usesVideoInput = isLipsync || isUpscale || isExtend || videoMode === 'video-to-video' || (videoMode === 'reference-to-video' && Boolean(bailianVideoSpec(requestedModel ?? '')?.supportsReferenceVideo));
         const inputKey = videoOrderInputKey(project, canvas, requestedNode);
         const batchCount = supersededOrder ? 1 : Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1)));
         const savedRefs: AssetRef[] = [];
@@ -2923,7 +2923,7 @@ export class WorkflowExecutor {
                 ? []
                 : upstream.referenceImagePaths,
             videoPath: usesVideoInput ? upstreamVideoPath : undefined,
-            audioPath: isLipsync ? upstreamAudioPath : undefined,
+            audioPath: isLipsync || (videoMode === 'reference-to-video' && Boolean(bailianVideoSpec(requestedModel ?? '')?.supportsReferenceAudio)) ? upstreamAudioPath : undefined,
             mode: validationContext.mode,
             nodeMode: modeLower,
             seed: batchSeed,
