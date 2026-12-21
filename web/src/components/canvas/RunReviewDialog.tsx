@@ -15,7 +15,7 @@ export function RunReviewDialog() {
 }
 
 function Review({ review, notices, finish }: NonNullable<AppState['runReview']>) {
-  const { app, upscale: copy } = useI18n();
+  const { app, upscale: copy, videoUpscale } = useI18n();
   const zh = useAppStore(s => s.locale === 'zh-CN');
   const [selections, setSelections] = useState<Record<string, number>>({});
   const [retries, setRetries] = useState<Record<string, string>>({});
@@ -36,7 +36,7 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
             </div>
             <div className="otv-modal-body">
               <Dialog.Description className="otv-confirm-description">
-                {!count ? copy.reused : lookupOnly ? copy.resume : review.rows.some(r => r.upscale) ? copy.confirm : zh ? '手动选择只对本次运行生效，画布保留原设置。' : 'Your selections apply to this run only. Canvas settings stay unchanged.'}
+                {!count ? copy.reused : lookupOnly ? copy.resume : review.rows.some(r => r.videoUpscale) ? videoUpscale.confirm : review.rows.some(r => r.upscale) ? copy.confirm : zh ? '手动选择只对本次运行生效，画布保留原设置。' : 'Your selections apply to this run only. Canvas settings stay unchanged.'}
               </Dialog.Description>
               {notices.map((notice, i) => <div key={i} className="otv-run-row-hint">{notice}</div>)}
               {review.rows.map(row => {
@@ -48,6 +48,13 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
                 return (
                   <div key={row.id} className="otv-run-row" data-state={blocked ? 'blocked' : row.state === 'reuse' ? 'reuse' : 'run'}>
                     <div className="otv-run-row-title"><strong>{row.label}</strong><span>{label}</span></div>
+                    {row.videoUpscale && (
+                      <>
+                        <div>{row.videoUpscale.channel} · {row.videoUpscale.host}</div>
+                        <div>{videoUpscale.source} · {row.videoUpscale.resolution?.toUpperCase() ?? row.videoUpscale.outscale + '×'}</div>
+                        {row.videoUpscale.sourceHost && <div>{videoUpscale.url} · {row.videoUpscale.sourceHost}</div>}
+                      </>
+                    )}
                     {row.upscale && (
                       <>
                         {!lookupOnly && row.upscale.resume && !retries[row.id] && <div>{copy.resume}</div>}

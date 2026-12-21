@@ -5,7 +5,7 @@ import type { CanvasDocument } from '../../shared/types.ts';
 import { CanvasRevisionConflictError } from '../projects/store.ts';
 
 export interface ExecutionOptions {
-  upscales?: ReadonlyMap<string, import('../../shared/runway.ts').UpscaleReview>;
+  upscales?: ReadonlyMap<string, import('../../shared/runway.ts').UpscaleReview | import('../../shared/video-upscale.ts').VideoUpscaleReview>;
   onRejected?: (revision: string, canvas?: CanvasDocument) => void;
   checkLogin?: () => Promise<void>;
   /** Revalidate the account selected at submission before later paid stages. */

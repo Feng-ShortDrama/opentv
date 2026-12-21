@@ -1,3 +1,4 @@
+import { upscaleInputIssue, videoUpscaleProtocol } from './video-upscale.ts';
 import videoErrorCopy from './video-error-copy.json' with { type: 'json' };
 import { compatibleVideoModel } from './media-model.ts';
 import { explicitFrameIssue, resolveFirstLastFrameEntries } from './video-frames.ts';
@@ -11,26 +12,15 @@ import { isSeedanceModel } from './compatible-provider.ts';
 import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscaleSpec } from './model-presets.ts';
 import {
   collectCanvasMediaRefs, getOrderedIncomingEntries, isWorkflowSource,
-  isLocalRelativeMediaPath,
-  mediaBaseName,
-  mediaHealthKey,
-  type ConsumedMediaRef,
-  type MediaHealthMap,
-  type MediaInputDiagnostic,
-  type MediaInputInvalidReason,
-  type MediaInputKind,
+  isLocalRelativeMediaPath, mediaBaseName, mediaHealthKey,
+  type ConsumedMediaRef, type MediaHealthMap, type MediaInputDiagnostic, type MediaInputInvalidReason, type MediaInputKind,
 } from './media-refs.ts';
 import type { AssetRef, AssetRole, CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, NodeType, StoryEntity } from './types.ts';
 
 export {
   collectCanvasMediaRefs, getOrderedIncomingEntries, isWorkflowSource,
-  isLocalRelativeMediaPath,
-  mediaHealthKey,
-  type ConsumedMediaRef,
-  type MediaHealthMap,
-  type MediaInputDiagnostic,
-  type MediaInputInvalidReason,
-  type MediaInputKind,
+  isLocalRelativeMediaPath, mediaHealthKey,
+  type ConsumedMediaRef, type MediaHealthMap, type MediaInputDiagnostic, type MediaInputInvalidReason, type MediaInputKind,
 };
 
 export type NormalizedImageMode = 'text-to-image' | 'image-to-image' | 'upscale';
@@ -70,7 +60,7 @@ export type NodeValidationReasonCode =
   | 'video_flf_missing_last_frame'
   | 'video_ref_missing_image'
   | 'video_extend_missing_video'
-  | 'video_upscale_missing_video'
+  | 'video_upscale_missing_video' | 'video_upscale_url' | 'video_upscale_single' | 'video_upscale_unsupported'
   | 'video_v2v_missing_video'
   | 'video_lipsync_missing_video_and_audio'
   | 'video_lipsync_missing_video'
@@ -191,6 +181,7 @@ const VALIDATION_MESSAGES: Record<
     zh: '视频续写模式需要连接上游视频节点或上传源视频。',
     en: 'Video extend requires an upstream video node or an uploaded source video.',
   },
+  ...videoErrorCopy.upscale,
   video_upscale_missing_video: {
     zh: '视频超分模式需要连接上游视频节点或上传源视频。',
     en: 'Video upscale requires an upstream video node or an uploaded source video.',
@@ -767,6 +758,10 @@ export function validateResolvedNodeInputs(
         node.data.model,
         input.directImageCount > 0,
       );
+      if (videoUpscaleProtocol(node.data.model)) {
+        const code = upscaleInputIssue(input, videoMode, compatibleVideoModel(input.models, node.data.model, node.data.providerId));
+        return code ? makeIssue(code, videoMode) : null;
+      }
       if (videoMode === 'text-to-video') {
         if (!trimmedPrompt) {
           return makeIssue('video_t2v_missing_prompt', videoMode);

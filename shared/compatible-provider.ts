@@ -1,3 +1,4 @@
+import { videoUpscaleBase, videoUpscaleProtocol } from './video-upscale.ts';
 import type { CompatibleProtocol, ModelDescriptor, ModelModality, ProviderConfig } from './types.ts';
 
 export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api', 'volcengine-ark']);
@@ -82,6 +83,9 @@ export function permitsOpenAIVideo(id: string, declared?: CompatibleProtocol) {
 // Dedicated hosts never fall through to the generic Videos API.
 export function compatibleVideoProtocol(providerId: string, baseUrl: string, model: string) {
   if (!baseUrl.trim()) return 'unsupported';
+  const upscale = videoUpscaleProtocol(model);
+  if (upscale) return !isArkProvider(providerId, baseUrl) && !isAgnesEndpoint(baseUrl) && videoUpscaleBase(baseUrl, upscale)
+    ? upscale : 'unsupported';
   if (URL.parse(baseUrl)?.hostname === 'api.dev.runwayml.com') {
     return isRunwayEndpoint(baseUrl) && !isArkProvider(providerId, baseUrl) &&
       (model === 'veo3.1' || model === 'veo3.1_fast') ? 'runway-video' : 'unsupported';

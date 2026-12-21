@@ -18,7 +18,7 @@ import { MissingProviderCredentialsError, VideoRecoveryAccessError } from './err
 import { readErrorBody } from './error-body.ts';
 import type { VideoGenerationRequest } from './video-request.ts';
 
-type Options = VideoGenerationRequest & { baseUrl: string; model: string; apiKey?: string; descriptor?: ModelDescriptor };
+type Options = VideoGenerationRequest & { channel?: ProviderConfig; baseUrl: string; model: string; apiKey?: string; descriptor?: ModelDescriptor };
 type Job = { id?: string; status?: string; progress?: number; error?: unknown };
 
 function videoSize(ratio = '16:9', resolution = '720p') {
@@ -279,6 +279,10 @@ export async function generateCompatibleVideo(opts: Options & { providerId: stri
     throw new Error('Video generateAudio must be a boolean.');
   }
   await opts.onQueueState?.({ status: 'running', reason: 'direct' });
+  if (protocol === 'runway-video-upscale' || protocol === 'openrouter-video-upscale') {
+    return (await import('./video-upscale.ts')).upscaleVideo({ ...opts, apiKey: opts.apiKey }, tasks);
+  }
+  if (opts.videoReview || opts.mode === 'upscale') throw new NodeValidationError(validationMessage('video_upscale_unsupported', 'en-US'), 'video_upscale_unsupported');
   const caps = model.capabilities;
   const resolution = opts.useModelResolution ? compatibleVideoResolution(model) ?? opts.resolution : opts.resolution;
   const duration = protocol === 'runway-video' && (opts.useModelDuration || opts.duration === undefined)
@@ -401,6 +405,9 @@ export async function recoverCompatibleVideo(
       if (order.status !== status) await update(status);
     },
   };
+  if (compatible.protocol === 'openrouter-video-upscale' || compatible.protocol === 'runway-video-upscale') {
+    return (await import('./video-upscale.ts')).lookupUpscale(opts, taskId, take, compatible.source);
+  }
   if (compatible.protocol === 'ark-video') return lookupArkVideo(opts, taskId, ffmpeg);
   if (compatible.protocol === 'runway-video') {
     const { lookupRunwayVideo } = await import('./runway-video.ts');

@@ -1,8 +1,11 @@
-import type { explicitFrameIssue } from '../../shared/node-validation.ts';
 import type { VideoEditInputs } from '../workflows/execution-provider.ts';
-import type { BeforeVideoDispatch, VideoQueueStateEvent, VideoReceipt } from './opendesign.ts';
+import type { explicitFrameIssue } from '../../shared/video-frames.ts';
+import type { BeforeVideoDispatch, VideoQueueStateEvent } from './opendesign.ts';
+import type { VideoReceipt } from './media-recovery.ts';
 
 export interface VideoGenerationRequest {
+  videoReview?: import('../../shared/video-upscale.ts').VideoUpscaleReview;
+  outscale?: number;
   useModelResolution?: boolean;
   useModelDuration?: boolean;
   beforeDispatch?: BeforeVideoDispatch;

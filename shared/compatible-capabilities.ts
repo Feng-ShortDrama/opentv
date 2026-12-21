@@ -1,3 +1,4 @@
+import { videoUpscaleCapabilities, videoUpscaleProtocol } from './video-upscale.ts';
 import { arkImageFeatures, standardImageFeatures } from './ark-image.ts';
 import { agnesVideoFeatures, arkVideoModes, compatibleVideoProtocol, isArkProvider, isManualCompatibleModel, permitsOpenAIVideo, runwayFrameCapabilities } from './compatible-provider.ts';
 import { canonicalizeImageMode, canonicalizeVideoMode } from './model-capabilities.ts';
@@ -134,7 +135,7 @@ export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclar
     supportsAudioOutput: flag(caps.audio_output, caps.supportsAudioOutput),
     audioControl: audioControl(caps.audio_control, caps.audioControl),
     maxInputImages: references ? Math.min(images ?? references, references) : images,
-    maxInputVideos: limit(caps.max_input_videos ?? caps.maxInputVideos),
+    maxInputVideos: limit(caps.max_input_videos ?? caps.maxInputVideos ?? row.max_input_videos ?? row.maxInputVideos),
   };
 }
 
@@ -152,6 +153,9 @@ export function readCompatibleCatalog(data: readonly unknown[]) {
     const prior = rows.get(key);
     if (!prior) rows.set(key, declaration);
     else {
+      if (videoUpscaleProtocol(key) && ((declaration.protocol && prior.protocol !== declaration.protocol) ||
+          (declaration.modality && declaration.modality !== 'video') ||
+          (declaration.supportedModes && !declaration.supportedModes.includes('upscale')))) prior.available = false;
       if (declaration.available === false) prior.available = false;
       if (declaration.supportsVideoEdits === false) prior.supportsVideoEdits = false;
       if (declaration.supportsVideoEditImages === false) prior.supportsVideoEditImages = false;
@@ -249,7 +253,7 @@ function resolveModel(
 ): ModelDescriptor {
   const manual = saved && isManualCompatibleModel(saved) ? saved : undefined;
   const video = compatibleVideoProtocol(providerId, baseUrl, id);
-  const [inferred, source] = classify(id, video === 'ark-video' || video === 'agnes-video' || video === 'runway-video', manual, row);
+  const [inferred, source] = classify(id, !!videoUpscaleProtocol(id) || video === 'ark-video' || video === 'agnes-video' || video === 'runway-video', manual, row);
   // Keep an opaque ID in its last known section when discovery is unavailable.
   // This hint must never upgrade the source to a manual or live protocol claim.
   const modality = source === 'fallback' && saved?.modality ? saved.modality : inferred;
@@ -266,7 +270,15 @@ function resolveModel(
     },
   };
   const requested = declared.supportedModes;
-  if (modality === 'text') {
+  const upscale = videoUpscaleProtocol(id);
+  if (upscale) {
+    const capabilities = videoUpscaleCapabilities(id, declared, row, manual);
+    if (modality === 'video' && video === upscale && capabilities) {
+      info.protocol = upscale;
+      model.supportedModes = ['upscale'];
+      model.capabilities = capabilities;
+    } else model.available = false;
+  } else if (modality === 'text') {
     info.protocol = 'chat-completions';
     model.categories = ['LLM'];
   } else if (modality === 'image') {
@@ -407,7 +419,7 @@ function resolveModel(
   }
   if (modality !== 'text') model.categories = model.supportedModes.map(mode => mode.toUpperCase());
   if (modality === 'video') {
-    info.audioControl = resolveAudioControl(id, info);
+    info.audioControl = upscale ? 'unsupported' : resolveAudioControl(id, info);
     model.supportsAudioOutput = info.audioControl === 'toggle' || info.audioControl === 'always-on';
   }
   if (modality === 'video' && manual?.categories) {

@@ -286,7 +286,7 @@ const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
   'mode',
   'aspectRatio',
   'resolution',
-  'outscale',
+  'outscale', 'videoUpscaleUrl',
   'durationSec',
   'generateAudio',
   'voiceId',

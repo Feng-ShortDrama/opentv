@@ -2177,12 +2177,13 @@ export class WorkflowExecutor {
     // transitioning node status to running, resolving models, or calling providers.
     const requestedNode = applyNodeOverrides(targetNode, options.overrides as Record<string, unknown> | undefined);
     const { node: effectiveNode, requiredProviderId } = bindExecutionProvider(requestedNode, options);
-    requireUpscaleReview(effectiveNode, options);
+    const upscale = options.upscales?.get(nodeId);
     // Recovery uses the submitted take. A draft may have lost its prompt or references
     // since the gateway accepted the order. Changed settings are a new request.
     const outstanding = targetNode.type === 'video' ? outstandingVideoOrder(project, canvas.id, nodeId) : undefined;
     const switched = Boolean(outstanding && videoOrderInputsChanged(outstanding, project, canvas, requestedNode));
     const accepted = switched ? undefined : outstanding;
+    if (!accepted) requireUpscaleReview(effectiveNode, options);
     let invalidInputs: unknown;
     const inputs = accepted ? undefined : await this.prepareAndValidateNodeInputs(
       project,
@@ -2628,7 +2629,7 @@ export class WorkflowExecutor {
                   costUsd: 0,
                 }
               : await this.providers.generateImage({
-                  upscaleReview: options.upscales?.get(nodeId),
+                  upscaleReview: upscale && !('kind' in upscale) ? upscale : undefined,
                   beforeDispatch: batchIdx === 0 || options.externalMcp || validationContext.resolvedMask ? beforeDispatch : undefined,
                   model: requestedModel,
                   ...mediaRoute,
@@ -2721,6 +2722,7 @@ export class WorkflowExecutor {
           (updatePatch as Record<string, unknown>).__extraTakes = extraTakes;
         }
       } else if (effectiveNode.type === 'video') {
+        const videoReview = upscale && 'kind' in upscale ? upscale : undefined;
         const isLipsync = videoMode === 'lipsync';
         const isUpscale = videoMode === 'upscale';
         const isTextToVideo = videoMode === 'text-to-video';
@@ -2731,7 +2733,7 @@ export class WorkflowExecutor {
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
         resolvedTakeAspectRatio = aspectRatio;
         resolvedTakeDurationSec = durationSec;
-        if (!atlasUpscalerId('video', effectiveNode.data)) resolvedTakeResolution ??= '720p';
+        if (!videoReview && !atlasUpscalerId('video', effectiveNode.data)) resolvedTakeResolution ??= '720p';
         const videoPrompt =
           isTextToVideo || isLipsync || isUpscale
             ? combinedPrompt
@@ -2759,7 +2761,7 @@ export class WorkflowExecutor {
                 return beforeDispatch(submission);
               }
               // The catalog can change between confirmation and the actual gateway request.
-              if (options.expectedVideoSpecs) {
+              if (!videoReview && options.expectedVideoSpecs) {
                 const expected = options.expectedVideoSpecs[nodeId];
                 if (!expected || expected.durationSec !== spec.durationSec ||
                     typeof expected.resolution !== 'string' ||
@@ -2770,7 +2772,7 @@ export class WorkflowExecutor {
               resolvedTakeDurationSec = spec.durationSec ?? durationSec;
               resolvedTakeResolution = spec.resolution ?? effectiveNode.data.resolution;
               submittedVideoSpec = { durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution };
-              if (options.overrides?.durationSec === undefined) updatePatch.durationSec = resolvedTakeDurationSec;
+              if (!videoReview && options.overrides?.durationSec === undefined) updatePatch.durationSec = resolvedTakeDurationSec;
               if (options.overrides?.resolution === undefined) updatePatch.resolution = resolvedTakeResolution;
               await beforeDispatch(submission);
             },
@@ -2856,7 +2858,7 @@ export class WorkflowExecutor {
               const take = {
                 id: `take-${orderId}`, createdAt: startedAt, modelId, providerId: task.compatible?.providerId ?? 'opendesign-account',
                 prompt: combinedPrompt, aspectRatio, durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution,
-                mode: validationContext.mode, costUsd: actualCostUsd ?? estimatedCostUsd,
+                mode: validationContext.mode, outscale: videoReview?.outscale, costUsd: actualCostUsd ?? estimatedCostUsd,
               };
               job = this.upsertJob({ ...job, videoDispatch: undefined, videoTask: { taskId, workspaceId, status, actualCostUsd } });
               await markSuperseded();
@@ -2880,7 +2882,8 @@ export class WorkflowExecutor {
             lastFramePath: validationContext.videoInputs?.lastImage,
             referenceImagePaths: validationContext.videoInputs?.referenceImages,
             videoEditInputs: validationContext.videoEditInputs,
-            videoPath: validationContext.videoInputs?.video,
+            videoReview, outscale: videoReview ? effectiveNode.data.outscale : undefined,
+            videoPath: videoReview?.sourceHost ? effectiveNode.data.videoUpscaleUrl : validationContext.videoInputs?.video,
             audioPath: isLipsync ? upstreamAudioPath : undefined,
             mode: validationContext.mode,
             nodeMode: modeLower,
@@ -3195,7 +3198,7 @@ export class WorkflowExecutor {
           ? {
               mode: validationContext.mode,
               outputMetadataSource: effectiveNode.type === 'video' ? videoMetadataSource : 'file' as const,
-              ...(effectiveNode.type === 'image' ? { outscale: effectiveNode.data.outscale } : {}),
+              ...(effectiveNode.type === 'image' || upscale ? { outscale: effectiveNode.data.outscale } : {}),
             }
           : {}),
         ...((effectiveNode.type === 'video' || effectiveNode.type === 'audio') &&
@@ -3896,7 +3899,7 @@ export class WorkflowExecutor {
     const totalNodes = levels.reduce((acc, lvl) => acc + lvl.length, 0);
     const requestedConcurrency = options.concurrency ?? 3;
     const concurrency = Number.isInteger(requestedConcurrency) ? Math.max(1, Math.min(4, requestedConcurrency)) : 3;
-    for (const node of levels.flat()) requireUpscaleReview(node, options);
+    for (const node of levels.flat()) if (!restoreOnlyVideoOrder(project, initialCanvas, node)) requireUpscaleReview(node, options);
     const stopOnError = guarded || (options.stopOnError ?? !isAdaptation);
 
     // A stale selection can invalidate every take. Refresh once for this run's

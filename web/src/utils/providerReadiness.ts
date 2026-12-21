@@ -67,6 +67,10 @@ function isCompatibleVideoReady(
     const info = model.compatible;
     // Older automatic overrides stored 'unsupported' before the catalog was resolved.
     const expected = info?.source === 'manual' ? info.declared?.protocol : info?.protocol;
+    if (protocol === 'openrouter-video-upscale' || protocol === 'runway-video-upscale') {
+      if (expected !== protocol || info?.declared.maxInputVideos === 0 || model.capabilities?.maxInputVideos === 0 ||
+          (node && (node.data.mode !== 'upscale' || node.data.providerId !== provider.id))) return false;
+    }
     if (protocol === 'openai-videos' && !permitsOpenAIVideo(model.id, info?.declared?.protocol)) return false;
     return model.modality === 'video' && model.available !== false && protocol !== 'unsupported' &&
       info?.declared?.available !== false && (!expected || expected === protocol);

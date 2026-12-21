@@ -107,7 +107,7 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
     allowedDurations.every((val, idx) => idx === 0 || val === allowedDurations[idx - 1]! + 1);
   const ticks = useMemo(() => durationTicks(allowedDurations), [allowedDurations]);
 
-  const { app, usage } = useI18n();
+  const { app, usage, videoUpscale } = useI18n();
   const accountTake = isOpenDesignVideoTake(takes[currentTake]);
   const audioCap = effectiveModel ? getModelPresentation(effectiveModel).audioCapability : 'unknown';
   const fixedAudio = effectiveModel?.providerKind === 'openai-compatible' && audioCap !== 'toggle';
@@ -174,6 +174,16 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
         </div>
       )}
 
+      {upscaler?.compatible?.protocol === 'openrouter-video-upscale' && (
+        <label className="otv-spec-section">
+          <span className="otv-spec-label">{videoUpscale.url}</span>
+          <input type="url" autoComplete="off" spellCheck={false} className="otv-sc-input" data-testid="upscale-url"
+            value={node.data.videoUpscaleUrl ?? ''} placeholder="https://…" disabled={isRunning}
+            onChange={event => onUpdateNode({ videoUpscaleUrl: event.target.value.trim() || undefined })} />
+          <span className="otv-spec-note">{videoUpscale.linkHint}</span>
+        </label>
+      )}
+      {upscaler?.compatible?.protocol === 'runway-video-upscale' && <div className="otv-spec-note">{videoUpscale.local}</div>}
       {invalidUpscale && <div className="otv-spec-note">{upscaleWarning}</div>}
       {resChoices.length > 0 && (
         <div className="otv-spec-section">
@@ -197,7 +207,7 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
                     onUpdateNode(
                       typeof res === 'number'
                         ? { outscale: res, resolution: undefined }
-                        : { resolution: res },
+                        : { resolution: res, ...(upscaler && { outscale: undefined }) },
                     )
                   }
                 >

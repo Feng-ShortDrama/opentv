@@ -1,3 +1,4 @@
+import { videoUpscaleProtocol, type VideoUpscaleReview } from './video-upscale.ts';
 import { unsupportedRunwayRatio } from './compatible-provider.ts';
 import { compatibleVideoModel } from './media-model.ts';
 import { usesRunway, type UpscaleReview } from './runway.ts';
@@ -17,6 +18,7 @@ export interface RunRow {
   label: string;
   state: 'reuse' | 'run' | 'blocked' | 'confirm';
   upscale?: UpscaleReview;
+  videoUpscale?: VideoUpscaleReview;
   reusedUpscale?: true;
   reason?: 'spec' | 'reference';
   current?: string;
@@ -66,6 +68,7 @@ export function videoChoices(data: CanvasNode['data'], model?: ModelDescriptor):
 
 export function reviewRow(canvas: CanvasDocument, node: CanvasNode, models: readonly ModelDescriptor[], targets: Set<string>, projectRatio?: string): RunRow {
   const row: RunRow = { id: node.id, label: node.data.label || (typeof node.data.title === 'string' && node.data.title) || node.id, state: 'run', choices: [] };
+  if (node.type === 'video' && videoUpscaleProtocol(node.data.model)) return { ...row, state: 'confirm' };
   if (node.type === 'image' && usesRunway(node.data)) return { ...row, state: 'confirm' };
   const model = reviewModel(node, models);
   const ratio = node.data.aspectRatio ?? projectRatio;

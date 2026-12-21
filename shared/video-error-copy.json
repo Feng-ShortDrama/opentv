@@ -14,5 +14,19 @@
   "videoDownloadAuthExpired": {
     "zh-CN": "OpenDesign 登录已过期，当前画布与提示词已保留",
     "en-US": "OpenDesign session expired (canvas and prompt preserved)"
+  },
+  "upscale": {
+    "video_upscale_url": {
+      "zh": "请在高清放大参数中填写一条可公开访问的 HTTPS 视频链接，并移除其他素材。",
+      "en": "Enter one public HTTPS video URL in Upscale settings and remove other media."
+    },
+    "video_upscale_single": {
+      "zh": "请只保留一段源视频，移除其他视频、图片和音频。",
+      "en": "Keep one source video and remove other videos, images and audio."
+    },
+    "video_upscale_unsupported": {
+      "zh": "当前渠道暂未支持视频超分。请选择支持视频高清放大的模型。",
+      "en": "This channel does not support video upscaling. Choose a video upscaler."
+    }
   }
 }

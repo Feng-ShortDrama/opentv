@@ -12,6 +12,7 @@ import { localFailure } from './local-diagnostics.ts';
 // catalog or custom model match before dispatch.
 export function canResolveCompatibleVideo(provider: ProviderConfig, model: string) {
   const protocol = compatibleVideoProtocol(provider.id, provider.baseUrl ?? '', model);
+  if (protocol === 'runway-video-upscale' || protocol === 'openrouter-video-upscale') return Boolean(provider.apiKey?.trim());
   return protocol !== 'unsupported' && (protocol !== 'openai-videos' || Boolean(provider.apiKey?.trim()));
 }
 

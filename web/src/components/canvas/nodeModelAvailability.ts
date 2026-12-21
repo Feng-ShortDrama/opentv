@@ -1,3 +1,4 @@
+import { videoUpscaleProtocol } from '../../../../shared/video-upscale.ts';
 import { compatibleBlockReason, resolveProviderDisplayName } from '../../i18n/provider-failures.ts';
 import { runwayDuration } from '../../../../shared/media-model.ts';
 import {
@@ -12,9 +13,7 @@ import type { CompatibleFailure } from '../../../../shared/compatible-failure.ts
 import { compatibleVideoModel } from '../../../../shared/media-model.ts';
 import {
   compatibleMediaFallback, compatibleVideoResolution,
-  isArkMediaModel, isArkProvider,
-  KEY_REQUIRED_PRESETS,
-  requiresCompatibleKey,
+  isArkMediaModel, isArkProvider, KEY_REQUIRED_PRESETS, requiresCompatibleKey,
 } from '../../../../shared/compatible-provider.ts';
 import {
   isModelAvailable,
@@ -1019,7 +1018,7 @@ export function evaluateCanvasNodeAvailability(params: Omit<EvaluateNodeModelAva
     textModels,
     selectedTextModelId,
   });
-  if (params.forExecution && result.ready && node.type === 'video' &&
+  if (params.forExecution && result.ready && node.type === 'video' && !videoUpscaleProtocol(node.data.model) &&
       !isCompatibleVideoEdit(node.data, compatibleVideoModel(models, node.data.model, node.data.providerId))) {
     let model = mappedOpenDesignModel ?? currentModel;
     if (!modelId?.trim() && (nodeUsesOpenDesignAccount(node, accountStatus, providers) ||

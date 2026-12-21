@@ -43,7 +43,7 @@ export function compatHeaders(apiKey?: string, extra: Record<string, string> = {
 }
 
 export async function compatibleFetch(url: string | URL, init: RequestInit): Promise<Response> {
-  if (!proxyOptions) return fetch(url, init);
+  if (!proxyOptions || 'dispatcher' in init) return fetch(url, init);
   if (!dispatcher) initializeCompatibleProxy((await import('undici')).default);
   const options = dispatcher ? { ...init, dispatcher } : init;
   return fetch(url, options);
@@ -154,6 +154,10 @@ async function catalogResponse(opts: CatalogRequest): Promise<CatalogResponse> {
 export async function testCompatibleConnection(opts: CatalogRequest): Promise<ProviderTestResult> {
   const startedAt = Date.now();
   try {
+    if (isRunwayEndpoint(opts.baseUrl)) {
+      await (await import('./runway.ts')).testRunway(cleanBaseUrl(opts.baseUrl), opts.apiKey);
+      return { ok: true, message: 'Connected to Runway', latencyMs: Date.now() - startedAt };
+    }
     const res = await catalogResponse({ ...opts, preview: true });
     if (!res.ok) {
       return {
@@ -242,6 +246,10 @@ export async function listCompatibleModels(opts: CatalogRequest & {
     opts.signal?.throwIfAborted();
     return resolve(new Map());
   }
+  const discover = async (rows: ReturnType<typeof readCompatibleCatalog>) => {
+    const { discoverUpscaler } = await import('./video-upscale-catalog.ts');
+    return resolve(await discoverUpscaler(opts, rows));
+  };
   const key = catalogKey(opts);
   // A probe can restore discovery before an aggregate cache entry expires.
   const retryAt = () => failures.get(key)?.retryAt ?? 0;
@@ -251,22 +259,22 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   // including callers sharing a single in-flight request.
   const cached = compatibleModelsCache.get(key);
   if (useCache && cached && !failures.has(key) && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
-    return resolve(cached.rows);
+    return discover(cached.rows);
   }
   let data: CatalogResponse['data'];
   try {
     ({ data } = await catalogResponse(opts));
   } catch (error) {
     opts.onCatalogFailure?.(error, retryAt);
-    return resolve(new Map());
+    return discover(new Map());
   }
   if (!data) {
     opts.onCatalogFailure?.(undefined, retryAt);
-    return resolve(new Map());
+    return discover(new Map());
   }
   const rows = readCompatibleCatalog(data);
   if (!opts.preview) compatibleModelsCache.set(key, { fetchedAt: Date.now(), rows });
-  return resolve(rows);
+  return discover(rows);
 }
 
 export interface CompatibleTextOptions {

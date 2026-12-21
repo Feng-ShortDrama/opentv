@@ -838,6 +838,11 @@ export class ProviderService {
     return provider.apiKey?.trim() || (provider.kind === 'openai-compatible' ? '' : undefined);
   }
 
+  async reviewVideoUpscale(data: CanvasNodeData, model?: ModelDescriptor, source?: string) {
+    const provider = (await this.loadInternalProviders()).find(p => p.id === data.providerId);
+    return (await (await import('./upscale-media.ts')).reviewVideoUpscale(provider, model, data, source)).review;
+  }
+
   async reviewRunway(ids: string[], file: string, model?: string, providerId?: string, scale?: number) {
     const { reviewRunway, runwayProvider } = await import('./runway.ts');
     return reviewRunway(this.configPath, runwayProvider(await this.loadInternalProviders(), model, providerId), ids, file, scale);
@@ -2944,6 +2949,9 @@ export class ProviderService {
       hasAudioInput: Boolean(req.audio),
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
+    if (req.videoReview && (provider.kind !== 'openai-compatible' || req.providerId !== provider.id || req.model !== model.id)) {
+      throw new NodeValidationError('The video upscale channel changed. Review it again.');
+    }
     checkProviderSupport(provider, 'video', model.id);
     const compatibleVideo = provider.kind === 'openai-compatible' ? await import('./compatible-video.ts') : undefined;
     const edit = compatibleVideo?.compatibleEditRequest(model, req);
@@ -2972,7 +2980,7 @@ export class ProviderService {
 
     if (compatibleVideo && provider.baseUrl) {
       const result = await compatibleVideo.generateCompatibleVideo({
-        ...req, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
+        ...req, channel: provider, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
       }, this.compatibleVideoTasks);
       const outputs = await saveOutputIfRequested(result.outputs, req.saveToPath);
       return { modelId: model.id, providerId: provider.id, predictionId: result.predictionId, estimatedCostUsd: 0, outputs };
@@ -3647,7 +3655,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       }
     },
     async generateVideo(input: Pick<VideoGenerationRequest,
-      'beforeDispatch' | 'useModelDuration' | 'useModelResolution' | 'onDispatchRejected' | 'onTerminalError' |
+      'videoReview' | 'outscale' | 'beforeDispatch' | 'useModelDuration' | 'useModelResolution' | 'onDispatchRejected' | 'onTerminalError' |
       'onQueueState' | 'requiredProviderId' | 'onReceipt' | 'frameIssue' | 'model' | 'providerId' | 'prompt' | 'aspectRatio' | 'resolution'> & {
       onProgress?: (progress: number, message?: string) => void;
       negativePrompt?: string;
@@ -3673,6 +3681,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       let vidDirectProgress = false;
       const vidStartedAt = Date.now();
       const res = await service.generateVideo({
+        videoReview: input.videoReview, outscale: input.outscale,
         useModelResolution: input.useModelResolution,
         useModelDuration: input.useModelDuration,
         beforeDispatch: input.beforeDispatch,

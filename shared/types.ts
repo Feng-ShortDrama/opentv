@@ -4,9 +4,7 @@ import type { EditorSubtitleItem, SubtitleStyleKind } from './editor-subtitle.ts
 export type { EditorSubtitleItem, SubtitleStyleKind } from './editor-subtitle.ts';
 import type { TelemetryPreferences } from './telemetry-consent.ts';
 import type {
-  AgentApproval,
-  AgentChoiceCard,
-  AgentChoiceCardResponse,
+  AgentApproval, AgentChoiceCard, AgentChoiceCardResponse,
   AgentDiscoveryKind,
   AgentErrorCode,
   AgentFileOperation,
@@ -74,7 +72,7 @@ export interface VideoOrder {
   id: string;
   /** Each item in a batch has its own order but shares the execution receipt. */
   jobId?: string;
-  compatible?: { providerId: string; protocol: 'ark-video' | 'agnes-video' | 'openai-videos' | 'runway-video' };
+  compatible?: { providerId: string; protocol: 'ark-video' | 'agnes-video' | 'openai-videos' | 'runway-video' | import('./video-upscale.ts').UpscaleProtocol; source?: { width: number; height: number; durationSec: number } };
   taskUrl?: string;
   waitTimedOut?: boolean | 'needs_reconciliation';
   taskId: string;
@@ -361,6 +359,7 @@ export interface AdaptProductionSettings {
 }
 
 export interface CanvasNodeData extends Record<string, unknown> {
+  videoUpscaleUrl?: string;
   label: string;
   nodeType: NodeType;
   status: NodeStatus;
