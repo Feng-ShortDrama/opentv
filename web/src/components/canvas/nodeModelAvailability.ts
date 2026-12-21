@@ -324,7 +324,12 @@ function resolveExplicitByokTarget(params: {
 
   for (const kind of ['fal', 'wavespeed', 'imagineart'] as const) {
     if (new RegExp(`^${kind}:`, 'i').test(effectiveModel)) {
-      const provider = providers.find((p) => p.id === kind || p.kind === kind);
+      // Honor the connection the node selected before falling back to the
+      // first provider of this kind, so list order cannot change readiness.
+      const selected = rawProviderId ? providers.find((p) => p.id === rawProviderId) : undefined;
+      const provider = selected?.kind === kind
+        ? selected
+        : providers.find((p) => p.id === kind || p.kind === kind);
       return { providerId: provider?.id ?? kind, provider, kind, strictProvider: true };
     }
   }

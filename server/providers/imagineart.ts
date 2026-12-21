@@ -124,8 +124,11 @@ const TERMINAL_FAILURES = ['failed', 'cancelled', 'canceled', 'error', 'expired'
 // the warm path keeps for the avatar model, so both paths filter alike.
 const COLD_FIELDS = [
   'prompt', 'aspect_ratio', 'resolution', 'duration', 'generate_audio',
-  'image_url', 'image_urls', 'reference_image_urls', 'end_image_url', 'audio_url',
+  'image_url', 'image_urls', 'reference_image_urls', 'end_image_url',
+  'last_image_url', 'audio_url', 'reference_audio_urls', 'video_url',
+  'reference_video_urls',
 ];
+const MEDIA_FIELDS = COLD_FIELDS.slice(5);
 
 function requireHttpsUrl(value: unknown, field: string): string {
   if (typeof value === 'string' && /^https:\/\//i.test(value.trim())) return value.trim();
@@ -134,14 +137,16 @@ function requireHttpsUrl(value: unknown, field: string): string {
   );
 }
 
-export async function generateImagineArtMedia(opts: {
+export interface ImagineArtMediaOptions {
   apiKey: string;
   model: string;
   modality: 'image' | 'video';
   prompt: string;
   image?: string | Buffer;
+  images?: Array<string | Buffer>;
   lastImage?: string | Buffer;
   audio?: string | Buffer;
+  video?: string | Buffer;
   aspectRatio?: string;
   resolution?: string;
   duration?: number;
@@ -152,8 +157,21 @@ export async function generateImagineArtMedia(opts: {
   signal?: AbortSignal;
   pollMs?: number;
   fetcher?: typeof fetch;
-}): Promise<{ urls: string[]; predictionId: string }> {
-  const fetcher = opts.fetcher ?? globalThis.fetch;
+}
+
+function unsupportedMedia(modelId: string, field: string): Error {
+  return new Error(
+    `ImagineArt model "${modelId}" does not accept ${field}. Remove that input or choose a model that supports it; nothing was submitted.`,
+  );
+}
+
+// Builds the exact generation input without submitting anything, so callers
+// can validate reference media and required inputs before dispatch hooks or
+// paid upstream nodes run. Supplied media is forwarded in full or rejected;
+// it is never filtered away silently.
+export async function prepareImagineArtInput(
+  opts: ImagineArtMediaOptions,
+): Promise<Record<string, unknown>> {
   const modelId = opts.model.startsWith('imagineart:') ? opts.model.slice('imagineart:'.length) : opts.model;
   const candidate: Record<string, unknown> = { ...opts.extraParams, prompt: opts.prompt };
   if (opts.aspectRatio !== undefined) candidate.aspect_ratio = opts.aspectRatio;
@@ -163,60 +181,134 @@ export async function generateImagineArtMedia(opts: {
   // Reference media must never be dropped silently: the API only accepts
   // public URLs, so local paths, Buffers and data: URIs fail up front
   // instead of quietly generating (and billing) a text-only result.
-  if (opts.image !== undefined) candidate.image_url = requireHttpsUrl(opts.image, 'image_url');
-  if (opts.lastImage !== undefined) candidate.end_image_url = requireHttpsUrl(opts.lastImage, 'end_image_url');
-  if (opts.audio !== undefined) candidate.audio_url = requireHttpsUrl(opts.audio, 'audio_url');
-  for (const field of ['image_url', 'end_image_url', 'audio_url']) {
+  const firstImage = opts.image === undefined ? undefined : requireHttpsUrl(opts.image, 'image_url');
+  const referenceImages = (opts.images ?? []).map((value) => requireHttpsUrl(value, 'image_urls'));
+  const lastImage = opts.lastImage === undefined ? undefined : requireHttpsUrl(opts.lastImage, 'end_image_url');
+  const audio = opts.audio === undefined ? undefined : requireHttpsUrl(opts.audio, 'audio_url');
+  const video = opts.video === undefined ? undefined : requireHttpsUrl(opts.video, 'video_url');
+  for (const field of ['image_url', 'end_image_url', 'last_image_url', 'audio_url', 'video_url']) {
     if (candidate[field] !== undefined) candidate[field] = requireHttpsUrl(candidate[field], field);
   }
   for (const field of ['image_urls', 'reference_image_urls', 'reference_audio_urls', 'reference_video_urls']) {
-    if (Array.isArray(candidate[field])) {
+    if (candidate[field] !== undefined) {
+      if (!Array.isArray(candidate[field])) throw unsupportedMedia(modelId, field);
       candidate[field] = (candidate[field] as unknown[]).map((value) => requireHttpsUrl(value, field));
     }
   }
 
-  const specs = specsByConnection.get(connectionKey(opts.baseUrl, opts.apiKey))?.get(modelId);
-  let input: Record<string, unknown>;
-  if (specs?.length) {
-    const allowed = new Map(specs.map((spec) => [spec.name, spec]));
-    // Edit/reference models take a URL list instead of a single image_url.
-    for (const listField of ['image_urls', 'reference_image_urls']) {
-      if (allowed.has(listField) && !allowed.has('image_url') && candidate.image_url && !candidate[listField]) {
-        candidate[listField] = [candidate.image_url];
-      }
+  let specs = specsByConnection.get(connectionKey(opts.baseUrl, opts.apiKey))?.get(modelId);
+  if (!specs?.length) {
+    await listImagineArtModels({
+      apiKey: opts.apiKey, baseUrl: opts.baseUrl, signal: opts.signal, fetcher: opts.fetcher,
+    });
+    specs = specsByConnection.get(connectionKey(opts.baseUrl, opts.apiKey))?.get(modelId);
+  }
+  if (!specs?.length) {
+    // No catalog schema to check against: keep every supplied medium in the
+    // cold-start field set rather than dropping any of it.
+    if (firstImage) candidate.image_url = firstImage;
+    if (referenceImages.length) {
+      candidate.image_urls = [...referenceImages, ...((candidate.image_urls as string[] | undefined) ?? [])];
     }
-    input = {};
-    for (const [key, value] of Object.entries(candidate)) {
-      const spec = allowed.get(key);
-      if (!spec || value === undefined) continue;
-      if (spec.values?.length) {
-        // Canvas values differ in case/type from the catalog enum
-        // ("720p" vs "720P", duration 5 vs "5"); send the catalog's form.
-        const match = spec.values.find((v) => String(v).toLowerCase() === String(value).toLowerCase());
-        if (match === undefined) continue;
-        input[key] = match;
-      } else if (spec.kind === 'int' && typeof value !== 'number') {
-        const num = Number(value);
-        if (Number.isFinite(num)) input[key] = num;
-      } else {
-        input[key] = value;
-      }
-    }
-    const missing = specs.filter((spec) => spec.required && (input[spec.name] === undefined || input[spec.name] === ''));
-    if (missing.length) {
-      throw new Error(`ImagineArt model "${modelId}" requires input(s): ${missing.map((spec) => spec.name).join(', ')}`);
-    }
-  } else {
-    input = Object.fromEntries(
+    if (lastImage) candidate.end_image_url = lastImage;
+    if (audio) candidate.audio_url = audio;
+    if (video) candidate.video_url = video;
+    const input = Object.fromEntries(
       Object.entries(candidate).filter(([key, value]) => COLD_FIELDS.includes(key) && value !== undefined),
     );
     if (modelId === 'imagineart-frame-1.0') {
-      // Avatar model: a photo and a voice clip become a talking video.
       input.resolution ??= '720p';
       const missing = ['image_url', 'audio_url'].filter((key) => !input[key]);
       if (missing.length) throw new Error(`ImagineArt model "${modelId}" requires input(s): ${missing.join(', ')}`);
     }
+    return input;
   }
+
+  const allowed = new Map(specs.map((spec) => [spec.name, spec]));
+  const extraMedia = MEDIA_FIELDS.filter((field) => candidate[field] !== undefined);
+  for (const field of extraMedia) {
+    if (!allowed.has(field)) throw unsupportedMedia(modelId, field);
+  }
+  const input: Record<string, unknown> = {};
+  for (const field of extraMedia) input[field] = candidate[field];
+
+  const imageListField = ['image_urls', 'reference_image_urls'].find((field) => allowed.has(field));
+  const allReferences = [
+    ...(firstImage && input.image_url && input.image_url !== firstImage ? [input.image_url as string] : []),
+    ...referenceImages,
+    ...((input.image_urls as string[] | undefined) ?? []),
+    ...((input.reference_image_urls as string[] | undefined) ?? []),
+  ];
+  if (firstImage || allReferences.length) {
+    if (imageListField) {
+      const merged = [...(firstImage && !allowed.has('image_url') ? [firstImage] : []), ...allReferences];
+      if (merged.length) input[imageListField] = [...new Set(merged)];
+      if (imageListField !== 'image_urls') delete input.image_urls;
+      if (imageListField !== 'reference_image_urls') delete input.reference_image_urls;
+      if (firstImage && allowed.has('image_url')) input.image_url = firstImage;
+    } else if (allowed.has('image_url')) {
+      const single = [firstImage, ...allReferences].filter(Boolean) as string[];
+      if (single.length > 1) throw unsupportedMedia(modelId, `${single.length} reference images`);
+      if (single.length) input.image_url = single[0];
+    } else {
+      throw unsupportedMedia(modelId, 'reference images');
+    }
+  }
+  if (lastImage) {
+    const field = ['end_image_url', 'last_image_url'].find((name) => allowed.has(name));
+    if (!field) throw unsupportedMedia(modelId, 'a last frame');
+    if (input[field] && input[field] !== lastImage) throw unsupportedMedia(modelId, 'two different last frames');
+    input[field] = lastImage;
+  }
+  if (audio) {
+    if (allowed.has('audio_url')) {
+      if (input.audio_url && input.audio_url !== audio) throw unsupportedMedia(modelId, 'two different audio inputs');
+      input.audio_url = audio;
+    } else if (allowed.has('reference_audio_urls')) {
+      input.reference_audio_urls = [...new Set([audio, ...((input.reference_audio_urls as string[] | undefined) ?? [])])];
+    } else throw unsupportedMedia(modelId, 'audio input');
+  }
+  if (video) {
+    if (allowed.has('video_url')) {
+      if (input.video_url && input.video_url !== video) throw unsupportedMedia(modelId, 'two different video inputs');
+      input.video_url = video;
+    } else if (allowed.has('reference_video_urls')) {
+      input.reference_video_urls = [...new Set([video, ...((input.reference_video_urls as string[] | undefined) ?? [])])];
+    } else throw unsupportedMedia(modelId, 'video input');
+  }
+
+  for (const [key, value] of Object.entries(candidate)) {
+    if (MEDIA_FIELDS.includes(key)) continue;
+    const spec = allowed.get(key);
+    if (!spec || value === undefined) continue;
+    if (spec.values?.length) {
+      // Canvas values differ in case/type from the catalog enum
+      // ("720p" vs "720P", duration 5 vs "5"); send the catalog's form.
+      const match = spec.values.find((v) => String(v).toLowerCase() === String(value).toLowerCase());
+      if (match === undefined) continue;
+      input[key] = match;
+    } else if (spec.kind === 'int' && typeof value !== 'number') {
+      const num = Number(value);
+      if (Number.isFinite(num)) input[key] = num;
+    } else {
+      input[key] = value;
+    }
+  }
+  const missing = specs.filter((spec) => spec.required &&
+    (input[spec.name] === undefined || input[spec.name] === '' ||
+      (Array.isArray(input[spec.name]) && !(input[spec.name] as unknown[]).length)));
+  if (missing.length) {
+    throw new Error(`ImagineArt model "${modelId}" requires input(s): ${missing.map((spec) => spec.name).join(', ')}`);
+  }
+  return input;
+}
+
+export async function generateImagineArtMedia(
+  opts: ImagineArtMediaOptions,
+): Promise<{ urls: string[]; predictionId: string }> {
+  const fetcher = opts.fetcher ?? globalThis.fetch;
+  const modelId = opts.model.startsWith('imagineart:') ? opts.model.slice('imagineart:'.length) : opts.model;
+  const input = await prepareImagineArtInput(opts);
 
   const submitRes = await fetcher(`${base(opts.baseUrl)}/${opts.modality}/generate`, {
     method: 'POST',

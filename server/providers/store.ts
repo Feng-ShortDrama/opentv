@@ -134,7 +134,7 @@ import {
 } from './opendesign.ts';
 import { DEFAULT_WAVESPEED_BASE_URL, generateWaveSpeedMedia, listWaveSpeedModels } from './wavespeed.ts';
 import { listImagineArtModels } from './imagineart.ts';
-import { checkImagineArtPreflight, generateImagineArtImage, generateImagineArtVideo, imagineArtDefaultProvider, resolveImagineArtModel, testImagineArtConnection } from './imagineart-store.ts';
+import { checkImagineArtPreflight, generateImagineArtImage, generateImagineArtVideo, imagineArtDefaultProvider, resolveImagineArtModel, testImagineArtConnection, validateImagineArtImage, validateImagineArtVideo } from './imagineart-store.ts';
 
 export interface CustomAgentConfig {
   id: string;
@@ -2791,6 +2791,9 @@ export class ProviderService {
     checkProviderSupport(provider, 'image', model.id);
     req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
     if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
+    // ImagineArt inputs are checked against the model catalog before the
+    // dispatch hook, so an unsupported request never consumes a receipt.
+    if (provider.kind === 'imagineart') await validateImagineArtImage(provider, model, req);
     // OpenDesign validates the catalog and uploads references before submitting a task.
     if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
 
@@ -2984,7 +2987,7 @@ export class ProviderService {
     if (engine && model.id === 'local/minimax-h3-ref2va' && !req.image && !req.referenceImages?.length) {
       throw new NodeValidationError('Ref2VA requires a reference image.', 'video_ref_missing_image');
     }
-    const singleInput = provider.kind === 'fal' || provider.kind === 'wavespeed' || provider.kind === 'imagineart' || engine === 'sglang';
+    const singleInput = provider.kind === 'fal' || provider.kind === 'wavespeed' || engine === 'sglang';
     if (referenceOnly && (singleInput || engine === 'comfyui' || engine === 'freevideo') && (req.referenceImages?.length ?? 0) > 1) {
       throw new Error('当前视频通道仅支持一张参考图，请移除多余图片或切换到支持多参考图的通道。');
     }
@@ -3000,6 +3003,7 @@ export class ProviderService {
     if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
+    if (provider.kind === 'imagineart') await validateImagineArtVideo(provider, model, req, image);
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
       await req.onQueueState?.({ status: 'running', reason: 'direct' });
@@ -3448,6 +3452,10 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           audioTrackKind: data.audioTrackKind,
         };
         const rawModel = data.model?.trim() || '';
+        // Reject ImagineArt text/audio nodes during preflight, before any
+        // earlier paid node in the workflow runs.
+        const boundProvider = providers.find((p) => p.id === data.providerId);
+        checkImagineArtPreflight(rawModel, boundProvider?.kind === 'imagineart' ? 'imagineart' : data.providerId, modality);
         if (type === 'audio' && canonicalizeAudioRequest(context.mode, context.audioTrackKind) === 'text-to-speech') {
           const { model } = await service.resolveModel(rawModel || undefined, type, data.providerId, signal, context);
           const state = speechVoiceState(model, data);

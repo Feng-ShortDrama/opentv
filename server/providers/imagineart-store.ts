@@ -3,7 +3,8 @@ import { buildProviderConnectionFailure, classifyProviderConnectionError } from 
 import { downloadMediaOutput } from './atlascloud.ts';
 import { checkSavedKey } from './desktop-secrets.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
-import { DEFAULT_IMAGINEART_BASE_URL, generateImagineArtMedia, listImagineArtModels } from './imagineart.ts';
+import { DEFAULT_IMAGINEART_BASE_URL, generateImagineArtMedia, listImagineArtModels, prepareImagineArtInput } from './imagineart.ts';
+import type { ImagineArtMediaOptions } from './imagineart.ts';
 
 // ImagineArt wiring for ProviderService, kept out of store.ts so the store
 // stays inside its size budget. The client itself lives in imagineart.ts.
@@ -95,49 +96,74 @@ async function finishImagineArt<T>(
   };
 }
 
+function imagineArtImageOptions(
+  provider: ProviderConfig,
+  model: ModelDescriptor,
+  req: ImagineArtMediaRequest & { referenceImages?: Array<string | Buffer> },
+): ImagineArtMediaOptions {
+  if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('ImagineArt API key is missing.');
+  return {
+    apiKey: provider.apiKey,
+    model: model.id,
+    modality: 'image',
+    prompt: req.prompt,
+    images: req.referenceImages,
+    aspectRatio: req.aspectRatio,
+    resolution: req.resolution,
+    extraParams: req.extraParams,
+    baseUrl: provider.baseUrl,
+    signal: req.signal,
+  };
+}
+
+export async function validateImagineArtImage(
+  provider: ProviderConfig,
+  model: ModelDescriptor,
+  req: ImagineArtMediaRequest & { referenceImages?: Array<string | Buffer> },
+) {
+  await prepareImagineArtInput(imagineArtImageOptions(provider, model, req));
+}
+
 export async function generateImagineArtImage<T>(
   provider: ProviderConfig,
   model: ModelDescriptor,
   req: ImagineArtMediaRequest & { referenceImages?: Array<string | Buffer> },
   save: SaveOutputs<T>,
 ) {
-  if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('ImagineArt API key is missing.');
-  const res = await generateImagineArtMedia({
-    apiKey: provider.apiKey,
-    model: model.id,
-    modality: 'image',
-    prompt: req.prompt,
-    image: req.referenceImages?.[0],
-    aspectRatio: req.aspectRatio,
-    resolution: req.resolution,
-    extraParams: req.extraParams,
-    baseUrl: provider.baseUrl,
-    signal: req.signal,
-  });
+  const res = await generateImagineArtMedia(imagineArtImageOptions(provider, model, req));
   return finishImagineArt(provider, model, res, req, save);
 }
 
-export async function generateImagineArtVideo<T>(
+type ImagineArtVideoRequest = ImagineArtMediaRequest & {
+  referenceImages?: Array<string | Buffer>;
+  lastImage?: string | Buffer;
+  audio?: string | Buffer;
+  video?: string | Buffer;
+  duration?: number;
+  generateAudio?: boolean;
+};
+
+function imagineArtVideoOptions(
   provider: ProviderConfig,
   model: ModelDescriptor,
-  req: ImagineArtMediaRequest & {
-    lastImage?: string | Buffer;
-    audio?: string | Buffer;
-    duration?: number;
-    generateAudio?: boolean;
-  },
+  req: ImagineArtVideoRequest,
   image: string | Buffer | undefined,
-  save: SaveOutputs<T>,
-) {
+): ImagineArtMediaOptions {
   if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('ImagineArt API key is missing.');
-  const res = await generateImagineArtMedia({
+  // In reference-to-video mode the store passes the first reference as
+  // `image`; keep the remaining references instead of dropping them.
+  const references = req.referenceImages ?? [];
+  const extraReferences = image && references[0] === image ? references.slice(1) : references;
+  return {
     apiKey: provider.apiKey,
     model: model.id,
     modality: 'video',
     prompt: req.prompt,
     image,
+    images: extraReferences,
     lastImage: req.lastImage,
     audio: req.audio,
+    video: req.video,
     aspectRatio: req.aspectRatio,
     resolution: req.resolution,
     duration: req.duration,
@@ -145,7 +171,26 @@ export async function generateImagineArtVideo<T>(
     extraParams: req.extraParams,
     baseUrl: provider.baseUrl,
     signal: req.signal,
-  });
+  };
+}
+
+export async function validateImagineArtVideo(
+  provider: ProviderConfig,
+  model: ModelDescriptor,
+  req: ImagineArtVideoRequest,
+  image: string | Buffer | undefined,
+) {
+  await prepareImagineArtInput(imagineArtVideoOptions(provider, model, req, image));
+}
+
+export async function generateImagineArtVideo<T>(
+  provider: ProviderConfig,
+  model: ModelDescriptor,
+  req: ImagineArtVideoRequest,
+  image: string | Buffer | undefined,
+  save: SaveOutputs<T>,
+) {
+  const res = await generateImagineArtMedia(imagineArtVideoOptions(provider, model, req, image));
   return finishImagineArt(provider, model, res, req, save);
 }
 

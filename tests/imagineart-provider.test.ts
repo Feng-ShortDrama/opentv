@@ -3,7 +3,8 @@ import { afterEach, describe, it } from 'node:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ProviderService } from '../server/providers/store.ts';
+import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
+import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nodeModelAvailability.ts';
 import { generateImagineArtMedia, listImagineArtModels } from '../server/providers/imagineart.ts';
 
 const realFetch = globalThis.fetch;
@@ -233,6 +234,113 @@ describe('ImagineArt provider', () => {
       assert.equal(dispatched, false);
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards every reference, rejects unsupported media with zero POSTs, and validates before dispatch', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'opentv-imagineart-'));
+    try {
+      const configPath = join(root, 'config.json');
+      await writeFile(configPath, JSON.stringify({ providers: [
+        { id: 'imagineart', kind: 'imagineart', name: 'ImagineArt', enabled: true,
+          baseUrl: 'https://api.imagine.art/v1', apiKey: 'svc-key' },
+      ] }));
+      const posts: Array<{ url: string; body: any }> = [];
+      globalThis.fetch = (async (url: any, init: any) => {
+        const href = String(url);
+        if (href.endsWith('/models?limit=100')) {
+          return jsonResponse({ data: [
+            { id: 'edit-1', type: 'image', inputs: [
+              { name: 'prompt', required: true }, { name: 'image_urls', kind: 'url_list', required: true }] },
+            { id: 'imagineart-2.0', type: 'image', inputs: [{ name: 'prompt', required: true }] },
+            { id: 'vid-1', type: 'video', inputs: [
+              { name: 'prompt', required: true }, { name: 'image_url', kind: 'url' }] },
+            { id: 'imagineart-frame-1.0', type: 'video', inputs: [
+              { name: 'prompt' }, { name: 'image_url', required: true },
+              { name: 'audio_url', required: true }, { name: 'resolution', required: true }] },
+          ], pagination: { has_more: false } });
+        }
+        if (href.includes('/generate')) {
+          posts.push({ url: href, body: JSON.parse(init.body) });
+          return jsonResponse({ data: { id: 'gen-9', status: 'pending' } }, 202);
+        }
+        if (href.includes('/generations/')) {
+          return jsonResponse({ data: { id: 'gen-9', status: 'completed',
+            images: [{ url: 'https://cdn.example/out.png' }] } });
+        }
+        return new Response(new Uint8Array([137, 80, 78, 71]), {
+          status: 200, headers: { 'Content-Type': 'image/png' },
+        });
+      }) as typeof fetch;
+      const service = new ProviderService(configPath, null as any);
+      const refs = ['https://cdn.example/a.png', 'https://cdn.example/b.png'];
+      await service.generateImage({
+        model: 'imagineart:edit-1', providerId: 'imagineart', prompt: 'merge', referenceImages: refs,
+      });
+      assert.deepEqual(posts[0].body.input.image_urls, refs);
+
+      // Prompt-only model with a reference, video last frame the model does
+      // not accept, and the avatar model missing audio_url: all rejected
+      // before the dispatch hook, with no generation POST.
+      let dispatched = 0;
+      const beforeDispatch = async () => { dispatched += 1; };
+      await assert.rejects(service.generateImage({
+        model: 'imagineart:imagineart-2.0', providerId: 'imagineart', prompt: 'x',
+        referenceImages: [refs[0]], beforeDispatch,
+      }), /does not accept reference images/);
+      await assert.rejects(service.generateVideo({
+        model: 'imagineart:vid-1', providerId: 'imagineart', prompt: 'x',
+        image: refs[0], lastImage: refs[1], beforeDispatch,
+      }), /does not accept a last frame/);
+      await assert.rejects(service.generateVideo({
+        model: 'imagineart:imagineart-frame-1.0', providerId: 'imagineart', prompt: 'x',
+        image: refs[0], resolution: '720p', beforeDispatch,
+      }), /requires input\(s\): audio_url/);
+      assert.equal(dispatched, 0);
+      assert.equal(posts.length, 1);
+
+      // Workflow preflight rejects an ImagineArt text-to-speech node.
+      const adapter = createWorkflowProviderAdapter(service);
+      await assert.rejects(adapter.validateMediaBindings([{
+        id: 'voice', type: 'audio', position: { x: 0, y: 0 },
+        data: { label: 'Voice', nodeType: 'audio', status: 'idle',
+          model: 'imagineart:imagineart-2.0', providerId: 'imagineart', mode: 'text-to-speech' },
+      } as any]), /does not support audio/i);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('honors the selected ImagineArt connection regardless of provider order', () => {
+    const builtIn = { id: 'imagineart', kind: 'imagineart', name: 'ImagineArt', enabled: false, hasApiKey: false };
+    const custom = { id: 'custom-imagine', kind: 'imagineart', name: 'Custom ImagineArt', enabled: true, hasApiKey: true };
+    const account = { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: true };
+    const node = { id: 'img', type: 'image', position: { x: 0, y: 0 },
+      data: { label: 'Image', nodeType: 'image', status: 'idle',
+        model: 'imagineart:imagineart-2.0', providerId: 'custom-imagine', mode: 'text-to-image' } } as any;
+    for (const providers of [[account, builtIn, custom], [account, custom, builtIn]]) {
+      const result = evaluateCanvasNodeAvailability({
+        node, models: [], providers: providers as any,
+        accountStatus: { signedIn: true } as any,
+        modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [], isZh: false,
+      });
+      assert.equal(result.ready, true, result.ready ? 'ready' : result.reason);
+    }
+    // Selecting the disabled built-in stays blocked even when a configured
+    // custom connection exists, in either order.
+    const configuredBuiltIn = { ...builtIn, enabled: true, hasApiKey: true };
+    const disabledCustom = { ...custom, enabled: false, hasApiKey: false };
+    const selectedDisabled = { ...node, data: { ...node.data, providerId: 'custom-imagine' } };
+    for (const providers of [
+      [account, configuredBuiltIn, disabledCustom],
+      [account, disabledCustom, configuredBuiltIn],
+    ]) {
+      const result = evaluateCanvasNodeAvailability({
+        node: selectedDisabled, models: [], providers: providers as any,
+        accountStatus: { signedIn: true } as any,
+        modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [], isZh: false,
+      });
+      assert.equal(result.ready, false);
     }
   });
 });
