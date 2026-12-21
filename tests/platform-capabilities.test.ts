@@ -10,6 +10,7 @@ import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '../shared/model-presets.ts';
 import type { AccountStatus, ModelDescriptor } from '../shared/types.ts';
 import { accountSnapshot, createStandaloneCapabilities, type Capabilities } from '../web/src/platform/capabilities.ts';
+import { loginInProgress } from '../web/src/store/login-poll.ts';
 import { agentSelection, defaultModelChoices, modelDefaults, modelKey, nodeModelId, rememberProvider, selectTextModels, textModelOptions } from '../web/src/platform/models.ts';
 
 const signedOut: AccountStatus = {
@@ -271,6 +272,72 @@ test('OPEND-7633: standalone callers share one login result, including failure, 
   assert.equal(state().loginPolling, false);
   assert.equal(await state().retryLogin(), true);
   assert.equal(hooks.length, 3);
+});
+
+for (const restart of [false, true]) {
+  test(`OPEND-7633: cancelLogin(${restart}) survives a refresh that clears the login ID`, async t => {
+    const { store, apiUrl } = await storeFixture(t);
+    const state = store.useAppStore.getState;
+    const cancel = Promise.withResolvers<Response>();
+    let logins = 0;
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      if (url === apiUrl('/account/login')) {
+        return Response.json({ account: { ...signedOut, loginPending: true, loginId: String(++logins) } });
+      }
+      if (url === apiUrl('/account/login/cancel')) return cancel.promise;
+      if (url.startsWith(apiUrl('/account/status'))) return Response.json({ account: signedOut });
+      if (url.startsWith(apiUrl('/models'))) return Response.json({ models: [] });
+      throw new Error('Unexpected request');
+    });
+    assert.equal(await state().loginOpenDesign(), true);
+    assert.equal(state().accountStatus.loginId, '1');
+    const cancelling = state().cancelLogin(restart);
+    assert.equal(state().loginNotice, 'starting');
+    await state().refreshAccount(true, { skipModels: true });
+    assert.equal(state().accountStatus.loginId, undefined);
+    cancel.resolve(Response.json({}));
+    await cancelling;
+    if (!restart) {
+      assert.equal(state().loginNotice, 'cancelled');
+      assert.equal(loginInProgress(state()), false);
+      assert.equal(logins, 1);
+      assert.equal(await state().retryLogin(), true);
+    }
+    assert.equal(logins, 2);
+    assert.equal(state().loginNotice, 'pending');
+    assert.equal(state().accountStatus.loginId, '2');
+    assert.equal(state().loginPolling, true);
+  });
+}
+
+test('OPEND-7633: a refresh superseding the sign-in snapshot releases the busy state', async t => {
+  const { store, apiUrl, storage } = await storeFixture(t);
+  const state = store.useAppStore.getState;
+  let logins = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === apiUrl('/account/login')) {
+      return Response.json({ account: ++logins === 1 ? signedIn : { ...signedOut, loginPending: true, loginId: 'retry' } });
+    }
+    if (url.startsWith(apiUrl('/account/status'))) return Response.json({ account: signedOut });
+    if (url.startsWith(apiUrl('/models'))) return Response.json({ models: [] });
+    throw new Error('Unexpected request');
+  });
+  // Schedule the refresh after login succeeds, at the await in snapshotFor.
+  let refresh: Promise<unknown> | undefined;
+  t.mock.method(storage, 'set', (key: string) => {
+    if (key === store.ACCOUNT_CHANGE_KEY) {
+      queueMicrotask(() => { refresh = state().refreshAccount(true, { skipModels: true }); });
+    }
+  });
+  assert.equal(await state().loginOpenDesign(), true);
+  assert.ok(refresh);
+  await refresh;
+  assert.equal(state().accountStatus.loginId, undefined);
+  assert.equal(state().loginNotice, undefined);
+  assert.equal(loginInProgress(state()), false);
+  assert.equal(await state().loginOpenDesign(), true);
+  assert.equal(logins, 2);
+  assert.equal(state().loginNotice, 'pending');
 });
 
 test('web sign-in only opens a fallback once for the login started in this tab', async t => {

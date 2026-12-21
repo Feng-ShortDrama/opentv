@@ -3884,8 +3884,11 @@ function createAppStore(
     if (current?.loginId === id) {
       set({ accountStatus: { ...current, loginPending: false, loginId: undefined, authUrl: undefined },
         loginNotice: 'cancelled', loginIncomplete: true });
+    } else if (get().loginNotice === 'starting') {
+      // A refresh may already have cleared the cancelled ID. Keep its account snapshot.
+      set({ loginNotice: current?.signedIn ? undefined : 'cancelled', loginIncomplete: !current?.signedIn });
     }
-    if (restart) await get().loginOpenDesign({ hookId: lastLoginHook });
+    if (restart && !current?.signedIn) await get().loginOpenDesign({ hookId: lastLoginHook });
   },
 
   loginOpenDesign: shareLogin<Parameters<AppState['loginOpenDesign']>[0]>(get, async (opts) => {
@@ -3894,11 +3897,7 @@ function createAppStore(
     const hookId: OpenTvHookId = opts?.hookId ?? 'settings_account_signin';
     const entryId = parseTrackingUuid(opts?.entryId) ?? createTrackingEntryId();
     const entryOccurredAt = new Date().toISOString();
-    trackUiClick('account', 'signin_click', {
-      hook_id: hookId,
-      entry_id: entryId,
-      entry_occurred_at: entryOccurredAt,
-    });
+    trackUiClick('account', 'signin_click', { hook_id: hookId, entry_id: entryId, entry_occurred_at: entryOccurredAt });
     cancelCloudBalanceRefresh();
     stopLoginPoll?.();
     cancelCheckout();
@@ -3928,16 +3927,17 @@ function createAppStore(
     }
     if (!started || !account || version !== accountRequest) return started;
     const snapshot = await snapshotFor(capabilities, account);
-    if (attempt !== loginAttempt || version !== accountRequest) return started;
+    if (attempt !== loginAttempt || version !== accountRequest) {
+      if (localLogin && attempt === loginAttempt && get().loginNotice === 'starting') set({ loginNotice: undefined });
+      return started;
+    }
     const { accountStatus } = snapshot;
     set(state => ({ ...accountUpdate(state, accountStatus), billing: snapshot.billing, sessionExpired: false }));
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
       await get().refreshModels({ refresh: true });
     } else {
-      if (!get().modelsLoaded) {
-        void get().refreshModels();
-      }
+      if (!get().modelsLoaded) void get().refreshModels();
       if (localLogin && (accountStatus.loginError || accountStatus.error || !accountStatus.connectorInstalled)) {
         set({ loginNotice: loginFailure(accountStatus), loginIncomplete: true });
         return false;
