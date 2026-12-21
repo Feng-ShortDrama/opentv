@@ -68,11 +68,13 @@ export function gptImageSize(model: string, caps: ModelCapabilities | undefined,
   const profiles = editing ? caps?.imageEditProfiles : caps?.imageProfiles;
   const matches = (p: ModelOutputProfile) => p.aspectRatio === ratio;
   const preferred = editing ? caps?.defaultImageEditProfile : caps?.defaultImageProfile;
+  const allowed = (tier: string) => tiers.includes(tier) &&
+    (!profiles || profiles.some(p => matches(p) && p.resolution === tier));
+  const defaultTier = preferred && matches(preferred) ? preferred.resolution?.trim().toUpperCase() : undefined;
   const resolution = requested?.trim().toUpperCase() ||
-    (preferred && matches(preferred) ? preferred.resolution : profiles?.find(matches)?.resolution) || '1K';
+    (defaultTier && allowed(defaultTier) ? defaultTier : profiles?.find(matches)?.resolution) || '1K';
   const size = fixedImageSize(ratio, resolution, true);
-  if (!tiers.includes(resolution) || !size ||
-      (profiles && !profiles.some(p => matches(p) && p.resolution === resolution))) {
+  if (!size || !allowed(resolution)) {
     return { error: `${model} does not support ${ratio} ${resolution} for ${editing ? 'edits' : 'generation'}.` };
   }
   return { size };

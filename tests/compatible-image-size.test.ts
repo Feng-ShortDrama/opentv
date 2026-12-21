@@ -7,7 +7,7 @@ import { getMediaNodeDimensions } from '../shared/media-node-layout.ts';
 import { getAllowedAspectRatios, getAllowedResolutions, reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
 import { supportsModelTransparentBackground } from '../shared/model-presentation.ts';
 import type { CanvasNode } from '../shared/types.ts';
-import { dockSpecChoices } from '../web/src/components/canvas/dockSpecChoices.ts';
+import { dockSpecChoices, reconcileDockSelection } from '../web/src/components/canvas/dockSpecChoices.ts';
 import { makeValidPng } from './fixtures/media.ts';
 
 const relay = { providerId: 'relay', baseUrl: 'https://relay.invalid/v1' };
@@ -171,4 +171,57 @@ test('catalog or manual scope can narrow editing but cannot enable arbitrary pro
     assert.deepEqual(restricted.supportedModes, ['text-to-image']);
     assert.ok(compatibleImageSpec(relay.providerId, relay.baseUrl, restricted, {}, 1).error);
   }
+});
+
+test('null or absent profile lists keep standard image routes while empty arrays disable just that route', () => {
+  function catalog(generations: unknown, edits: unknown) {
+    return compatibleCatalog(relay, readCompatibleCatalog([{ id: model, capabilities: { profiles: { generations, edits } } }]))[0];
+  }
+  for (const missing of [null, undefined, {}, { profiles: null }]) {
+    const entry = catalog(missing, missing);
+    assert.notEqual(entry.available, false);
+    assert.deepEqual(entry.supportedModes, ['text-to-image', 'image-to-image']);
+    assert.equal(compatibleImageSpec(relay.providerId, relay.baseUrl, entry, {}, 1).edit, 'multipart');
+    assert.deepEqual(catalog(missing, { profiles: [] }).supportedModes, ['text-to-image']);
+    assert.deepEqual(catalog({ profiles: [] }, missing).supportedModes, ['image-to-image']);
+  }
+  assert.equal(catalog({ profiles: [] }, { profiles: [] }).available, false);
+});
+
+test('switching models selects the target edit tier immediately when references imply an edit', () => {
+  const [previous, target] = compatibleCatalog(relay, readCompatibleCatalog([
+    { id: 'other-image' },
+    { id: model, capabilities: { profiles: {
+      generations: { profiles: [{ aspect_ratio: '16:9', resolution: '1K' }] },
+      edits: { profiles: [{ aspect_ratio: '16:9', resolution: '2K' }] },
+    } } },
+  ]));
+  const node: CanvasNode = {
+    id: 'shot', type: 'image', position: { x: 0, y: 0 },
+    data: { nodeType: 'image', status: 'idle', label: 'shot', mode: 'text-to-image', aspectRatio: '16:9',
+      model: target.id, providerId: target.providerId },
+  };
+  assert.equal(reconcileDockSelection(node, target, previous).resolution, '1K');
+  node.data.inputAssets = [{ id: 'ref', kind: 'image', relativePath: 'a.png', name: 'a.png', createdAt: '' }];
+  const patch = reconcileDockSelection(node, target, previous);
+  assert.deepEqual(patch, { resolution: '2K' });
+  assert.deepEqual(compatibleImageSpec(relay.providerId, relay.baseUrl, target, { ...node.data, ...patch }, 1),
+    { edit: 'multipart', size: '2816x1584' });
+});
+
+test('GPT defaults are normalized and stale tiers fall back only when no resolution was requested', () => {
+  const [entry] = compatibleCatalog(relay, readCompatibleCatalog([{ id: model, capabilities: { profiles: {
+    generations: { profiles: [{ aspect_ratio: '16:9', resolution: '1K' }, { aspect_ratio: '16:9', resolution: '2K' }] },
+    edits: { profiles: [{ aspect_ratio: '16:9', resolution: '2K' }] },
+  } } }]));
+  const aspectRatio = '16:9';
+  entry.capabilities!.defaultImageProfile = { aspectRatio, resolution: ' 2k ' };
+  entry.capabilities!.defaultImageEditProfile = { aspectRatio, resolution: '4K' };
+  const spec = (count: number, resolution?: string) =>
+    compatibleImageSpec(relay.providerId, relay.baseUrl, entry, { aspectRatio, resolution }, count);
+  assert.equal(spec(0).size, '2816x1584');
+  assert.equal(spec(1).size, '2816x1584');
+  entry.capabilities!.defaultImageProfile.resolution = '8K';
+  assert.equal(spec(0).size, '1280x720');
+  assert.match(spec(1, '4K').error!, /4K/);
 });

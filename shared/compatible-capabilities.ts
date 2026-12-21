@@ -72,8 +72,10 @@ export function compatibleInputLimit(first?: number, second?: number): number | 
 }
 
 function imageProfiles(group: unknown) {
-  if (group === undefined) return;
+  // Null metadata is common on relays. Keep explicit empty arrays as route exclusions.
+  if (group == null) return;
   const list = fields(group).profiles;
+  if (list == null) return;
   if (!Array.isArray(list)) return [];
   return list.flatMap(value => {
     const { aspect_ratio, resolution } = fields(value);
