@@ -48,7 +48,7 @@ export async function acceptedVideo(
   return { predictionId: taskId, outputs: [{ buffer, mimeType: 'video/mp4' }] };
 }
 
-type Submission = { fingerprint: string; channelHash?: string; id?: Promise<string> | string };
+type Submission = { fingerprint: string; channelHash?: string; id?: Promise<string> | string; rejected?: boolean };
 const maxSubmissions = 10_000;
 export type VideoSubmissions = Map<string, Submission>;
 
@@ -75,6 +75,18 @@ async function fingerprint(payload: string | FormData) {
   return hash.digest('hex');
 }
 
+async function waitForSubmission(id: Promise<string>, signal?: AbortSignal) {
+  if (!signal) return id;
+  const aborted = Promise.withResolvers<never>();
+  const cancel = () => aborted.reject(signal.reason);
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    return await Promise.race([id, aborted.promise]);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 // Retain uncertain and accepted submissions until an explicit rejection or terminal failure.
 export async function submitVideoOnce(
   tasks: VideoSubmissions,
@@ -93,7 +105,13 @@ export async function submitVideoOnce(
   if (previous) {
     if (!previous.id) throw new Error('Video submission outcome unknown. Check the provider before starting a new order.');
     if (previous.fingerprint !== signature) throw new Error('Video idempotency key already used for a different request.');
-    return previous.id;
+    if (typeof previous.id === 'string') return previous.id;
+    try {
+      return await waitForSubmission(previous.id, opts.signal);
+    } catch (error) {
+      if (previous.rejected) opts.onDispatchRejected?.();
+      throw error;
+    }
   }
   // Never evict a receipt or unknown outcome to make room for another paid order.
   if (tasks.size >= maxSubmissions) {
@@ -105,6 +123,7 @@ export async function submitVideoOnce(
   };
   tasks.set(key, entry);
   entry.id = submit(() => {
+    entry.rejected = true;
     tasks.delete(key);
     opts.onDispatchRejected?.();
   });

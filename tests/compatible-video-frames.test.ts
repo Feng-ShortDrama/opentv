@@ -80,7 +80,7 @@ test('manual video model runs reversed local frames in position order and reject
     if (url.endsWith('/models')) return new Response(null, { status: 404 });
     calls.push(url);
     const headers = new Headers(init.headers);
-    assert.equal(init.redirect, 'error');
+    assert.equal(init.redirect, url === baseUrl + 'tasks/task-1' ? 'manual' : 'error');
     if (url === output) {
       assert.equal(headers.has('Authorization'), false);
       return new Response(VALID_MP4_BUFFER);

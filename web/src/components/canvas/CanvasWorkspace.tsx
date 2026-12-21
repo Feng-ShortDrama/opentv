@@ -100,10 +100,7 @@ import {
 import { CanvasBottomBar } from './CanvasBottomBar';
 import { CanvasContextMenu, type CanvasContextMenuTarget } from './CanvasContextMenu';
 import {
-  CanvasInteractionContext,
-  type ActiveConnectState,
-  type PendingConnectState,
-  type PortQuickAddPayload,
+  CanvasInteractionContext, type ActiveConnectState, type PendingConnectState, type PortQuickAddPayload,
 } from './CanvasInteractionContext';
 import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
@@ -112,6 +109,7 @@ import { RunReviewDialog } from './RunReviewDialog';
 import { resolveUnsupportedMediaFallback, templateReferenceCount } from '@shared/account-models';
 import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 import { useTemplateAutoLayout } from './useTemplateAutoLayout';
+import { DockPriceProvider } from './NodeBalanceCost';
 import { NodeParamDock } from './NodeParamDock';
 import { QuickConnectMenu } from './QuickConnectMenu';
 import { computeSpawnPickerPosition } from './quickConnectPosition';
@@ -2594,6 +2592,8 @@ const CanvasInner: React.FC = () => {
 
 export const CanvasWorkspace: React.FC = () => (
   <ReactFlowProvider>
-    <CanvasInner />
+    <DockPriceProvider>
+      <CanvasInner />
+    </DockPriceProvider>
   </ReactFlowProvider>
 );

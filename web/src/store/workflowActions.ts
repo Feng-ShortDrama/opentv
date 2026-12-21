@@ -2,7 +2,7 @@ import { findDownstreamNodeIds, getDirectorBranches, getStaleNodeIds } from '@sh
 import { getTranslations } from '../i18n';
 import type { StoreApi } from 'zustand';
 import { isWorkflowSource } from '@shared/node-validation';
-import { mediaLimitMessage } from '@shared/media-limit';
+import { extractRequiredCredits, mediaLimitMessage } from '@shared/media-limit';
 import { isOpenDesignVideoDownloadError } from '@shared/video-download-error';
 import type { RunConfirmation } from '@shared/run-review';
 import type { CanvasDocument, CanvasNodeData, ModelDescriptor, WorkflowJob } from '@shared/types';
@@ -10,6 +10,7 @@ import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import { api, ApiError, JobCancelledError } from '../api/client';
 import { selectTextModels } from '../platform/models';
 import { trackUiClick } from '../tracking/tracert';
+import { runInputTarget } from './runInputTarget';
 import type { WorkflowErrors } from './runPreflight';
 import { canvasKey, linkBilling, type AppState } from './useAppStore';
 import { formatUserError } from '../utils/errorDisplay';
@@ -86,7 +87,7 @@ export async function runNode(
   const activeEntities = get().getActiveProject()?.entities;
   const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
   const needsReview = Boolean(currentCanvas && targetNode && !Object.keys(overrides ?? {}).length &&
-    reviewRow(currentCanvas, targetNode, models, new Set([nodeId]), activeProject?.aspectRatio).state === 'blocked');
+    reviewRow(currentCanvas, targetNode, models, new Set([nodeId]), activeProject?.aspectRatio).state !== 'run');
   if (targetNode) {
     const validationIssue = validateCanvasNodeInputs(currentCanvas, targetNode, {
       overrides,
@@ -96,11 +97,16 @@ export async function runNode(
       mediaHealth,
     });
     if (validationIssue && !(needsReview && validationIssue.code === 'image_reference_model_conflict')) {
+      if (!stillOnCanvas(currentCanvas)) return;
       trackUiClick('canvas_run', 'run_blocked', {
         option_value: validationIssue.code || 'validation',
         trigger: 'run_node',
         work_id: activeProjectId,
       });
+      const canvas = get().getActiveCanvas();
+      if (canvas && runInputTarget(validationIssue.code)) {
+        set({ focusNodeId: nodeId, runInputFocus: { canvas, nodeId, code: validationIssue.code } });
+      }
       get().pushToast(validationIssue.message, 'warning');
       return;
     }
@@ -320,7 +326,9 @@ export async function runNode(
     }
     if (canUpdate) {
       const rawErrorMessage = err instanceof Error ? err.message : '';
-      const errorMessage = isOpenDesignVideoDownloadError(rawErrorMessage) ? rawErrorMessage : msg;
+      const required = errorCode === 'insufficient_balance' && extractRequiredCredits(rawErrorMessage);
+      const errorMessage = isOpenDesignVideoDownloadError(rawErrorMessage) ? rawErrorMessage
+        : required ? `${msg} (Required credits: ${required})` : msg;
       get().updateNode(nodeId, { status: 'error', errorMessage, errorCode }, false);
     }
     if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
@@ -372,7 +380,7 @@ export async function runWorkflow(
   const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
   const requestedIds = new Set(nodeIds ?? activeNodes.map(n => n.id));
   const needsReview = canvas && activeNodes.some(n =>
-    requestedIds.has(n.id) && reviewRow(canvas, n, models, requestedIds, get().getActiveProject()?.aspectRatio).state === 'blocked');
+    requestedIds.has(n.id) && reviewRow(canvas, n, models, requestedIds, get().getActiveProject()?.aspectRatio).state !== 'run');
   const issues: WorkflowErrors['issues'] = [];
   const reportBlockedWorkflow = (reason: string) => {
     trackUiClick('canvas_run', 'run_blocked', {

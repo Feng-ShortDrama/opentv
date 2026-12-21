@@ -1,3 +1,6 @@
+import { getTranslations } from '../i18n';
+import { usesRunway } from '@shared/runway';
+import type { NodeValidationReasonCode } from '@shared/node-validation';
 import type { StoreApi } from 'zustand';
 import type { RunConfirmation } from '@shared/run-review';
 import type { CanvasDocument, CanvasNode } from '@shared/types';
@@ -126,9 +129,15 @@ export function videoOrderChecks(
   return { handlePendingVideo, regenerationWarning, confirmVideoRegeneration, confirmNewOrder };
 }
 
+export interface RunInputFocus {
+  canvas: CanvasDocument;
+  nodeId: string;
+  code: NodeValidationReasonCode;
+}
+
 export interface WorkflowErrors {
   canvas: CanvasDocument;
-  issues: { nodeId: string; message: string }[];
+  issues: { nodeId: string; message: string; code?: NodeValidationReasonCode }[];
   numbers: Map<string, number>;
   index: number;
 }
@@ -139,7 +148,7 @@ export function showWorkflowErrors(store: StoreApi<AppState>, canvas: CanvasDocu
   canvas.nodes.forEach((node, index) => {
     if (invalid.has(node.id)) numbers.set(node.id, index + 1);
   });
-  store.setState({ workflowErrors: { canvas, issues, numbers, index: 0 }, focusNodeId: issues[0].nodeId });
+  store.setState({ runInputFocus: undefined, workflowErrors: { canvas, issues, numbers, index: 0 }, focusNodeId: issues[0].nodeId });
 }
 
 interface ReviewContext {
@@ -164,7 +173,7 @@ export async function reviewBeforeRun(
     store.getState().models === initial.models;
   try {
     const review = await reviewRun(doc.projectId, doc.id, scope, revision);
-    if (!current() || !review.rows.some(row => row.state === 'blocked')) {
+    if (!current() || !review.rows.some(row => row.state === 'blocked' || row.state === 'confirm' || row.reusedUpscale)) {
       initial.pushToast(zh ? '画布或模型已变化，请重新检查。' : 'Canvas or models changed. Check again.', 'warning');
       return;
     }
@@ -202,6 +211,11 @@ export async function reviewBeforeRun(
     }
     initial.pushToast(zh ? '画布或模型已变化，请重新检查。' : 'Canvas or models changed. Check again.', 'warning');
   } catch (err) {
+    if (err instanceof ApiError && (err.body as { reason?: string })?.reason === 'upscale_invalid_spec' &&
+        doc.nodes.some(n => usesRunway(n.data) && ('all' in scope || scope.nodeIds.includes(n.id)))) {
+      initial.pushToast(getTranslations(initial.locale).upscale.limits, 'error');
+      return;
+    }
     initial.pushToast(err instanceof Error ? err.message : zh ? '请重新检查画布。' : 'Check the canvas again.', 'error');
   }
 }

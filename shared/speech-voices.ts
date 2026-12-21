@@ -136,7 +136,8 @@ export function speechVoices(model = ''): SpeechVoice[] {
   return [];
 }
 
-const presets = [...bytePlus, ...elevenLabs, ...gemini];
+// A top-level spread keeps voice labels and casting in the model catalog's startup graph.
+const presets = /* @__PURE__ */ bytePlus.concat(elevenLabs, gemini);
 
 export function voiceLabel(value?: string): string | undefined {
   return presets.find(v => v.value === value)?.label ?? value;

@@ -1,3 +1,4 @@
+import type { ModelPricing } from './model-pricing.ts';
 import type { AssetRef } from './asset-types.ts';
 import type { EditorSubtitleItem, SubtitleStyleKind } from './editor-subtitle.ts';
 export type { EditorSubtitleItem, SubtitleStyleKind } from './editor-subtitle.ts';
@@ -584,7 +585,7 @@ export interface AssetItem extends AssetRef {
 
 export type ProviderKind =
   | 'opendesign-account'
-  | 'atlascloud'
+  | 'atlascloud' | 'runway'
   | 'openai-compatible'
   | 'fal'
   | 'wavespeed' | 'imagineart'
@@ -655,7 +656,7 @@ export interface ModelParamSpec {
 import type { CompatibleModelInfo, ModelCapabilities } from './model-types.ts';
 export type { CompatibleModelDeclaration, CompatibleModelInfo, CompatibleProtocol, ModelCapabilities, ModelOutputProfile, VideoAudioCapability } from './model-types.ts';
 
-export interface ModelDescriptor {
+export interface ModelDescriptor extends ModelPricing {
   /** Compatible catalog provenance. Only the resolved top-level modes and capabilities are executable. */
   compatible?: CompatibleModelInfo;
   id: string;
@@ -667,10 +668,6 @@ export interface ModelDescriptor {
   categories: string[];
   description?: string;
   costTier: CostTier;
-  priceUsd?: number;
-  priceUsdByResolution?: Record<string, number>;
-  priceUnit?: 'image' | 'second' | '1m-tokens' | 'request' | '1k-chars' | 'character';
-  priceLabel?: string;
   supportedModes?: string[];
   defaultParams?: Record<string, string | number | boolean>;
   paramSpecs?: ModelParamSpec[];

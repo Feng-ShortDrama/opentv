@@ -1,3 +1,5 @@
+import { runwayModel, usesRunway } from '@shared/runway';
+import { FrameInput, FrameConflict, useRunInput } from './RunInput';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
@@ -69,11 +71,7 @@ import {
   removePresetPromptSnippet,
   toggleNodeStylePreset,
 } from '@shared/node-presets';
-import {
-  atlasUpscalerForNode,
-  getCostSavingsBadge,
-  validUpscaleSpec,
-} from '@shared/model-presets';
+import { atlasUpscalerForNode, getCostSavingsBadge, validUpscaleSpec } from '@shared/model-presets';
 import {
   audioEditorPrompt,
   audioGenerationPrompt,
@@ -84,7 +82,6 @@ import {
   resolveCanvasVideoMode,
   validateCanvasNodeInputs,
   validateCanvasNodeMediaHealth,
-  type NodeValidationReasonCode,
 } from '@shared/node-validation';
 import {
   canonicalizeVideoMode,
@@ -866,6 +863,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const models = useAppStore((s) => s.models);
+  const defaultModels = useAppStore((s) => s.userSettings.defaultModels);
   const modelsStatus = useAppStore((s) => s.modelsStatus);
   const refreshModels = useAppStore((s) => s.refreshModels);
   const refreshAccount = useAppStore((s) => s.refreshAccount);
@@ -902,7 +900,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const currentTake = node.data.activeTakeIndex ?? takes.length - 1;
   const visualTake = node.type === 'video' || node.type === 'image' ? activeVisualTake(node.data) : undefined;
   const output = visualTake?.outputAssets?.[0];
-  const cost = takes[currentTake]?.costUsd ?? node.data.lastCostUsd;
+  const cost = takes[currentTake] ? takes[currentTake].costUsd : node.data.lastCostUsd;
   const updateNode = useAppStore((s) => s.updateNode);
   const connectNodes = useAppStore((s) => s.connectNodes);
   const deleteEdges = useAppStore((s) => s.deleteEdges);
@@ -1109,12 +1107,14 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [node, nodeModality, modelId, currentModel, odModelsForModality, providers, accountStatus],
   );
 
-  const upscaler = atlasUpscalerForNode(node.type, node.data, models);
+  const runway = node.type === 'image' && usesRunway(node.data);
+  const setupRunway = runway && !providers.some(p => p.kind === 'runway' && p.enabled && p.hasApiKey);
+  const upscaler = runway ? runwayModel : atlasUpscalerForNode(node.type, node.data, models);
   const effectiveModel = upscaler ?? mappedOpenDesignModel ?? currentModel;
   const scaleOptions = upscaler?.capabilities?.outscales;
   const invalidSpec = upscaler && !validUpscaleSpec(upscaler, node.data.resolution, node.data.outscale);
-  const invalidUpscale = invalidSpec || Boolean(upscaler && mappedOpenDesignModel);
-  const upscaleWarning = !invalidSpec && mappedOpenDesignModel
+  const invalidUpscale = setupRunway || invalidSpec || Boolean(!runway && upscaler && mappedOpenDesignModel);
+  const upscaleWarning = setupRunway ? translations.upscale.setup : !invalidSpec && mappedOpenDesignModel
     ? (isZh ? '请配置 AtlasCloud 密钥或选择其他渠道的高清放大模型。' : 'Configure AtlasCloud or select another upscaler.')
     : scaleOptions
     ? (isZh ? '当前规格不支持，请重新选择放大倍率。' : 'Unsupported setting. Select a new scale.')
@@ -1132,7 +1132,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [effectiveModel],
   );
 
-  const [openedForPreflight] = useState(() => useAppStore.getState().workflowErrors?.numbers.has(node.id));
+  const [openedForPreflight] = useState(() => {
+    const state = useAppStore.getState();
+    return state.workflowErrors?.numbers.has(node.id) || state.runInputFocus?.nodeId === node.id;
+  });
 
   function reconcileDockParams(data: CanvasNode['data'], model?: ModelDescriptor) {
     const patch = reconcileNodeParamsForModel(node.type, data, model);
@@ -1178,9 +1181,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const validationIssue = useMemo(() => node.type === 'editor' ? null : validateCanvasNodeInputs(canvas, node, {
     locale, entities: activeProjectEntities, models, mediaHealth: canvasMediaHealth,
   }), [canvas, node, locale, activeProjectEntities, models, canvasMediaHealth]);
-  const frameConflict = validationIssue?.code === 'video_frame_reference_conflict';
-  const conflict = frameConflict || validationIssue?.code === 'video_lipsync_model_conflict' ||
-    validationIssue?.code === 'video_lipsync_input_conflict' ? validationIssue : null;
+  const input = useRunInput(node.id, validationIssue?.code, promptEditorRef);
+  const conflict = input.workflowConflict ?? (
+    validationIssue?.code === 'video_frame_reference_conflict' || validationIssue?.code === 'video_lipsync_model_conflict' ||
+    validationIssue?.code === 'video_lipsync_input_conflict' ? validationIssue : null
+  );
   const conflictAction = conflict?.code === 'video_lipsync_model_conflict'
     ? (isZh ? '请选择模型' : 'Choose model')
     : (isZh ? '请选择输入' : 'Choose inputs');
@@ -1348,6 +1353,15 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     setOpenPop(null);
   };
 
+  const modePatch = (modeId: string) => resolveNodeModeSwitchPatch({
+    nodeType: node.type, nodeData: node.data, modeId, models, providers, accountStatus, defaultModels,
+  });
+  const referencePatch = conflict?.code === 'video_frame_reference_conflict' ? modePatch('reference-to-video') : undefined;
+  const nextId = referencePatch?.model;
+  const nextLabel = nextId && nextId !== (currentModel?.id ?? modelId)
+    ? dockModelLabel(findDockSelection(models, 'video', nextId, referencePatch?.providerId),
+        nextId, translations.localMediaLabel, formatShortModelName)
+    : undefined;
   const handleSelectMode = (modeId: string) => {
     if (upscaler && modeId === 'upscale') {
       updateNode(node.id, { mode: modeId });
@@ -1365,23 +1379,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       node.type === 'image' || node.type === 'video' || node.type === 'audio'
         ? findCurrentModelForNode(node.type, node.data, models)
         : undefined;
-    const patch = resolveNodeModeSwitchPatch({
-      nodeType: node.type,
-      nodeData: node.data,
-      modeId,
-      models,
-      providers,
-      accountStatus,
-      defaultModels: useAppStore.getState().userSettings.defaultModels,
-    });
+    const patch = modeId === 'reference-to-video' && referencePatch ? referencePatch : modePatch(modeId);
     updateNode(node.id, patch);
     const autoSwitchToast = buildModeSwitchAutoModelToast({
       nodeType: node.type,
       modeId: patch.mode ?? modeId,
-      previousModelId: node.data.model,
-      previousModel,
-      nextModelId: patch.model,
-      nextProviderId: patch.providerId,
+      previousModelId: node.data.model, previousModel,
+      nextModelId: patch.model, nextProviderId: patch.providerId,
       models,
       isZh,
     });
@@ -1587,25 +1591,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     });
     if (node.type !== 'editor') {
       if (validationIssue && validationIssue.code !== 'image_reference_model_conflict') {
-        const promptFocusCodes = new Set<NodeValidationReasonCode>([
-          'text_missing_input',
-          'script_missing_input',
-          'director_missing_input',
-          'image_t2i_missing_prompt',
-          'video_t2v_missing_prompt',
-          'audio_tts_missing_text',
-          'audio_sfx_missing_prompt',
-          'audio_bgm_missing_prompt',
-        ]);
         trackUiClick('canvas_run', 'run_blocked', {
           option_value: validationIssue.code || 'validation',
           trigger: 'run_node',
           ...(pid ? { work_id: pid } : {}),
         });
         pushToast(validationIssue.message, 'warning');
-        if (promptFocusCodes.has(validationIssue.code)) {
-          promptEditorRef.current?.focus();
-        }
+        input.request(validationIssue.code);
         return;
       }
     }
@@ -2593,6 +2585,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         <div className="otv-dock-composer-box">
           <div className="otv-dock-top-strip">
           <div className="otv-dock-ref-slots">
+            {(input.active === 'first_frame' || input.active === 'end_frame') && (
+              <FrameInput nodeId={node.id} role={input.active} action={input.action} request={input.request} />
+            )}
             {upstreamThumbs.slice(0, 12).map((refItem) => (
               <div
                 key={refItem.id}
@@ -3284,6 +3279,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
 
         {/* Inline Mention Prompt Area inside the composer box */}
         <div
+          data-run-input={input.active === 'prompt' ? 'prompt' : undefined}
           className={cn('otv-dock-prompt-area otv-dock-prompt-stage', promptExpanded && 'is-expanded')}
           style={{ position: 'relative' }}
         >
@@ -3362,8 +3358,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         )}
         </div>
 
-        {conflict && (
-          <div role="alert" className="otv-dock-status-banner" data-testid={frameConflict ? 'dock-frame-conflict' : 'dock-lipsync-conflict'}>
+        {referencePatch ? (
+          <FrameConflict action={input.action} active={input.active === 'reference'} nextLabel={nextLabel}
+            onSwitch={() => handleSelectMode('reference-to-video')} />
+        ) : conflict && (
+          <div role="alert" className="otv-dock-status-banner" data-testid="dock-lipsync-conflict">
             {conflict.message}
           </div>
         )}

@@ -1,4 +1,5 @@
-import { confirmedMediaQuote } from '../../shared/media-estimate.ts';
+import { parseVideoTokenRates, withoutPrice } from './catalog-pricing.ts';
+import { confirmedMediaQuote, CREDITS_PER_USD } from '../../shared/media-estimate.ts';
 import { draftScope } from '../../shared/canvas-drafts.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import type { OpenDesignVideoOptions } from './opendesign-video-options.ts';
@@ -32,7 +33,7 @@ import { MissingProviderCredentialsError, VideoPendingError, VideoRecoveryAccess
 import { REPO_ROOT } from '../paths.ts';
 import type { VideoSpec } from '../../shared/workflow-scope.ts';
 import { canUsePersonalSummary } from '../../shared/workspace-billing.ts';
-import { mediaLimitMessage, type MediaLimit } from '../../shared/media-limit.ts';
+import { extractRequiredCredits, mediaLimitMessage, type MediaLimit } from '../../shared/media-limit.ts';
 import type { LinkBilling } from '../../shared/link-billing.ts';
 import {
   cleanOpenDesignOutboundUrl,
@@ -122,7 +123,6 @@ export const OPENDESIGN_WORKSPACE_HEADER = 'x-vela-workspace-id';
 
 const ACCOUNT_CACHE_TTL_MS = 30_000;
 const MODELS_CACHE_TTL_MS = 15 * 60_000;
-const CREDITS_PER_USD = 10_000;
 const ACCOUNT_REMOTE_TIMEOUT_MS = 8_000;
 
 export interface GetAccountStatusOptions {
@@ -1886,7 +1886,7 @@ function buildOpenDesignParamSpecs(
   return specs;
 }
 
-type CatalogPrice = Pick<ModelDescriptor, 'priceUsd' | 'priceUnit' | 'priceUsdByResolution'>;
+type CatalogPrice = Pick<ModelDescriptor, 'priceUsd' | 'priceUnit' | 'priceUsdByResolution' | 'videoTokenRatesUsd'>;
 
 function audioDescriptionPrice(description: string, expectedUnit?: string): CatalogPrice {
   if (description.indexOf('$') !== description.lastIndexOf('$')) return {};
@@ -1924,8 +1924,9 @@ function parseMediaPrice(pricing: unknown, modality: ModelModality, resolutions?
   if (!pricing || typeof pricing !== 'object') return {};
   const { unit, display, tiers = [] } = pricing as Record<string, unknown>;
   const priceUnit = modality === 'image' ? 'image' : 'second';
-  if (unit !== `per_${priceUnit}` || !Array.isArray(tiers)) return {};
   if (Object.keys(pricing).some(key => !['unit', 'display', 'tiers'].includes(key))) return {};
+  if (modality === 'video' && unit === '1m_tokens') return parseVideoTokenRates(tiers, resolutions);
+  if (unit !== `per_${priceUnit}` || !Array.isArray(tiers)) return {};
   if (!tiers.length) {
     if (typeof display !== 'string' || !/^\s*\$\d+(?:\.\d+)?\s*\/\s*(?:image|img|s|sec|second)\s*$/i.test(display)) return {};
     const parsed = parseOpenDesignDescriptionPrice(display, modality);
@@ -2053,7 +2054,7 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     ...(summary ? { description: summary.slice(0, 500) } : {}),
     costTier: 'standard',
     ...price,
-    priceLabel: modality !== 'audio' && !price.priceUnit ? 'TBD' : 'OpenDesign Cloud',
+    priceLabel: modality !== 'audio' && (!price.priceUnit || price.priceUnit === '1m-tokens') ? 'TBD' : 'OpenDesign Cloud',
     supportedModes,
     ...(capabilities ? { capabilities } : {}),
     ...(defaultParams ? { defaultParams } : {}),
@@ -2235,11 +2236,6 @@ const FIXED_LITE_MODELS = new Map([
   ['opendesign:nano-banana-3-lite', 'image'],
   ['opendesign:nano-banana-2-lite', 'image'],
 ]);
-
-function withoutPrice(model: ModelDescriptor): ModelDescriptor {
-  const { priceUsd, priceUnit, priceUsdByResolution, ...rest } = model;
-  return { ...rest, priceLabel: 'TBD' };
-}
 
 async function fillFixedLitePrice(model: ModelDescriptor, auth: { apiUrl: string; token: string; workspaceId?: string }) {
   const { resolutions, durations } = model.capabilities ?? {};
@@ -2581,7 +2577,7 @@ export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'po
     const policy = contentPolicyCategory(errText);
     const blocked = status === 403 && policy;
     const code = phase === 'download' ? undefined : status === 402 ? 'insufficient_balance' : status === 403 && !blocked ? 'tier_limit_exceeded' : limit;
-    const requiredCredits = status === 402 ? /required\s+credits\s*[:=]\s*(\d+)/i.exec(errText)?.[1] : undefined;
+    const requiredCredits = code === 'insufficient_balance' ? extractRequiredCredits(errText) : undefined;
     const baseMessage = mediaLimitMessage(code, false);
     const unknownState = status === 409 ? parseUnknownRequestState(errText) : undefined;
     const message = blocked
@@ -2634,7 +2630,7 @@ export function createOpenDesignTaskFailureError(
     rawCode === 'insufficient_credits' ||
     /insufficient[_\s]*(balance|credits?)/i.test(rawMessage)
   ) {
-    return new OpenDesignMediaError(modality, 402, detail);
+    return new OpenDesignMediaError(modality, 402, rawSerialized);
   }
   if (
     rawCode === 'tier_limit_exceeded' ||

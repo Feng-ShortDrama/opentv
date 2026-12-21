@@ -9,6 +9,7 @@ import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
+  upscale: { resume: 'Check the existing Runway task and retrieve its result. No new image will be sent.', replace: 'Send the original again as a new task. Runway may charge again.', retry: 'I checked Runway. The previous submission is unconfirmed. Submit again even if I may be charged twice.', reused: 'All results reused', limits: 'Runway accepts one image up to 5 MiB after encoding, 300–8000 px per side. Compress the image or choose a scale that keeps output under 25.3 MP.', confirm: 'Review the image and destination before sending. Runway may charge for this task.', image: '1 original image', output: 'Estimated output', setup: 'Enable Runway with a separate API key in Settings to upscale images.' },
   invalidScultaOutput: (format: string) => `The modeling tool produced an invalid ${format} file. Nothing was saved. Check the tool version and try again.`,
   emptyScultaOutput: (format: string) => `The generated ${format} file is empty. Nothing was saved. Check the model and try again.`,
   modelDeclaration: {
@@ -244,9 +245,19 @@ export const en = {
   },
   workspace: {
     portraitHint: 'Reference images with realistic faces may be restricted.',
+    estimatedRun: (cost: string) => `Estimated per run: ${cost}`,
+    estimatedBatch: (unit: string, total: string, count: number) => `Estimated: ${unit} each · ${total} total for ${count}`,
+    rejectedCredits: (credits: number) => `The failed request needed ${credits} ${credits === 1 ? 'credit' : 'credits'}`,
     editRejectedInput: 'Edit inputs',
     ...enStageRecording,
     matchFirstFrame: 'Match first frame',
+    uploadFirstFrame: 'Upload first frame',
+    uploadLastFrame: 'Upload last frame',
+    chooseFrameImage: 'Choose an image for this frame.',
+    frameUploadFailed: 'Could not upload the frame.',
+    frameConflict: 'This model can’t combine keyframes with reference images.',
+    switchToReference: 'Switch to Reference',
+    willSwitchToModel: (model: string) => `Will switch to ${model}`,
     firstFrameRatioHint: 'The output aspect ratio matches the first frame.',
     matchSourceVideo: 'Match source',
     sourceVideoRatioHint: 'The extension keeps the source video’s aspect ratio.',
@@ -317,6 +328,8 @@ export const en = {
     materialCreateReferenceNode: 'Click a card to create a new reference node on canvas',
   },
   usage: {
+    unknownCost: 'Cost unknown (billed at actual usage)',
+    estimated: 'Estimated',
     title: 'Usage & Cost',
     subtitle: 'View cloud balance and estimated local costs. Estimates include settled charges where available. Check your provider’s bill for final charges.',
     totalSpend: 'Estimated Local Cost',

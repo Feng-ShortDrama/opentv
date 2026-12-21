@@ -89,6 +89,7 @@ function providerCoversNodeType(
   models?: readonly ModelDescriptor[],
 ): boolean {
   if (!isRemoteByokReady(provider)) return false;
+  if (provider.kind === 'runway') return nodeType === 'image' && node?.data.providerId === provider.id;
   if (nodeType === 'video' && provider.kind === 'openai-compatible') {
     return isCompatibleVideoReady(provider, node, models);
   }

@@ -51,17 +51,16 @@ export async function compatibleFetch(url: string | URL, init: RequestInit): Pro
 }
 
 function requestCompatibleApi(
-  opts: { baseUrl: string; apiKey?: string; signal?: AbortSignal },
+  opts: { baseUrl: string; apiKey?: string; signal: AbortSignal },
   endpoint: string,
   body?: Record<string, unknown>,
 ): Promise<Response> {
-  const timeout = AbortSignal.timeout(endpoint === '/models' ? 10_000 : 60_000);
   return compatibleFetch(`${cleanBaseUrl(opts.baseUrl)}${endpoint}`, {
     method: body ? 'POST' : 'GET',
     headers: compatHeaders(opts.apiKey, body ? { 'Content-Type': 'application/json' } : { Accept: 'application/json' }),
     body: body ? JSON.stringify(body) : undefined,
     redirect: endpoint === '/models' ? 'follow' : 'error',
-    signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+    signal: opts.signal,
   });
 }
 
@@ -105,7 +104,8 @@ function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefin
   // the request for another caller or count as a provider outage.
   let success = false;
   const controller = new AbortController();
-  const request = requestCompatibleApi({ ...opts, signal: controller.signal }, '/models').then(async res => {
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+  const request = requestCompatibleApi({ ...opts, signal }, '/models').then(async res => {
     const json = res.ok ? await res.json().catch(() => null) : null;
     const data = Array.isArray(json?.data) ? json.data : undefined;
     controller.signal.throwIfAborted();
@@ -211,6 +211,16 @@ export async function listCompatibleModels(opts: CatalogRequest & {
 }): Promise<ModelDescriptor[]> {
   function resolve(rows: ReturnType<typeof readCompatibleCatalog>) {
     const models = compatibleCatalog(opts, rows);
+    for (const model of models) {
+      const info = model.compatible;
+      if (info?.protocol !== 'openai-videos' || info.declared.protocol === 'openai-videos' || !/\/agnes-video-/i.test(model.id)) continue;
+      info.protocol = 'unsupported';
+      model.available = false;
+      model.supportedModes = [];
+      model.categories = [];
+      model.disabledReason ??= 'This channel does not support the requested generation modes.';
+      model.unavailableReason ??= model.disabledReason;
+    }
     if (!opts.apiKey?.trim()) {
       for (const model of models) {
         if (model.available === false) continue;
@@ -633,9 +643,11 @@ async function arkVideoContent(opts: ArkVideoOptions) {
 }
 
 async function arkTaskRequest(opts: Pick<VideoLookup, 'baseUrl' | 'signal' | 'apiKey'>, endpoint: string, body?: Record<string, unknown>, rejected?: () => void): Promise<ArkTask> {
-  const response = await requestCompatibleApi(opts, endpoint, body);
+  const requestSignal = AbortSignal.any([opts.signal, AbortSignal.timeout(60_000)]);
+  const response = await requestCompatibleApi({ ...opts, signal: requestSignal }, endpoint, body);
   if (isSubmissionRejected(response.status)) rejected?.();
   const task = (response.ok ? await response.json().catch(() => {
+    requestSignal.throwIfAborted();
     throw new Error('Ark returned invalid video task JSON.');
   }) : await readErrorBody(response)) as ArkTask | undefined;
   if (!response.ok || (body && task?.error)) {

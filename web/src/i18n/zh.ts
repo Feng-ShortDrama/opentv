@@ -9,6 +9,7 @@ import { zhStageActors, zhStageRecording } from './stage3d.ts';
 import { openskydiveZh, voiceCompanionZh, voiceLauncherZh } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
+  upscale: { resume: '查询原任务并取回结果，不重新发送图片。', replace: '重新发送原图并新建任务，Runway 可能再次收费。', retry: '上次提交结果不明。我已在 Runway 核对，确认重新提交，可能重复计费。', reused: '已复用全部成品', limits: 'Runway 直传单张原图编码后上限为 5 MiB，每边须为 300–8000 像素。请先压缩图片或降低倍率，输出最多 2530 万像素。', confirm: '发送前请核对原图和接收渠道。Runway 可能会收取费用。', image: '原图 1 张', output: '预计输出', setup: '请在设置中单独配置 Runway 密钥并启用渠道，再放大图片。' },
   invalidScultaOutput: (format: string) => `生成的 ${format} 文件格式无效，未保存。请检查建模工具版本后重试。`,
   emptyScultaOutput: (format: string) => `生成的 ${format} 文件为空，未保存。请检查模型后重试。`,
   modelDeclaration: {
@@ -243,9 +244,19 @@ export const zh = {
   },
   workspace: {
     portraitHint: '含写实人脸的参考图可能受到限制。',
+    estimatedRun: (cost: string) => `单次预计 ${cost}`,
+    estimatedBatch: (unit: string, total: string, count: number) => `单次预计 ${unit} · ${count} 次共约 ${total}`,
+    rejectedCredits: (credits: number) => `失败的这次请求需 ${credits} 积分`,
     editRejectedInput: '修改输入',
     ...zhStageRecording,
     matchFirstFrame: '跟随首帧',
+    uploadFirstFrame: '上传首帧',
+    uploadLastFrame: '上传尾帧',
+    chooseFrameImage: '请选择图片作为视频帧。',
+    frameUploadFailed: '帧图片上传失败。',
+    frameConflict: '当前模型不能同时使用首尾帧和参考图。',
+    switchToReference: '切换到全能参考',
+    willSwitchToModel: (model: string) => `将切换到 ${model}`,
     firstFrameRatioHint: '输出比例跟随首帧图片。',
     matchSourceVideo: '跟随原片',
     sourceVideoRatioHint: '续写视频的画幅与原片一致。',
@@ -316,6 +327,8 @@ export const zh = {
     materialCreateReferenceNode: '点击卡片，新建参考节点',
   },
   usage: {
+    unknownCost: '费用未知（以实际扣费为准）',
+    estimated: '预估',
     title: '用量与费用',
     subtitle: '查看云端余额和本地预估成本。预估总额包含已结算金额，其余按本地记录估算，实际扣款以供应商账单为准。',
     totalSpend: '本地预估总成本',

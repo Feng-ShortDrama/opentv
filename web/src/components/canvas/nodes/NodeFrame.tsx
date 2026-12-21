@@ -32,6 +32,7 @@ import { NodeGenerationOverlay } from '../../common/LoadingStates';
 import { focusCanvasNode, getNodeTypeIcon } from '../../drawers/NodeListDrawer';
 import { useCanvasInteraction } from '../CanvasInteractionContext';
 import { useNodeRunAvailability } from '../useMissingAccountModel';
+import { NodeBalanceCost } from '../NodeBalanceCost';
 import { NodeActions } from './NodeActions';
 import { RecoverableMedia } from './RecoverableMedia';
 
@@ -494,6 +495,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
               <span className="otv-node-error-summary">{displayError}</span>
             </div>
+            {errorHookId === 'node_402_topup' && <NodeBalanceCost node={nodeSnapshot} />}
             {rejectedInput && !hasOpenOrder && (
               <Button
                 type="button"

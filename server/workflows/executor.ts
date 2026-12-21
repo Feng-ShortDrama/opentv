@@ -1,7 +1,9 @@
+import { usesRunway, type UpscaleReview } from '../../shared/runway.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
 import type { NodeModelBindingInput, NodeModelBindingResult } from '../providers/store.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
 import { localizeTemplateInputs } from './template-inputs.ts';
+import { isOpenDesignVideoTake } from '../../shared/video-take.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { resolveInputAsset, unresolvedInputReason, type ProjectAccess } from '../projects/source-access.ts';
 import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprints } from './run-review.ts';
@@ -19,7 +21,7 @@ import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts'; import { clearFailedVideoReceipt } from './receipt-protection.ts';
 import { MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
-import { bindExecutionProvider } from './execution-provider.ts';
+import { bindExecutionProvider, requireUpscaleReview } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
@@ -68,23 +70,12 @@ import type { VideoReceipt, VideoOrderUpdate } from '../providers/media-recovery
 import { getOpenDesignVideoQueue } from '../providers/opendesign-video-queue.ts';
 import { castVoices, compatibleVoice, speechVoices } from '../../shared/speech-voices.ts';
 import { emitEvent, type WorkflowOutcome } from '../events.ts';
-import {
-  buildEditorSrt,
-  ffmpegMedia,
-  type MediaProbeResult,
-} from '../media/ffmpeg.ts';
+import { buildEditorSrt, ffmpegMedia, type MediaProbeResult } from '../media/ffmpeg.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
 import { assertValidMediaInputs, type MediaInputCheckItem } from '../media/validate-media.ts';
-import {
-  type AudioModelSource,
-  prepareAudioModelUpdate,
-  reconcileAudioNodeModelUpdate,
-} from '../projects/account-models.ts';
+import { type AudioModelSource, prepareAudioModelUpdate, reconcileAudioNodeModelUpdate } from '../projects/account-models.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
-import {
-  type TrackingCaller,
-  type TrackingRunScope,
-} from '../../shared/tracking-config.ts';
+import type { TrackingCaller, TrackingRunScope } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 
 function isWorkspaceFatalError(error: unknown): boolean {
@@ -156,6 +147,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
   }>;
 
   generateImage(input: {
+    upscaleReview?: UpscaleReview;
     beforeDispatch?: () => Promise<void>;
     requiredProviderId?: string;
     model?: string;
@@ -1815,7 +1807,7 @@ export class WorkflowExecutor {
       const imageMode = normalizeImageMode(node.data.mode, node.data.model);
       // Optional lock images must not force an edit model or mask a missing direct input.
       const direct = new Set(upstream.directImagePaths);
-      const imagePaths = imageMode === 'upscale' ? upstream.directImagePaths : [...direct];
+      const imagePaths = imageMode === 'upscale' && !usesRunway(node.data) ? upstream.directImagePaths : [...direct];
       const consistencyImagePaths = imageMode === 'upscale' ? [] : upstream.referenceImagePaths.filter(path => !direct.has(path));
       return {
         mode: node.data.mode || imageMode,
@@ -2216,6 +2208,7 @@ export class WorkflowExecutor {
     // transitioning node status to running, resolving models, or calling providers.
     const requestedNode = applyNodeOverrides(targetNode, options.overrides as Record<string, unknown> | undefined);
     const { node: effectiveNode, requiredProviderId } = bindExecutionProvider(requestedNode, options);
+    requireUpscaleReview(effectiveNode, options);
     // Recovery uses the submitted take. A draft may have lost its prompt or references
     // since the gateway accepted the order. Changed settings are a new request.
     const outstanding = targetNode.type === 'video' ? outstandingVideoOrder(project, canvas.id, nodeId) : undefined;
@@ -2668,6 +2661,7 @@ export class WorkflowExecutor {
                   costUsd: 0,
                 }
               : await this.providers.generateImage({
+                  upscaleReview: options.upscales?.get(nodeId),
                   beforeDispatch: batchIdx === 0 || options.externalMcp ? beforeDispatch : undefined,
                   model: requestedModel,
                   ...mediaRoute,
@@ -2943,7 +2937,7 @@ export class WorkflowExecutor {
             hasVideoProviderCost = true;
           }
 
-          costUsd = hasVideoProviderCost ? totalVideoCost : usedModel
+          costUsd = videoOrder || hasVideoProviderCost ? totalVideoCost : usedModel
             ? computeEstimatedCostUsd(usedModel, { durationSec }) * (batchIdx + 1) : 0;
           trace.batchCompleted(costUsd);
           trace.move('save');
@@ -3241,7 +3235,7 @@ export class WorkflowExecutor {
           ? { durationSec: resolvedTakeDurationSec }
           : {}),
         prompt: combinedPrompt,
-        costUsd: videoOrder?.take.costUsd ?? (extraTakes.length > 0 && costUsd !== undefined
+        costUsd: videoOrder ? videoOrder.take.costUsd : (extraTakes.length > 0 && costUsd !== undefined
           ? Math.max(0, costUsd - extraTakes.reduce((sum, t) => sum + (t.costUsd ?? 0), 0))
           : costUsd),
         durationMs,
@@ -3283,7 +3277,7 @@ export class WorkflowExecutor {
         'completed',
         {
           ...updatePatch,
-          lastCostUsd: costUsd,
+          lastCostUsd: videoOrder ? take.costUsd : costUsd,
           lastDurationMs: durationMs,
           errorMessage: undefined,
           stale: false,
@@ -3334,7 +3328,7 @@ export class WorkflowExecutor {
         queueAhead: undefined,
         queueReason: undefined,
         message: '生成完成',
-        totalCostUsd: costUsd,
+        totalCostUsd: videoOrder && !costUsd ? videoOrder.take.costUsd : costUsd,
         finishedAt: new Date().toISOString(),
       });
 
@@ -3349,7 +3343,7 @@ export class WorkflowExecutor {
       emitGenerationFinished({
         model: usedModel ?? finalNode.data.model,
         modelProvider: finalProviderId,
-        estimatedCostUsd: finalNode.data.lastCostUsd ?? job.totalCostUsd,
+        estimatedCostUsd: job.totalCostUsd ?? finalNode.data.lastCostUsd,
         outcome: finalOutcome,
         ...(finalOutcome !== 'success' && job.error ? { error: job.error } : {}),
       });
@@ -3508,7 +3502,7 @@ export class WorkflowExecutor {
           ...(enrichedOutputs.assets ? { outputAssets: enrichedOutputs.assets } : {}),
           ...(nextTakeHistory ? { takeHistory: nextTakeHistory } : {}),
           ...(chosen.textContent !== undefined ? { outputText: chosen.textContent } : {}),
-          ...(chosen.costUsd !== undefined ? { lastCostUsd: chosen.costUsd } : {}),
+          ...(chosen.costUsd !== undefined || (existing.type === 'video' && isOpenDesignVideoTake(chosen)) ? { lastCostUsd: chosen.costUsd } : {}),
           ...(chosen.durationMs !== undefined ? { lastDurationMs: chosen.durationMs } : {}),
         };
         // Selecting a visual result must not replace the next run's settings.
@@ -3926,6 +3920,7 @@ export class WorkflowExecutor {
     const totalNodes = levels.reduce((acc, lvl) => acc + lvl.length, 0);
     const requestedConcurrency = options.concurrency ?? 3;
     const concurrency = Number.isInteger(requestedConcurrency) ? Math.max(1, Math.min(4, requestedConcurrency)) : 3;
+    for (const node of levels.flat()) requireUpscaleReview(node, options);
     const stopOnError = guarded || (options.stopOnError ?? !isAdaptation);
 
     // A stale selection can invalidate every take. Refresh once for this run's
@@ -4314,6 +4309,7 @@ export class WorkflowExecutor {
               {
                 guarded,
                 canAccessProject: options.canAccessProject,
+                upscales: options.upscales,
                 expectedVideoSpecs: options.expectedVideoSpecs,
                 checkLogin: options.checkLogin,
                 onRejected: (_rev, failedCanvas) => {
@@ -4365,7 +4361,7 @@ export class WorkflowExecutor {
             executedNodes += 1;
             succeededNodes += 1;
             if (res.job.videoTask?.status === 'saved') recoveredVideos.add(res.node.id);
-            totalCostUsd += res.node.data.lastCostUsd ?? 0;
+            totalCostUsd += res.job.totalCostUsd ?? res.node.data.lastCostUsd ?? 0;
             job = this.upsertJob({
               ...job,
               progress: Math.round((succeededNodes / totalNodes) * 100),

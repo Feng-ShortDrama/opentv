@@ -1,15 +1,10 @@
+import { runwayModelId } from './runway-id.ts';
 import { agnesVideoResolutions, requiresCompatibleKey } from './compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
 import { atlasUpscaler } from './atlas-upscaler.ts';
 import { canUseBuiltInVoice, speechSelection, type SpeechData } from './speech-selection.ts';
 import type {
-  AspectRatio,
-  CanvasNodeData,
-  ModelDescriptor,
-  ModelModality,
-  ModelOutputProfile,
-  NodeType,
-  ProviderConfig,
+  AspectRatio, CanvasNodeData, ModelDescriptor, ModelModality, ModelOutputProfile, NodeType, ProviderConfig,
 } from './types.ts';
 
 export { getSpeechVoices, resolveSpeechVoice, speechVoiceState, speechVoiceLabel } from './speech-voices.ts';
@@ -123,7 +118,7 @@ export function getAllowedResolutions(
   aspectRatio?: string,
   mode?: string,
 ): string[] {
-  if (atlasUpscaler(model)) return model?.capabilities?.resolutions ?? [];
+  if (atlasUpscaler(model) || model?.providerKind === 'runway') return model?.capabilities?.resolutions ?? [];
   if (nodeType === 'image') {
     const { profiles } = getActiveImageProfiles(model, mode);
     if (profiles.length > 0) {
@@ -234,7 +229,7 @@ export function reconcileNodeParamsForModel(
     }
   }
   if (nodeType !== 'image' && nodeType !== 'video') return patch;
-  if (atlasUpscaler(model)) return patch;
+  if (atlasUpscaler(model) || model?.providerKind === 'runway') return patch;
 
   const caps = model?.capabilities;
   if (nodeType === 'image' && caps?.strictImageSize && (
@@ -1075,9 +1070,13 @@ export function selectMediaModel(
   const atlasHasKey = providers.some(
     (p) => p.kind === 'atlascloud' && p.enabled && Boolean(p.hasApiKey || p.apiKey?.trim()),
   );
-  const allModalityModels = models.filter((m) => m.modality === modality);
-  const availablePool = allModalityModels.filter(isModelAvailable);
   const normalizedMode = (mode ?? '').trim().toLowerCase();
+  const runway = modality === 'image' && normalizedMode === 'upscale' &&
+    providers.some(p => p.kind === 'runway' && p.enabled && (p.hasApiKey || p.apiKey?.trim()));
+  const allModalityModels = models.filter((m) => m.modality === modality && (m.providerKind !== 'runway' || runway));
+  const availablePool = allModalityModels.filter(isModelAvailable);
+  const upscale = runway && !atlasHasKey && availablePool.find(m => m.id === runwayModelId && m.providerKind === 'runway');
+  if (upscale) return upscale;
   const isGenericMode = GENERIC_DEFAULT_MODES.has(normalizedMode);
   const isSpecialized = SPECIALIZED_MEDIA_MODES.has(normalizedMode);
 

@@ -1574,7 +1574,7 @@ export async function createServer(
       (n.data.model?.startsWith('opendesign:') || n.data.providerId === 'opendesign-account'))) {
       throw new NodeValidationError('模型列表加载失败，请重新检查。 Refresh the model list and try again.');
     }
-    const review = await reviewRun(store, projectId, canvasId, scope, revision, models, id => canReadProject(c, id));
+    const review = await reviewRun(store, projectId, canvasId, scope, revision, models, id => canReadProject(c, id), providers);
     return { review, models };
   }
 
@@ -1599,18 +1599,17 @@ export async function createServer(
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const nodeId = c.req.param('nid');
-    const rawBody = (await c.req.json().catch(() => ({}))) as Record<
-      string,
-      unknown
-    >;
+    const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const bodyIdempotencyKey =
       typeof rawBody.idempotencyKey === 'string' ? rawBody.idempotencyKey.trim() : undefined;
     const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
     const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
     const { idempotencyKey: _ignoredKey, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId, ...overrides } = rawBody;
+    let upscales: ReturnType<typeof confirmRun>['upscales'] | undefined;
     if (confirmation !== undefined) {
       if (Object.keys(overrides).length) throw new NodeValidationError('Review overrides separately.');
       const checked = await checkedSelection(c, projectId, canvasId, { nodeIds: [nodeId] }, expectedRevision, confirmation as RunConfirmation);
+      upscales = checked.upscales;
       Object.assign(overrides, checked.overrides.get(nodeId));
     }
     if (expectedRevision !== undefined && typeof expectedRevision !== 'string') {
@@ -1624,7 +1623,7 @@ export async function createServer(
         jobId,
         idempotencyKey,
         expectedRevision,
-        expectedVideoSpecs: expectedVideoSpecs as ExpectedVideoSpecs | undefined,
+        upscales, expectedVideoSpecs: expectedVideoSpecs as ExpectedVideoSpecs | undefined,
         confirmedVideoOrderId: typeof confirmedVideoOrderId === 'string' ? confirmedVideoOrderId : undefined,
         overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
         signal,
@@ -1700,7 +1699,7 @@ export async function createServer(
         checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
         jobId,
         idempotencyKey,
-        ...(checked ? { nodeIds: checked.nodeIds, reviewedOverrides: checked.overrides } : scope),
+        ...(checked ? { nodeIds: checked.nodeIds, reviewedOverrides: checked.overrides, upscales: checked.upscales } : scope),
         expectedRevision: body.expectedRevision,
         expectedVideoSpecs: body.expectedVideoSpecs,
         concurrency: body.concurrency,
