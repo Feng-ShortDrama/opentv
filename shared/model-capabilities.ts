@@ -69,15 +69,9 @@ export function getActiveImageProfiles(
 }
 
 function sortAspectRatios(ratios: string[]): string[] {
-  const unique = Array.from(new Set(ratios.filter(Boolean)));
-  return unique.sort((a, b) => {
-    const ia = COMMON_ASPECT_ORDER.indexOf(a);
-    const ib = COMMON_ASPECT_ORDER.indexOf(b);
-    if (ia !== -1 && ib !== -1) return ia - ib;
-    if (ia !== -1) return -1;
-    if (ib !== -1) return 1;
-    return a.localeCompare(b);
-  });
+  const unique = new Set(ratios.filter(Boolean));
+  const common = COMMON_ASPECT_ORDER.filter(ratio => unique.delete(ratio));
+  return [...common, ...Array.from(unique).sort((a, b) => a.localeCompare(b))];
 }
 
 export function getAllowedAspectRatios(
@@ -92,18 +86,10 @@ export function getAllowedAspectRatios(
       const ratios = profiles.map((p) => p.aspectRatio);
       return sortAspectRatios(['auto', ...ratios]);
     }
-    if (model?.capabilities?.aspectRatios?.length) {
-      const mapped = model.capabilities.aspectRatios.map((r) => (r === 'adaptive' ? 'auto' : r));
-      return sortAspectRatios(mapped);
-    }
-    return [...DEFAULT_ASPECT_RATIOS];
   }
-  if (nodeType === 'video') {
-    if (model?.capabilities?.aspectRatios?.length) {
-      const mapped = model.capabilities.aspectRatios.map((r) => (r === 'adaptive' ? 'auto' : r));
-      return sortAspectRatios(mapped);
-    }
-    return [...DEFAULT_ASPECT_RATIOS];
+  if (nodeType === 'image' || nodeType === 'video') {
+    const ratios = model?.capabilities?.aspectRatios;
+    if (ratios?.length) return sortAspectRatios(ratios.map(r => r === 'adaptive' ? 'auto' : r));
   }
   return [...DEFAULT_ASPECT_RATIOS];
 }
