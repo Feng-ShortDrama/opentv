@@ -293,3 +293,32 @@ test('conflicting protocols, disabled entries and unsupported end frames never s
   await assert.rejects(service.generateVideo({ ...request, model: 'frame', mode: 'first-last-frame', image: frame, lastImage: frame }));
   assert.deepEqual(submitted, []);
 });
+
+test('a manual compatible resolution default reaches both POST and take history', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'video-default-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let size: string | undefined;
+  const baseUrl = await listen(t, async (req, res) => {
+    if (req.url === '/models') return res.end(JSON.stringify({ data: [{ id: model }] }));
+    if (req.url === '/videos/clip/content') return res.end(mp4);
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    size = JSON.parse(body).size;
+    res.end(JSON.stringify({ id: 'clip', status: 'completed' }));
+  });
+  const service = new ProviderService(path.join(root, 'config.json'));
+  await service.upsertProvider({ id: providerId, kind: 'openai-compatible', baseUrl, apiKey: options.apiKey,
+    customModels: [{ id: model, name: model, displayName: model, modality: 'video', providerId, providerKind: 'openai-compatible',
+      categories: ['TEXT-TO-VIDEO'], costTier: 'standard', capabilities: { defaultResolution: '1080p', resolutions: ['1080p'] } }] });
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'Coast' });
+  const { node } = await store.addNode(project.id, canvas.id, { type: 'video', data: {
+    providerId, model, mode: 'text-to-video', prompt: 'Ocean', durationSec: 5, aspectRatio: '16:9',
+  } });
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  await executor.runNode(project.id, canvas.id, node.id, { requiredProviderId: providerId });
+  assert.equal(size, '1920x1080');
+  const saved = (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === node.id)!;
+  assert.equal(saved.data.resolution, '1080p');
+  assert.equal(saved.data.takeHistory?.at(-1)?.resolution, '1080p');
+});

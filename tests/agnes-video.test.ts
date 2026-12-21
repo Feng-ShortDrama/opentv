@@ -225,6 +225,7 @@ test('Preview resolves omitted canvas resolution to 1080p before submission', as
   assert.equal((calls[0].body as { size: string }).size, '1080P');
   const saved = (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === node.id)!;
   assert.equal(saved.data.resolution, '1080p');
+  assert.equal(saved.data.takeHistory?.at(-1)?.resolution, '1080p');
 });
 
 test('Agnes 2.5 accepts 1K only for square clips through the picker, preflight and sender', async t => {

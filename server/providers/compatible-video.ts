@@ -130,7 +130,11 @@ export async function generateCompatibleVideo(opts: Options & { providerId: stri
   await opts.onQueueState?.({ status: 'running', reason: 'direct' });
   const caps = model.capabilities;
   const resolution = opts.useModelResolution ? caps?.defaultResolution ?? opts.resolution : opts.resolution;
-  const request = { ...opts, resolution, apiKey: opts.apiKey };
+  // Record the selected specification at the same boundary as the actual POST.
+  const request = {
+    ...opts, resolution, apiKey: opts.apiKey,
+    beforeDispatch: async () => opts.beforeDispatch?.(undefined, { durationSec: opts.duration, resolution }),
+  };
   if (protocol === 'ark-video') {
     const mode = opts.mode ? canonicalizeVideoMode(opts.mode) : opts.lastImage ? 'first-last-frame' :
       opts.image ? 'image-to-video' : opts.referenceImages?.length ? 'reference-to-video' : 'text-to-video';

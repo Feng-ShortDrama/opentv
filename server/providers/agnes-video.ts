@@ -118,7 +118,7 @@ export async function generateAgnesVideo(opts: Options, accepted: VideoSubmissio
     return id;
   };
   signal.throwIfAborted();
-  await opts.beforeDispatch?.(undefined, { durationSec: Number(payload.seconds), resolution: opts.resolution });
+  await opts.beforeDispatch?.();
   signal.throwIfAborted();
   const id = await submitVideoOnce(accepted, opts, 'agnes-video', JSON.stringify(payload), submit);
   const url = URL.parse(await poll(opts, id, signal) ?? '');
