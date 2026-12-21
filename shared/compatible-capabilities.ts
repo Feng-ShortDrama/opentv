@@ -1,4 +1,4 @@
-import { arkImageFeatures } from './ark-image.ts';
+import { arkImageFeatures, standardImageFeatures } from './ark-image.ts';
 import { arkVideoModes, isArkProvider, isArkVideoModel } from './compatible-provider.ts';
 import { canonicalizeImageMode, canonicalizeVideoMode } from './model-capabilities.ts';
 import { compatibleProtocols } from './model-types.ts';
@@ -163,7 +163,11 @@ function resolveModel(
   } else if (modality === 'image') {
     info.protocol = ark ? 'ark-images' : 'images';
     const modes = requested?.map(canonicalizeImageMode);
-    const features = ark && arkImageFeatures(id, {
+    const standard = !ark && standardImageFeatures(id, {
+      ...declared, maxInputImages: Math.min(declared.maxInputImages ?? 16, row?.maxInputImages ?? 16),
+    }, Boolean(manual?.compatible?.declared.protocol));
+    if (standard) info.protocol = standard.protocol;
+    const features = standard || arkImageFeatures(id, {
       ...model, supportedModes: undefined, supportsReferenceImages: declared.supportsReferenceImages,
       capabilities: { ...model.capabilities, maxInputImages: declared.maxInputImages },
     });
@@ -173,7 +177,7 @@ function resolveModel(
       (mode !== 'image-to-image' || declared.supportsImageEdits !== false));
     model.supportsReferenceImages = model.supportedModes.some(mode => mode !== 'text-to-image');
     model.capabilities = {
-      ...(features ? features.capabilities : model.capabilities),
+      ...model.capabilities, ...features?.capabilities,
       supportsImageEdits: model.supportedModes.includes('image-to-image'),
       maxInputImages: features && model.supportsReferenceImages ? features.capabilities.maxInputImages : 0,
     };

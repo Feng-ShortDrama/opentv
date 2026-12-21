@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { appendTextPath } from './text-url.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
+import { editBody, editInputs, editResults } from './compatible-image.ts';
 import { readErrorBody } from './error-body.ts';
 import { arkVideoModes, isArkProvider } from '../../shared/compatible-provider.ts';
 import { compatibleCatalog, readCompatibleCatalog } from '../../shared/compatible-capabilities.ts';
@@ -502,13 +503,36 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
 }): Promise<Array<{ buffer: Buffer; mimeType: string }>> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
   const refs = opts.referenceImages ?? [];
-  const { size = opts.size, error } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
+  const { size = opts.size, error, edit } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
   if (error) throw new Error(error);
+  const prompt = refs.length && !opts.prompt.trim() ? 'Enhance details while preserving the original subject and composition.' : opts.prompt;
+  if (edit) {
+    const endpoint = URL.parse(baseUrl);
+    if (!endpoint || !['https:', 'http:'].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
+        endpoint.search || endpoint.hash || (opts.descriptor && opts.descriptor.id !== opts.model)) {
+      throw new Error('Invalid image edit endpoint or model.');
+    }
+    const json = edit === 'json';
+    const images = await editInputs(refs, json, opts.signal);
+    const body = editBody(images, json, { model: opts.model, prompt, size, n: opts.n });
+    opts.signal?.throwIfAborted();
+    await opts.beforeDispatch?.();
+    const timeout = AbortSignal.timeout(180_000);
+    const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+    signal.throwIfAborted();
+    const res = await compatibleFetch(`${baseUrl}/images/edits`, {
+      method: 'POST', redirect: 'error', signal, body,
+      headers: compatHeaders(opts.apiKey, json ? { 'Content-Type': 'application/json' } : {}),
+    });
+    return editResults(res, signal, compatibleFetch);
+  }
   for (const input of refs) {
     await validateProviderMediaInput(input, 'image', { signal: opts.signal });
   }
   const images = await Promise.all(refs.map(input => arkImageInput(input)));
-  const prompt = images.length && !opts.prompt.trim() ? 'Enhance details while preserving the original subject and composition.' : opts.prompt;
+  opts.signal?.throwIfAborted();
+  await opts.beforeDispatch?.();
+  opts.signal?.throwIfAborted();
   const res = await compatibleFetch(`${baseUrl}/images/generations`, {
     method: 'POST',
     redirect: images.length ? 'error' : 'follow',

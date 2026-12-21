@@ -1487,7 +1487,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         canvasId: canvas.id,
         canvasRevision: canvas.revision,
         nodeCount: canvas.nodes.length,
-        ...routing?.report([node]),
+        ...routing?.report([node], canvas),
       };
     },
   },
@@ -2185,7 +2185,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         addedNodeCount: meta.addedNodes.length,
         addedEdgeCount: meta.addedEdges.length,
         addedNodes: meta.addedNodes,
-        ...routing?.report(meta.addedNodes),
+        ...routing?.report(meta.addedNodes, updated),
         addedEdges: meta.addedEdges,
         idMap: Object.fromEntries(meta.aliasToNodeId.entries()),
       };

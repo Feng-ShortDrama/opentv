@@ -17,6 +17,7 @@ import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
+import { editInputs } from './compatible-image.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -2816,8 +2817,7 @@ export class ProviderService {
     checkProviderSupport(provider, 'image', model.id);
     req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
     if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
-    // OpenDesign validates the catalog and uploads references before submitting a task.
-    if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
+    if (provider.kind !== 'opendesign-account' && provider.kind !== 'openai-compatible') await req.beforeDispatch?.();
 
     if (req.referenceImages?.length && provider.kind !== 'openai-compatible') {
       for (const ref of req.referenceImages) {
@@ -2904,7 +2904,7 @@ export class ProviderService {
       });
       const outputs = await saveOutputIfRequested(imgs, req.saveToPath);
       return {
-        modelId: model.id,
+        imageEdited: Boolean(req.referenceImages?.length), modelId: model.id,
         providerId: provider.id,
         estimatedCostUsd: 0,
         outputs,
@@ -3510,12 +3510,12 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           if (binding.provider.kind === 'openai-compatible') {
             const paths = withConsistencyImages(binding.model, binding.provider, context.imagePaths, context.consistencyImagePaths);
             if (context.missingImageInput) throw new ModelUnavailableError(binding.model.id, 'Missing source image. 请检查原图文件或先生成上游图片。');
-            const { error } = compatibleImageSpec(binding.provider.id, binding.provider.baseUrl ?? '', binding.model,
+            const { error, edit } = compatibleImageSpec(binding.provider.id, binding.provider.baseUrl ?? '', binding.model,
               { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio }, paths?.length);
             if (error) throw new ModelUnavailableError(binding.model.id, error);
-            for (const path of paths ?? []) {
-              if (!path.startsWith('__planned_image__:')) await arkImageInput(path, true);
-            }
+            const existing = paths?.filter(path => !path.startsWith('__planned_image__:')) ?? [];
+            if (edit) await editInputs(existing, edit === 'json', signal);
+            else for (const path of existing) await arkImageInput(path, true);
           }
           continue;
         }

@@ -4,6 +4,7 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../../../shared/account-models.ts';
+import { compatibleImageCount } from '../../../../shared/compatible-image-inputs.ts';
 import { compatibleImageSpec } from '../../../../shared/ark-image.ts';
 import {
   compatibleMediaFallback,
@@ -40,7 +41,7 @@ import type {
   ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
-  ProviderConfig,
+  ProviderConfig, StoryEntity,
 } from '../../../../shared/types.ts';
 import type { ExpectedVideoSpecs, VideoSpec } from '../../../../shared/workflow-scope.ts';
 
@@ -75,6 +76,9 @@ export type NodeModelAvailability =
     };
 
 export interface EvaluateNodeModelAvailabilityInput {
+  canvas?: CanvasDocument;
+  plannedNodeIds?: ReadonlySet<string>;
+  entities?: readonly StoryEntity[];
   node: CanvasNode;
   nodeModality: ModelModality;
   modelId?: string;
@@ -544,21 +548,14 @@ export function evaluateNodeModelAvailability(
 ): NodeModelAvailability {
   const {
     node,
-    nodeModality,
-    modelId,
-    currentModel,
-    mappedOpenDesignModel,
-    models,
+    nodeModality, modelId, currentModel, mappedOpenDesignModel, models,
     textModels = [],
     selectedTextModelId,
     localAgents,
     providers,
     accountStatus,
     standalone = true,
-    modelsLoaded,
-    modelsStatus,
-    modelWarnings,
-    isZh,
+    modelsLoaded, modelsStatus, modelWarnings, isZh,
   } = input;
 
   const catalogState = resolveAccountCatalogState({
@@ -575,7 +572,8 @@ export function evaluateNodeModelAvailability(
   const channel = providers.find((item) => item.id === node.data.providerId);
   if (node.type === 'image' && currentModel?.providerKind === 'openai-compatible' && isModelAvailable(currentModel)) {
     const baseUrl = providers.find(item => item.id === currentModel.providerId)?.baseUrl ?? '';
-    const { error } = compatibleImageSpec(currentModel.providerId, baseUrl, currentModel, node.data);
+    const { error } = compatibleImageSpec(currentModel.providerId, baseUrl, currentModel, node.data,
+      compatibleImageCount(node, input.canvas, input.plannedNodeIds, currentModel.supportsReferenceImages ? input.entities : undefined));
     if (error) return { ready: false, catalogState, kind: 'model_disabled', reason: error };
   }
   if (node.type === 'audio' && isArkProvider(node.data.providerId ?? '', channel?.baseUrl ?? '')) {
@@ -997,6 +995,7 @@ export function confirmVideoSettings(nodes: CanvasNode[], specs: ExpectedVideoSp
 export function evaluateCanvasNodeAvailability(params: {
   canvas?: CanvasDocument;
   plannedNodeIds?: ReadonlySet<string>;
+  entities?: readonly StoryEntity[];
   preferredVideoModelId?: string;
   forExecution?: boolean;
   node: CanvasNode;
