@@ -4,7 +4,7 @@ import path from 'node:path';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import { runCommand as execFileAsync } from '../child-processes.ts';
 
-export async function validateMp4File(file: string, ffmpeg: string, signal: AbortSignal, source: boolean) {
+export async function validateMp4File(file: string, ffmpeg: string, signal: AbortSignal, source = false) {
   if (source) signal = AbortSignal.any([signal, AbortSignal.timeout(300_000)]);
   try {
     await execFileAsync(ffmpeg, [
@@ -24,6 +24,6 @@ export async function validateMp4Buffer(buffer: Buffer, ffmpeg: string, signal: 
     await writeFile(file, buffer, { signal });
     await validateMp4File(file, ffmpeg, signal, source);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
   }
 }

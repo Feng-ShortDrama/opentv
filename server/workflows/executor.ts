@@ -2058,7 +2058,7 @@ export class WorkflowExecutor {
 
   private async restoreVideoOrder(project: ProjectMetadata, order: VideoOrder, revision: ExecutionRevision, signal?: AbortSignal) {
     if (!this.providers.recoverVideo) throw new NodeValidationError('Video recovery unavailable / 暂时无法查询视频订单');
-    const { canvasId, nodeId } = order;
+    const { canvasId, nodeId, take: { durationSec, resolution } } = order;
     const projectId = project.id;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
     const buffer = await this.providers.recoverVideo(order, async (status, cost, upscaleNeedsReview) => {
@@ -2083,24 +2083,21 @@ export class WorkflowExecutor {
     if (!node) throw new NodeValidationError('Original video node unavailable / 原视频节点不存在');
     const history = node.data.takeHistory ?? [];
     let canvas = current;
-    if (order.supersededBy && !history.some(take => take.id === order.take.id)) {
-      const { outputAssets, outputMetadataSource } = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take, [{ buffer, mimeType: 'video/mp4' }]);
-      // A newer confirmed order stays active. This video becomes another version.
-      canvas = await this.setNodeStatus(projectId, canvasId, nodeId, existing => existing.data.status ?? 'idle', {
-        takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], errorCode: node.data.errorCode,
-      }, undefined, revision);
-      emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
-    } else if (!history.some(take => take.id === order.take.id)) {
+    if (!history.some(take => take.id === order.take.id)) {
       const { outputAssets, outputMetadataSource } = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take,
         [{ buffer, mimeType: 'video/mp4' }]);
-      canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
-        ...(order.take.durationSec !== undefined ? { durationSec: order.take.durationSec } : {}),
-        ...(order.take.resolution !== undefined ? { resolution: order.take.resolution } : {}),
-        outputAssets, takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], activeTakeIndex: history.length,
-        lastCostUsd: order.take.costUsd, errorMessage: undefined, stale: false,
-        staleReason: undefined, staleSince: undefined,
-      }, undefined, revision);
-      canvas = (await this.propagateDownstreamStale(projectId, canvas, nodeId, '上游视频已更新', revision)).canvas;
+      const takeHistory = [...history, { ...order.take, outputMetadataSource, outputAssets }];
+      // A superseded order adds a version without replacing the active order or its settings.
+      canvas = order.supersededBy
+        ? await this.setNodeStatus(projectId, canvasId, nodeId, existing => existing.data.status ?? 'idle',
+          { takeHistory, errorCode: node.data.errorCode }, undefined, revision)
+        : await this.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
+          ...(!order.compatible?.protocol.endsWith('-upscale') && durationSec !== undefined ? { durationSec } : {}),
+          ...(resolution !== undefined ? { resolution } : {}),
+          outputAssets, takeHistory, activeTakeIndex: history.length, lastCostUsd: order.take.costUsd,
+          errorMessage: undefined, stale: false, staleReason: undefined, staleSince: undefined,
+        }, undefined, revision);
+      if (!order.supersededBy) canvas = (await this.propagateDownstreamStale(projectId, canvas, nodeId, '上游视频已更新', revision)).canvas;
       emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
     }
     await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);

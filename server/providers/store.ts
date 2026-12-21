@@ -3,7 +3,7 @@ import { runwayModel, runwayVideoModel, runwayProviderId, runwayUrl, usesRunway,
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
 import type { VideoGenerationRequest } from './video-request.ts';
 export type { VideoGenerationRequest } from './video-request.ts';
-import type { NodeModelValidationContext, VideoEditInputs } from '../workflows/execution-provider.ts';
+import type { NodeModelValidationContext, WorkflowVideoInput } from '../workflows/execution-provider.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
 import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
 import { currentGeneration } from '../generation-tracking.ts';
@@ -3662,29 +3662,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         return false;
       }
     },
-    async generateVideo(input: Pick<VideoGenerationRequest,
-      'videoReview' | 'outscale' | 'beforeDispatch' | 'useModelDuration' | 'useModelResolution' | 'onDispatchRejected' | 'onTerminalError' |
-      'onQueueState' | 'requiredProviderId' | 'onReceipt' | 'frameIssue' | 'model' | 'providerId' | 'prompt' | 'aspectRatio' | 'resolution'> & {
-      onProgress?: (progress: number, message?: string) => void;
-      negativePrompt?: string;
-      durationSec?: number;
-      generateAudio?: boolean;
-      firstFramePath?: string;
-      lastFramePath?: string;
-      referenceImagePaths?: string[];
-      videoEditInputs?: VideoEditInputs;
-      videoPath?: string;
-      audioPath?: string;
-      mode?: string;
-      nodeMode?: string;
-      seed?: number;
-      idempotencyKey?: string;
-      queueTicket?: number;
-      queueMaxConcurrency?: number;
-      queueAbortSignal?: AbortSignal;
-      onQueueEntered?: () => void;
-      signal?: AbortSignal;
-    }) {
+    async generateVideo(input: WorkflowVideoInput) {
       let vidStatusPolls = 0;
       let vidDirectProgress = false;
       const vidStartedAt = Date.now();

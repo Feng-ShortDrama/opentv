@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import files, { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { resolveMediaBinaries, validateMp4Buffer } from '../server/media/ffmpeg.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
@@ -148,7 +149,10 @@ test('Runway reviews the local bytes, sends one video, and recovers a bad downlo
   assert.equal(warnings.length, 2);
   responses.push(success(), new Response(long));
   await new WorkflowExecutor(store, createWorkflowProviderAdapter(f.service)).recoverVideoOrder(project.id, order.id);
-  const recovered = (await store.getCanvas(project.id, f.current.id)).nodes[0].data.takeHistory?.at(-1);
+  const restored = (await store.getCanvas(project.id, f.current.id)).nodes[0].data;
+  assert.equal(restored.durationSec, node.data.durationSec);
+  const recovered = restored.takeHistory?.at(-1);
+  assert.equal(recovered?.durationSec, 1);
   assert.ok(recovered?.outputAssets?.length);
   assert.equal(recovered.upscaleNeedsReview, true);
   await f.service.upsertProvider({ id: channel.providerId, baseUrl: 'https://other.example/v1', apiKey: 'other' });
@@ -189,6 +193,11 @@ test('OpenRouter preserves the configured prefix, accepts a URL only, and keeps 
   responses.push(Response.json({ id, status: 'completed', unsigned_urls: [task + '/content?index=0'] }), new Response(clip('128x72')));
   assert.ok(await resume());
   assert.deepEqual(calls.slice(2), [task, task, task + '/content']);
+  responses.push(Response.json({ id, status: 'completed' }), new Response(clip('128x72')));
+  await new WorkflowExecutor(f.store, createWorkflowProviderAdapter(f.service)).recoverVideoOrder(f.project.id, order.id);
+  const restored = (await f.store.getCanvas(f.project.id, f.current.id)).nodes[0].data;
+  assert.equal(restored.durationSec, node.data.durationSec);
+  assert.equal(restored.takeHistory?.at(-1)?.durationSec, 1);
   assert.equal(f.payloads.length, 1);
 });
 
@@ -255,6 +264,7 @@ test('OpenRouter completes a confirmed upscale and stores source duration instea
   assert.equal(order.take.durationSec, 1);
   assert.deepEqual(f.calls, [source, f.base + '/videos', polling_url, polling_url + '/content']);
   const data = (await f.store.getCanvas(f.project.id, f.current.id)).nodes[0].data;
+  assert.equal(data.durationSec, f.node.data.durationSec);
   assert.equal(data.takeHistory?.at(-1)?.outscale, 2);
   assert.equal(data.takeHistory?.at(-1)?.durationSec, 1);
   assert.equal(data.resolution, undefined);
@@ -314,4 +324,43 @@ test('upscale checks display rotation, K tiers, encoder alignment and frame padd
   assert.equal(check(720, 1280, '4k'), false);
   assert.equal(check(720, 1280, '720p', 3), false);
   assert.ok(matchesUpscaleOutput(source, { width: 72, height: 128, durationSec: 1 }, { outscale: 2 }));
+});
+
+test('upscale inspection writes one file and cleanup failures preserve both MP4 validation results', async t => {
+  const remove = files.rm;
+  const attempts: number[] = [];
+  const writes = t.mock.method(files, 'writeFile');
+  const busy = t.mock.method(files, 'rm', async (dir: string, options: import('node:fs').RmOptions) => {
+    attempts.push(options.maxRetries ?? 0);
+    await remove(dir, options);
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+  });
+  syncBuiltinESMExports();
+  t.after(() => { writes.mock.restore(); busy.mock.restore(); syncBuiltinESMExports(); });
+  const signal = new AbortController().signal;
+  const result = await inspectVideo(original, signal);
+  assert.equal(result.durationSec, 1);
+  assert.equal(writes.mock.callCount(), 1);
+  await validateMp4Buffer(original, ffmpeg, signal);
+  assert.deepEqual(attempts, [3, 3]);
+  await assert.rejects(validateMp4Buffer(Buffer.from('invalid'), ffmpeg, signal), /could not decode/);
+});
+
+test('Runway review requires one video before opening the input or reviewing its destination', async t => {
+  const f = await fixture(t, false);
+  const review = t.mock.method(f.service, 'reviewVideoUpscale');
+  const snapshot = structuredClone(f.current);
+  t.mock.method(f.store, 'getCanvas', async () => snapshot);
+  const data = snapshot.nodes[0].data;
+  for (const [mode, inputs] of [
+    ['image-to-video', [{ ...f.asset, kind: 'image' }]],
+    ['upscale', [f.asset, f.asset]],
+    ['upscale', [f.asset, { ...f.asset, kind: 'audio' }]],
+  ] as const) {
+    data.mode = mode;
+    data.inputAssets = [...inputs];
+    await assert.rejects(f.checked(), /Prepare one source video/);
+    assert.equal(review.mock.callCount(), 0);
+  }
+  assert.deepEqual(f.calls, []);
 });

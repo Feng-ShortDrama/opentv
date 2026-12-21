@@ -4,7 +4,7 @@ import type { UpscaleReview } from '../../shared/runway.ts';
 import { localizeTemplateInputs } from './template-inputs.ts';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { isWorkflowSource, collectConsumedNodeMediaRefs, NodeValidationError, applyNodeOverrides, validateCanvasWorkflowInputs } from '../../shared/node-validation.ts';
+import { canvasMediaInputs, getOrderedIncomingEntries, isWorkflowSource, collectConsumedNodeMediaRefs, NodeValidationError, applyNodeOverrides, validateCanvasWorkflowInputs } from '../../shared/node-validation.ts';
 import type { AssetRef, CanvasDocument, CanvasNode, ModelDescriptor, ProjectMetadata } from '../../shared/types.ts';
 import { reviewModel, reviewRow, type RunChoice, type RunConfirmation, type RunReview } from '../../shared/run-review.ts';
 import type { VideoSpec, WorkflowScope } from '../../shared/workflow-scope.ts';
@@ -128,8 +128,14 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
     if (rows[i].state === 'confirm' && node.type === 'video') {
       const local = await localizeTemplateInputs(store, project, canvas, node, planned, canAccessProject);
       const refs = collectConsumedNodeMediaRefs(local, node, { entities: project.entities, plannedUpstreamNodeIds: planned });
+      // The consumed list may contain just the first video even with multiple connected inputs.
+      const expected = node.data.model === fluxVideo ? 0 : 1;
+      const media = canvasMediaInputs(node, getOrderedIncomingEntries(local, node.id), planned);
       if (canvas.edges.some(edge => edge.target === node.id && planned.has(edge.source)) ||
-          refs.length !== (node.data.model === fluxVideo ? 0 : 1)) throw new NodeValidationError('Prepare one source video before upscaling.');
+          refs.length !== expected || refs.some(ref => ref.kind !== 'video') ||
+          (expected === 1 && (media.directVideoCount !== 1 || media.directAudioCount || media.imageEntries.length))) {
+        throw new NodeValidationError('Prepare one source video before upscaling.');
+      }
       const source = refs.length ? await resolveInputAsset(store, refs[0].sourceProjectId || projectId,
         refs[0].relativePath, canAccessProject) : node.data.videoUpscaleUrl;
       rows[i].videoUpscale = await providers.reviewVideoUpscale(node.data, model, source);

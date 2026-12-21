@@ -1,3 +1,4 @@
+import { runwayUrl } from '../../shared/runway.ts';
 import { readBoundedResponse } from '../projects/prism-templates.ts';
 import { readSpeechResponse, validateSpeechInput } from './compatible-speech.ts';
 import { speechVoiceState } from '../../shared/speech-voices.ts';
@@ -161,7 +162,7 @@ export async function testCompatibleConnection(opts: CatalogRequest): Promise<Pr
   const startedAt = Date.now();
   try {
     if (isRunwayEndpoint(opts.baseUrl)) {
-      await (await import('./runway.ts')).testRunway(cleanBaseUrl(opts.baseUrl), opts.apiKey);
+      await (await import('./runway.ts')).testRunway(runwayUrl, opts.apiKey);
       return { ok: true, message: 'Connected to Runway', latencyMs: Date.now() - startedAt };
     }
     const res = await catalogResponse({ ...opts, preview: true });

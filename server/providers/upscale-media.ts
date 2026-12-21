@@ -5,14 +5,14 @@ import { isIP, BlockList } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import dns from 'node:dns';
-import { Agent, Dispatcher1Wrapper, EnvHttpProxyAgent } from 'undici';
+import { Agent, buildConnector, Dispatcher1Wrapper, EnvHttpProxyAgent } from 'undici';
 import { proxyOptions } from './compatible-proxy.ts';
 import { compatibleFetch } from './compatible.ts';
 import { videoSourceUrl, videoUpscaleBase, videoUpscaleProtocol, type VideoUpscaleReview } from '../../shared/video-upscale.ts';
 import { validUpscaleSpec } from '../../shared/model-presets.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import type { CanvasNodeData, ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
-import { probeMedia, resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
+import { probeMedia, resolveMediaBinaries, validateMp4File } from '../media/ffmpeg.ts';
 import { readBoundedResponse } from '../projects/prism-templates.ts';
 import { videoChannelHash } from './video-submission.ts';
 
@@ -26,26 +26,19 @@ for (const [ip, bits] of [
   ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3],
 ] as const) blocked.addSubnet(ip, bits);
 
-function publicAddress(host: string, signal?: AbortSignal): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal?.reason);
-    signal?.addEventListener('abort', abort, { once: true });
-    dns.lookup(host, { family: 4, all: true }, (error, addresses) => {
-      signal?.removeEventListener('abort', abort);
-      if (error || !addresses.length || addresses.some(a => blocked.check(a.address))) {
-        reject(new Error('Expected a public media address.'));
-      } else resolve(addresses[0].address);
-    });
-  });
-}
-
-// DIRECT and NO_PROXY must validate the address actually used by the socket.
-const connect: import('undici').buildConnector.BuildOptions = {
+// EnvHttpProxyAgent uses a connector function only for DIRECT and NO_PROXY.
+// The configured proxy resolves the target itself when opening a CONNECT tunnel.
+const connect = buildConnector({
   family: 4,
   lookup(host, _options, callback) {
-    void publicAddress(host).then(ip => callback(null, ip, 4), error => callback(error, '', 4));
+    dns.lookup(host, { family: 4, all: true }, (error, addresses) => {
+      if (error || !addresses.length || addresses.some(a => blocked.check(a.address))) {
+        return callback(new Error('Expected a public media address.'), '', 4);
+      }
+      callback(null, addresses[0].address, 4);
+    });
   },
-};
+});
 const publicMedia = new Dispatcher1Wrapper(new Agent({ connect }));
 
 export async function externalVideo(value: unknown, signal: AbortSignal) {
@@ -55,12 +48,7 @@ export async function externalVideo(value: unknown, signal: AbortSignal) {
   try {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
     deadline.throwIfAborted();
-    if (proxyOptions) {
-      // CONNECT delegates resolution to the proxy. Reject private targets before opening the tunnel.
-      await publicAddress(url.hostname, deadline);
-      deadline.throwIfAborted();
-      if (proxyOptions) routed = new Dispatcher1Wrapper(new EnvHttpProxyAgent({ ...proxyOptions, connect }));
-    }
+    if (proxyOptions) routed = new Dispatcher1Wrapper(new EnvHttpProxyAgent({ ...proxyOptions, connect }));
     const init = { dispatcher: routed ?? publicMedia, redirect: 'error' as const, signal: deadline };
     const response = await compatibleFetch(url, init);
     if (response.status !== 200) {
@@ -90,13 +78,13 @@ export async function inspectVideo(bytes: Buffer, signal: AbortSignal) {
     const height = rotated ? meta.width : meta.height;
     const durationSec = meta.videoDurationSec ?? meta.durationSec;
     if (!width || !height || !durationSec || !meta.hasVideo || !meta.fps) throw new Error();
-    await validateMp4Buffer(bytes, ffmpeg, signal);
+    await validateMp4File(file, ffmpeg, signal);
     return { width, height, durationSec, fps: meta.fps };
   } catch {
     signal.throwIfAborted();
     throw new Error('Expected a decodable MP4 video.');
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
   }
 }
 

@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import tls from 'node:tls';
+import { readFile } from 'node:fs/promises';
+import { VALID_MP4_BUFFER } from './fixtures/media.ts';
+import { localCertificates, tunnelProxy } from './fixtures/byok-tls.ts';
 import dns from 'node:dns';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { configureCompatibleProxy, clearCompatibleModelsCache, listCompatibleModels } from '../server/providers/compatible.ts';
+import { configureCompatibleProxy, clearCompatibleModelsCache, listCompatibleModels, testCompatibleConnection } from '../server/providers/compatible.ts';
 import { externalVideo, reviewVideoUpscale } from '../server/providers/upscale-media.ts';
 import { runwayVideoModel, runwayUrl } from '../shared/runway.ts';
 import { fluxVideo, videoSourceUrl } from '../shared/video-upscale.ts';
@@ -39,7 +45,7 @@ test('external media uses the configured CONNECT proxy, honors bypasses and neve
   let lookups = 0;
   t.mock.method(dns, 'lookup', (_host: string, _options: unknown, callback: (error: null, addresses: dns.LookupAddress[]) => void) => {
     lookups++;
-    callback(null, [{ address: lookups <= 2 ? '93.184.216.34' : '127.0.0.1', family: 4 }]);
+    callback(null, [{ address: '93.184.216.34', family: 4 }, { address: '10.0.0.1', family: 4 }]);
   });
   const run = () => externalVideo('https://' + target + '/result.mp4?signature=private', AbortSignal.timeout(2000));
   configureCompatibleProxy(env);
@@ -48,7 +54,11 @@ test('external media uses the configured CONNECT proxy, honors bypasses and neve
   configureCompatibleProxy({ ...env, NO_PROXY: target });
   await assert.rejects(run(), /Cannot download/);
   assert.equal(connects.length, 1);
-  assert.equal(lookups, 3);
+  assert.equal(lookups, 1);
+  configureCompatibleProxy({});
+  await assert.rejects(run(), /Cannot download/);
+  assert.equal(lookups, 2);
+  assert.equal(connects.length, 1);
 });
 
 test('OpenRouter video metadata shares inflight requests, expires, backs off and clears per channel', async t => {
@@ -122,4 +132,70 @@ test('source URL preflight rejects literal addresses and custom ports', () => {
     assert.equal(videoSourceUrl('https://' + host + '/video.mp4'), undefined);
   }
   assert.ok(videoSourceUrl('https://media.example:443/a.mp4'));
+});
+
+test('Runway connection tests normalize host case and only read the organization', async t => {
+  const calls: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push([url, init.method, init.redirect]);
+    return Response.json({});
+  });
+  const result = await testCompatibleConnection({ baseUrl: 'https://API.DEV.RUNWAYML.COM/v1/', apiKey: 'offline' });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, [[runwayUrl + '/organization', 'GET', 'error']]);
+});
+
+test('split DNS routes external media over localhost, private and IPv6 CONNECT proxies', async t => {
+  const { cwd, root } = await localCertificates(t);
+  const roots = tls.getCACertificates();
+  tls.setDefaultCACertificates([await readFile(root, 'utf8')]);
+  t.after(() => { configureCompatibleProxy({}); tls.setDefaultCACertificates(roots); });
+  const hits: unknown[] = [];
+  const origin = https.createServer({
+    key: await readFile(join(cwd, 'server.key')), cert: await readFile(join(cwd, 'server.pem')),
+  }, (req, res) => {
+    hits.push([req.url, req.headers.authorization, req.headers['proxy-authorization']]);
+    res.end(VALID_MP4_BUFFER);
+  });
+  async function listen(server: net.Server, host: string) {
+    server.listen(0, host);
+    await once(server, 'listening');
+    t.after(() => { server.close(); });
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    return address.port;
+  }
+  const port = await listen(origin, '127.0.0.1');
+  const tunnels: string[] = [];
+  const ipv4 = await listen(tunnelProxy(port, tunnels), '127.0.0.1');
+  const ipv6 = await listen(tunnelProxy(port, tunnels), '::1');
+  const localLookups: string[] = [];
+  const lookup = dns.lookup;
+  t.mock.method(dns, 'lookup', (host: string, options: dns.LookupOptions, cb: (...args: unknown[]) => void) => {
+    localLookups.push(host);
+    if (host === 'api.example.invalid') return cb(Object.assign(new Error(), { code: 'ENOTFOUND' }));
+    if (host === 'proxy.internal') return cb(null, '10.1.2.3', 4);
+    return lookup(host, options, cb);
+  });
+  // Map the simulated private proxy to the fixture only at the socket boundary.
+  const connect = net.connect;
+  t.mock.method(net, 'connect', (options: net.TcpNetConnectOpts) => {
+    if (options.host !== 'proxy.internal') return connect(options);
+    assert.equal(options.lookup, undefined);
+    return connect({ ...options, family: 4, lookup(host, _opts, done) {
+      dns.lookup(host, { family: 4 }, (error, ip) => {
+        assert.equal(ip, '10.1.2.3');
+        done(error, '127.0.0.1', 4);
+      });
+    } });
+  });
+  for (const address of ['localhost:' + ipv4, 'proxy.internal:' + ipv4, '[::1]:' + ipv6]) {
+    configureCompatibleProxy({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://' + address });
+    const bytes = await externalVideo('https://api.example.invalid/clip.mp4', AbortSignal.timeout(5000));
+    assert.deepEqual(bytes, VALID_MP4_BUFFER);
+  }
+  assert.ok(localLookups.includes('proxy.internal'));
+  assert.ok(!localLookups.includes('api.example.invalid'));
+  assert.deepEqual(tunnels, Array(3).fill('api.example.invalid:443'));
+  assert.deepEqual(hits, Array(3).fill(['/clip.mp4', undefined, undefined]));
 });
