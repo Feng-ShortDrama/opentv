@@ -103,7 +103,7 @@ import {
   listCompatibleModels,
   testCompatibleConnection,
 } from './compatible.ts';
-import { MissingProviderCredentialsError } from './errors.ts';
+import { MissingProviderCredentialsError, ModelUnavailableError } from './errors.ts';
 import type { FrameReviewRequest } from '../remake/keyframe-review.ts';
 import { READER } from '../remake/episode-video.ts';
 import type { TakeReviewer } from '../remake/take-observer.ts';
@@ -112,7 +112,7 @@ import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from '
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
 import { generateCompatibleVideo } from './compatible-video.ts';
-import { canResolveCompatibleVideo, checkProviderSupport, localFallback, pinnedCompatibleVideo } from './provider-support.ts';
+import { canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, localFallback, pinnedCompatibleVideo } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
 import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
@@ -317,7 +317,7 @@ export interface MediaGenerationResult {
   outputs: MediaAssetBuffer[];
 }
 
-export { MissingProviderCredentialsError };
+export { MissingProviderCredentialsError, ModelUnavailableError };
 
 export class MissingArkCredentialsError extends MissingProviderCredentialsError {
   constructor(message = 'Volcengine Ark API key is missing. 请在模型供应商设置中启用火山方舟并配置 API Key。') {
@@ -442,17 +442,6 @@ export class NoAccountModelError extends Error {
     this.providerId = missingProvider?.id;
     this.providerName = missingProvider?.name;
     this.providerDisabled = missingProvider?.disabled;
-  }
-}
-
-export class ModelUnavailableError extends Error {
-  readonly modelId: string;
-  readonly alternatives: string[];
-  constructor(modelId: string, message: string, alternatives: string[] = []) {
-    super(message);
-    this.name = 'ModelUnavailableError';
-    this.modelId = modelId;
-    this.alternatives = alternatives;
   }
 }
 
@@ -2815,6 +2804,7 @@ export class ProviderService {
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'image', model.id);
     req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
+    checkCompatibleLimits(model, req);
     if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
     if (provider.kind !== 'opendesign-account' && provider.kind !== 'openai-compatible') await req.beforeDispatch?.();
 
@@ -2999,6 +2989,7 @@ export class ProviderService {
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'video', model.id);
+    checkCompatibleLimits(model, req);
     const videoMode = normalizeVideoMode(req.mode, model.id);
     if (req.audio && videoMode === 'lipsync') assertLipsyncAudioSupport(model, provider);
     const referenceOnly = videoMode === 'reference-to-video';
@@ -3508,6 +3499,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           if (binding.provider.kind === 'openai-compatible') {
             const paths = withConsistencyImages(binding.model, binding.provider, context.imagePaths, context.consistencyImagePaths);
             if (context.missingImageInput) throw new ModelUnavailableError(binding.model.id, 'Missing source image. 请检查原图文件或先生成上游图片。');
+            checkCompatibleLimits(binding.model, { referenceImages: paths });
             const { error, edit } = compatibleImageSpec(binding.provider.id, binding.provider.baseUrl ?? '', binding.model,
               { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio }, paths?.length);
             if (error) throw new ModelUnavailableError(binding.model.id, error);

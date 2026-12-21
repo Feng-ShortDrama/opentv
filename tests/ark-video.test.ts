@@ -719,6 +719,26 @@ test('unrelated compatible endpoints do not receive Ark requests', async context
   assert.deepEqual(calls.map(call => call.url), ['https://example.org/v1/models']);
 });
 
+test('compatible input limits reject excess images and disabled video inputs before dispatch', async context => {
+  const { service, calls } = await setup(context);
+  const catalog = await service.listModels({ providerId });
+  const customModels = catalog.filter(m => m.id === model || m.id === image).map(m => ({
+    ...m, capabilities: undefined, compatible: { ...m.compatible!, declared: { maxInputImages: 1, maxInputVideos: 0 } },
+  }));
+  await service.upsertProvider({ id: providerId, customModels });
+  let dispatches = 0;
+  const beforeDispatch = async () => { dispatches++; };
+  const referenceImages = ['a.jpg', 'b.jpg'];
+  await assert.rejects(service.generateImage({ ...request, model: image, referenceImages, beforeDispatch }),
+    { name: 'ModelUnavailableError', modelId: image, message: /at most 1 input images/ });
+  await assert.rejects(service.generateVideo({ ...request, mode: 'reference-to-video', referenceImages, beforeDispatch }),
+    { name: 'ModelUnavailableError', modelId: model, message: /at most 1 input images/ });
+  await assert.rejects(service.generateVideo({ ...request, video: 'a.mp4', beforeDispatch }),
+    { name: 'ModelUnavailableError', modelId: model, message: /input videos/ });
+  assert.equal(dispatches, 0);
+  assert.equal(calls.length, 0);
+});
+
 test('Ark never replays a POST after an ambiguous upstream response', async context => {
   const { service, calls } = await setup(context, [new Response(null, { status: 502 })]);
   const input = { ...request, idempotencyKey: 'uncertain-ark' };
