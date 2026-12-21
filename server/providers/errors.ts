@@ -1,3 +1,14 @@
+export class ModelUnavailableError extends Error {
+  readonly modelId: string;
+  readonly alternatives: string[];
+  constructor(modelId: string, message: string, alternatives: string[] = []) {
+    super(message);
+    this.name = 'ModelUnavailableError';
+    this.modelId = modelId;
+    this.alternatives = alternatives;
+  }
+}
+
 export class MissingProviderCredentialsError extends Error {
   constructor(message: string) {
     super(message);

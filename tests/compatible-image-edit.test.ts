@@ -10,6 +10,7 @@ import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nod
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { generateCompatibleImage } from '../server/providers/compatible.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import { compatibleImageSpec } from '../shared/ark-image.ts';
 import type { ModelDescriptor } from '../shared/types.ts';
 import { makeValidJpeg, makeValidPng } from './fixtures/media.ts';
@@ -104,7 +105,10 @@ test('explicit negatives and channel scope override names and protocol, with no 
   ]) assert.ok(compatibleImageSpec(providerId, baseUrl, descriptor, {}, 1).error);
   assert.ok(compatibleImageSpec('ark', baseUrl, model, {}, 1).error);
   assert.ok(compatibleImageSpec(providerId, baseUrl, model, { mode: 'upscale' }, 1).error);
-  assert.ok(compatibleImageSpec(providerId, baseUrl, model, { mode: 'edit' }, 0).error);
+  const emptyEdit = compatibleImageSpec(providerId, baseUrl, model, { mode: 'edit' }, 0);
+  assert.equal(emptyEdit.error, undefined);
+  assert.match(emptyEdit.inputError!, /requires a source image/);
+  assert.equal(compatibleImageSpec(providerId, baseUrl, model, { mode: 'edit' }).inputError, undefined);
   assert.ok(compatibleImageSpec(providerId, baseUrl, model, {}, 17).error);
   assert.equal(compatibleImageSpec(providerId, baseUrl, model, {}, 16).edit, 'multipart');
 });
@@ -196,9 +200,11 @@ test('canvas and project preflight distinguish unknown, zero, planned and excess
   };
   check(undefined, true);
   const graph = { ...canvas, nodes: [source, node] };
-  check(graph, false);
+  check(graph, true);
+  assert.equal(validateCanvasNodeInputs(graph, node)?.code, 'image_i2i_missing_source');
   graph.edges.push({ id: 'ref', source: source.id, target: node.id });
   check(graph, true);
+  assert.equal(validateCanvasNodeInputs(graph, node, { plannedUpstreamNodeIds: new Set([source.id]) }), null);
   const locked = { ...graph, consistencyLock: { locked: true, characterIds: ['actor'] } };
   const actor = { id: 'actor', kind: 'character' as const, name: 'Actor', description: '', visualPrompt: '' };
   const ready = (ref: { refNodeId?: string; refAssetPath?: string }) => evaluateCanvasNodeAvailability({
@@ -211,4 +217,29 @@ test('canvas and project preflight distinguish unknown, zero, planned and excess
   node.data.inputAssets = [await store.saveAssetBuffer(project.id, { filename: 'photo.png', buffer: png, kind: 'image' })];
   check(graph, false);
   assert.deepEqual(calls, []);
+});
+
+test('an unconnected edit can be added via MCP but cannot run without a source', async t => {
+  const { store, service, executor, calls } = await setup(t);
+  const { project, canvas } = await store.createProject({ name: 'Unconnected edit' });
+  const result = await OPENTV_MCP_TOOL_MAP.get('opentv_add_node')!.handler({
+    projectId: project.id, canvasId: canvas.id, id: 'edit', type: 'image', model, providerId, mode: 'image-to-image',
+  }, { projectStore: store, executor, providers: service });
+  assert.equal(result.blockedNodes, undefined);
+  await assert.rejects(executor.runNode(project.id, canvas.id, 'edit'), { code: 'image_i2i_missing_source' });
+  assert.deepEqual(calls, []);
+});
+
+test('blank base64 fields fall back to a trimmed URL without another edit request', async t => {
+  const url = 'https://cdn.invalid/result.png';
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (target: string, init: RequestInit) => {
+    calls.push(target);
+    if (target.endsWith('/edits')) return Response.json({ data: ['', '  '].map(b64_json => ({ b64_json, url: ' ' + url + ' ' })) });
+    assert.equal(new Headers(init.headers).has('authorization'), false);
+    return new Response(new Uint8Array(png));
+  });
+  const outputs = await generateCompatibleImage({ ...request, apiKey: 'fixture', referenceImages: [jpeg] });
+  assert.deepEqual(outputs, [png, png].map(buffer => ({ buffer, mimeType: 'image/png' })));
+  assert.deepEqual(calls, [baseUrl + '/images/edits', url, url]);
 });

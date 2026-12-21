@@ -106,6 +106,7 @@ export interface GeneratedMediaOutput {
 }
 
 export interface NodeModelValidationContext {
+  videoInputs?: { image?: string; lastImage?: string; referenceImages: string[]; video?: string };
   requireProvider?: boolean;
   imagePaths?: string[];
   consistencyImagePaths?: string[];
@@ -1837,14 +1838,15 @@ export class WorkflowExecutor {
       const isExtend = videoMode === 'video-extend';
       const usesVideoInput =
         isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
+      const referenceImages = isTextToVideo || isLipsync || isUpscale || isExtend ? [] : upstream.referenceImagePaths;
+      const video = usesVideoInput ? upstream.videoClipPaths[0]?.path : undefined;
       return {
+        videoInputs: { image: firstFramePath, lastImage: lastFramePath, referenceImages, video },
         mode: isExtend && canonicalizeVideoMode(node.data.mode) !== 'video-extend' ? 'video-to-video' : videoMode,
         hasFirstFrame: Boolean(firstFramePath),
         hasLastFrame: Boolean(lastFramePath),
-        hasReferenceImages:
-          !(isTextToVideo || isLipsync || isUpscale || isExtend) &&
-          upstream.referenceImagePaths.length > 0,
-        hasVideoInput: usesVideoInput && upstream.videoClipPaths.length > 0,
+        hasReferenceImages: referenceImages.length > 0,
+        hasVideoInput: Boolean(video),
         hasAudioInput: isLipsync && upstream.audioTracks.length > 0,
       };
     }
@@ -2440,7 +2442,7 @@ export class WorkflowExecutor {
       }
       if (!inputs && invalidInputs) throw invalidInputs;
       if (!inputs) throw new NodeValidationError('Video order unavailable / 视频订单不可用');
-      const { upstream, videoMode, firstFramePath, lastFramePath } = inputs;
+      const { upstream, videoMode } = inputs;
       if (guarded) {
         await receipt.check();
         await receipt.claim(jobId);
@@ -2761,9 +2763,7 @@ export class WorkflowExecutor {
       } else if (effectiveNode.type === 'video') {
         const isLipsync = videoMode === 'lipsync';
         const isUpscale = videoMode === 'upscale';
-        const isExtend = videoMode === 'video-extend';
         const isTextToVideo = videoMode === 'text-to-video';
-        const upstreamVideoPath = upstream.videoClipPaths[0]?.path;
         const upstreamAudioPath = upstream.audioTracks[0]?.path;
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
@@ -2778,8 +2778,6 @@ export class WorkflowExecutor {
             : combinedPrompt ||
               'smooth cinematic camera movement, natural atmospheric motion';
 
-        const usesVideoInput =
-          isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
         const inputKey = videoOrderInputKey(project, canvas, requestedNode);
         const batchCount = supersededOrder ? 1 : Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1)));
         const savedRefs: AssetRef[] = [];
@@ -2916,13 +2914,10 @@ export class WorkflowExecutor {
             useModelResolution: effectiveNode.data.resolution === undefined,
             durationSec,
             generateAudio: effectiveNode.data.generateAudio ?? false,
-            firstFramePath,
-            lastFramePath,
-            referenceImagePaths:
-              isTextToVideo || isLipsync || isUpscale || isExtend
-                ? []
-                : upstream.referenceImagePaths,
-            videoPath: usesVideoInput ? upstreamVideoPath : undefined,
+            firstFramePath: validationContext.videoInputs?.image,
+            lastFramePath: validationContext.videoInputs?.lastImage,
+            referenceImagePaths: validationContext.videoInputs?.referenceImages,
+            videoPath: validationContext.videoInputs?.video,
             audioPath: isLipsync ? upstreamAudioPath : undefined,
             mode: validationContext.mode,
             nodeMode: modeLower,

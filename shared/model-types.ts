@@ -12,6 +12,8 @@ export const compatibleProtocols = [
 ] as const;
 export type CompatibleProtocol = typeof compatibleProtocols[number];
 
+export type VideoAudioCapability = 'toggle' | 'always-on' | 'unsupported' | 'unknown';
+
 /** Provider-scoped claims, never permission to dispatch. Zero is an explicit input limit. */
 export interface CompatibleModelDeclaration {
   protocol?: CompatibleProtocol;
@@ -23,6 +25,8 @@ export interface CompatibleModelDeclaration {
   supportsFirstLastFrame?: boolean;
   supportsReferenceImages?: boolean;
   supportsAudioOutput?: boolean;
+  /** Only toggle declares a generate_audio boolean on the wire. */
+  audioControl?: VideoAudioCapability;
   maxInputImages?: number;
   maxInputVideos?: number;
   audioTask?: 'speech' | 'music' | 'sound-effects' | 'transcription';
@@ -32,6 +36,7 @@ export interface CompatibleModelInfo {
   source: 'manual' | 'catalog' | 'known' | 'name' | 'fallback';
   protocol: CompatibleProtocol;
   declared: CompatibleModelDeclaration;
+  audioControl?: VideoAudioCapability;
 }
 
 export interface ModelCapabilities {

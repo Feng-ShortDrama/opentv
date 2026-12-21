@@ -183,3 +183,16 @@ test('OPEND-7193 camera and image follow canvas slots before locked references',
   await executor.runNode(project.id, canvas.id, node.id);
   assert.deepEqual(calls[0].image, bytes.map(buffer => `data:image/jpeg;base64,${buffer.toString('base64')}`));
 });
+
+test('unconnected Seedream edits and upscales report missing input at run time and keep their model', async context => {
+  const { store, service, executor, calls } = await setup(context);
+  const { project, canvas } = await store.createProject({ name: 'Seedream inputs' });
+  for (const [mode, code] of [['image-to-image', 'image_i2i_missing_source'], ['upscale', 'image_upscale_missing_source']]) {
+    const result = await OPENTV_MCP_TOOL_MAP.get('opentv_add_node')!.handler({
+      projectId: project.id, canvasId: canvas.id, id: mode, type: 'image', ...request, mode,
+    }, { projectStore: store, executor, providers: service });
+    assert.equal(result.blockedNodes, undefined);
+    await assert.rejects(executor.runNode(project.id, canvas.id, mode), { code });
+  }
+  assert.deepEqual(calls, []);
+});

@@ -66,6 +66,17 @@ test('manual overrides keep ordering and aliases, but a disable in any source wi
   assert.ok(models.every(m => m.providerId === relay.providerId));
 });
 
+test('a hand-written image model without declared metadata keeps the channel usable without granting edits', () => {
+  const legacy = manual('custom-image', 'image');
+  Object.assign(legacy, { compatible: { source: 'manual', protocol: 'openai-images-edit' } });
+  const rows = readCompatibleCatalog([{ id: 'custom-image', protocol: 'openai-images-edit' }, { id: 'gpt-image-2' }]);
+  const [custom, known] = compatibleCatalog({ ...relay, customModels: [legacy] }, rows);
+  assert.equal(isModelAvailable(custom), true);
+  assert.deepEqual(custom.supportedModes, ['text-to-image']);
+  assert.equal(custom.compatible?.protocol, 'images');
+  assert.equal(known.capabilities?.supportsImageEdits, true);
+});
+
 test('the same image declaration cannot bypass either the relay sender or the Ark profile', () => {
   const rows = readCompatibleCatalog([{ id: image, type: 'image', capabilities: { image_edits: true, max_input_images: 99 } }]);
   const [native] = compatibleCatalog(ark, rows);
@@ -138,4 +149,48 @@ test('a generic image limit alone never opts a video model into ordered referenc
   assert.deepEqual(rows.map(m => m.capabilities?.maxInputImages), [0, 1, 2, 3, 1, 0]);
   assert.deepEqual(rows[1].supportedModes, ['text-to-video', 'image-to-video']);
   assert.deepEqual(rows[3].supportedModes, ['reference-to-video']);
+});
+
+test('saving resolved video descriptors preserves unknown audio on Videos and Agnes', () => {
+  const agnes = { providerId: 'agnes', baseUrl: 'https://api.agnes-ai.cn/v1' };
+  for (const [channel, id] of [[relay, 'clip'], [agnes, 'agnes-video-2.5']] as const) {
+    const rows = readCompatibleCatalog([{ id, type: 'video' }]);
+    const [resolved] = compatibleCatalog(channel, rows);
+    assert.equal(resolved.compatible?.audioControl, 'unknown');
+    assert.equal(resolved.supportsAudioOutput, false);
+    const [saved] = compatibleCatalog({ ...channel, customModels: [{ ...resolved }] }, rows);
+    assert.equal(saved.compatible?.audioControl, 'unknown');
+    assert.equal(saved.compatible?.declared.supportsAudioOutput, undefined);
+  }
+});
+
+test('manual and catalog audio declarations override a derived false but respect explicit denials', () => {
+  const id = 'clip';
+  const [resolved] = compatibleCatalog(relay, readCompatibleCatalog([{ id, type: 'video' }]));
+  const legacy = { ...resolved, compatible: { ...resolved.compatible!, audioControl: undefined } };
+  const toggle = { ...legacy, compatible: { ...legacy.compatible, declared: { audioControl: 'toggle' as const } } };
+  const rows = readCompatibleCatalog([{ id, type: 'video', capabilities: { audio_control: 'toggle' } }]);
+  const [manualToggle] = compatibleCatalog({ ...relay, customModels: [toggle] }, new Map());
+  const [catalogToggle] = compatibleCatalog({ ...relay, customModels: [legacy] }, rows);
+  for (const model of [manualToggle, catalogToggle]) {
+    assert.equal(model.compatible?.audioControl, 'toggle');
+    assert.equal(model.supportsAudioOutput, true);
+  }
+  for (const disabled of [
+    manual(id, 'video', { supportsAudioOutput: false }),
+    { ...resolved, compatible: { ...resolved.compatible!, declared: { supportsAudioOutput: false } } },
+  ]) {
+    const [saved] = compatibleCatalog({ ...relay, customModels: [disabled] }, rows);
+    assert.equal(saved.compatible?.audioControl, 'unsupported');
+  }
+});
+
+test('blank audio metadata preserves Ark family controls while unknown declarations stay unknown', () => {
+  for (const id of ['doubao-seedance-1-5-pro-251215', 'seedance-2.0', video]) {
+    for (const value of [null, '', '   ', undefined, 'unrecognized']) {
+      const rows = readCompatibleCatalog([{ id, capabilities: { audio_control: value } }]);
+      const [model] = compatibleCatalog(ark, rows);
+      assert.equal(model.compatible?.audioControl, value === 'unrecognized' ? 'unknown' : 'toggle');
+    }
+  }
 });

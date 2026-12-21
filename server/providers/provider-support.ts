@@ -2,7 +2,7 @@ import type { ProviderConfig, ProviderEndpointExpectation, ModelDescriptor, Mode
 import { compatibleCatalog } from '../../shared/compatible-capabilities.ts';
 import { compatibleVideoProtocol } from '../../shared/compatible-provider.ts';
 import { currentGeneration } from '../generation-tracking.ts';
-import { MissingProviderCredentialsError } from './errors.ts';
+import { MissingProviderCredentialsError, ModelUnavailableError } from './errors.ts';
 import { detectLocalVideoEngine } from './local-video.ts';
 import { providerH3Model } from './local-video-models.ts';
 import { localFailure } from './local-diagnostics.ts';
@@ -49,6 +49,24 @@ export function checkProviderSupport(provider: ProviderConfig, modality: ModelMo
   }
   if (provider.kind === 'openai-compatible' && !provider.baseUrl) {
     throw new MissingProviderCredentialsError(`Provider "${provider.id}" is missing baseUrl.`);
+  }
+}
+
+// Count the payload before reading any files or marking a job as dispatched.
+// The frame inputs can also be present in the reference list.
+export function checkCompatibleLimits(model: ModelDescriptor, input: {
+  image?: string | Buffer; lastImage?: string | Buffer; referenceImages?: (string | Buffer)[]; video?: string | Buffer;
+}) {
+  const limits = model.compatible?.declared;
+  if (model.providerKind !== 'openai-compatible' || !limits) return;
+  const { image, lastImage, referenceImages = [], video } = input;
+  const count = Number(!!image) + Number(!!lastImage) +
+    referenceImages.filter(ref => ref !== image && ref !== lastImage).length;
+  if (limits.maxInputImages !== undefined && count > limits.maxInputImages) {
+    throw new ModelUnavailableError(model.id, `${model.id} supports at most ${limits.maxInputImages} input images.`);
+  }
+  if (video && limits.maxInputVideos === 0) {
+    throw new ModelUnavailableError(model.id, `${model.id} does not support input videos.`);
   }
 }
 

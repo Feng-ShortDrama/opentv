@@ -30,8 +30,8 @@ function videoInputs(opts: Options) {
   const refs = opts.referenceImages ?? [];
   const mode = opts.mode ? canonicalizeVideoMode(opts.mode)
     : opts.image ? 'image-to-video' : refs.length ? 'reference-to-video' : 'text-to-video';
-  if (opts.lastImage || opts.audio || opts.video || opts.generateAudio) {
-    throw new Error('Compatible text-to-video and image inputs cannot include end frames, video or audio controls.');
+  if (opts.lastImage || opts.audio || opts.video) {
+    throw new Error('Compatible text-to-video and image inputs cannot include end frames, video or audio inputs.');
   }
   const model = opts.descriptor;
   if (!mode || (model && !model.supportedModes?.includes(mode))) {
@@ -63,10 +63,11 @@ async function videoPayload(opts: Options) {
     model: opts.model, prompt: opts.prompt,
     seconds: opts.duration === undefined ? undefined : String(opts.duration),
     size: videoSize(opts.aspectRatio, opts.resolution),
+    generate_audio: opts.descriptor?.compatible?.audioControl === 'toggle' ? opts.generateAudio : undefined,
   };
   if (!inputs) return JSON.stringify(fields);
   const form = new FormData();
-  for (const [name, value] of Object.entries(fields)) if (value !== undefined) form.set(name, value);
+  for (const [name, value] of Object.entries(fields)) if (value !== undefined) form.set(name, String(value));
   let total = 0;
   for (const [index, input] of inputs.images.entries()) {
     opts.signal?.throwIfAborted();
@@ -125,6 +126,9 @@ export async function generateCompatibleVideo(opts: Options & { providerId: stri
   if (!opts.apiKey?.trim()) throw new MissingProviderCredentialsError('Compatible video API key is missing.');
   if (model.available === false || model.modality !== 'video' || protocol === 'unsupported' || model.compatible?.protocol !== protocol) {
     throw new Error('Unsupported compatible video protocol or model.');
+  }
+  if (opts.generateAudio !== undefined && typeof opts.generateAudio !== 'boolean') {
+    throw new Error('Video generateAudio must be a boolean.');
   }
   await opts.onQueueState?.({ status: 'running', reason: 'direct' });
   const caps = model.capabilities;
