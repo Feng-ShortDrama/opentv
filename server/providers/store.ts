@@ -119,7 +119,6 @@ import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from '
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
 import type { VideoOrderUpdate } from './media-recovery.ts';
-import { assertCompatibleFrameMode, compatibleEditRequest, generateCompatibleVideo, recoverCompatibleVideo } from './compatible-video.ts';
 import { canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, localFallback, pinnedCompatibleVideo } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
 import { unavailableLocalImage } from './local-image.ts';
@@ -2918,6 +2917,7 @@ export class ProviderService {
       const provider = providers.find(p => p.id === order.compatible?.providerId);
       if (provider?.credentialError === 'KEYCHAIN_UNAVAILABLE') throw new KeychainUnavailableError();
       checkSavedKey(providers, order.compatible.providerId);
+      const { recoverCompatibleVideo } = await import('./compatible-video.ts');
       return recoverCompatibleVideo(order, provider, this.compatibleVideoTasks, update, signal);
     }
     return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
@@ -2937,7 +2937,8 @@ export class ProviderService {
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'video', model.id);
-    if (provider.kind === 'openai-compatible') req = compatibleEditRequest(model, req) ?? req;
+    const compatibleVideo = provider.kind === 'openai-compatible' ? await import('./compatible-video.ts') : undefined;
+    if (compatibleVideo) req = compatibleVideo.compatibleEditRequest(model, req) ?? req;
     checkCompatibleLimits(model, req);
     const videoMode = normalizeVideoMode(req.mode, model.id);
     if (req.audio && videoMode === 'lipsync') assertLipsyncAudioSupport(model, provider);
@@ -2958,8 +2959,8 @@ export class ProviderService {
     if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
-    if (provider.kind === 'openai-compatible' && provider.baseUrl) {
-      const result = await generateCompatibleVideo({
+    if (compatibleVideo && provider.baseUrl) {
+      const result = await compatibleVideo.generateCompatibleVideo({
         ...req, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
       }, this.compatibleVideoTasks);
       const outputs = await saveOutputIfRequested(result.outputs, req.saveToPath);
@@ -3467,6 +3468,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
             throw error;
           });
           if (provider.kind === 'openai-compatible') {
+            const { assertCompatibleFrameMode, compatibleEditRequest } = await import('./compatible-video.ts');
             const edit = compatibleEditRequest(model, {
               ...inputs, mode: context.mode, nodeMode: data.mode ?? '', videoEditInputs: context.videoEditInputs, prompt: data.prompt ?? '',
               extraParams: { seed: data.seed, negative_prompt: data.negativePrompt || undefined },
