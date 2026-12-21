@@ -310,7 +310,7 @@ export interface MediaGenerationResult {
   modelId: string;
   providerId: string;
   predictionId?: string;
-  estimatedCostUsd: number;
+  estimatedCostUsd?: number;
   outputs: MediaAssetBuffer[];
 }
 
@@ -3011,7 +3011,10 @@ export class ProviderService {
     if (req.image) await validateProviderMediaInput(req.image, 'image', { signal: req.signal });
     if (req.lastImage) await validateProviderMediaInput(req.lastImage, 'image', { signal: req.signal });
     for (const ref of req.referenceImages ?? []) await validateProviderMediaInput(ref, 'image', { signal: req.signal });
-    if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
+    let inputVideoSeconds: number | undefined;
+    if (req.video) await validateProviderMediaInput(req.video, 'video', {
+      signal: req.signal, onVideoDuration: seconds => { inputVideoSeconds = Math.ceil(seconds); },
+    });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
@@ -3068,6 +3071,7 @@ export class ProviderService {
 
     if (provider.kind === 'opendesign-account') {
       const scope = await this.getOpenDesignScopeOptions();
+      let estimate: number | undefined;
       const res = await generateOpenDesignVideo({
         beforeDispatch: req.beforeDispatch,
         onDispatchRejected: req.onDispatchRejected,
@@ -3075,7 +3079,8 @@ export class ProviderService {
         onQueueState: req.onQueueState,
         onProgress: req.onProgressUpdate,
         onReceipt: async (receipt, spec) => {
-          const event = { ...receipt, estimatedCostUsd: estimateModelGenerationCostUsd(model, { ...spec, count: 1 }) };
+          estimate = estimateModelGenerationCostUsd(model, { ...spec, hasVideoInput: Boolean(req.video), inputVideoSeconds }) || undefined;
+          const event = { ...receipt, estimatedCostUsd: estimate };
           currentGeneration()?.videoReceipt(event);
           return req.onReceipt?.(event);
         },
@@ -3107,12 +3112,7 @@ export class ProviderService {
         modelId: model.id,
         providerId: provider.id,
         predictionId: res.taskId,
-        estimatedCostUsd: estimateModelGenerationCostUsd(model, {
-          actualCostUsd: res.actualCostUsd,
-          resolution: res.resolution,
-          durationSec: res.duration,
-          count: outputs.length,
-        }),
+        estimatedCostUsd: res.actualCostUsd ?? (estimate && estimate * outputs.length),
         outputs,
       };
     }

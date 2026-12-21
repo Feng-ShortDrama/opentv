@@ -1,3 +1,4 @@
+import { quoteVideoTokensUsd, type VideoTokenOptions } from './video-token-pricing.ts';
 import { atlasUpscalerId } from './atlas-upscaler.ts';
 import type { CanvasNodeData, CostTier, ModelDescriptor, ModelModality, NodeType } from './types.ts';
 export const CURATED_MODELS: ModelDescriptor[] = [
@@ -1012,8 +1013,8 @@ export function isLiteModelId(id: string): boolean {
   return /-lite(?:$|\/)/i.test(id.trim());
 }
 
-type GenerationQuantity = { durationSec?: number; count?: number; charCount?: number; totalTokens?: number; resolution?: string };
-type PricedModel = Pick<ModelDescriptor, 'modality' | 'priceUsd' | 'priceUnit' | 'priceUsdByResolution' | 'capabilities'> & { id?: string };
+type GenerationQuantity = VideoTokenOptions & { durationSec?: number; count?: number; charCount?: number; totalTokens?: number; resolution?: string };
+type PricedModel = Pick<ModelDescriptor, 'modality' | 'priceUsd' | 'priceUnit' | 'priceUsdByResolution' | 'videoTokenRatesUsd' | 'capabilities'> & { id?: string };
 
 export function audioPriceUnit(raw: string) {
   const unit = raw.toLowerCase().replace(/[\s,_-]/g, '').replace(/^per/, '');
@@ -1036,12 +1037,13 @@ export function quoteModelGenerationCostUsd(
 ): number | undefined {
   const { priceUnit, modality, priceUsdByResolution, capabilities } = model;
   const resolution = (opts.resolution ?? capabilities?.defaultResolution)?.trim().toLowerCase();
+  const count = Math.max(1, positiveFinite(opts.count, 1));
+  if (priceUnit === '1m-tokens' && modality === 'video') return quoteVideoTokensUsd(model, resolution, opts, count);
   const checkSpec = priceUsdByResolution || (model.id && isLiteModelId(model.id));
   if (checkSpec && resolution && capabilities?.resolutions?.length &&
       !capabilities.resolutions.some(value => value.toLowerCase() === resolution)) return;
   const priceUsd = priceUsdByResolution && resolution ? priceUsdByResolution[resolution] : model.priceUsd;
   if (priceUsd === undefined || !Number.isFinite(priceUsd) || priceUsd <= 0) return;
-  const count = Math.max(1, positiveFinite(opts.count, 1));
   let quantity = count;
   switch (priceUnit) {
     case 'character':
@@ -1094,8 +1096,6 @@ export function estimateModelGenerationCostUsd(
   if (model.providerKind === 'opendesign-account') {
     const count = Math.max(1, positiveFinite(opts.count, 1));
     switch (model.modality) {
-      case 'video':
-        return Number((0.045 * positiveFinite(opts.durationSec, 5) * count).toFixed(4));
       case 'image':
         return Number((0.02 * count).toFixed(4));
       case 'text': {

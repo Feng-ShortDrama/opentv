@@ -317,6 +317,7 @@ export const en = {
     materialCreateReferenceNode: 'Click a card to create a new reference node on canvas',
   },
   usage: {
+    estimated: 'Estimated',
     title: 'Usage & Cost',
     subtitle: 'View cloud balance and estimated local costs. Estimates include settled charges where available. Check your provider’s bill for final charges.',
     totalSpend: 'Estimated Local Cost',

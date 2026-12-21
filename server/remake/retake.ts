@@ -28,7 +28,7 @@ interface RetakeOptions {
   tracking?: { caller?: TrackingCaller; ctx?: RequestTrackingContext; chatId?: string; turnId?: string };
 }
 
-function appendTake(node: CanvasNode, ref: AssetRef, prompt: string, costUsd: number) {
+function appendTake(node: CanvasNode, ref: AssetRef, prompt: string, costUsd?: number) {
   const take: NodeTake = {
     id: 'take-' + randomUUID(), createdAt: new Date().toISOString(), prompt, costUsd,
     modelId: node.data.model, providerId: node.data.providerId, durationSec: ref.durationSec,
@@ -122,9 +122,9 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
         mode: firstFramePath ? 'image-to-video' : 'text-to-video', nodeMode: data.mode, firstFramePath,
         referenceImagePaths: firstFramePath ? [firstFramePath] : [], signal, idempotencyKey: opts.key + ':retake:' + video.id,
       }));
-      cost = result.costUsd ?? computeEstimatedCostUsd(model, { durationSec: data.durationSec });
+      cost = result.costUsd ?? (computeEstimatedCostUsd(model, { durationSec: data.durationSec }) || undefined);
       trace.move('save');
-      if (cost > 0) await opts.bill(cost);
+      if (cost && cost > 0) await opts.bill(cost);
       await check();
       candidate = result.outputs[0];
       if (!candidate || result.model !== model || result.providerId && result.providerId !== 'opendesign-account') {

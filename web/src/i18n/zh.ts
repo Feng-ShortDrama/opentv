@@ -316,6 +316,7 @@ export const zh = {
     materialCreateReferenceNode: '点击卡片，新建参考节点',
   },
   usage: {
+    estimated: '预估',
     title: '用量与费用',
     subtitle: '查看云端余额和本地预估成本。预估总额包含已结算金额，其余按本地记录估算，实际扣款以供应商账单为准。',
     totalSpend: '本地预估总成本',

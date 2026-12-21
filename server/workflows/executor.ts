@@ -2943,7 +2943,7 @@ export class WorkflowExecutor {
             hasVideoProviderCost = true;
           }
 
-          costUsd = hasVideoProviderCost ? totalVideoCost : usedModel
+          costUsd = videoOrder || hasVideoProviderCost ? totalVideoCost : usedModel
             ? computeEstimatedCostUsd(usedModel, { durationSec }) * (batchIdx + 1) : 0;
           trace.batchCompleted(costUsd);
           trace.move('save');
@@ -3241,7 +3241,7 @@ export class WorkflowExecutor {
           ? { durationSec: resolvedTakeDurationSec }
           : {}),
         prompt: combinedPrompt,
-        costUsd: videoOrder?.take.costUsd ?? (extraTakes.length > 0 && costUsd !== undefined
+        costUsd: videoOrder ? videoOrder.take.costUsd : (extraTakes.length > 0 && costUsd !== undefined
           ? Math.max(0, costUsd - extraTakes.reduce((sum, t) => sum + (t.costUsd ?? 0), 0))
           : costUsd),
         durationMs,
@@ -3283,7 +3283,7 @@ export class WorkflowExecutor {
         'completed',
         {
           ...updatePatch,
-          lastCostUsd: costUsd,
+          lastCostUsd: videoOrder && !costUsd ? videoOrder.take.costUsd : costUsd,
           lastDurationMs: durationMs,
           errorMessage: undefined,
           stale: false,
@@ -3334,7 +3334,7 @@ export class WorkflowExecutor {
         queueAhead: undefined,
         queueReason: undefined,
         message: '生成完成',
-        totalCostUsd: costUsd,
+        totalCostUsd: videoOrder && !costUsd ? videoOrder.take.costUsd : costUsd,
         finishedAt: new Date().toISOString(),
       });
 
@@ -3508,7 +3508,7 @@ export class WorkflowExecutor {
           ...(enrichedOutputs.assets ? { outputAssets: enrichedOutputs.assets } : {}),
           ...(nextTakeHistory ? { takeHistory: nextTakeHistory } : {}),
           ...(chosen.textContent !== undefined ? { outputText: chosen.textContent } : {}),
-          ...(chosen.costUsd !== undefined ? { lastCostUsd: chosen.costUsd } : {}),
+          ...(chosen.costUsd !== undefined || (existing.type === 'video' && chosen.providerId === 'opendesign-account') ? { lastCostUsd: chosen.costUsd } : {}),
           ...(chosen.durationMs !== undefined ? { lastDurationMs: chosen.durationMs } : {}),
         };
         // Selecting a visual result must not replace the next run's settings.

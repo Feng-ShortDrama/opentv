@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { quoteModelGenerationCostUsd } from '../../shared/model-presets.ts';
-import { applyNodeOverrides } from '../../shared/node-validation.ts';
+import { applyNodeOverrides, normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AccountStatus, CanvasDocument, CanvasNode, ModelDescriptor } from '../../shared/types.ts';
 
 // Keep the snapshot server-side. The account scope rotates on credential or workspace changes.
@@ -43,8 +43,12 @@ export type ChargeSnapshot = ReturnType<typeof chargeSnapshot>;
 export function chargeDetail(snapshot: ChargeSnapshot, models: ModelDescriptor[]) {
   return snapshot.nodes.map(node => {
     const model = models.find(m => m.id === node.model && (!node.provider || m.providerId === node.provider));
+    const mode = node.type === 'video' && normalizeVideoMode(node.mode, node.model);
     const cost = model && (node.type === 'video' || node.type === 'image')
-      ? quoteModelGenerationCostUsd(model, { durationSec: node.durationSec, resolution: node.resolution, count: Number(node.count) })
+      ? quoteModelGenerationCostUsd(model, {
+        durationSec: node.durationSec, resolution: node.resolution, count: Number(node.count),
+        aspectRatio: node.aspectRatio, hasVideoInput: mode === 'video-to-video' || mode === 'video-extend',
+      })
       : undefined;
     return [node.id, node.provider, node.model || node.type, node.mode, node.durationSec && node.durationSec + 's',
       node.resolution, node.aspectRatio, node.width && node.width + 'px W', node.height && node.height + 'px H',

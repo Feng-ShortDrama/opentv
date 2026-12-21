@@ -79,7 +79,8 @@ function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, 
       controller.abort();
     };
   }, [scope, body, nonce]);
-  return quote && quote.scope === scope && quote.body === body && (!quote.until || quote.until > Date.now()) ? quote : undefined;
+  const online = quote && quote.scope === scope && quote.body === body && (!quote.until || quote.until > Date.now()) ? quote : undefined;
+  return { online, request };
 }
 
 interface DockQuote {
@@ -100,7 +101,7 @@ export function useDockCostLabel({
   const cloud = model?.providerKind === 'opendesign-account' || (!model && modelId?.startsWith('opendesign:'));
   const lite = isLiteModelId(modelId ?? '');
   const media = node.type === 'image' || node.type === 'video';
-  const online = useMediaEstimate(node, media && cloud && !blocked && catalogReady && !lite ? model : undefined, canvas);
+  const { online, request } = useMediaEstimate(node, media && cloud && !blocked && catalogReady && !lite ? model : undefined, canvas);
   const text = tvMembership[useAppStore(s => s.locale)];
   if (blocked || node.type === 'editor') return '';
   if (isLocalCodingAgentModel(modelId, model?.providerId)) return '';
@@ -114,10 +115,14 @@ export function useDockCostLabel({
     const prefix = count > 1 ? text.costEach : text.cost;
     return online.concurrency ? prefix + ' $0 · ' + text.concurrent(online.concurrency) : prefix + ' $0';
   }
-  // Never fall back to catalog per-output-second rates when a cloud video-conditioned node has no live estimate.
-  if (cloud && !lite && !online && isVideoConditionedEstimate(node, canvas)) return '';
+  // Per-output-second rates omit the input clip. Token quotes require its measured duration.
+  if (cloud && !lite && !online && isVideoConditionedEstimate(node, canvas) &&
+      !(model?.videoTokenRatesUsd && request?.inputVideoSeconds)) return '';
   const unitCost = model
-    ? online?.costUsd ?? quoteModelGenerationCostUsd(model, { durationSec, resolution, charCount: promptLength })
+    ? online?.costUsd ?? quoteModelGenerationCostUsd(model, {
+      durationSec, resolution, charCount: promptLength, aspectRatio: request?.aspectRatio ?? node.data.aspectRatio,
+      inputVideoSeconds: request?.inputVideoSeconds,
+    })
     : modelId && computeEstimatedCostUsd(modelId, { durationSec });
   const cost = unitCost ? unitCost * count : 0;
   if (cost) return `~$${cost < 0.001 ? Number(cost.toPrecision(3)) : cost.toFixed(3)}`;
