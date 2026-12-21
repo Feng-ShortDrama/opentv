@@ -430,6 +430,8 @@ export function modelUpdateModes(
 ) {
   const { mode, audioTrackKind, model } = patch;
   if (node.type === 'audio' && (mode || audioTrackKind || (model !== undefined && model !== node.data.model))) {
+    // A model-only change gets its track from the resolved catalog entry during reconciliation.
+    if (model?.trim() && !mode?.trim() && !audioTrackKind) return { inferAudioMode: true };
     return { mode: mode?.trim() || canonicalizeAudioRequest(undefined, audioTrackKind), audioTrackKind };
   }
   return { previousModel: node.data.model, mode: mode ?? node.data.mode, audioTrackKind: audioTrackKind ?? node.data.audioTrackKind };

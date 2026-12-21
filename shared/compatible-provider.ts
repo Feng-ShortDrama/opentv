@@ -8,14 +8,7 @@ export function isManualCompatibleModel(model: ModelDescriptor): boolean {
   return !model.compatible || model.compatible.source === 'manual';
 }
 
-// This comparison only scopes model overrides. Credentials stay bound to the full URL.
-export function sameCompatibleGateway(previous = '', next = ''): boolean {
-  const a = URL.parse(previous);
-  const b = URL.parse(next);
-  return !!a && !!b && ['https:', 'http:'].includes(a.protocol) &&
-    a.protocol === b.protocol && a.hostname === b.hostname &&
-    !a.username && !a.password && !b.username && !b.password && a.search === b.search && a.hash === b.hash;
-}
+export { sameCompatibleGateway, runwayFrameCapabilities, unsupportedRunwayRatio } from './compatible-declarations.ts';
 
 const seedanceId = /^(?:doubao-)?seedance(?:[-.]|$)/i;
 
@@ -30,7 +23,13 @@ export function isArkProvider(providerId: string, baseUrl: string): boolean {
 }
 
 export function requiresCompatibleKey(id: string, baseUrl = ''): boolean {
-  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl) || isAgnesEndpoint(baseUrl);
+  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl) || isAgnesEndpoint(baseUrl) || isRunwayEndpoint(baseUrl);
+}
+
+export function isRunwayEndpoint(baseUrl: string) {
+  const url = URL.parse(baseUrl);
+  return Boolean(url && url.origin === 'https://api.dev.runwayml.com' && !url.username && !url.password &&
+    !url.href.includes('?') && !url.href.includes('#') && url.pathname.replace(/\/+$/, '') === '/v1');
 }
 
 function isAgnesEndpoint(baseUrl: string): boolean {
@@ -83,6 +82,10 @@ export function permitsOpenAIVideo(id: string, declared?: CompatibleProtocol) {
 // Dedicated hosts never fall through to the generic Videos API.
 export function compatibleVideoProtocol(providerId: string, baseUrl: string, model: string) {
   if (!baseUrl.trim()) return 'unsupported';
+  if (URL.parse(baseUrl)?.hostname === 'api.dev.runwayml.com') {
+    return isRunwayEndpoint(baseUrl) && !isArkProvider(providerId, baseUrl) &&
+      (model === 'veo3.1' || model === 'veo3.1_fast') ? 'runway-video' : 'unsupported';
+  }
   if (isArkProvider(providerId, baseUrl)) {
     return isArkVideoModel(providerId, baseUrl, model) && !isAgnesEndpoint(baseUrl) ? 'ark-video' : 'unsupported';
   }

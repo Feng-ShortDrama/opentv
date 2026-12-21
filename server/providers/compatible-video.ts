@@ -3,9 +3,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { readBoundedResponse } from '../projects/prism-templates.ts';
 import { lookupVideoJob } from './video-lookup.ts';
 import { acceptedVideo, forgetFailedVideo, videoChannelHash, type VideoLookup, isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
-import { compatibleVideoProtocol, compatibleVideoResolution } from '../../shared/compatible-provider.ts';
+import { compatibleVideoProtocol, compatibleVideoResolution, unsupportedRunwayRatio } from '../../shared/compatible-provider.ts';
 import type { VideoOrderUpdate } from './media-recovery.ts';
 import type { ModelDescriptor, VideoOrder, ProviderConfig } from '../../shared/types.ts';
+import { NodeValidationError, validationMessage } from '../../shared/node-validation.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { compatibleErrorDetail, compatibleFetch, compatHeaders, generateArkVideo, lookupArkVideo, readCompatibleImage } from './compatible.ts';
@@ -124,6 +125,21 @@ async function download(url: string, apiKey: string | undefined, signal: AbortSi
   return readBoundedResponse(response, 256 * 1024 * 1024);
 }
 
+export function assertCompatibleFrameMode(model: ModelDescriptor,
+  { mode, frameIssue: issue, aspectRatio }: Pick<VideoGenerationRequest, 'mode' | 'frameIssue' | 'aspectRatio'>) {
+  if (canonicalizeVideoMode(mode) !== 'first-last-frame') {
+    if (model.compatible?.protocol !== 'runway-video') return;
+    throw new NodeValidationError(validationMessage('video_flf_mode_required', 'en-US'), 'video_flf_mode_required');
+  }
+  if (!model.supportsFirstLastFrame || !model.supportedModes?.includes('first-last-frame')) {
+    throw new Error('Compatible video model does not support first-last-frame.');
+  }
+  if (unsupportedRunwayRatio(model, aspectRatio)) throw new NodeValidationError('Unsupported Runway aspect ratio. Choose 16:9 or 9:16.');
+  if (model.compatible?.protocol === 'runway-video' && issue) {
+    throw new NodeValidationError(validationMessage(issue, 'en-US'), issue);
+  }
+}
+
 export async function generateCompatibleVideo(opts: Options & { providerId: string; descriptor: ModelDescriptor }, tasks: VideoSubmissions) {
   const protocol = compatibleVideoProtocol(opts.providerId, opts.baseUrl, opts.model);
   const model = opts.descriptor;
@@ -137,12 +153,14 @@ export async function generateCompatibleVideo(opts: Options & { providerId: stri
   await opts.onQueueState?.({ status: 'running', reason: 'direct' });
   const caps = model.capabilities;
   const resolution = opts.useModelResolution ? compatibleVideoResolution(model) ?? opts.resolution : opts.resolution;
+  const duration = protocol === 'runway-video' && (opts.useModelDuration || opts.duration === undefined)
+    ? caps?.defaultDuration : opts.duration;
   // Record the selected specification at the same boundary as the actual POST.
   const request = {
-    ...opts, resolution, apiKey: opts.apiKey,
+    ...opts, duration, resolution, apiKey: opts.apiKey,
     // Older canvases can retain the audio toggle after switching to a silent model.
     generateAudio: model.supportsAudioOutput ? opts.generateAudio : undefined,
-    beforeDispatch: async () => opts.beforeDispatch?.(undefined, { durationSec: opts.duration, resolution }),
+    beforeDispatch: async () => opts.beforeDispatch?.(undefined, { durationSec: duration, resolution }),
   };
   if (protocol === 'ark-video') {
     const mode = opts.mode ? canonicalizeVideoMode(opts.mode) : opts.lastImage ? 'first-last-frame' :
@@ -152,6 +170,11 @@ export async function generateCompatibleVideo(opts: Options & { providerId: stri
       throw new Error('Ark model does not support these video inputs.');
     }
     return generateArkVideo(request, tasks);
+  }
+  if (protocol === 'runway-video') {
+    assertCompatibleFrameMode(model, { ...opts, mode: opts.mode ?? 'first-last-frame' });
+    const { generateRunwayVideo } = await import('./runway-video.ts');
+    return generateRunwayVideo(request, tasks);
   }
   if (protocol === 'agnes-video') {
     const { generateAgnesVideo } = await import('./agnes-video.ts');
@@ -219,7 +242,7 @@ async function lookupOpenAIVideo(opts: VideoLookup, id: string, ffmpeg: string, 
 }
 
 // A recovery is a single status check, never catalog resolution or a new submission.
-// Signed URLs expire, so Agnes and Ark fetch a fresh URL even for settled tasks.
+// Signed URLs expire, so Agnes, Ark and Runway fetch a fresh URL even for settled tasks.
 export async function recoverCompatibleVideo(
   order: VideoOrder, provider: ProviderConfig | undefined, tasks: VideoSubmissions, update: VideoOrderUpdate, signal?: AbortSignal,
 ) {
@@ -243,6 +266,10 @@ export async function recoverCompatibleVideo(
     },
   };
   if (compatible.protocol === 'ark-video') return lookupArkVideo(opts, taskId, ffmpeg);
+  if (compatible.protocol === 'runway-video') {
+    const { lookupRunwayVideo } = await import('./runway-video.ts');
+    return lookupRunwayVideo(opts, taskId, ffmpeg);
+  }
   if (compatible.protocol === 'agnes-video') {
     const { lookupAgnesVideo } = await import('./agnes-video.ts');
     return lookupAgnesVideo(opts, taskId, ffmpeg);

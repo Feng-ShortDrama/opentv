@@ -88,6 +88,7 @@ export const zh = {
   },
   app: {
     nativeAudioAlwaysOn: '该模型始终生成原生音频',
+    reviewAspectRatio: (ratios: string[]) => `请返回画布，将画幅比改为 ${ratios.join(' 或 ')}。`,
     nativeAudioSilent: '该模型仅生成无声视频',
     mediaPreview: { original: '查看原文件', insertHint: '拖到画布或点击 + 添加', add: '添加到画布', saved: '已保存', failed: '文件保存失败，请重试。' },
     name: BRAND.displayName,

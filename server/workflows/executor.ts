@@ -30,6 +30,7 @@ import {
   applyNodeOverrides,
   audioGenerationPrompt,
   connectedImageAssets,
+  explicitFrameIssue,
   formatWorkflowValidationIssue,
   isWorkflowSource,
   lipsyncInputConflict,
@@ -114,6 +115,7 @@ export interface NodeModelValidationContext {
   aspectRatio?: AspectRatio;
   mode?: string;
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
+  frameIssue?: ReturnType<typeof explicitFrameIssue>;
   hasFirstFrame?: boolean;
   hasLastFrame?: boolean;
   hasReferenceImages?: boolean;
@@ -184,6 +186,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
   generateVideo(input: {
     beforeDispatch?: BeforeVideoDispatch;
     useModelResolution?: boolean;
+    useModelDuration?: boolean;
     onDispatchRejected?: () => void;
     onTerminalError?: (error: unknown) => void;
     onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
@@ -198,6 +201,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     resolution?: string;
     durationSec?: number;
     generateAudio?: boolean;
+    frameIssue?: ReturnType<typeof explicitFrameIssue>;
     firstFramePath?: string;
     lastFramePath?: string;
     referenceImagePaths?: string[];
@@ -1279,12 +1283,14 @@ export class WorkflowExecutor {
     );
     const canvasNodesById = new Map(canvas.nodes.map((n) => [n.id, n]));
 
+    const framesOnly = node.type === 'video' && resolveCanvasVideoMode(canvas, node, true) === 'first-last-frame';
     for (const charId of lock.characterIds ?? []) {
       const entity = entitiesById.get(charId);
       if (entity) {
         if (entity.visualPrompt?.trim()) {
           promptSnippets.push(`${entity.name}: ${entity.visualPrompt.trim()}`);
         }
+        if (framesOnly) continue;
         await pushAssetPath(entity.refAssetPath, entity.name);
         if (entity.refNodeId) {
           const refNode = canvasNodesById.get(entity.refNodeId);
@@ -1322,6 +1328,7 @@ export class WorkflowExecutor {
     shots: EditorShot[];
     directImagePaths: string[];
     missingImageInput: boolean;
+    frameIssue?: ReturnType<typeof explicitFrameIssue>;
     directFirstFramePath?: string;
     directLastFramePath?: string;
     referenceImagePaths: string[];
@@ -1544,15 +1551,8 @@ export class WorkflowExecutor {
     }
 
     const handleRefImages = resolvedImages.filter((i) => i.targetHandle === 'ref_image');
-    const allDirectImages = [...resolvedImages, ...plannedImageEntries];
-    const { firstFrame, lastFrame } = resolveFirstLastFrameEntries(
-      allDirectImages.map((item) => ({
-        ...item,
-        key: item.path,
-        role: item.ref.role,
-        targetHandle: item.targetHandle,
-      })),
-    );
+    const allDirectImages = [...resolvedImages, ...plannedImageEntries].map(item => ({ ...item, key: item.path, role: item.ref.role }));
+    const { firstFrame, lastFrame } = resolveFirstLastFrameEntries(allDirectImages);
 
     const orderedVisualEntries: Array<{ orderIdx: number; path: string; durationSec?: number }> =
       resolvedImages.map((img) => ({
@@ -1720,13 +1720,7 @@ export class WorkflowExecutor {
         : rawAudioTracks;
     const audioTracks = [...alignedAudioTracks, ...plannedAudioTracks];
 
-    const consistency = await this.resolveConsistencyContext(
-      project,
-      canvas,
-      node,
-      plannedUpstreamNodeIds,
-      canAccessProject,
-    );
+    const consistency = await this.resolveConsistencyContext(project, canvas, node, plannedUpstreamNodeIds, canAccessProject);
     for (const [abs, meta] of consistency.pathMeta) {
       if (!pathMeta.has(abs)) pathMeta.set(abs, meta);
     }
@@ -1741,6 +1735,7 @@ export class WorkflowExecutor {
         (normalizeImageMode(node.data.mode, node.data.model) !== 'upscale' && Boolean(consistency.missingRef)),
       shots: node.id === 'adapt-editor' && node.data.burnSubtitles === false ? [] : shots,
       directImagePaths,
+      frameIssue: explicitFrameIssue(allDirectImages),
       directFirstFramePath: firstFrame?.path,
       directLastFramePath: lastFrame?.path,
       referenceImagePaths: [...mergedRefPaths],
@@ -1843,6 +1838,8 @@ export class WorkflowExecutor {
       return {
         videoInputs: { image: firstFramePath, lastImage: lastFramePath, referenceImages, video },
         mode: isExtend && canonicalizeVideoMode(node.data.mode) !== 'video-extend' ? 'video-to-video' : videoMode,
+        aspectRatio: node.data.aspectRatio ?? project.aspectRatio ?? '9:16',
+        frameIssue: videoMode === 'first-last-frame' ? upstream.frameIssue : undefined,
         hasFirstFrame: Boolean(firstFramePath),
         hasLastFrame: Boolean(lastFramePath),
         hasReferenceImages: referenceImages.length > 0,
@@ -2912,8 +2909,10 @@ export class WorkflowExecutor {
             aspectRatio,
             resolution: resolvedTakeResolution,
             useModelResolution: effectiveNode.data.resolution === undefined,
+            useModelDuration: effectiveNode.data.durationSec === undefined,
             durationSec,
             generateAudio: effectiveNode.data.generateAudio ?? false,
+            frameIssue: validationContext.frameIssue,
             firstFramePath: validationContext.videoInputs?.image,
             lastFramePath: validationContext.videoInputs?.lastImage,
             referenceImagePaths: validationContext.videoInputs?.referenceImages,

@@ -77,7 +77,7 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
   if (!selected.length || targets.size !== selected.length) throw new NodeValidationError('Check the selected nodes again.');
   const nodes = selected.filter(n => !isWorkflowSource(canvas, n));
   const scheduled = new Set(nodes.map(node => node.id));
-  const rows = nodes.map(node => reviewRow(canvas, node, models, scheduled));
+  const rows = nodes.map(node => reviewRow(canvas, node, models, scheduled, project.aspectRatio));
   const verified = new Map<string, string>();
   for (const [i, node] of nodes.entries()) {
     const takes = node.data.takeHistory ?? [];

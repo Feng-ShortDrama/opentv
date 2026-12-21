@@ -13,7 +13,8 @@ import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { editBody, editInputs, editResults } from './compatible-image.ts';
 import { readErrorBody } from './error-body.ts';
-import { arkVideoModes, isArkProvider } from '../../shared/compatible-provider.ts';
+import { compatibleVideoModel } from '../../shared/media-model.ts';
+import { arkVideoModes, isArkProvider, isRunwayEndpoint } from '../../shared/compatible-provider.ts';
 import { compatibleCatalog, readCompatibleCatalog } from '../../shared/compatible-capabilities.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import type { ModelDescriptor, ProviderTestResult } from '../../shared/types.ts';
@@ -21,6 +22,7 @@ import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts'
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
 import { downloadMediaOutput, toAtlasMediaInput } from './atlascloud.ts';
+import { sendCompatibleMusic } from './compatible-music.ts';
 import { sendCompatibleSfx } from './compatible-sfx.ts';
 import type { AudioGenerationRequest, ImageGenerationRequest, VideoGenerationRequest } from './store.ts';
 
@@ -204,6 +206,7 @@ export function clearCompatibleModelsCache(providerId?: string): void {
 export async function listCompatibleModels(opts: CatalogRequest & {
   providerId: string;
   customModels?: ModelDescriptor[];
+  defaultVideoModel?: string;
   onCatalogFailure?: (error?: unknown, retryAt?: () => number) => void;
 }): Promise<ModelDescriptor[]> {
   function resolve(rows: ReturnType<typeof readCompatibleCatalog>) {
@@ -212,11 +215,21 @@ export async function listCompatibleModels(opts: CatalogRequest & {
       for (const model of models) {
         if (model.available === false) continue;
         const video = model.modality === 'video';
-        if (!video && model.compatible?.protocol !== 'elevenlabs-sfx') continue;
+        const protocol = model.compatible?.protocol;
+        if (!video && protocol !== 'elevenlabs-sfx' && protocol !== 'elevenlabs-music') continue;
         model.available = false;
-        model.disabledReason = model.unavailableReason = video ? 'Compatible videos require an API key.' : 'Sound effects require an API key.';
+        model.disabledReason = model.unavailableReason = video ? 'Compatible videos require an API key.'
+          : protocol === 'elevenlabs-music' ? 'Music generation requires an API key.' : 'Sound effects require an API key.';
       }
     }
+    return models;
+  }
+  // Runway has no OpenAI model discovery. Its manual catalog is complete.
+  if (isRunwayEndpoint(opts.baseUrl)) {
+    opts.signal?.throwIfAborted();
+    const models = resolve(new Map());
+    const selected = compatibleVideoModel(models, opts.defaultVideoModel, opts.providerId);
+    if (selected?.compatible?.protocol === 'runway-video') selected.compatible.providerDefault = true;
     return models;
   }
   const key = catalogKey(opts);
@@ -692,6 +705,10 @@ export async function lookupArkVideo(opts: VideoLookup, id: string, ffmpeg: stri
     await opts.onProgress?.(task.status);
     await delay(3000, undefined, { signal });
   }
+}
+
+export function generateCompatibleMusic(baseUrl: string, apiKey: string | undefined, model: ModelDescriptor, req: AudioGenerationRequest) {
+  return sendCompatibleMusic(compatibleFetch, cleanBaseUrl(baseUrl), apiKey, model, req);
 }
 
 export function generateCompatibleSfx(baseUrl: string, apiKey: string | undefined, model: ModelDescriptor, req: AudioGenerationRequest) {

@@ -3,6 +3,7 @@ import { use, useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { Button } from 'open-design-ui/button';
 import { PortalContainer } from '../../productRoot';
+import { useI18n } from '../../store/useI18n';
 import { useAppStore, type AppState } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -14,6 +15,7 @@ export function RunReviewDialog() {
 }
 
 function Review({ review, notices, finish }: NonNullable<AppState['runReview']>) {
+  const { app } = useI18n();
   const zh = useAppStore(s => s.locale === 'zh-CN');
   const [selections, setSelections] = useState<Record<string, number>>({});
   const unresolved = review.rows.filter(r => r.state === 'blocked' && !Object.hasOwn(selections, r.id)).length;
@@ -61,6 +63,8 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
                             placeholder={zh ? '选择本次设置' : 'Choose settings'}
                             onValueChange={value => setSelections({ ...selections, [row.id]: Number(value) })}
                           />
+                        ) : row.aspectRatios?.length ? (
+                          <div>{app.reviewAspectRatio(row.aspectRatios)}</div>
                         ) : <div>{zh ? '没有匹配的模型，请返回画布调整。' : 'No matching model. Edit the canvas to continue.'}</div>}
                       </>
                     )}

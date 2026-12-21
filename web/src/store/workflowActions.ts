@@ -86,7 +86,7 @@ export async function runNode(
   const activeEntities = get().getActiveProject()?.entities;
   const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
   const needsReview = Boolean(currentCanvas && targetNode && !Object.keys(overrides ?? {}).length &&
-    reviewRow(currentCanvas, targetNode, models, new Set([nodeId])).state === 'blocked');
+    reviewRow(currentCanvas, targetNode, models, new Set([nodeId]), activeProject?.aspectRatio).state === 'blocked');
   if (targetNode) {
     const validationIssue = validateCanvasNodeInputs(currentCanvas, targetNode, {
       overrides,
@@ -163,7 +163,7 @@ export async function runNode(
     }
     if (availability.videoSpec) {
       expectedVideoSpecs[nodeId] = availability.videoSpec;
-      if (!needsReview && !await confirmVideoSettings([requestedNode], expectedVideoSpecs, locale === 'zh-CN', get().requestConfirmation)) return;
+      if (!needsReview && !await confirmVideoSettings([requestedNode], expectedVideoSpecs, locale === 'zh-CN', get().requestConfirmation, { models, providers })) return;
     }
   }
 
@@ -372,7 +372,7 @@ export async function runWorkflow(
   const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
   const requestedIds = new Set(nodeIds ?? activeNodes.map(n => n.id));
   const needsReview = canvas && activeNodes.some(n =>
-    requestedIds.has(n.id) && reviewRow(canvas, n, models, requestedIds).state === 'blocked');
+    requestedIds.has(n.id) && reviewRow(canvas, n, models, requestedIds, get().getActiveProject()?.aspectRatio).state === 'blocked');
   const issues: WorkflowErrors['issues'] = [];
   const reportBlockedWorkflow = (reason: string) => {
     trackUiClick('canvas_run', 'run_blocked', {
@@ -424,7 +424,7 @@ export async function runWorkflow(
     }
     if (issues.length) return reportBlockedWorkflow('model_unavailable');
   }
-  if (!stillOnCanvas(canvas) || (!needsReview && !await confirmVideoSettings(targetNodes, expectedVideoSpecs, locale === 'zh-CN', get().requestConfirmation))) return;
+  if (!stillOnCanvas(canvas) || (!needsReview && !await confirmVideoSettings(targetNodes, expectedVideoSpecs, locale === 'zh-CN', get().requestConfirmation, { models, providers }))) return;
   const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
   if (!revision || (!needsReview && !await confirmVideoRegeneration(activeCanvasId, targetNodes))) return;
   if (!stillOnCanvas(canvas)) return;

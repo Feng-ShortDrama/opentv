@@ -1,3 +1,4 @@
+import { runwayDuration } from '../../../../shared/media-model.ts';
 import {
   accountModality,
   accountVideoMode,
@@ -8,8 +9,7 @@ import { compatibleImageCount } from '../../../../shared/compatible-image-inputs
 import { compatibleImageSpec } from '../../../../shared/ark-image.ts';
 import {
   compatibleMediaFallback, compatibleVideoResolution,
-  isArkMediaModel,
-  isArkProvider,
+  isArkMediaModel, isArkProvider,
   KEY_REQUIRED_PRESETS,
   requiresCompatibleKey,
 } from '../../../../shared/compatible-provider.ts';
@@ -963,13 +963,13 @@ export function evaluateNodeModelAvailability(
   }
   return { ready: true, catalogState };
 }
-
-export function videoSettingChanges(nodes: CanvasNode[], specs: ExpectedVideoSpecs) {
+type VideoCatalog = { models: readonly ModelDescriptor[]; providers: readonly ProviderConfig[] };
+export function videoSettingChanges(nodes: CanvasNode[], specs: ExpectedVideoSpecs, catalog: VideoCatalog) {
   const changes: string[] = [];
   for (const { id, data } of nodes) {
     const next = specs[id];
     if (!next) continue;
-    const duration = data.durationSec ?? 5;
+    const duration = data.durationSec ?? runwayDuration(data, catalog.models, catalog.providers) ?? 5;
     const resolution = data.resolution ?? '720p';
     if (duration === next.durationSec && resolution.toLowerCase() === next.resolution.toLowerCase()) continue;
     changes.push(`${data.label || data.title || id} · ${duration}s ${resolution} → ${next.durationSec}s ${next.resolution}`);
@@ -977,8 +977,8 @@ export function videoSettingChanges(nodes: CanvasNode[], specs: ExpectedVideoSpe
   return changes;
 }
 
-export function confirmVideoSettings(nodes: CanvasNode[], specs: ExpectedVideoSpecs, isZh: boolean, confirm: (message: string) => Promise<boolean>) {
-  const changes = videoSettingChanges(nodes, specs);
+export function confirmVideoSettings(nodes: CanvasNode[], specs: ExpectedVideoSpecs, isZh: boolean, confirm: (message: string) => Promise<boolean>, catalog: VideoCatalog) {
+  const changes = videoSettingChanges(nodes, specs, catalog);
   if (!changes.length) return true;
   const message = isZh
     ? '当前模型不支持原视频规格。确定使用以下规格运行，或取消后在节点参数中重新选择。'
@@ -1056,7 +1056,7 @@ export function evaluateCanvasNodeAvailability(params: {
         mode: resolveCanvasVideoMode(params.canvas, node, hasImage),
       });
     }
-    const durationSec = node.data.durationSec ?? 5;
+    const durationSec = node.data.durationSec ?? runwayDuration(node.data, models, providers) ?? 5;
     const pinned = providers.find(p => p.id === node.data.providerId);
     const resolution = node.data.resolution ?? compatibleVideoResolution(currentModel, pinned, modelId) ?? '720p';
     // A configured BYOK route can share an alias with an account model.

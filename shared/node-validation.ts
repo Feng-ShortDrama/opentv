@@ -1,3 +1,7 @@
+import videoErrorCopy from './video-error-copy.json' with { type: 'json' };
+import { compatibleVideoModel } from './media-model.ts';
+import { explicitFrameIssue, resolveFirstLastFrameEntries } from './video-frames.ts';
+export { explicitFrameIssue, resolveFirstLastFrameEntries } from './video-frames.ts';
 import { BRAND } from './brand.ts';
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
 import { hasAnySelectedPreset } from './node-presets.ts';
@@ -59,6 +63,7 @@ export type NodeValidationReasonCode =
   | 'video_t2v_missing_prompt'
   | 'video_i2v_missing_first_frame'
   | 'video_frame_reference_conflict'
+  | 'video_flf_mode_required'
   | 'video_flf_missing_frames'
   | 'video_flf_missing_first_frame'
   | 'video_flf_missing_last_frame'
@@ -160,6 +165,10 @@ const VALIDATION_MESSAGES: Record<
   video_frame_reference_conflict: {
     zh: '图生视频不支持首帧或尾帧与参考图混用。请移除多余参考图、关闭角色一致性参考，或切换到多参考图模式（如 Magi-2 的全能参考）。',
     en: 'cannot mix first or last frames with reference images. Remove extra images, disable character references, or use reference-to-video (e.g. Magi-2).',
+  },
+  video_flf_mode_required: {
+    zh: videoErrorCopy.firstLastModeRequired['zh-CN'],
+    en: videoErrorCopy.firstLastModeRequired['en-US'],
   },
   video_flf_missing_frames: {
     zh: '首尾帧模式需要提供首帧和尾帧图片，请连接上游图片节点或上传首尾帧。',
@@ -667,60 +676,6 @@ export function applyNodeOverrides(
     }
   }
   return { ...node, data };
-}
-
-export function resolveFirstLastFrameEntries<
-  T extends { key: string; role?: AssetRole; targetHandle?: string },
->(entries: readonly T[]): { firstFrame?: T; lastFrame?: T } {
-  if (entries.length === 0) return {};
-
-  const handleFirst = entries.find((entry) => entry.targetHandle === 'first_frame');
-  const handleLast = entries.find((entry) => entry.targetHandle === 'last_frame');
-
-  // Only legacy handles (absent or 'in') and local inputAssets (no handle) participate in
-  // implicit first/last frame fallback; semantic 'ref_image' and unknown handles never do.
-  const legacyEntries = entries.filter(
-    (entry) => !entry.targetHandle || entry.targetHandle === 'in',
-  );
-
-  const dedupeByKey = (list: readonly T[]): T[] => {
-    const out: T[] = [];
-    const seen = new Set<string>();
-    for (const item of list) {
-      if (!seen.has(item.key)) {
-        seen.add(item.key);
-        out.push(item);
-      }
-    }
-    return out;
-  };
-
-  const uniqueLegacy = dedupeByKey(legacyEntries);
-
-  const explicitRoleEnd = legacyEntries.find((entry) => entry.role === 'end_frame');
-  const explicitRoleFirst = uniqueLegacy.find((entry) => entry.role === 'first_frame');
-
-  const endBoundaryKey = (handleLast ?? explicitRoleEnd)?.key;
-  const firstFrame =
-    handleFirst ??
-    explicitRoleFirst ??
-    uniqueLegacy.find((entry) => entry.key !== endBoundaryKey);
-
-  const roleEndAfterFirst = legacyEntries.find(
-    (entry) =>
-      entry.role === 'end_frame' &&
-      entry !== firstFrame &&
-      (entry.key !== firstFrame?.key || firstFrame?.role === 'first_frame'),
-  );
-
-  const lastFrame =
-    handleLast ??
-    roleEndAfterFirst ??
-    (firstFrame
-      ? uniqueLegacy.find((entry) => entry.key !== firstFrame.key)
-      : undefined);
-
-  return { firstFrame, lastFrame };
 }
 
 export function validateResolvedNodeInputs(
@@ -1272,8 +1227,8 @@ export function collectConsumedNodeMediaRefs(
     if (videoMode === 'first-last-frame' && lastFrame && !lastFrame.planned) {
       push('image', lastFrame.key, lastFrame.label, lastFrame.sourceProjectId);
     }
-    for (const img of consistencyImageEntries) {
-      push('image', img.key, img.label, img.sourceProjectId);
+    if (videoMode !== 'first-last-frame') {
+      for (const img of consistencyImageEntries) push('image', img.key, img.label, img.sourceProjectId);
     }
     for (const img of imageEntries) {
       if (!img.planned) push('image', img.key, img.label, img.sourceProjectId);
@@ -1447,6 +1402,13 @@ export function validateCanvasNodeInputs(
   const { firstFrame, lastFrame } = resolveFirstLastFrameEntries(imageEntries);
   const videoMode = effectiveNode.type === 'video'
     ? resolveCanvasVideoMode(canvas, effectiveNode, imageEntries.length > 0) : undefined;
+
+  if (videoMode &&
+      compatibleVideoModel(options.models, effectiveNode.data.model, effectiveNode.data.providerId)?.compatible?.protocol === 'runway-video') {
+    const code = videoMode === 'first-last-frame' ? explicitFrameIssue(imageEntries) : 'video_flf_mode_required';
+    if (code) return { nodeId: effectiveNode.id, nodeType: effectiveNode.type, code, mode: videoMode,
+      message: validationMessage(code, options.locale ?? 'zh-CN') };
+  }
 
   const resolvedIssue = validateResolvedNodeInputs(
     {

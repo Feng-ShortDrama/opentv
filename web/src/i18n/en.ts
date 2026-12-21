@@ -89,6 +89,7 @@ export const en = {
   },
   app: {
     nativeAudioAlwaysOn: 'This model always generates native audio',
+    reviewAspectRatio: (ratios: string[]) => `Return to the canvas and set the aspect ratio to ${ratios.join(' or ')}.`,
     nativeAudioSilent: 'This model generates silent video only',
     mediaPreview: { original: 'Preview original', insertHint: 'Drag to the canvas or click + to add', add: 'Add to canvas', saved: 'Saved', failed: 'Could not save the file. Please try again.' },
     name: BRAND.displayName,
