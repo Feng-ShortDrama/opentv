@@ -182,6 +182,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
   isOpenDesignVideo?(node: CanvasNode, signal?: AbortSignal): Promise<boolean>;
   generateVideo(input: {
     beforeDispatch?: BeforeVideoDispatch;
+    useModelResolution?: boolean;
     onDispatchRejected?: () => void;
     onTerminalError?: (error: unknown) => void;
     onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
@@ -2762,10 +2763,8 @@ export class WorkflowExecutor {
         const isUpscale = videoMode === 'upscale';
         const isExtend = videoMode === 'video-extend';
         const isTextToVideo = videoMode === 'text-to-video';
-
         const upstreamVideoPath = upstream.videoClipPaths[0]?.path;
         const upstreamAudioPath = upstream.audioTracks[0]?.path;
-
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
         const durationSec = effectiveNode.data.durationSec ?? 5;
@@ -2914,6 +2913,7 @@ export class WorkflowExecutor {
             negativePrompt: effectiveNode.data.negativePrompt,
             aspectRatio,
             resolution: resolvedTakeResolution,
+            useModelResolution: effectiveNode.data.resolution === undefined,
             durationSec,
             generateAudio: effectiveNode.data.generateAudio ?? false,
             firstFramePath,

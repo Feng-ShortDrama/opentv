@@ -371,6 +371,8 @@ export const en = {
     canvasSettings: 'Canvas Settings',
     creativeAgent: 'Creative Agent',
     pluginsExt: 'Plugins & MCP',
+    modelTypeUnconfirmed: 'Type unconfirmed',
+    modelTypeHint: 'The provider did not return a recognized model type, so this model appears under Text.',
     modelManager: 'Model Manager',
     computerControl: 'Desktop & Files',
     other: 'Other',

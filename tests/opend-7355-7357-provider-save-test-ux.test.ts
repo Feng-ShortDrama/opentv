@@ -497,6 +497,13 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
       // Background refresh must still populate the remote models after ~3s with 0 page errors
       await page.waitForFunction(() => document.body.innerText.includes('slow-model-1'), { timeout: 8_000 });
 
+      const fallback = '[data-model-id="slow-model-2"][data-available="true"]';
+      const badge = fallback + ' [data-testid="model-type-unconfirmed"]';
+      await page.hover(badge);
+      assert.equal(await page.$eval(badge, el => el.textContent), '类型待确认');
+      assert.match(await page.$eval(badge, el => el.getAttribute('title') ?? ''), /未提供.*模型类型.*文本模型/);
+      assert.ok(await page.$(fallback + ' button.otv-sc-default-btn:enabled'));
+
       // Search must reach models outside the first batch, even without expanding it.
       const rows = '.otv-sc-model-row';
       const more = '.otv-sc-model-more button';

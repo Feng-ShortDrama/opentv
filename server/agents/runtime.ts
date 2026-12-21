@@ -2576,7 +2576,7 @@ ${choiceHint}
         });
         return {
           result: {
-            ...routing?.report([node]),
+            ...routing?.report([node], updated),
             canvasRevision: updated.revision,
             nodeId: node.id,
             title: node.data.label,
@@ -2949,7 +2949,7 @@ ${choiceHint}
           data: nodeData,
         }, options);
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
-        return { result: { ...routing?.report([res.node]), addedNode: summarizeNode(res.node), canvasId: res.canvas.id, canvasRevision: res.canvas.revision }, nodeId: res.node.id };
+        return { result: { ...routing?.report([res.node], res.canvas), addedNode: summarizeNode(res.node), canvasId: res.canvas.id, canvasRevision: res.canvas.revision }, nodeId: res.node.id };
       }
       case 'delete_node': {
         const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
@@ -3182,7 +3182,7 @@ ${choiceHint}
         return {
           result: {
             ...portraitChecks(updatedCanvas),
-            ...routing?.report(updatedCanvas.nodes.filter(n => meta.createdIds.includes(n.id))),
+            ...routing?.report(updatedCanvas.nodes.filter(n => meta.createdIds.includes(n.id)), updatedCanvas),
             createdNodeIds: meta.createdIds,
             refIdMap: Object.fromEntries(meta.refMap.entries()),
             createdEdges: meta.createdEdges,

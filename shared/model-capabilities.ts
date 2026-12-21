@@ -1,4 +1,4 @@
-import { KEY_REQUIRED_PRESETS } from './compatible-provider.ts';
+import { agnesVideoResolutions, requiresCompatibleKey } from './compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
 import { atlasUpscaler } from './atlas-upscaler.ts';
 import { canUseBuiltInVoice, speechSelection, type SpeechData } from './speech-selection.ts';
@@ -141,6 +141,7 @@ export function getAllowedResolutions(
     return [...DEFAULT_IMAGE_RESOLUTIONS];
   }
   if (nodeType === 'video') {
+    if (model?.compatible?.protocol === 'agnes-video') return agnesVideoResolutions(model.id, aspectRatio);
     if (model?.capabilities?.resolutions?.length) {
       return Array.from(new Set(model.capabilities.resolutions));
     }
@@ -217,7 +218,7 @@ export function pickClosestDuration(allowed: number[], candidate?: number, defau
   return allowed[0];
 }
 
-type NodeModelParams = Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec'> & SpeechData;
+type NodeModelParams = Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec' | 'generateAudio'> & SpeechData;
 
 export function reconcileNodeParamsForModel(
   nodeType: NodeType,
@@ -285,19 +286,17 @@ export function reconcileNodeParamsForModel(
     return patch;
   }
 
-  // Video node
+  if (current.generateAudio && model?.providerKind === 'openai-compatible' && model.supportsAudioOutput === false) {
+    patch.generateAudio = false;
+  }
   if (caps?.resolutions?.length) {
-    const allowedRes = getAllowedResolutions('video', model);
+    const allowedRes = getAllowedResolutions('video', model, effectiveRatio);
     const matchedRes = findResolutionMatch(allowedRes, current.resolution);
     if (matchedRes) {
-      if (current.resolution !== matchedRes) {
-        patch.resolution = matchedRes;
-      }
+      if (current.resolution !== matchedRes) patch.resolution = matchedRes;
     } else {
       const nextRes = findResolutionMatch(allowedRes, caps.defaultResolution) ?? allowedRes[0];
-      if (nextRes && current.resolution !== nextRes) {
-        patch.resolution = nextRes;
-      }
+      if (nextRes && current.resolution !== nextRes) patch.resolution = nextRes;
     }
   }
 
@@ -525,11 +524,7 @@ function openDesignSupportedModes(model: ModelDescriptor, modality: ModelModalit
     if (categories.has('TEXT-TO-SFX') || categories.has('FOLEY')) supported.add('text-to-sfx');
   }
   const inferred = inferModeFromModelId(modality, model.id);
-  if (inferred) {
-    if (modality === 'image') add(canonicalizeImageMode(inferred));
-    else if (modality === 'video') add(canonicalizeVideoMode(inferred));
-    else if (modality === 'audio') add(canonicalizeAudioRequest(inferred));
-  }
+  if (inferred) add(canonicalizeRequestedMode(modality, { mode: inferred }));
   return supported;
 }
 
@@ -544,6 +539,8 @@ export function openDesignModelSupportsRequest(
   request?: OpenDesignCapabilityRequest,
 ): boolean {
   const requested = canonicalizeRequestedMode(modality, request);
+  if (model.compatible) return isModelAvailable(model) && model.modality === modality &&
+    (!requested || model.supportedModes?.includes(requested) === true);
   if (!requested) return true;
   const supported = openDesignSupportedModes(model, modality);
   if (requested === 'video-extend') {
@@ -916,6 +913,7 @@ export function modelMatchesMediaMode(
   modality: 'image' | 'video' | 'audio',
   mode: string,
 ): boolean {
+  if (model.compatible) return openDesignModelSupportsRequest(model, modality, { mode });
   const normalized = mode.trim().toLowerCase();
   if (!normalized) return true;
   const modes = (model.supportedModes ?? []).map((s) => s.toLowerCase().replace(/_/g, '-'));
@@ -1042,7 +1040,7 @@ function hasCredentialedNonAtlasProvider(
     }
     if (p.kind === 'openai-compatible') {
       if (!p.baseUrl?.trim()) return false;
-      return !(p.id && KEY_REQUIRED_PRESETS.has(p.id)) || Boolean(p.hasApiKey || p.apiKey?.trim());
+      return !requiresCompatibleKey(p.id ?? '', p.baseUrl) || Boolean(p.hasApiKey || p.apiKey?.trim());
     }
     return false;
   });

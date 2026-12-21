@@ -718,3 +718,32 @@ test('unrelated compatible endpoints do not receive Ark requests', async context
   await assert.rejects(service.generateVideo({ ...request, providerId: 'other' }), /does not support video/);
   assert.deepEqual(calls.map(call => call.url), ['https://example.org/v1/models']);
 });
+
+test('Ark never replays a POST after an ambiguous upstream response', async context => {
+  const { service, calls } = await setup(context, [new Response(null, { status: 502 })]);
+  const input = { ...request, idempotencyKey: 'uncertain-ark' };
+  await assert.rejects(service.generateVideo(input), /502/);
+  await assert.rejects(service.generateVideo(input), /outcome unknown/);
+  assert.deepEqual(calls.map(c => c.method), ['POST']);
+});
+
+test('a saved Seedance 1.0 canvas with stale generateAudio still runs without an audio field', async context => {
+  const { service, root, calls } = await setup(context, [
+    Response.json({ id: 'old' }), Response.json(success), new Response(mp4),
+  ]);
+  const legacy = 'doubao-seedance-1-0-pro-250528';
+  await service.upsertProvider({ id: providerId, customModels: [{
+    id: legacy, name: legacy, displayName: legacy, providerId, providerKind: 'openai-compatible',
+    modality: 'video', categories: ['TEXT-TO-VIDEO'], costTier: 'standard',
+  }] });
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'Legacy' });
+  const { node } = await store.addNode(project.id, canvas.id, { type: 'video', data: {
+    ...request, model: legacy, generateAudio: true, mode: 'text-to-video', resolution: '720p', durationSec: 5,
+  } });
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  await executor.runNode(project.id, canvas.id, node.id, { requiredProviderId: providerId });
+  assert.deepEqual(calls.map(c => c.method), ['POST', 'GET', 'GET']);
+  assert.equal(Object.hasOwn(calls[0].body as object, 'generate_audio'), false);
+  assert.equal((await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === node.id)?.data.status, 'completed');
+});

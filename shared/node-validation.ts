@@ -393,8 +393,8 @@ export function imageReferenceModelError(
   locale: NodeValidationLocale = 'zh-CN',
 ): string | undefined {
   if (model.modality === 'image' && normalizeImageMode(mode, model.id) !== 'upscale' &&
-      model.supportedModes?.length === 1 && model.supportedModes[0] === 'text-to-image' &&
-      !model.supportsReferenceImages) {
+      ((model.compatible && model.capabilities?.supportsImageEdits === false) || (model.supportedModes?.length === 1 &&
+        model.supportedModes[0] === 'text-to-image' && !model.supportsReferenceImages))) {
     return validationMessage('image_reference_model_conflict', locale);
   }
 }

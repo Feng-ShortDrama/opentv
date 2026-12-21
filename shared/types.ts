@@ -652,34 +652,12 @@ export interface ModelParamSpec {
   description?: string;
 }
 
-export interface ModelOutputProfile {
-  aspectRatio: string;
-  resolution: string;
-}
-
-export interface ModelCapabilities {
-  strictImageSize?: boolean;
-  voices?: string[];
-  defaultVoice?: string;
-  voiceRequired?: boolean;
-  acceptsVoiceId?: boolean;
-  maxTextLength?: number;
-  maxInputImages?: number;
-  supportsOmniReferenceExtend?: boolean;
-  durations?: number[];
-  defaultDuration?: number;
-  outscales?: number[];
-  resolutions?: string[];
-  defaultResolution?: string;
-  aspectRatios?: string[];
-  defaultAspectRatio?: string;
-  imageProfiles?: ModelOutputProfile[];
-  imageEditProfiles?: ModelOutputProfile[];
-  defaultImageProfile?: ModelOutputProfile;
-  defaultImageEditProfile?: ModelOutputProfile;
-}
+import type { CompatibleModelInfo, ModelCapabilities } from './model-types.ts';
+export type { CompatibleModelDeclaration, CompatibleModelInfo, CompatibleProtocol, ModelCapabilities, ModelOutputProfile } from './model-types.ts';
 
 export interface ModelDescriptor {
+  /** Compatible catalog provenance. Only the resolved top-level modes and capabilities are executable. */
+  compatible?: CompatibleModelInfo;
   id: string;
   name: string;
   displayName: string;

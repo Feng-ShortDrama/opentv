@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { OPENTV_MCP_TOOL_MAP } from '../server/mcp/tools.ts';
+import { ProjectStore } from '../server/projects/store.ts';
+import { loadGraphModels } from '../server/projects/account-models.ts';
+import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nodeModelAvailability.ts';
+import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
+import { generateCompatibleImage } from '../server/providers/compatible.ts';
+import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { compatibleImageSpec } from '../shared/ark-image.ts';
+import type { ModelDescriptor } from '../shared/types.ts';
+import { makeValidJpeg, makeValidPng } from './fixtures/media.ts';
+
+const model = 'gpt-image-2';
+const providerId = 'relay';
+const prompt = 'soft light';
+const baseUrl = 'https://relay.invalid/v1';
+const request = { model, providerId, prompt, baseUrl };
+const png = makeValidPng();
+const jpeg = makeValidJpeg(2);
+const result = { data: [{ b64_json: png.toString('base64') }] };
+const alias: ModelDescriptor = {
+  id: 'my-image', name: 'Custom', displayName: 'Custom', modality: 'image', providerId, providerKind: 'openai-compatible',
+  categories: ['TEXT-TO-IMAGE'], costTier: 'standard', aliases: ['studio'],
+};
+const jsonModel: ModelDescriptor = {
+  ...alias, compatible: { source: 'manual', protocol: 'openai-images-edit-json',
+    declared: { protocol: 'openai-images-edit-json', maxInputImages: 2 } },
+};
+
+async function setup(t: TestContext, customModels: ModelDescriptor[] = [], catalog = [{ id: model }]) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-image-edit-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const service = new ProviderService(path.join(root, 'config.json'));
+  await service.upsertProvider({ id: 'opendesign-account', enabled: false });
+  const endpoint = baseUrl + '/' + path.basename(root);
+  await service.upsertProvider({ id: providerId, baseUrl: endpoint, apiKey: 'fixture', customModels });
+  const calls: Request[] = [];
+  const events: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === endpoint + '/models') return Response.json({ data: catalog });
+    calls.push(new Request(url, init));
+    events.push('post');
+    return Response.json(result);
+  });
+  const beforeDispatch = async () => { events.push('dispatch'); };
+  const store = new ProjectStore(root);
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  return { service, root, calls, events, beforeDispatch, store, executor, endpoint };
+}
+
+test('bare GPT Image supports editing without a paid probe and keeps zero references on generations', async t => {
+  const { service, calls, events, beforeDispatch, endpoint, root } = await setup(t);
+  const [entry] = await service.listModels({ providerId, modality: 'image' });
+  assert.equal(entry.supportsReferenceImages, true);
+  assert.ok(entry.supportedModes?.includes('image-to-image'));
+  assert.equal(entry.capabilities?.maxInputImages, 16);
+  assert.equal(compatibleImageSpec(providerId, endpoint, entry, { mode: 'edit' }).error, undefined);
+  assert.deepEqual(events, []);
+  await service.generateImage({ ...request, beforeDispatch });
+  assert.equal(calls[0].url, endpoint + '/images/generations');
+  assert.deepEqual(await calls[0].json(), { model, prompt });
+  const file = path.join(root, 'private-name.png');
+  await writeFile(file, png);
+  const response = await service.generateImage({ ...request, beforeDispatch, referenceImages: [file] });
+  assert.equal(response.imageEdited, true);
+  assert.equal(calls[1].url, endpoint + '/images/edits');
+  assert.equal(calls[1].redirect, 'error');
+  assert.ok(calls[1].headers.has('authorization'));
+  const form = await calls[1].formData();
+  assert.deepEqual([...form.keys()], ['model', 'prompt', 'image']);
+  assert.equal(form.get('model'), model);
+  assert.equal(form.get('prompt'), prompt);
+  const image = form.get('image') as File;
+  assert.equal(image.type, 'image/png');
+  assert.doesNotMatch(image.name, /private/);
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+  assert.deepEqual(events, ['dispatch', 'post', 'dispatch', 'post']);
+});
+
+test('manual protocol is required for an unknown alias, JSON edits use image_url only', async t => {
+  const { service, calls, endpoint } = await setup(t, [jsonModel]);
+  const url = 'https://assets.invalid/source.png';
+  await service.generateImage({ ...request, model: 'studio', referenceImages: [jpeg, url] });
+  assert.equal(calls[0].url, endpoint + '/images/edits');
+  assert.deepEqual(await calls[0].json(), { model: alias.id, prompt, images: [
+    { image_url: 'data:image/jpeg;base64,' + jpeg.toString('base64') }, { image_url: url },
+  ] });
+  await assert.rejects(service.generateImage({ ...request, model: 'studio', referenceImages: [png, jpeg, png] }), /at most 2/);
+  await service.upsertProvider({ id: providerId, customModels: [{ ...alias, supportsReferenceImages: true }] });
+  await assert.rejects(service.generateImage({ ...request, model: 'studio', referenceImages: [png] }), /does not support/);
+  assert.equal(calls.length, 1);
+});
+
+test('explicit negatives and channel scope override names and protocol, with no inferred upscale', () => {
+  const known = { ...jsonModel, id: model };
+  for (const descriptor of [
+    { ...known, available: false }, { ...known, providerId: 'another' }, { ...known, supportsReferenceImages: false },
+    { ...known, capabilities: { maxInputImages: 0 } }, { ...known, capabilities: { supportsImageEdits: false } },
+    { ...alias, id: 'my-gpt-image-2' }, { ...alias, id: 'gpt-image-2.6' },
+  ]) assert.ok(compatibleImageSpec(providerId, baseUrl, descriptor, {}, 1).error);
+  assert.ok(compatibleImageSpec('ark', baseUrl, model, {}, 1).error);
+  assert.ok(compatibleImageSpec(providerId, baseUrl, model, { mode: 'upscale' }, 1).error);
+  assert.ok(compatibleImageSpec(providerId, baseUrl, model, { mode: 'edit' }, 0).error);
+  assert.ok(compatibleImageSpec(providerId, baseUrl, model, {}, 17).error);
+  assert.equal(compatibleImageSpec(providerId, baseUrl, model, {}, 16).edit, 'multipart');
+});
+
+test('invalid or missing inputs, oversize batches, cancellation and failed authorization consume no POST', async t => {
+  const { service, calls, events, beforeDispatch, root } = await setup(t);
+  const invalid = [Buffer.from('not an image'), png.subarray(0, 25), 'data:image/jpeg;base64,' + png.toString('base64'),
+    'https://example.invalid/image.png', 'data:text/plain;base64,AAAA', path.join(root, 'gone'), Buffer.alloc(30 * 1024 * 1024 + 1)];
+  for (const input of invalid) {
+    await assert.rejects(service.generateImage({ ...request, beforeDispatch, referenceImages: [input] }));
+  }
+  await assert.rejects(service.generateImage({ ...request, beforeDispatch, mode: 'edit' }), /source image/);
+  await assert.rejects(service.generateImage({ ...request, beforeDispatch, referenceImages: Array(17).fill(png) }), /16/);
+  await assert.rejects(service.generateImage({ ...request, beforeDispatch, referenceImages: [png], signal: AbortSignal.abort() }));
+  await assert.rejects(service.generateImage({ ...request, referenceImages: [png], beforeDispatch: async () => { throw new Error('stopped'); } }), /stopped/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(events, []);
+});
+
+test('MCP edits send direct then locked images, workflow preflight also counts planned inputs', async t => {
+  const { service, store, executor, calls } = await setup(t);
+  const { project, canvas } = await store.createProject({ name: 'Edit' });
+  const ids = [project.id, canvas.id] as const;
+  const refs = await Promise.all([png, jpeg, makeValidPng(50)].map((buffer, i) =>
+    store.saveAssetBuffer(project.id, { buffer, filename: i === 1 ? 'b.jpg' : 'a.png', kind: 'image' })));
+  const { node } = await store.addNode(...ids, { type: 'image', data: { model, providerId, prompt, mode: 'image-to-image', inputAssets: [refs[0], refs[1]] } });
+  await store.updateProject(project.id, { entities: [{ id: 'actor', name: 'Actor', kind: 'character', description: '', visualPrompt: '', refAssetPath: refs[2].relativePath }] });
+  await store.updateCanvas(...ids, { consistencyLock: { locked: true, characterIds: ['actor'] } });
+  const tool = OPENTV_MCP_TOOL_MAP.get('opentv_run_node')!;
+  await tool.handler({ projectId: project.id, nodeId: node.id }, { projectStore: store, executor, providers: service });
+  const form = await calls[0].formData();
+  assert.deepEqual([...form.keys()], ['model', 'prompt', 'image[]', 'image[]', 'image[]']);
+  const files = form.getAll('image[]') as File[];
+  assert.deepEqual(await Promise.all(files.map(async f => Buffer.from(await f.arrayBuffer()))), [png, jpeg, makeValidPng(50)]);
+  await service.upsertProvider({ id: providerId, customModels: [{ ...alias, id: model, capabilities: { maxInputImages: 3 } }] });
+  const { node: source } = await store.addNode(...ids, { type: 'image', data: { model, providerId, prompt } });
+  await store.connectNodes(...ids, { source: source.id, target: node.id, targetHandle: 'ref_image' });
+  await assert.rejects(executor.runWorkflow(...ids, { all: true, concurrency: 1 }), /at most 3/);
+  assert.equal(calls.length, 1);
+});
+
+test('failed edits and invalid results never retry or fall back', async t => {
+  const edit = { ...request, referenceImages: [png] };
+  const cases = [
+    ...[403, 404, 405, 500].map(status => () => new Response(null, { status })),
+    () => { throw new DOMException('timeout', 'TimeoutError'); },
+    () => Response.json({ data: [] }), () => Response.json({ data: [{}] }),
+    () => Response.json({ data: [{ b64_json: 'cG5n' }] }),
+    () => Response.json({ data: [{ b64_json: png.subarray(0, 35).toString('base64') }] }),
+    ...['file:///local.png', '/tmp/out.png', 'https://user@remote.invalid/a', 'https://127.0.0.1/x'].map(url => () => Response.json({ data: [{ url }] })),
+  ];
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => { calls.push(url); return cases[calls.length - 1](); });
+  for (const _ of cases) await assert.rejects(generateCompatibleImage(edit));
+  assert.deepEqual(calls, cases.map(() => baseUrl + '/images/edits'));
+});
+
+test('URL outputs are downloaded without provider credentials and validated alongside base64', async t => {
+  const url = 'https://cdn.invalid/generated';
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (target: string, init: RequestInit) => {
+    calls.push(target);
+    if (target.endsWith('/edits')) return Response.json({ data: [...result.data, { url }] });
+    assert.equal(new Headers(init.headers).has('authorization'), false);
+    assert.equal(init.redirect, 'error');
+    return new Response(new Uint8Array(jpeg));
+  });
+  const outputs = await generateCompatibleImage({ ...request, referenceImages: [png], apiKey: 'fixture' });
+  assert.deepEqual(outputs, [{ buffer: png, mimeType: 'image/png' }, { buffer: jpeg, mimeType: 'image/jpeg' }]);
+  assert.deepEqual(calls, [baseUrl + '/images/edits', url]);
+});
+
+test('canvas and project preflight distinguish unknown, zero, planned and excessive counts on the pinned channel', async t => {
+  const { store, service, calls } = await setup(t, [{ ...alias, id: model, capabilities: { maxInputImages: 1 } }]);
+  const { project, canvas } = await store.createProject({ name: 'Preflight' });
+  const ids = [project.id, canvas.id] as const;
+  const { node } = await store.addNode(...ids, { type: 'image', data: { model, providerId, mode: 'image-to-image' } });
+  const { node: source } = await store.addNode(...ids, { type: 'image', data: { model, providerId, prompt } });
+  const routing = await loadGraphModels(service, [{ ...node.data, type: 'image' }]);
+  assert.ok(routing);
+  const models = await service.listModels({ providerId, modality: 'image' });
+  const providers = await service.listProviders();
+  const check = (graph: typeof canvas | undefined, ready: boolean) => {
+    assert.equal(!routing.report([node], graph).blockedNodes?.length, ready);
+    assert.equal(evaluateCanvasNodeAvailability({
+      canvas: graph, plannedNodeIds: new Set([source.id]), node, models, providers, accountStatus: null,
+      modelsLoaded: true, modelWarnings: [], isZh: false, forExecution: true,
+    }).ready, ready);
+  };
+  check(undefined, true);
+  const graph = { ...canvas, nodes: [source, node] };
+  check(graph, false);
+  graph.edges.push({ id: 'ref', source: source.id, target: node.id });
+  check(graph, true);
+  const locked = { ...graph, consistencyLock: { locked: true, characterIds: ['actor'] } };
+  const actor = { id: 'actor', kind: 'character' as const, name: 'Actor', description: '', visualPrompt: '' };
+  const ready = (ref: { refNodeId?: string; refAssetPath?: string }) => evaluateCanvasNodeAvailability({
+    canvas: locked, plannedNodeIds: new Set([source.id]), node, models, providers, accountStatus: null,
+    modelsLoaded: true, modelWarnings: [], isZh: false, forExecution: true, entities: [{ ...actor, ...ref }],
+  }).ready;
+  assert.equal(ready({ refNodeId: source.id }), true);
+  assert.equal(ready({ refAssetPath: 'assets/actor.png' }), false);
+  node.data.mode = 'text-to-image';
+  node.data.inputAssets = [await store.saveAssetBuffer(project.id, { filename: 'photo.png', buffer: png, kind: 'image' })];
+  check(graph, false);
+  assert.deepEqual(calls, []);
+});

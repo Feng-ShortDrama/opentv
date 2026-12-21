@@ -9,6 +9,7 @@ import {
   templateReferenceCount,
 } from '../../shared/account-models.ts';
 import { isArkProvider, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
+import { compatibleImageCount } from '../../shared/compatible-image-inputs.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import {
   canonicalizeAudioRequest,
@@ -194,7 +195,7 @@ export async function loadGraphModels(
     return changed;
   }
 
-  function report(nodes: CanvasNode[]) {
+  function report(nodes: CanvasNode[], canvas?: Pick<CanvasDocument, 'nodes' | 'edges'>) {
     const blockedNodes: BlockedNode[] = [];
     function checkVoice(nodeId: string, data: CanvasNodeData, model: ModelDescriptor) {
       if (model.modality !== 'audio' || !model.categories.includes('TEXT-TO-SPEECH')) return;
@@ -205,7 +206,8 @@ export async function loadGraphModels(
         });
       }
     }
-    for (const { id, type, data } of nodes) {
+    for (const node of nodes) {
+      const { id, type, data } = node;
       const request = (type === 'image' || type === 'video' || type === 'audio') && mediaRequest(providers, type, data.model, data.providerId);
       if (request) {
         const media = select(type, request);
@@ -245,7 +247,7 @@ export async function loadGraphModels(
           continue;
         } else if (type === 'image' && media.entry?.providerKind === 'openai-compatible') {
           const baseUrl = providers.find(provider => provider.id === media.providerId)?.baseUrl ?? '';
-          const { error } = compatibleImageSpec(media.entry.providerId, baseUrl, media.entry, data);
+          const { error } = compatibleImageSpec(media.entry.providerId, baseUrl, media.entry, data, compatibleImageCount(node, canvas));
           if (error) blockedNodes.push({ nodeId: id, label: data.label, modality: type, reason: error });
           continue;
         } else {
