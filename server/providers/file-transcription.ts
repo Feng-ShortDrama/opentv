@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { readCompatibleDeclaration } from '../../shared/compatible-capabilities.ts';
+import { audioTask, readCompatibleDeclaration, readTranscriptionDeclaration } from '../../shared/compatible-capabilities.ts';
 import { isManualCompatibleModel } from '../../shared/compatible-provider.ts';
 import { transcriptionBase, transcriptionFormat, type TranscriptionConfirmation, type TranscriptionTarget } from '../../shared/file-transcription.ts';
 import type { CompatibleModelDeclaration, ModelDescriptor } from '../../shared/types.ts';
@@ -16,7 +16,7 @@ function permits(claim: CompatibleModelDeclaration) {
   return claim.available !== false && (!claim.modality || claim.modality === 'audio') &&
     (!claim.protocol || claim.protocol === 'openai-transcription') &&
     (!claim.audioTask || claim.audioTask === 'transcription') &&
-    (!claim.supportedModes || claim.supportedModes.some(mode => /^(?:speech-to-text|transcribe|transcription|asr|stt)$/.test(mode)));
+    (!claim.supportedModes?.length || claim.supportedModes.some(mode => audioTask(mode) === 'transcription'));
 }
 
 function transcriptionModels(data: unknown[], custom: ModelDescriptor[], dedicated: boolean) {
@@ -25,7 +25,7 @@ function transcriptionModels(data: unknown[], custom: ModelDescriptor[], dedicat
   for (const row of data) {
     if (!row || typeof row !== 'object' || !('id' in row) || typeof row.id !== 'string') continue;
     const id = row.id.trim();
-    const claim = readCompatibleDeclaration(row);
+    const claim = readTranscriptionDeclaration(row);
     if (!permits(claim)) blocked.add(id);
     else if (dedicated || known.test(id) || claim.protocol === 'openai-transcription' || claim.audioTask === 'transcription') {
       supported.add(id);
@@ -88,12 +88,14 @@ export async function transcribeFile(
   const ext = transcriptionFormat(file);
   if (!ext || confirmed?.kind !== 'audio' || confirmed.count !== 1 || typeof confirmed.providerId !== 'string' ||
       typeof confirmed.model !== 'string' || !confirmed.model || !confirmed.binding) throw new Error('Invalid transcription request');
-  await validateProviderMediaInput(Buffer.from(await file.arrayBuffer()), 'audio', { selfContained: true, signal });
+  const bytes = await file.arrayBuffer();
+  await validateProviderMediaInput(Buffer.from(bytes), 'audio', { selfContained: true, signal });
   const target = await transcriptionTarget(providers, confirmed.providerId, signal, confirmed);
   if (!target.models.some(m => m.id === confirmed.model)) throw new Error('Transcription model unavailable');
   const body = new FormData();
   body.set('model', confirmed.model);
-  body.set('file', file, 'audio.' + ext);
+  const type = ext === 'mp3' ? 'audio/mpeg' : ext === 'm4a' ? 'audio/mp4' : 'audio/' + ext;
+  body.set('file', new Blob([bytes], { type }), 'audio.' + ext);
   const { base, key, binding } = await channel(providers, confirmed.providerId);
   if (binding(confirmed.model) !== confirmed.binding) throw new Error('Channel changed during discovery');
   signal.throwIfAborted();

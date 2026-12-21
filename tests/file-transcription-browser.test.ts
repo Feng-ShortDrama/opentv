@@ -29,7 +29,10 @@ test('home file transcription previews one destination and appends once without 
   const transcript = 'A train arrives at the station.';
   const posts: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
-    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'whisper-1' }, { id: 'tts-1' }] });
+    if (String(url).endsWith('/models')) return Response.json({ data: [
+      { id: 'whisper-1', architecture: { input_modalities: ['audio'], output_modalities: ['text'] } },
+      { id: 'tts-1', architecture: { input_modalities: ['text'], output_modalities: ['speech'] } },
+    ] });
     if (init?.method === 'POST') posts.push(String(url));
     return Response.json({ text: transcript });
   });

@@ -2,7 +2,7 @@ import { isArkProvider } from './compatible-provider.ts';
 import type { ProviderConfig } from './types.ts';
 
 export const maxTranscriptionBytes = 25_000_000;
-export const audioExtensions = ['wav', 'mp3', 'm4a', 'flac', 'ogg', 'webm'];
+export const audioExtensions = ['wav', 'mp3', 'm4a', 'flac', 'ogg', 'webm'] as const;
 
 export interface TranscriptionTarget {
   providerId: string;
@@ -33,9 +33,11 @@ export function transcriptionBase(provider: ProviderConfig) {
 
 export function transcriptionFormat(file: File) {
   const ext = file.name.split('.').pop()?.toLowerCase();
-  // Browsers often assign the container's video MIME type even to audio-only WebM.
-  const webm = ext === 'webm' && file.type === 'video/webm';
-  if (!file.size || file.size > maxTranscriptionBytes || !file.name.includes('.') ||
-      (file.type && !webm && !file.type.startsWith('audio/') && file.type !== 'application/octet-stream')) return;
+  if (!file.size || file.size > maxTranscriptionBytes || !file.name.includes('.')) return;
+  const type = file.type.split(';', 1)[0].trim().toLowerCase();
+  // Browsers may report a container type before the server has checked its tracks.
+  const container = (ext === 'webm' && type === 'video/webm') || (ext === 'm4a' && type === 'video/mp4') ||
+    (ext === 'ogg' && (type === 'application/ogg' || type === 'video/ogg'));
+  if (type && !container && !type.startsWith('audio/') && type !== 'application/octet-stream') return;
   return audioExtensions.find(value => value === ext);
 }

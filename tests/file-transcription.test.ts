@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -8,7 +9,8 @@ import { ProviderService } from '../server/providers/store.ts';
 import { maxTranscriptionBytes, transcriptionBase, transcriptionFormat, type TranscriptionConfirmation } from '../shared/file-transcription.ts';
 import type { ModelDescriptor } from '../shared/types.ts';
 import { createServer } from './fixtures/server.ts';
-import { makeValidPng, makeValidWav } from './fixtures/media.ts';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { makeValidPng, makeValidWav, VALID_MP4_BUFFER } from './fixtures/media.ts';
 
 const providerId = 'studio';
 const baseUrl = 'https://studio.example/relay/v1';
@@ -51,6 +53,89 @@ async function fixture(t: TestContext) {
   }
   return { service, root, upstream, catalogs, posts, confirm };
 }
+
+test('text output is compatible with dedicated, known, declared and manual transcription models', async t => {
+  const { service, upstream, confirm, posts, catalogs } = await fixture(t);
+  const architecture = { input_modalities: ['audio'], output_modalities: ['text'] };
+  upstream.rows = [
+    { id: model, output_modalities: ['text'] },
+    { id: 'omni-stt', architecture: { output_modalities: ['text', 'transcription'] } },
+    { id: 'gateway', protocol: 'openai-transcription', architecture },
+    { id: alias.id, architecture },
+    { id: 'unrelated-chat', architecture },
+  ];
+  const ids = async () => (await transcriptionTarget(service, providerId, signal)).models.map(m => m.id);
+  assert.deepEqual(await ids(), [model, 'omni-stt', 'gateway', alias.id]);
+  await transcribeFile(service, audio(), await confirm(alias.id), signal, async () => {});
+  await service.upsertProvider({ ...saved, baseUrl: 'https://openrouter.ai/api/v1' });
+  upstream.rows = [
+    { id: 'vendor/opaque', architecture },
+    { id: 'openai/whisper-1', input_modalities: [{ type: 'audio' }], output_modalities: [{ type: 'transcription' }] },
+  ];
+  assert.deepEqual(await ids(), ['vendor/opaque', 'openai/whisper-1']);
+  await transcribeFile(service, audio(), await confirm('vendor/opaque'), signal, async () => {});
+  assert.equal(catalogs.at(-1), 'https://openrouter.ai/api/v1/audio/transcriptions/models');
+  assert.deepEqual(posts.map(({ init }) => (init.body as FormData).get('model')), [alias.id, 'vendor/opaque']);
+});
+
+test('conflicting output or task metadata still vetoes a transcription alias regardless of field order', async t => {
+  const { service, upstream } = await fixture(t);
+  for (const conflict of ['image', 'video', 'speech', 'music', 'sound-effects']) {
+    upstream.rows = [
+      { id: alias.id, task: 'transcription', architecture: { output_modalities: ['text', conflict] } },
+      { id: model, modality: 'audio', type: conflict, output_modalities: ['transcription'] },
+      { id: 'mixed', protocol: 'openai-transcription', output_modalities: ['transcription', conflict] },
+    ];
+    assert.deepEqual((await transcriptionTarget(service, providerId, signal)).models, [], conflict);
+  }
+});
+
+test('legacy mode spellings and empty catalog modes preserve only supported transcription choices', async t => {
+  const { service, upstream } = await fixture(t);
+  await service.upsertProvider({ id: providerId, customModels: [
+    { ...alias, supportedModes: ['speech_to_text'] },
+    { ...alias, id: 'upper', supportedModes: [' STT '] },
+    { ...alias, id: 'speech-only', supportedModes: ['text_to_speech'] },
+  ] });
+  upstream.rows = [{ id: model, supported_modes: [] }, { id: 'other', supported_modes: [] },
+    { id: 'whisper-large-v3', supported_modes: ['text-to-speech'] }];
+  const target = await transcriptionTarget(service, providerId, signal);
+  assert.deepEqual(target.models.map(m => m.id), [model, alias.id, 'upper']);
+});
+
+test('container MIME aliases are scoped to the extension and never authorize a video track', async t => {
+  for (const [ext, type] of [['ogg', 'application/ogg'], ['ogg', 'video/ogg'], ['m4a', 'video/mp4'],
+    ['webm', 'video/webm;codecs=opus'], ['ogg', 'APPLICATION/OGG ; codecs=opus']]) {
+    assert.equal(transcriptionFormat(new File(['sample'], 'audio.' + ext, { type })), ext);
+    assert.equal(transcriptionFormat(new File(['sample'], 'wrong.wav', { type })), undefined);
+  }
+  const { service, confirm, posts } = await fixture(t);
+  const video = new File([Uint8Array.from(VALID_MP4_BUFFER)], 'video.m4a', { type: 'video/mp4' });
+  await assert.rejects(transcribeFile(service, video, await confirm(), signal, async () => {}));
+  assert.equal(posts.length, 0);
+});
+
+test('validated audio is sent byte-for-byte with canonical multipart MIME types', async t => {
+  const { service, confirm, posts, root } = await fixture(t);
+  const target = await confirm();
+  const { ffmpeg } = await resolveMediaBinaries();
+  assert.ok(ffmpeg);
+  for (const [ext, type, expected] of [
+    ['webm', 'video/webm', 'audio/webm'], ['ogg', 'application/ogg', 'audio/ogg'],
+    ['m4a', 'video/mp4', 'audio/mp4'], ['wav', 'audio/x-wav', 'audio/wav'],
+    ['flac', 'application/octet-stream', 'audio/flac'], ['mp3', '', 'audio/mpeg'],
+  ]) {
+    const name = 'recording.' + ext;
+    const output = path.join(root, name);
+    execFileSync(ffmpeg, ['-v', 'error', '-i', 'pipe:0', output], { input: wav, windowsHide: true });
+    const bytes = await readFile(output);
+    await transcribeFile(service, new File([bytes], name, { type }), target, signal, async () => {});
+    const sent = (posts.at(-1)!.init.body as FormData).get('file') as File;
+    assert.equal(sent.type, expected);
+    assert.deepEqual(Buffer.from(await sent.arrayBuffer()), bytes);
+  }
+  assert.equal(posts.length, 6);
+});
 
 test('selected channels keep their exact prefix, file and model and dispatch once', async t => {
   const { service, upstream, catalogs, posts, confirm } = await fixture(t);
