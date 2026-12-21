@@ -1,3 +1,5 @@
+import { readSpeechResponse, validateSpeechInput } from './compatible-speech.ts';
+import { speechVoiceState } from '../../shared/speech-voices.ts';
 import { isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import { dispatcher, initializeCompatibleProxy, proxyOptions } from './compatible-proxy.ts';
@@ -686,14 +688,21 @@ export async function generateCompatibleSpeech(opts: {
   input: string;
   voice?: string;
   responseFormat?: string;
+  beforeDispatch?: () => Promise<void>;
   signal?: AbortSignal;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
   const { model } = opts;
-  if (isArkProvider(model.providerId, baseUrl) || model.available === false || !model.categories.includes('TEXT-TO-SPEECH')) {
+  if (isArkProvider(model.providerId, baseUrl)) {
     throw new Error(`Provider "${model.providerId}" does not support compatible TTS for "${model.id}".`);
   }
-  const voice = opts.voice?.trim();
+  validateSpeechInput(model, opts.input);
+  const { voice, blocked } = speechVoiceState(model, { voiceId: opts.voice });
+  if (blocked) throw new Error(`Invalid TTS voice for ${model.id}.`);
+  opts.signal?.throwIfAborted();
+  await opts.beforeDispatch?.();
+  const timeout = AbortSignal.timeout(120_000);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   const format = opts.responseFormat?.trim() || 'mp3';
   const res = await compatibleFetch(`${baseUrl}/audio/speech`, {
     method: 'POST',
@@ -704,13 +713,8 @@ export async function generateCompatibleSpeech(opts: {
       voice,
       response_format: format,
     }),
-    signal: opts.signal ?? AbortSignal.timeout(120_000),
+    redirect: 'error',
+    signal,
   });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Compatible TTS failed (HTTP ${res.status}): ${errText.slice(0, 400)}`);
-  }
-  const buffer = Buffer.from(await res.arrayBuffer());
-  const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim() || (format === 'wav' ? 'audio/wav' : 'audio/mpeg');
-  return { buffer, mimeType };
+  return readSpeechResponse(res, format, signal);
 }

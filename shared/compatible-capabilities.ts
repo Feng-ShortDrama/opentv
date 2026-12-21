@@ -19,8 +19,8 @@ function modality(value: unknown): ModelModality | undefined {
     case 'llm': case 'chat': case 'text': return 'text';
     case 'image': case 'text-to-image': case 'image-to-image': return 'image';
     case 'video': case 'text-to-video': case 'image-to-video': return 'video';
-    case 'audio': case 'speech': case 'tts': case 'text-to-speech':
-    case 'music': case 'sfx': case 'sound-effects': case 'transcription': case 'asr': return 'audio';
+    case 'audio': return 'audio';
+    default: return audioTask(value) ? 'audio' : undefined;
   }
 }
 
@@ -29,7 +29,7 @@ function audioTask(value: unknown): CompatibleModelDeclaration['audioTask'] {
     case 'speech': case 'tts': case 'text-to-speech': return 'speech';
     case 'music': case 'text-to-music': return 'music';
     case 'sound-effects': case 'sfx': case 'text-to-sound-effects': case 'text-to-sfx': return 'sound-effects';
-    case 'transcription': case 'asr': case 'stt': return 'transcription';
+    case 'speech-to-text': case 'transcribe': case 'transcription': case 'asr': case 'stt': return 'transcription';
   }
 }
 
@@ -46,9 +46,11 @@ export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclar
   const row = fields(value);
   const caps = fields(row.capabilities);
   const architecture = fields(row.architecture);
-  const outputs = row.output_modalities ?? architecture.output_modalities;
-  const output = Array.isArray(outputs) ? outputs.map(modality).find(Boolean) : undefined;
-  const task = audioTask(row.task) ?? audioTask(row.type) ?? audioTask(row.modality);
+  const outputs = [row.output_modalities, architecture.output_modalities].flatMap(value => Array.isArray(value) ? value : []);
+  const output = outputs.map(modality).find(Boolean);
+  // A non-speech output must veto TTS even for known IDs or a conflicting speech claim.
+  const tasks = [row.task, row.type, row.modality, ...outputs].map(audioTask);
+  const task = tasks.find(value => value && value !== 'speech') ?? tasks.find(Boolean);
   const modes = caps.supported_modes ?? row.supported_modes ?? caps.supportedModes ?? row.supportedModes;
   const taskMode = [row.modality, row.type, row.task].map(token).find(mode =>
     canonicalizeImageMode(mode) || canonicalizeVideoMode(mode));
@@ -111,6 +113,7 @@ function classify(id: string, knownVideo: boolean, manual?: ModelDescriptor, row
   if (row?.modality) return [row.modality, 'catalog'];
   if (row?.protocol === 'elevenlabs-sfx') return ['audio', 'catalog'];
   if (isElevenLabsSfx(id)) return ['audio', 'known'];
+  if (row?.protocol === 'openai-speech') return ['audio', 'catalog'];
   if (knownVideo) return ['video', 'known'];
   if (/^(?:tts-1(?:-hd)?|gpt-4o-mini-tts(?:-2025-12-15)?|whisper-1)$/.test(id)) return ['audio', 'known'];
   if (/^(?:gpt-image-[\d.]+(?:-mini)?|dall-e-[23])$/i.test(id)) return ['image', 'known'];
@@ -250,12 +253,20 @@ function resolveModel(
     const voices = /^tts-1(?:-hd)?$/.test(id) ? standardVoices
       : /^gpt-4o-mini-tts(?:-2025-12-15)?$/.test(id) ? miniVoices : undefined;
     // A gateway task or name alone must never activate the speech sender.
-    const speech = manual?.categories?.includes('TEXT-TO-SPEECH') || manual?.supportedModes?.includes('text-to-speech');
-    if (!ark && !nonSpeech.test(id) && (voices || speech) && (!declared.audioTask || declared.audioTask === 'speech')
-        && (!requested?.length || requested.some(mode => audioTask(mode) === 'speech'))) {
-      info.protocol = 'speech';
+    const speech = declared.protocol === 'openai-speech' ||
+      manual?.categories?.includes('TEXT-TO-SPEECH') || manual?.supportedModes?.some(mode => audioTask(mode) === 'speech');
+    const incompatible = nonSpeech.test(id) || /(?:^|[-_/])(?:music|bgm|sfx|sound[-_]effects|speech[-_]to[-_]text)(?:[-_./]|$)/i.test(id);
+    const permitsSpeech = (claim?: CompatibleModelDeclaration) =>
+      (!claim?.modality || claim.modality === 'audio') &&
+      (!claim?.protocol || claim.protocol === 'openai-speech' || claim.protocol === 'speech') &&
+      (!claim?.audioTask || claim.audioTask === 'speech') &&
+      (!claim?.supportedModes?.length || claim.supportedModes.some(mode => audioTask(mode) === 'speech'));
+    if (!ark && !incompatible && (voices || speech) && row?.supportsAudioOutput !== false &&
+        permitsSpeech(declared) && permitsSpeech(row)) {
+      info.protocol = 'openai-speech';
       model.supportedModes = ['text-to-speech'];
-      if (voices && !manual?.capabilities?.voices?.length && !manual?.capabilities?.defaultVoice) {
+      const caps = manual?.capabilities;
+      if (voices && !caps?.voices?.length && !caps?.defaultVoice && !caps?.acceptsVoiceId) {
         model.capabilities = { ...model.capabilities, voices: [...voices], defaultVoice: 'alloy' };
       }
     }

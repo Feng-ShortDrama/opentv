@@ -1,3 +1,4 @@
+import { isSpeechRequest } from './compatible-speech.ts';
 import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import type { CatalogQuery } from './catalog-query.ts';
@@ -3295,14 +3296,13 @@ export class ProviderService {
         const outputs = await saveOutputIfRequested([effect], req.saveToPath);
         return { modelId: model.id, providerId: provider.id, estimatedCostUsd: 0, outputs };
       }
-      if (mode && mode !== 'text-to-speech') throw new ModelUnavailableError(model.id, `TTS cannot generate ${mode}.`);
+      if (!isSpeechRequest(req.mode, req.audioTrackKind)) throw new ModelUnavailableError(model.id, 'TTS requires a speech request.');
       const { voice, blocked } = speechVoiceState(model, { voiceId: req.voice });
       if (blocked) throw new ModelUnavailableError(model.id, `Invalid TTS voice for ${model.id}. 请选择该模型支持的音色。`);
       if (!req.prompt.trim()) throw new Error('Speech text is empty. 请先填写台词。');
-      await req.beforeDispatch?.();
       const speech = await generateCompatibleSpeech({
-        baseUrl: provider.baseUrl, apiKey: provider.apiKey,
-        model, input: req.prompt, voice, signal: req.signal,
+        baseUrl: provider.baseUrl, apiKey: provider.apiKey, model,
+        input: req.prompt, voice, signal: req.signal, beforeDispatch: req.beforeDispatch,
       });
       const outputs = await saveOutputIfRequested([speech], req.saveToPath);
       return { modelId: model.id, voiceId: voice, providerId: provider.id, estimatedCostUsd: 0, outputs };

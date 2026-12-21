@@ -12,7 +12,7 @@ import { createWorkflowProviderAdapter, MissingProviderCredentialsError, Provide
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { getAllowedAspectRatios, reconcileNodeParamsForModel, speechVoiceState } from '../shared/model-capabilities.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
-import { makeValidPng } from './fixtures/media.ts';
+import { makeValidPng, VALID_MP3_BUFFER } from './fixtures/media.ts';
 
 const providerId = 'volcengine-ark';
 const baseUrl = 'https://ark.cn-beijing.volces.com/api/v3';
@@ -214,7 +214,7 @@ test('OPEND-7187 Ark voiceover stays unbound and blocked across graph creation, 
 });
 
 test('OPEND-7130: compatible built-in speech remains usable after a saved voiceover', async context => {
-  const audio = () => new Response('voice', { headers: { 'content-type': 'audio/mpeg' } });
+  const audio = () => new Response(new Uint8Array(VALID_MP3_BUFFER), { headers: { 'content-type': 'audio/mpeg' } });
   const { service, root, calls } = await setup(context, [audio(), audio(), audio()]);
   const model = 'custom-tts';
   const providerId = 'voice';
@@ -254,7 +254,7 @@ test('OPEND-7130: compatible built-in speech remains usable after a saved voiceo
 });
 
 test('OPEND-7187 compatible speech only accepts supported models and voices', async context => {
-  const { service, calls } = await setup(context, [new Response('voice')]);
+  const { service, calls } = await setup(context, [new Response(new Uint8Array(VALID_MP3_BUFFER))]);
   const voice = { id: 'voice', baseUrl: 'https://voice.example' };
   await service.upsertProvider(voice);
   const catalog = await service.listModels({ providerId: voice.id });
