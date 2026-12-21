@@ -86,7 +86,7 @@ export async function runNode(
   const activeEntities = get().getActiveProject()?.entities;
   const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
   const needsReview = Boolean(currentCanvas && targetNode && !Object.keys(overrides ?? {}).length &&
-    reviewRow(currentCanvas, targetNode, models, new Set([nodeId]), activeProject?.aspectRatio).state === 'blocked');
+    reviewRow(currentCanvas, targetNode, models, new Set([nodeId]), activeProject?.aspectRatio).state !== 'run');
   if (targetNode) {
     const validationIssue = validateCanvasNodeInputs(currentCanvas, targetNode, {
       overrides,
@@ -374,7 +374,7 @@ export async function runWorkflow(
   const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
   const requestedIds = new Set(nodeIds ?? activeNodes.map(n => n.id));
   const needsReview = canvas && activeNodes.some(n =>
-    requestedIds.has(n.id) && reviewRow(canvas, n, models, requestedIds, get().getActiveProject()?.aspectRatio).state === 'blocked');
+    requestedIds.has(n.id) && reviewRow(canvas, n, models, requestedIds, get().getActiveProject()?.aspectRatio).state !== 'run');
   const issues: WorkflowErrors['issues'] = [];
   const reportBlockedWorkflow = (reason: string) => {
     trackUiClick('canvas_run', 'run_blocked', {

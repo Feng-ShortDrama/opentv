@@ -1,3 +1,4 @@
+import { usesRunway } from '../../shared/runway.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import type { CanvasNode } from '../../shared/types.ts';
 import type { ExecutionOptions } from './execution-guard.ts';
@@ -28,4 +29,10 @@ export function bindExecutionProvider(node: CanvasNode, options: ExecutionOption
     node: requiredProviderId ? { ...node, data: { ...node.data, providerId: requiredProviderId } } : node,
     requiredProviderId,
   };
+}
+
+export function requireUpscaleReview(node: CanvasNode, options: ExecutionOptions) {
+  if (node.type === 'image' && usesRunway(node.data) && (!options.upscales?.has(node.id) || (node.data.batchCount ?? 1) !== 1)) {
+    throw new NodeValidationError('Review the Runway upscale before running.');
+  }
 }

@@ -1,3 +1,4 @@
+import { runwayModel, usesRunway } from '@shared/runway';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
@@ -69,11 +70,7 @@ import {
   removePresetPromptSnippet,
   toggleNodeStylePreset,
 } from '@shared/node-presets';
-import {
-  atlasUpscalerForNode,
-  getCostSavingsBadge,
-  validUpscaleSpec,
-} from '@shared/model-presets';
+import { atlasUpscalerForNode, getCostSavingsBadge, validUpscaleSpec } from '@shared/model-presets';
 import {
   audioEditorPrompt,
   audioGenerationPrompt,
@@ -1109,12 +1106,14 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [node, nodeModality, modelId, currentModel, odModelsForModality, providers, accountStatus],
   );
 
-  const upscaler = atlasUpscalerForNode(node.type, node.data, models);
+  const runway = node.type === 'image' && usesRunway(node.data);
+  const setupRunway = runway && !providers.some(p => p.kind === 'runway' && p.enabled && p.hasApiKey);
+  const upscaler = runway ? runwayModel : atlasUpscalerForNode(node.type, node.data, models);
   const effectiveModel = upscaler ?? mappedOpenDesignModel ?? currentModel;
   const scaleOptions = upscaler?.capabilities?.outscales;
   const invalidSpec = upscaler && !validUpscaleSpec(upscaler, node.data.resolution, node.data.outscale);
-  const invalidUpscale = invalidSpec || Boolean(upscaler && mappedOpenDesignModel);
-  const upscaleWarning = !invalidSpec && mappedOpenDesignModel
+  const invalidUpscale = setupRunway || invalidSpec || Boolean(!runway && upscaler && mappedOpenDesignModel);
+  const upscaleWarning = setupRunway ? translations.upscale.setup : !invalidSpec && mappedOpenDesignModel
     ? (isZh ? '请配置 AtlasCloud 密钥或选择其他渠道的高清放大模型。' : 'Configure AtlasCloud or select another upscaler.')
     : scaleOptions
     ? (isZh ? '当前规格不支持，请重新选择放大倍率。' : 'Unsupported setting. Select a new scale.')

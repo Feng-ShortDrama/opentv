@@ -1,3 +1,5 @@
+import type { ProviderService } from '../providers/store.ts';
+import type { UpscaleReview } from '../../shared/runway.ts';
 import { localizeTemplateInputs } from './template-inputs.ts';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -68,7 +70,7 @@ export async function takeFingerprints(store: ProjectStore, projectId: string, i
 }
 
 export async function reviewRun(store: ProjectStore, projectId: string, canvasId: string, scope: WorkflowScope,
-  revision: string, models: readonly ModelDescriptor[], canAccessProject: ProjectAccess): Promise<RunReview> {
+  revision: string, models: readonly ModelDescriptor[], canAccessProject: ProjectAccess, providers: ProviderService): Promise<RunReview> {
   const project = await store.getProject(projectId);
   const canvas = await store.getCanvas(projectId, canvasId);
   if (!revision || revision !== canvas.revision) throw new CanvasRevisionConflictError(revision, canvas.revision ?? '');
@@ -83,7 +85,8 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
     const takes = node.data.takeHistory ?? [];
     const take = takes[node.data.activeTakeIndex ?? takes.length - 1];
     const assets = node.data.outputAssets;
-    if (rows[i].state !== 'run' || node.data.stale || node.data.status !== 'completed' ||
+    const canReuseUpscale = rows[i].state === 'confirm' && ('all' in scope || targets.size > 1);
+    if ((rows[i].state !== 'run' && !canReuseUpscale) || node.data.stale || node.data.status !== 'completed' ||
         !take?.inputFingerprint || !assets?.length || !['image', 'video'].includes(node.type) ||
         take.modelId !== node.data.model || (node.data.providerId && take.providerId !== node.data.providerId)) continue;
     try {
@@ -94,6 +97,7 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
         const absPath = await resolveInputAsset(store, ref.sourceProjectId || projectId, ref.relativePath, canAccessProject);
         await assertValidMediaInputs([{ kind: ref.kind, absPath }]);
       }
+      if (canReuseUpscale) rows[i].reusedUpscale = true;
       rows[i].state = 'reuse';
       verified.set(node.id, input);
     } catch {
@@ -106,7 +110,8 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
     for (const edge of canvas.edges) {
       const downstream = edge.source === row.id && byId.get(edge.target);
       if (downstream && downstream.state === 'reuse') {
-        downstream.state = 'run';
+        downstream.state = downstream.reusedUpscale ? 'confirm' : 'run';
+        delete downstream.reusedUpscale;
         verified.delete(downstream.id);
         pending.push(downstream);
       }
@@ -117,6 +122,17 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
   const inputs = [];
   for (const [i, node] of nodes.entries()) {
     const model = reviewModel(node, models);
+    if (rows[i].state === 'confirm') {
+      const { model, providerId, outscale, batchCount, mode, resolution } = node.data;
+      const local = await localizeTemplateInputs(store, project, canvas, node, planned, canAccessProject);
+      const refs = collectConsumedNodeMediaRefs(local, node, { entities: project.entities, plannedUpstreamNodeIds: planned });
+      if (refs.length !== 1 || mode !== 'upscale' || resolution !== undefined || (batchCount ?? 1) !== 1 ||
+          canvas.edges.some(edge => edge.target === node.id && planned.has(edge.source))) {
+        throw new NodeValidationError('Prepare one source image before upscaling.');
+      }
+      const file = await resolveInputAsset(store, refs[0].sourceProjectId || projectId, refs[0].relativePath, canAccessProject);
+      rows[i].upscale = await providers.reviewRunway([projectId, canvasId, node.id], file, model, providerId, outscale);
+    }
     const input = verified.get(node.id) ?? fingerprint(await captureRunInputs(store, project, canvas, node, canAccessProject, planned));
     const alternatives = rows[i].choices.flatMap(choice => choice.model
       ? models.filter(m => m.id === choice.model && m.providerId === model?.providerId)
@@ -133,19 +149,25 @@ export function confirmRun(review: RunReview, confirmation: RunConfirmation, can
   const invalid = () => new NodeValidationError('画布、输入或可用规格已变化，请重新检查。 Recheck the canvas, inputs and available settings.');
   if (!confirmation || review.signature !== confirmation.signature || !confirmation.selections ||
       typeof confirmation.selections !== 'object' || Array.isArray(confirmation.selections)) throw invalid();
+  const upscales = new Map<string, UpscaleReview>();
   const overrides = new Map<string, RunChoice>();
   const nodeIds: string[] = [];
   for (const row of review.rows) {
     if (row.state === 'reuse') continue;
     nodeIds.push(row.id);
+    if (row.upscale) {
+      const retry = confirmation.retries?.[row.id];
+      if ((retry !== undefined || !row.upscale.resume) && retry !== row.upscale.retry) throw invalid();
+      upscales.set(row.id, { ...row.upscale, confirmedRetry: retry });
+    }
     if (row.state !== 'blocked') continue;
     const index = confirmation.selections[row.id];
     if (!Object.hasOwn(confirmation.selections, row.id) || !Number.isInteger(index) || !row.choices[index]) throw invalid();
     overrides.set(row.id, row.choices[index]);
   }
-  if (!nodeIds.length || !overrides.size || Object.keys(confirmation.selections).length !== overrides.size) throw invalid();
+  if (!nodeIds.length || (!upscales.size && !overrides.size && !review.rows.some(row => row.reusedUpscale)) || Object.keys(confirmation.selections).length !== overrides.size) throw invalid();
   const snapshot = { ...canvas, nodes: canvas.nodes.map(n => applyNodeOverrides(n, { ...overrides.get(n.id) })) };
   const issue = validateCanvasWorkflowInputs(snapshot, nodeIds, 'zh-CN', project.entities, models);
   if (issue) throw new NodeValidationError(issue.message, issue.code);
-  return { nodeIds, overrides, snapshot };
+  return { nodeIds, overrides, snapshot, upscales };
 }

@@ -153,7 +153,7 @@ function probeBmp(buf: Uint8Array, view: DataView): ImageDimensions | undefined 
   return undefined;
 }
 
-function probeJpeg(buf: Uint8Array, view: DataView): ImageDimensions | undefined {
+function probeJpeg(buf: Uint8Array, view: DataView, orient: boolean): ImageDimensions | undefined {
   if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return undefined;
   let offset = 2;
   let exifOrientation: number | undefined;
@@ -193,7 +193,7 @@ function probeJpeg(buf: Uint8Array, view: DataView): ImageDimensions | undefined
       const codedHeight = view.getUint16(offset + 3, false);
       const codedWidth = view.getUint16(offset + 5, false);
       const swapsAxes = exifOrientation !== undefined && exifOrientation >= 5 && exifOrientation <= 8;
-      return swapsAxes
+      return orient && swapsAxes
         ? validPair(codedHeight, codedWidth)
         : validPair(codedWidth, codedHeight);
     }
@@ -203,13 +203,13 @@ function probeJpeg(buf: Uint8Array, view: DataView): ImageDimensions | undefined
   return undefined;
 }
 
-export function probeImageBufferDimensions(buffer: Uint8Array | Buffer): ImageDimensions | undefined {
+export function probeImageBufferDimensions(buffer: Uint8Array | Buffer, orient = true): ImageDimensions | undefined {
   if (!buffer || buffer.byteLength < 4) return undefined;
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   return (
     probePng(bytes, view) ??
-    probeJpeg(bytes, view) ??
+    probeJpeg(bytes, view, orient) ??
     probeWebp(bytes, view) ??
     probeGif(bytes, view) ??
     probeBmp(bytes, view)

@@ -1,4 +1,5 @@
-import type { NodeModelValidationContext } from '../workflows/executor.ts';
+import { runwayModel, runwayProviderId, runwayUrl, usesRunway, type UpscaleReview } from '../../shared/runway.ts';
+import type { NodeModelValidationContext, ProviderGatewayLike } from '../workflows/executor.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
 import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
 import { currentGeneration } from '../generation-tracking.ts';
@@ -189,6 +190,8 @@ export interface TextGenerationResult extends AtlasTextResponse {
 }
 
 export interface ImageGenerationRequest {
+  upscaleReview?: UpscaleReview;
+  beforeResume?: () => Promise<void>;
   beforeDispatch?: () => Promise<void>;
   requiredProviderId?: string;
   model?: string;
@@ -330,13 +333,9 @@ const MODALITY_ZH: Record<ModelModality, string> = {
 };
 
 export function providerNeedsApiKey(provider: ProviderConfig): boolean {
-  if (provider.kind === 'atlascloud' || provider.kind === 'fal' || provider.kind === 'wavespeed') {
-    return !provider.apiKey?.trim();
-  }
-  if (provider.kind === 'openai-compatible' && requiresCompatibleKey(provider.id, provider.baseUrl)) {
-    return !provider.apiKey?.trim();
-  }
-  return false;
+  const required = ['runway', 'atlascloud', 'fal', 'wavespeed'].includes(provider.kind) ||
+    (provider.kind === 'openai-compatible' && requiresCompatibleKey(provider.id, provider.baseUrl));
+  return required && !provider.apiKey?.trim();
 }
 
 export function isByokProviderReady(provider: ProviderConfig): boolean {
@@ -647,6 +646,7 @@ function buildDefaultProviders(): ProviderConfig[] {
       notes: '1/10th cost video & image models (MiniMax H3, HappyWan, Kling, Magi-2, Seedance, Nano Banana).',
       updatedAt: now,
     },
+    { id: runwayProviderId, kind: 'runway', name: 'Runway Upscale', enabled: false, baseUrl: runwayUrl, updatedAt: now },
     {
       id: 'fal',
       kind: 'fal',
@@ -890,9 +890,14 @@ export class ProviderService {
     return provider.apiKey?.trim() || (provider.kind === 'openai-compatible' ? '' : undefined);
   }
 
+  async reviewRunway(ids: string[], file: string, model?: string, providerId?: string, scale?: number) {
+    const { reviewRunway, runwayProvider } = await import('./runway.ts');
+    return reviewRunway(this.configPath, runwayProvider(await this.loadInternalProviders(), model, providerId), ids, file, scale);
+  }
+
   async listProviderDiagnostics() {
     return (await this.loadInternalProviders()).map(({ kind, enabled, apiKey, baseUrl }) => ({
-      kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video'].includes(kind)
+      kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video', 'runway'].includes(kind)
         ? kind : 'unknown',
       enabled: enabled === true,
       hasApiKey: isConfigured(apiKey),
@@ -1123,6 +1128,7 @@ export class ProviderService {
                   : 'openai-compatible');
 
       const nextBaseUrl = (input.baseUrl ?? prev?.baseUrl)?.trim() || undefined;
+      if ((id === runwayProviderId) !== (kind === 'runway') || (kind === 'runway' && nextBaseUrl !== runwayUrl)) throw new Error('Invalid Runway endpoint.');
       const rebound = prev && (kind !== prev.kind || nextBaseUrl !== (prev.baseUrl?.trim() || undefined));
       if (rebound && (prev?.apiKey?.trim() || hasEncryptedKey(stored)) && input.apiKey === undefined) {
         throw new MissingProviderCredentialsError(
@@ -1355,7 +1361,9 @@ export class ProviderService {
       }
       let models: ModelDescriptor[];
       let catalogError: unknown;
-      if (provider.kind === 'atlascloud') {
+      if (provider.kind === 'runway') {
+        models = await (await import('./runway.ts')).testRunway(baseUrl, apiKey);
+      } else if (provider.kind === 'atlascloud') {
         if (!input.catalogOnly && input.apiKey === undefined) return testAtlasCloudConnection({ baseUrl, apiKey });
         try {
           models = await fetchAtlasCloudModels({ baseUrl, apiKey, preview: true });
@@ -1561,6 +1569,7 @@ export class ProviderService {
           warnings.push(...result.warnings);
           return annotateProviderModels(p, result.models);
         }
+        if (p.kind === 'runway') return annotateProviderModels(p, [runwayModel]);
         if (p.kind === 'atlascloud') {
           const models = await fetchAtlasCloudModels({
             onCatalogFailure: reportFailure,
@@ -1686,6 +1695,10 @@ export class ProviderService {
     }
     const providers = await this.loadInternalProviders();
     checkSavedKey(providers, explicitProviderId);
+    if (usesRunway({ model: rawId, providerId: explicitProviderId })) {
+      if (fallbackModality !== 'image') throw new NodeValidationError('Runway only supports image upscale.');
+      return { model: runwayModel, provider: (await import('./runway.ts')).runwayProvider(providers, rawId, explicitProviderId) };
+    }
     if (!rawId && (fallbackModality === 'image' || fallbackModality === 'video')) {
       const selected = providers.find(p => p.enabled && p.id === explicitProviderId);
       if (selected?.kind === 'openai-compatible') {
@@ -2381,6 +2394,7 @@ export class ProviderService {
     const retainBinding = h3 && ('previousModel' in input ? input.previousModel?.trim() === rawModel : h3.id !== rawModel);
     const rawProviderId = input.providerId?.trim() || (retainBinding && input.previousProviderId?.trim()) || '';
     const modeLower = (input.mode ?? '').trim().toLowerCase();
+    if (usesRunway(input)) return { model: rawModel, providerId: rawProviderId };
     if ((rawModel || rawProviderId === 'atlascloud') && atlasUpscalerForNode(input.nodeType, input)) {
       return { model: rawModel || undefined, providerId: 'atlascloud' };
     }
@@ -2801,6 +2815,8 @@ export class ProviderService {
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'image', model.id);
+    if (provider.kind === 'runway') return (await import('./runway.ts')).upscale(req, provider, this.configPath);
+    if (req.upscaleReview) throw new NodeValidationError('Runway provider changed.');
     req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
     checkCompatibleLimits(model, req);
     if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
@@ -3597,29 +3613,13 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       };
     },
 
-    async generateImage(input: {
-      beforeDispatch?: () => Promise<void>;
-      requiredProviderId?: string;
-      model?: string;
-      providerId?: string;
-      prompt: string;
-      negativePrompt?: string;
-      aspectRatio?: string;
-      resolution?: string;
-      background?: 'auto' | 'opaque' | 'transparent';
-      outscale?: number;
-      imagePaths?: string[];
-      consistencyImagePaths?: string[];
-      seed?: number;
-      mode?: string;
-      idempotencyKey?: string;
-      onProgress?: (progress: number, message?: string) => void;
-      signal?: AbortSignal;
-    }) {
+    async generateImage(input: Parameters<ProviderGatewayLike['generateImage']>[0]) {
       let imgStatusPolls = 0;
       let imgDirectProgress = false;
       const imgStartedAt = Date.now();
       const res = await service.generateImage({
+        upscaleReview: input.upscaleReview,
+        beforeResume: input.beforeDispatch,
         beforeDispatch: input.beforeDispatch,
         requiredProviderId: input.requiredProviderId,
         model: input.model,

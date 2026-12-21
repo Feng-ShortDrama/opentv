@@ -585,7 +585,7 @@ export interface AssetItem extends AssetRef {
 
 export type ProviderKind =
   | 'opendesign-account'
-  | 'atlascloud'
+  | 'atlascloud' | 'runway'
   | 'openai-compatible'
   | 'fal'
   | 'wavespeed'
