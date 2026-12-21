@@ -9,6 +9,8 @@ import {
   openDesignModelSupportsRequest, speechVoicePatch, speechVoiceState,
 } from './model-capabilities.ts';
 import { validUpscaleSpec } from './model-presets.ts';
+import { videoSourceUrl, videoUpscaleProtocol } from './video-upscale.ts';
+import { runwayProviderId, runwayUrl } from './runway.ts';
 import type {
   CanvasNodeData, ModelCatalogWarning, ModelDescriptor, ModelModality, ProviderConfig,
 } from './types.ts';
@@ -73,6 +75,9 @@ function providerReady(provider: ProviderConfig, model: ModelDescriptor, catalog
     if (!provider.baseUrl?.trim()) return false;
     if (model.modality !== 'video' && !requiresCompatibleKey(provider.id, provider.baseUrl) && model.compatible?.protocol !== 'elevenlabs-sfx' &&
         model.compatible?.protocol !== 'elevenlabs-music') return true;
+  } else if (provider.kind === 'runway') {
+    if (provider.id !== runwayProviderId || provider.baseUrl !== runwayUrl ||
+        model.compatible?.protocol !== 'runway-video-upscale') return false;
   } else if (provider.kind !== 'atlascloud') return false;
   return Boolean(provider.hasApiKey || provider.apiKey?.trim());
 }
@@ -144,6 +149,12 @@ function matchesRequest(model: ModelDescriptor, provider: ProviderConfig, reques
   if (videos > (model.capabilities?.maxInputVideos ?? 1)) return false;
   const declared = model.compatible?.declared;
   if (images > (declared?.maxInputImages ?? Infinity) || videos > (declared?.maxInputVideos ?? Infinity)) return false;
+  const upscale = modality === 'video' && videoUpscaleProtocol(model.id);
+  if (upscale) {
+    if (model.compatible?.protocol !== upscale || mode !== 'upscale' || audio || images ||
+        !validUpscaleSpec(model, data.resolution, data.outscale)) return false;
+    return upscale === 'openrouter-video-upscale' ? !videos && Boolean(videoSourceUrl(data.videoUpscaleUrl)) : videos === 1;
+  }
   if (mode === 'upscale' && data.outscale !== undefined && !model.capabilities?.outscales?.includes(data.outscale)) return false;
   if (modality === 'image') {
     if (audio || videos || (mode !== 'text-to-image' && !images)) return false;

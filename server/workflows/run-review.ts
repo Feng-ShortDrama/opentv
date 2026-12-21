@@ -133,7 +133,7 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
       const media = canvasMediaInputs(node, getOrderedIncomingEntries(local, node.id), planned);
       if (canvas.edges.some(edge => edge.target === node.id && planned.has(edge.source)) ||
           refs.length !== expected || refs.some(ref => ref.kind !== 'video') ||
-          (expected === 1 && (media.directVideoCount !== 1 || media.directAudioCount || media.imageEntries.length))) {
+          (media.directVideoCount !== expected || media.directAudioCount || media.imageEntries.length)) {
         throw new NodeValidationError('Prepare one source video before upscaling.');
       }
       const source = refs.length ? await resolveInputAsset(store, refs[0].sourceProjectId || projectId,

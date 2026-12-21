@@ -364,3 +364,16 @@ test('Runway review requires one video before opening the input or reviewing its
   }
   assert.deepEqual(f.calls, []);
 });
+
+for (const kind of ['image', 'audio'] as const) {
+  test('FLUX review rejects an extra ' + kind + ' before reviewing the link', async t => {
+    const f = await fixture(t, true);
+    const review = t.mock.method(f.service, 'reviewVideoUpscale');
+    const snapshot = structuredClone(f.current);
+    snapshot.nodes[0].data.inputAssets = [{ ...f.asset, kind }];
+    t.mock.method(f.store, 'getCanvas', async () => snapshot);
+    await assert.rejects(f.checked(), /Prepare one source video/);
+    assert.equal(review.mock.callCount(), 0);
+    assert.deepEqual(f.calls, []);
+  });
+}
