@@ -4,7 +4,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiFileMusicLine from 'open-design-ui/icons/file-music-line';
 import { audioExtensions, transcriptionBase, transcriptionFormat, type TranscriptionTarget } from '@shared/file-transcription';
-import { api, ApiError } from '../../api/client';
+import { ApiError } from '../../api/client';
+import { fileTranscriptionApi } from '../../api/file-transcription';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -31,7 +32,7 @@ export default function FileTranscription({ onClose, onInsert }: { onClose: () =
   useEffect(() => {
     if (!providerId) return;
     const controller = new AbortController();
-    api.transcriptionTarget(providerId, controller.signal).then(next => {
+    fileTranscriptionApi.transcriptionTarget(providerId, controller.signal).then(next => {
       if (!controller.signal.aborted) setTarget(next.providerId === providerId ? next : null);
     }).catch(() => {
       if (!controller.signal.aborted) setTarget(null);
@@ -51,7 +52,7 @@ export default function FileTranscription({ onClose, onInsert }: { onClose: () =
     setBusy(true);
     setError('');
     try {
-      const result = await api.transcribeFile(file, {
+      const result = await fileTranscriptionApi.transcribeFile(file, {
         kind: 'audio', count: 1, providerId, name: target.name, host: target.host, model, binding: choice.binding,
       }, controller.signal);
       if (!controller.signal.aborted) setText(result.text);
