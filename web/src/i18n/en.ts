@@ -13,7 +13,7 @@ import { BRAND } from '../../../shared/brand.ts';
 export const en = {
   videoUpscale: {
     url: 'Source video HTTPS URL', source: '1 source video including original audio',
-    local: 'Use one local MP4, up to 30 seconds and 5 MiB after encoding. No temporary uploads.',
+    local: 'Use one local MP4, up to 30 seconds and 5 MB after encoding. It is sent to this channel. No temporary uploads.',
     linkHint: 'Use a public MP4 URL. The canvas saves the link. Local files stay on this device.',
     confirm: 'Once you confirm, the selected channels and their upstream services will receive and process the media below. Charges may apply.',
   },

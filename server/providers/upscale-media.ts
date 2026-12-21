@@ -95,7 +95,7 @@ export async function reviewVideoUpscale(provider: ProviderConfig | undefined, d
     const file = await open(source, 'r');
     try {
       const stat = await file.stat();
-      if (!stat.isFile() || stat.size > maxLocal) throw new NodeValidationError('Runway requires a video under 5 MiB after encoding.', 'upscale_invalid_spec');
+      if (!stat.isFile() || stat.size > maxLocal) throw new NodeValidationError('Runway requires a video of at most 5 MB after encoding.', 'upscale_invalid_spec');
       bytes = await file.readFile({ signal });
       if (bytes.length !== stat.size) throw new NodeValidationError('Source video changed.');
     } finally {

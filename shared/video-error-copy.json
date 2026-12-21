@@ -18,15 +18,21 @@
   "upscale": {
     "video_upscale_url": {
       "zh": "请在高清放大参数中填写一条可公开访问的 HTTPS 视频链接，并移除其他素材。",
-      "en": "Enter one public HTTPS video URL in Upscale settings and remove other media."
+      "en": "Enter one public HTTPS video URL in Upscale settings and remove other media.",
+      "ja-JP": "高画質化の設定に、公開されている動画の HTTPS URL を 1 件入力し、他の素材を削除してください。",
+      "ko-KR": "업스케일링 설정에 공개적으로 접근 가능한 HTTPS 동영상 링크 하나를 입력하고 다른 미디어를 삭제하세요."
     },
     "video_upscale_single": {
       "zh": "请只保留一段源视频，移除其他视频、图片和音频。",
-      "en": "Keep one source video and remove other videos, images and audio."
+      "en": "Keep one source video and remove other videos, images and audio.",
+      "ja-JP": "元の動画を 1 本だけ残し、他の動画、画像、音声を削除してください。",
+      "ko-KR": "원본 동영상 한 개만 남기고 다른 동영상, 이미지, 오디오를 삭제하세요."
     },
     "video_upscale_unsupported": {
-      "zh": "当前渠道暂未支持视频超分。请选择支持视频高清放大的模型。",
-      "en": "This channel does not support video upscaling. Choose a video upscaler."
+      "zh": "当前渠道暂不支持视频高清放大，请选择支持视频高清放大的模型。",
+      "en": "This channel does not support video upscaling. Choose a video upscaler.",
+      "ja-JP": "このチャンネルは動画の高画質化に対応していません。動画の高画質化に対応したモデルを選択してください。",
+      "ko-KR": "현재 채널은 동영상 업스케일링을 지원하지 않습니다. 동영상 업스케일링을 지원하는 모델을 선택하세요."
     }
   }
 }

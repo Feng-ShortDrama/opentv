@@ -111,7 +111,7 @@ export interface ResolvedNodeValidationInput {
 
 const VALIDATION_MESSAGES: Record<
   NodeValidationReasonCode,
-  { zh: string; en: string }
+  { zh: string; en: string } & Partial<Record<NodeValidationLocale, string>>
 > = {
   text_missing_input: {
     zh: '文本节点缺少有效输入，请先填写正文/提示词、选择预设或连接有内容的上游节点。',
@@ -385,7 +385,7 @@ export function validationMessage(
   locale: NodeValidationLocale,
 ): string {
   const entry = VALIDATION_MESSAGES[code];
-  return locale !== 'zh-CN' ? entry.en : entry.zh;
+  return entry[locale] ?? (locale !== 'zh-CN' ? entry.en : entry.zh);
 }
 
 export function imageReferenceModelError(
