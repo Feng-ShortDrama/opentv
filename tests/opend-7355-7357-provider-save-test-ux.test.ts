@@ -259,8 +259,9 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
       compatible: { source, protocol: 'images', declared: { protocol: 'openai-images-edit-json', available: false,
         supportedModes: ['text-to-image'], supportsImageEdits: false, maxInputImages: 0 } },
     }));
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{ id: 'studio-chat', type: 'text' }] }));
     const { server } = await createProviderFixture(t, [
-      { id: 'studio', name: 'Studio', kind: 'openai-compatible', enabled: false, baseUrl, customModels: [
+      { id: 'studio', name: 'Studio', kind: 'openai-compatible', enabled: true, baseUrl, customModels: [
         ...snapshots,
         { id: 'tts-1', modality: 'audio', supportsAudioOutput: false },
         { id: 'my-i2v-video', modality: 'video', available: false, disabledReason: 'Stale mode',
@@ -325,12 +326,16 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
       assert.notEqual(model.available, false);
     }
     // A missing credential must be diagnosed from the current provider, not the old snapshot.
-    t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [] }));
     await server.providers.upsertProvider({ id: 'openai', enabled: true, customModels });
     const listed = await server.providers.listModels({ providerId: 'openai' });
     const current = listed.find(m => m.id === 'name')!;
     assert.match(current.disabledReason!, /API key/i);
     assert.match(current.unavailableReason!, /API key/i);
+    const chat = '[data-model-id="studio-chat"]';
+    await page.waitForSelector(chat);
+    assert.match(await page.$eval(chat + ' .otv-sc-model-meta', el => el.textContent!), /chat-completions/);
+    await page.click(chat + ' button[title="Model capabilities"]');
+    assert.equal(await page.$eval(editor + ' input[list]', el => (el as HTMLInputElement).value), 'studio-chat');
     for (const [address, warning] of [['https://studio.example:8888/v2', /review/i], ['https://other.example/v1', /removes/i]] as const) {
       await page.$eval('input[placeholder="https://api.example.com/v1"]', el => (el as HTMLInputElement).select());
       await page.keyboard.type(address);

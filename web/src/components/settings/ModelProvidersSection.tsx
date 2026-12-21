@@ -956,6 +956,7 @@ export function ModelProvidersSection() {
                     const typeLabel = t.modelDeclaration.types[m.modality] ?? m.modality;
                     const meta = [
                       m.id,
+                      m.compatible?.source !== 'fallback' && m.compatible?.protocol !== 'unsupported' && m.compatible?.protocol,
                       m.priceLabel === 'TBD' && isZh ? '估价待定' : m.priceLabel,
                       !available && m.disabledReason,
                     ].filter(Boolean).join(' · ');
