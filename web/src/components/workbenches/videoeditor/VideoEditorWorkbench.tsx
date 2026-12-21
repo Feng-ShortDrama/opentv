@@ -1,3 +1,5 @@
+import { TimelineStitchNotice } from '../../common/StitchNotice';
+import { timelineSources } from '@shared/stitch-sources';
 import { ExportCancel, downloadExport, exportStage } from '../../common/ExportJobActions';
 import { useI18n } from '../../../store/useI18n';
 import { PortalContainer } from '@/productRoot';
@@ -731,16 +733,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
 
   const nodeTitle = (editorNode && displayNodeLabel(editorNode.data)) || (isZh ? '多轨剪辑器' : 'Video Editor');
 
+  const { clips: videoClips, blocked: noVisuals } = timelineSources(timeline);
   const handleRenderExport = async () => {
-    const videoClips = timeline.clips.filter((c) => c.track === 'video');
-    if (videoClips.length === 0) {
-      pushToast(
-        isZh ? '请先添加至少一个视频或图片片段到时间线' : 'Add at least one video or image clip first',
-        'error',
-      );
-      return;
-    }
-
+    if (noVisuals) return;
     const currentSignature = computeExportSignature(timeline);
     trackUiClick('video_editor', 'render_export', {
       clip_count: videoClips.length,
@@ -922,7 +917,8 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
             variant="primary"
             size="sm"
             loading={checkingSources || rendering}
-            disabled={checkingSources || rendering}
+            disabled={checkingSources || rendering || noVisuals}
+            title={noVisuals ? exportTask.timeline : undefined}
             icon={rendering ? undefined : <RiDownload2Line size={14} aria-hidden="true" />}
             onClick={() => void handleRenderExport()}
             data-testid="render-export-btn"
@@ -987,6 +983,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
 
             <TabsPanel value="canvas" className="otv-ve-bin-panel">
               <div className="otv-ve-bin-scroll">
+                {noVisuals && <TimelineStitchNotice editorId={effectiveNodeId} onClose={requestClose} />}
                 {canvasMediaEntries.length === 0 ? (
                   <div className="otv-ve-bin-empty">
                     <RiStackLine size={22} aria-hidden="true" />

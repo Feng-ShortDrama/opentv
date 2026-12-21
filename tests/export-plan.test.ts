@@ -121,3 +121,14 @@ test('source versions preserve extensions and do not overwrite an existing versi
   assert.deepEqual(rows.map(row => row.version), [2, undefined, 1, 2, 1]);
   assert.ok(rows.every((row, i) => row.asset === videos[i]));
 });
+
+test('OPEND-7634: invalid and audio outputs cannot hide a usable still or count as video', () => {
+  const shot = node('video', 1, 0, '  ', 'voice.wav');
+  shot.data.outputAssets![1].kind = 'audio';
+  const still = node('image', 2, 0, '', 'frame.png');
+  const plan = exportPlan([shot, still]);
+  assert.deepEqual(plan.sources.map(a => a.relativePath), ['frame.png']);
+  assert.equal(plan.duration, 3);
+  assert.equal(plan.missing, 1);
+  assert.deepEqual(exportPlan([shot]).sources, []);
+});

@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import './helpers/connection-results.ts';
 import { assertTurnMetrics, startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
-import { assertLocalDiagnostics, assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
+import { assertEmptyStitches, assertLocalDiagnostics, assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
 import { checkBrowserIdentity } from './helpers/tracking-identity.ts';
 import { launchBrowser } from './helpers/browser.ts';
 import { reportHome } from '../desktop/src/firstFrame.ts';
@@ -3420,12 +3420,8 @@ exec sleep 30`);
       );
       assert.ok(failedStitch, 'Pre-stitch validation failure must emit export_finished with failure outcome');
       assertExportPairs(collector.events, 1, created.project.id);
-      const empty = await fetch(`${url}/api/projects/${created.project.id}/canvases/${created.canvas.id}/stitch?wait=1`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clipPaths: [] }),
-      });
-      assert.equal(empty.status, 400);
-      await handle.tracker.flush();
-      assertExportPairs(collector.events, 2, created.project.id);
+      await assertEmptyStitches(`${url}/api/projects/${created.project.id}/canvases/${created.canvas.id}/stitch?wait=1`,
+        created.project.id, handle.tracker, collector.events);
     } finally {
       await handle.close();
       await collector.close();

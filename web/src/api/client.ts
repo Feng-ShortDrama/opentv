@@ -633,7 +633,7 @@ export const api = {
     }, onSubmitted);
   },
 
-  exportJobResult<T>(job: WorkflowJob) {
+  exportJobResult<T>(job: Pick<WorkflowJob, 'id' | 'projectId'>) {
     return request<{ result?: T }>(`/jobs/${encodeURIComponent(job.id)}?projectId=${encodeURIComponent(job.projectId)}`, { cache: 'no-store' });
   },
 
