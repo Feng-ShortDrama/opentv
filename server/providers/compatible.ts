@@ -701,6 +701,7 @@ export async function generateCompatibleSpeech(opts: {
   if (blocked) throw new Error(`Invalid TTS voice for ${model.id}.`);
   opts.signal?.throwIfAborted();
   await opts.beforeDispatch?.();
+  opts.signal?.throwIfAborted();
   const timeout = AbortSignal.timeout(120_000);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   const format = opts.responseFormat?.trim() || 'mp3';

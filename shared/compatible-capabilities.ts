@@ -59,7 +59,7 @@ export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclar
   const images = limit(caps.max_input_images ?? caps.maxInputImages);
   return {
     protocol: compatibleProtocols.find(name => name === protocol),
-    modality: modality(row.modality) ?? modality(row.type) ?? modality(row.task) ?? (task ? 'audio' : output),
+    modality: modality(row.modality) ?? modality(row.type) ?? modality(row.task) ?? output,
     audioTask: task,
     available: flag(row.available, row.enabled, caps.available, caps.enabled,
       row.disabled === true || caps.disabled === true ? false : undefined),
