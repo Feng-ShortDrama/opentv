@@ -257,6 +257,7 @@ export const en = {
     frameUploadFailed: 'Could not upload the frame.',
     frameConflict: 'This model can’t combine keyframes with reference images.',
     switchToReference: 'Switch to Reference',
+    willSwitchToModel: (model: string) => `Will switch to ${model}`,
     firstFrameRatioHint: 'The output aspect ratio matches the first frame.',
     matchSourceVideo: 'Match source',
     sourceVideoRatioHint: 'The extension keeps the source video’s aspect ratio.',

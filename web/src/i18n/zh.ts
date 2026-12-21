@@ -256,6 +256,7 @@ export const zh = {
     frameUploadFailed: '帧图片上传失败。',
     frameConflict: '当前模型不能同时使用首尾帧和参考图。',
     switchToReference: '切换到全能参考',
+    willSwitchToModel: (model: string) => `将切换到 ${model}`,
     firstFrameRatioHint: '输出比例跟随首帧图片。',
     matchSourceVideo: '跟随原片',
     sourceVideoRatioHint: '续写视频的画幅与原片一致。',

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { Button } from 'open-design-ui/button';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { classifyDroppedFile } from '@shared/asset-drop';
@@ -96,19 +96,25 @@ export function FrameInput({ nodeId, role, action, request }: {
   );
 }
 
-export function FrameConflict({ action, active, onSwitch }: {
+export function FrameConflict({ action, active, nextLabel, onSwitch }: {
   action: RefObject<HTMLButtonElement | null>;
   active: boolean;
+  nextLabel?: string;
   onSwitch: () => void;
 }) {
   const copy = useI18n().workspace;
+  const hintId = useId();
+  const hint = nextLabel && copy.willSwitchToModel(nextLabel);
   return (
     <div role="alert" className="otv-dock-status-banner" data-testid="dock-frame-conflict">
       {copy.frameConflict}
-      <Button ref={action} size="xs" type="button" variant="secondary"
-        data-run-input={active ? 'reference' : undefined} onClick={onSwitch}>
-        {copy.switchToReference}
-      </Button>
+      <div className="otv-frame-switch">
+        <Button ref={action} size="xs" type="button" variant="secondary" aria-describedby={hint ? hintId : undefined}
+          data-run-input={active ? 'reference' : undefined} onClick={onSwitch}>
+          {copy.switchToReference}
+        </Button>
+        {hint && <small id={hintId} title={hint}>{hint}</small>}
+      </div>
     </div>
   );
 }

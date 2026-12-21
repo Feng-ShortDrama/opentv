@@ -7,6 +7,7 @@ import test from 'node:test';
 import type { HTTPRequest, Page } from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import { compatibleCatalog, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
+import { CURATED_MODELS } from '../shared/model-presets.ts';
 import { makeValidPng } from './fixtures/media.ts';
 import { browserTestConfig, resolveChromeBinary } from './helpers/browser.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
@@ -47,7 +48,7 @@ async function selectUntypedWebp(page: Page) {
   });
 }
 
-for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict', 'explicit', 'autosave', 'empty-mime']) {
+for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict', 'conflict-same', 'explicit', 'autosave', 'empty-mime']) {
   test(`OPEND-7634: repair blocked ${scenario} input without submitting`, async t => {
     const executablePath = resolveChromeBinary();
     if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
@@ -63,7 +64,13 @@ for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict', 'exp
     const type = scenario === 'prompt' ? 'image' : 'video';
     const providerId = 'custom-runway';
     const model = 'veo3.1';
-    const inputAssets = scenario === 'conflict' ? await Promise.all([10, 80, 150].map(color =>
+    const conflict = scenario.startsWith('conflict');
+    const frameModel = 'sand-ai/magi-2/image-to-video';
+    if (scenario === 'conflict-same') {
+      const models = CURATED_MODELS.filter(m => m.id === frameModel).map(m => ({ ...m, supportsReferenceImages: true }));
+      t.mock.method(studio.providers, 'listModelsWithWarnings', async () => ({ models, warnings: [] }));
+    }
+    const inputAssets = conflict ? await Promise.all([10, 80, 150].map(color =>
       studio.store.saveAssetBuffer(project.id, { filename: color + '.png', buffer: makeValidPng(color, 120, 150), kind: 'image' })
     )) : [];
     if (scenario === 'explicit') {
@@ -90,7 +97,7 @@ for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict', 'exp
           label: 'Shot 1', nodeType: type, status: 'idle', aspectRatio: '16:9', inputAssets,
           mode: type === 'image' ? 'text-to-image' :
             ['first', 'autosave', 'empty-mime'].includes(scenario) ? 'image-to-video' : 'first-last-frame',
-          ...(scenario === 'conflict' ? { model: 'sand-ai/magi-2/image-to-video' } : {}),
+          ...(conflict ? { model: frameModel } : {}),
           ...(scenario === 'explicit' ? { model, providerId } : {}),
         },
       }], edges: [],
@@ -131,13 +138,29 @@ for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict', 'exp
       await page.keyboard.type('A rainy street');
       await page.waitForSelector(highlighted, { hidden: true });
       assert.equal(await page.$eval('.otv-dock-prompt-input', el => el.textContent), 'A rainy street');
-    } else if (scenario === 'conflict') {
+    } else if (conflict) {
       const button = '[data-testid="dock-frame-conflict"] button';
       assert.ok(await page.$(button));
+      const preview = await page.$eval(button, el => {
+        const hint = el.parentElement?.querySelector('small');
+        return hint && { text: hint.textContent, below: hint.getBoundingClientRect().top >= el.getBoundingClientRect().bottom };
+      });
+      const saved = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/canvases/' + canvas.id)
+        && !!r.request().postData()?.includes('reference-to-video') && r.ok());
       await page.locator(button).click();
+      await saved;
       await page.waitForSelector('[data-testid="dock-frame-conflict"]', { hidden: true });
       assert.match(await page.$eval('[data-testid="dock-modes-btn"]', el => el.textContent ?? ''), /全能参考|Reference/);
       assert.equal((await page.$$('.otv-dock-ref-thumb')).length, 3);
+      const next = (await studio.store.getCanvas(project.id, canvas.id)).nodes[0].data.model;
+      if (scenario === 'conflict-same') {
+        assert.equal(next, frameModel);
+        assert.equal(preview, null);
+      } else {
+        assert.ok(next && next !== frameModel);
+        const label = await page.$eval('[data-testid="dock-models-btn"] .otv-dock-inline-label', el => el.textContent);
+        assert.deepEqual(preview, { text: 'Will switch to ' + label, below: true });
+      }
     } else {
       await checkFocus('first_frame');
       const saved = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/canvases/' + canvas.id)
