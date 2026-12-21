@@ -191,7 +191,7 @@ function resolveModel(
     // A gateway task or name alone must never activate the speech sender.
     const speech = manual?.categories?.includes('TEXT-TO-SPEECH') || manual?.supportedModes?.includes('text-to-speech');
     if (!ark && !nonSpeech.test(id) && (voices || speech) && (!declared.audioTask || declared.audioTask === 'speech')
-        && (!requested?.length || requested.includes('text-to-speech'))) {
+        && (!requested?.length || requested.some(mode => audioTask(mode) === 'speech'))) {
       info.protocol = 'speech';
       model.supportedModes = ['text-to-speech'];
       if (voices && !manual?.capabilities?.voices?.length && !manual?.capabilities?.defaultVoice) {

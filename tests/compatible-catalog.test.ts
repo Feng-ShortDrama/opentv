@@ -109,8 +109,8 @@ test('manual and gateway video capabilities only narrow the actual Ark sender mo
 
 test('task names cannot grant TTS to music, effects, transcription or unknown speech models', () => {
   const rows = readCompatibleCatalog([
-    { id: 'tts-1' }, { id: 'studio-music' }, { id: 'studio-sfx' }, { id: 'whisper-1' },
-    { id: 'voice', type: 'tts' }, { id: 'tts-1-hd', type: 'transcription' },
+    { id: 'tts-1', supported_modes: ['tts'] }, { id: 'studio-music' }, { id: 'studio-sfx' }, { id: 'whisper-1' },
+    { id: 'voice', type: 'tts', supported_modes: ['tts'] }, { id: 'tts-1-hd', type: 'transcription' },
   ]);
   const models = compatibleCatalog(relay, rows);
   assert.ok(models.every(m => m.modality === 'audio'));

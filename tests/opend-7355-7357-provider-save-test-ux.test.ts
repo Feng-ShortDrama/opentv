@@ -501,7 +501,7 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
       const badge = fallback + ' [data-testid="model-type-unconfirmed"]';
       await page.hover(badge);
       assert.equal(await page.$eval(badge, el => el.textContent), '类型待确认');
-      assert.match(await page.$eval(badge, el => el.getAttribute('title') ?? ''), /文本模型.*照常使用/);
+      assert.match(await page.$eval(badge, el => el.getAttribute('title') ?? ''), /未提供.*模型类型.*文本模型/);
       assert.ok(await page.$(fallback + ' button.otv-sc-default-btn:enabled'));
 
       // Search must reach models outside the first batch, even without expanding it.
