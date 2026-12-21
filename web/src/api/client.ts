@@ -1,3 +1,4 @@
+import { fileTranscriptionApi } from './file-transcription';
 import type { CreateSessionInput, UpdateAgentSessionPatch } from '@shared/agent-session-utils';
 import type { Locale } from '../i18n/locale';
 import type { StitchOptions } from './stitch-options';
@@ -346,6 +347,7 @@ async function readAccount(data: unknown, recheck = true): Promise<AccountStatus
 const draftScopeHeaders = { 'X-OpenTV-Draft-Scope': '1' };
 
 export const api = {
+  ...fileTranscriptionApi(request),
   async getHealth(): Promise<HealthResponse> {
     return request<HealthResponse>('/health');
   },
@@ -792,13 +794,11 @@ export const api = {
   },
 
   async getUsageAnalytics(): Promise<UsageAnalyticsSummary> {
-    const data = await request<unknown>('/analytics/usage');
-    return unwrap<UsageAnalyticsSummary>(data, 'summary');
+    return unwrap<UsageAnalyticsSummary>(await request('/analytics/usage'), 'summary');
   },
 
   async listProviders(): Promise<ProviderConfig[]> {
-    const data = await request<unknown>('/providers');
-    return unwrap<ProviderConfig[]>(data, 'providers');
+    return unwrap<ProviderConfig[]>(await request('/providers'), 'providers');
   },
 
   async upsertProvider(provider: ProviderSaveInput): Promise<ProviderConfig> {
