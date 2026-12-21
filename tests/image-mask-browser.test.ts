@@ -106,7 +106,21 @@ for (const locale of ['zh-CN', 'en-US'] as const) test('image mask upload, previ
   await page.$eval(selector, el => (el as HTMLElement).click());
   await page.waitForSelector(preview);
   assert.ok(await page.$eval(row, el => el.scrollWidth <= el.clientWidth + 1));
-  await page.click('[data-testid="dock-run-btn"]');
+  const run = '[data-testid="dock-run-btn"]';
+  await page.waitForSelector(run + ':enabled', { visible: true });
+  assert.ok(await page.$eval(run, async button => {
+    // Sample the first paint after layout, before the voice orb's deferred placement can hide an overlap.
+    await new Promise<void>(resolve => {
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(button);
+    });
+    const rect = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }), 'Generate must receive the click at its center');
+  await page.click(run);
   await page.waitForSelector('[data-testid="app-confirmation"]');
   if (screenshots) await page.screenshot({ path: path.join(screenshots, locale + '-confirm.png') });
   const disclosure = await answerAppConfirmation(page, 'cancel');
