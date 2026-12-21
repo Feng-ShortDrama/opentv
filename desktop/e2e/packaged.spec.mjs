@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { compareVersions } from '../../shared/desktop-version.ts';
 import { checkLoopbackConnections, packagedChecks, sampleMemory } from './startup.mjs';
 import { mediaEnv } from './lifecycle.mjs';
 import { seedProject, verifyProject } from './install.mjs';
@@ -96,29 +97,52 @@ test('installed sidecar, MCP, media, saved project and clean restart', async ({ 
   await verifyProject(seed, desktop.config);
 });
 
+const draftKey = 'od.opentv.v1.homeDraft';
+
+function legacyPublicDrafts(desktop) {
+  return desktop.env.OPENTV_E2E_PUBLIC_VERSION === version && compareVersions(version, '0.1.9') <= 0;
+}
+
 async function storedDraft(session) {
-  return new Map(await rendererEntries(session)).get('od.opentv.v1.homeDraft');
+  return new Map(await rendererEntries(session)).get(draftKey);
 }
 
 async function fillDraft(desktop, session, value) {
-  if (!desktop.env.OPENTV_E2E_PUBLIC_VERSION) return draftInput(session).fill(value);
+  if (!legacyPublicDrafts(desktop)) return draftInput(session).fill(value);
 
   // Older public builds have no readiness attribute and never replay early edits.
-  // Clear a missed edit so filling the same text triggers a fresh change event.
+  // Force a change on the next attempt, including when clearing a draft.
   const input = session.ui('home-composer-input');
   await expect.poll(async () => {
     await input.fill(value);
     const stored = await storedDraft(session);
-    if (stored !== value) await input.clear();
+    if (stored !== value) await input.fill(value === '' ? ' ' : '');
     return stored;
   }).toBe(value);
 }
 
 async function expectDraft(desktop, session, value) {
-  if (!desktop.env.OPENTV_E2E_PUBLIC_VERSION) return expect(draftInput(session)).toHaveValue(value);
+  if (!legacyPublicDrafts(desktop)) return expect(draftInput(session)).toHaveValue(value);
 
-  // An empty input alone could match before the saved draft has loaded.
+  // A missing key must not count as a persisted empty string.
   await expect.poll(() => storedDraft(session)).toBe(value);
+  if (value === '') {
+    // Older builds render an empty input before hydration. Observe the actual
+    // draft read on reload without changing storage or the value returned.
+    await session.page.addInitScript(key => {
+      const getItem = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (name) {
+        const result = getItem.call(this, name);
+        if (name === key) {
+          Storage.prototype.getItem = getItem;
+          requestAnimationFrame(() => { window.draftRead = result; });
+        }
+        return result;
+      };
+    }, draftKey);
+    await session.page.reload();
+    await session.page.waitForFunction(() => window.draftRead === '');
+  }
   await expect(session.ui('home-composer-input')).toHaveValue(value);
 }
 

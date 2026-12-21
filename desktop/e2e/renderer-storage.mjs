@@ -5,12 +5,18 @@ export function draftInput(session) {
 
 export async function rendererStorage(session, method, params = {}) {
   const client = await session.page.context().newCDPSession(session.page);
+  let sent = false;
   try {
-    return await client.send(method, {
+    const result = await client.send(method, {
       storageId: { securityOrigin: session.origin, isLocalStorage: true }, ...params,
     });
+    sent = true;
+    return result;
   } finally {
-    await client.detach();
+    await client.detach().catch(error => {
+      // Preserve the original command failure if the target disconnected.
+      if (sent) throw error;
+    });
   }
 }
 
