@@ -5,8 +5,14 @@ export interface ModelOutputProfile {
   resolution: string;
 }
 
+export type CompatibleProtocol =
+  | 'chat-completions' | 'images' | 'ark-images' | 'ark-video' | 'speech' | 'unsupported'
+  | 'openai-images-edit' | 'openai-images-edit-json' | 'openai-videos' | 'agnes-video'
+  | 'elevenlabs-music' | 'elevenlabs-sfx' | 'openai-speech' | 'openai-transcription';
+
 /** Provider-scoped claims, never permission to dispatch. Zero is an explicit input limit. */
 export interface CompatibleModelDeclaration {
+  protocol?: CompatibleProtocol;
   modality?: ModelModality;
   available?: boolean;
   supportedModes?: string[];
@@ -22,7 +28,7 @@ export interface CompatibleModelDeclaration {
 
 export interface CompatibleModelInfo {
   source: 'manual' | 'catalog' | 'known' | 'name' | 'fallback';
-  protocol: 'chat-completions' | 'images' | 'ark-images' | 'ark-video' | 'speech' | 'unsupported';
+  protocol: CompatibleProtocol;
   declared: CompatibleModelDeclaration;
 }
 
