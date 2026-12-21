@@ -425,3 +425,112 @@ test('mask preview follows canvas input order, deduplicates and keeps locked ima
   assert.deepEqual(images.map(i => i.relativePath), [source.relativePath, reference.relativePath, entities[0].refAssetPath]);
   assert.equal(collectConsumedNodeMediaRefs(graph, node, { entities }).at(-1)?.relativePath, imageMask.relativePath);
 });
+
+test('environment-only image channels retain their mask binding across discovery and execution', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'env-mask-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = t.mock.property(process, 'env');
+  env.env = { HOME: root, USERPROFILE: root, PATH: env.env.PATH, NODE_TEST_CONTEXT: env.env.NODE_TEST_CONTEXT,
+    OPENTV_HOME: root, OPENAI_API_KEY: 'fixture', OPENROUTER_API_KEY: 'fixture',
+    OPENAI_COMPATIBLE_BASE_URL: baseUrl, OPENAI_COMPATIBLE_API_KEY: 'fixture' };
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const service = new ProviderService(path.join(root, 'config.json'));
+  const selected = 'openai-compatible';
+  const posts: Request[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/models')) return Response.json({ data: [{ id: model }] });
+    posts.push(new Request(url, init));
+    return Response.json(result);
+  });
+  const [entry] = await service.listModels({ providerId: selected, modality: 'image' });
+  const providers = await service.listProviders();
+  const route = maskDestination(providers.find(p => p.id === selected), entry)!.route;
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'From environment' });
+  const [source, mask] = await Promise.all([png, maskPng()].map(buffer =>
+    store.saveAssetBuffer(project.id, { buffer, kind: 'image', filename: 'image.png' })));
+  const { node } = await store.addNode(project.id, canvas.id, { type: 'image', data: {
+    model, prompt, providerId: selected, mode: 'image-to-image', inputAssets: [source],
+    imageMask: { relativePath: mask.relativePath, source: source.relativePath, imageCount: 1, route },
+  } });
+  t.mock.timers.tick(1000);
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  await executor.runWorkflow(project.id, canvas.id, { all: true });
+  assert.deepEqual(posts.map(p => p.url), [baseUrl + '/images/edits']);
+  assert.ok((await posts[0].formData()).has('mask'));
+  const refreshed = await service.listProviders();
+  for (const id of [node.data.providerId, 'openai', 'openrouter']) {
+    assert.equal(refreshed.find(p => p.id === id)?.updatedAt, providers.find(p => p.id === id)?.updatedAt);
+  }
+});
+
+test('mask binding distinguishes same-host prefixes even at an identical revision', async t => {
+  const { entry, provider, resolvedMask } = await maskFixture(t);
+  const { checkMaskDestination } = await import('../server/providers/image-references.ts');
+  checkMaskDestination({ ...provider, baseUrl: provider.baseUrl + '///' }, entry, resolvedMask);
+  assert.throws(() => checkMaskDestination({ ...provider, baseUrl: baseUrl + '/different' }, entry, resolvedMask), /destination/);
+});
+
+test('a locked character alone does not enable a mask picker or replace the direct source', async t => {
+  const { node, store, ids, source } = await maskFixture(t);
+  const canvas = { ...await store.getCanvas(...ids), consistencyLock: { locked: true, characterIds: ['actor'] } };
+  const entities = [{ id: 'actor', kind: 'character' as const, name: 'Star', description: '', visualPrompt: '', refAssetPath: source.relativePath }];
+  const edit = { ...node, data: { ...node.data, inputAssets: [], imageMask: undefined } };
+  assert.equal(collectConsumedNodeMediaRefs(canvas, edit, { entities }).length, 1);
+  assert.deepEqual(collectConsumedNodeMediaRefs(canvas, edit, { entities, editImagesOnly: true }), []);
+});
+
+for (const concurrency of [1, 3]) test('planned locked images block the entire masked run at concurrency ' + concurrency, async t => {
+  const { node, store, ids, source, reference, executor, calls } = await maskFixture(t);
+  const { node: actor } = await store.addNode(...ids, { type: 'image', data: {
+    model, providerId, prompt, outputAssets: [reference],
+  } });
+  await store.updateProject(ids[0], { entities: [{ id: 'actor', kind: 'character', name: 'Star', description: '',
+    visualPrompt: '', refNodeId: actor.id }] });
+  await store.updateNode(...ids, node.id, { data: { inputAssets: [source] } });
+  const canvas = await store.getCanvas(...ids);
+  await store.updateCanvas(...ids, { nodes: canvas.nodes.reverse(), consistencyLock: { locked: true, characterIds: ['actor'] } });
+  await assert.rejects(executor.runWorkflow(...ids, { all: true, concurrency }), /mask/i);
+  assert.equal(calls.length, 0);
+  await executor.runWorkflow(...ids, { nodeIds: [node.id] });
+  assert.equal(calls.length, 1);
+});
+
+test('archive remaps the mask source to the packaged cross-project image', async t => {
+  const { store, ids, node, imageMask, reference } = await maskFixture(t);
+  const { project } = await store.createProject({ name: 'Source' });
+  const asset = await store.saveAssetBuffer(project.id, { buffer: png, kind: 'image', filename: 'source.png' });
+  const sourceProjectId = project.id;
+  await store.updateNode(...ids, node.id, { data: { inputAssets: [{ ...asset, sourceProjectId }, reference],
+    imageMask: { ...imageMask, sourceProjectId, source: asset.relativePath } } });
+  const { exportProjectZip } = await import('../server/projects/archive.ts');
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync((await exportProjectZip(store, ids[0])).buffer);
+  const { data } = JSON.parse(await zip.file(/\.canvas\.json$/)[0].async('string')).nodes[0];
+  assert.equal(data.imageMask.sourceProjectId, undefined);
+  assert.equal(data.imageMask.source, data.inputAssets[0].relativePath);
+});
+
+test('import discards a mask route injected into a project archive', async t => {
+  const { store, ids, imageMask } = await maskFixture(t);
+  const { exportProjectZip, importProjectZip } = await import('../server/projects/archive.ts');
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync((await exportProjectZip(store, ids[0])).buffer);
+  const file = zip.file(/\.canvas\.json$/)[0];
+  const canvas = JSON.parse(await file.async('string'));
+  canvas.nodes[0].data.imageMask = imageMask;
+  zip.file(file.name, JSON.stringify(canvas));
+  const imported = await importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' }));
+  assert.equal(imported.canvas.nodes[0].data.imageMask?.route, '');
+});
+
+test('a planned direct source stops a masked workflow even with stopOnError disabled', async t => {
+  const { node, store, ids, source, reference, executor, calls } = await maskFixture(t);
+  const { node: upstream } = await store.addNode(...ids, { type: 'image', data: {
+    model, providerId, prompt, outputAssets: [source],
+  } });
+  await store.updateNode(...ids, node.id, { data: { inputAssets: [reference] } });
+  await store.connectNodes(...ids, { source: upstream.id, target: node.id, targetHandle: 'ref_image' });
+  await assert.rejects(executor.runWorkflow(...ids, { all: true, stopOnError: false }), /mask/i);
+  assert.equal(calls.length, 0);
+});

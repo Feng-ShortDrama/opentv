@@ -24,12 +24,13 @@ export interface NodeModelValidationContext {
 }
 
 export async function resolveImageMask(store: ProjectStore, projectId: string, node: CanvasNode,
-  first: AssetRef | undefined, count: number, planned: number, canAccessProject?: ProjectAccess) {
+  first: AssetRef | undefined, paths: ReadonlySet<string>, canAccessProject?: ProjectAccess) {
   const mask = node.data.imageMask;
   if (node.type !== 'image' || mask === undefined) return;
   if (!mask || !isSafeRelativeAssetPath(mask.relativePath) || !mask.relativePath.startsWith('assets/') ||
       !mask.route || !first || mask.source !== first.relativePath || mask.sourceProjectId !== first.sourceProjectId ||
-      mask.imageCount !== count || planned || !node.data.providerId || !node.data.model ||
+      mask.imageCount !== paths.size || [...paths].some(path => path.startsWith('__planned_image__:')) ||
+      !node.data.providerId || !node.data.model ||
       normalizeImageMode(node.data.mode) !== 'image-to-image') {
     throw new NodeValidationError('Check the source and reattach the PNG mask.');
   }

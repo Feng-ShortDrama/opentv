@@ -15,11 +15,12 @@ async function validMask(file: File, first: HTMLImageElement | null) {
   const bytes = await file.slice(0, 24).arrayBuffer();
   if (bytes.byteLength < 24 || new Uint8Array(bytes, 0, 8).join() !== '137,80,78,71,13,10,26,10') return false;
   const header = new DataView(bytes);
-  const width = header.getUint32(16);
-  const height = header.getUint32(20);
-  if (width !== first.naturalWidth || height !== first.naturalHeight || width * height > maskPixelLimit) return false;
+  const pixels = header.getUint32(16) * header.getUint32(20);
+  if (pixels > maskPixelLimit || pixels !== first.naturalWidth * first.naturalHeight) return false;
   const bitmap = await createImageBitmap(file);
   try {
+    const { width, height } = bitmap;
+    if (width !== first.naturalWidth || height !== first.naturalHeight) return false;
     const ctx = new OffscreenCanvas(width, height).getContext('2d');
     if (!ctx) return false;
     ctx.drawImage(bitmap, 0, 0);

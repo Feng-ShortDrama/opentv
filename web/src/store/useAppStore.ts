@@ -1417,9 +1417,8 @@ function createAppStore(
           doc.nodes.some(
             (n) =>
               n?.data &&
-              ((n.data.inputAssets?.length ?? 0) > 0 ||
-                (n.data.outputAssets?.length ?? 0) > 0 ||
-                (n.data.stage3d?.cameras?.length ?? 0) > 0),
+              (n.data.imageMask || n.data.inputAssets?.length ||
+                n.data.outputAssets?.length || n.data.stage3d?.cameras?.length),
           )),
     );
   async function probeCanvasMediaHealth(

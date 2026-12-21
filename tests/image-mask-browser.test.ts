@@ -100,4 +100,16 @@ for (const locale of ['zh-CN', 'en-US'] as const) test('image mask upload, previ
   await cleared;
   assert.equal(await readMask(), undefined);
   await page.waitForSelector(preview, { hidden: true });
+
+  await store.updateProject(project.id, { entities: [{ id: 'actor', name: 'Star', kind: 'character',
+    description: '', visualPrompt: '', refAssetPath: asset.relativePath }] });
+  await store.updateNode(project.id, canvas.id, node.id, { data: { inputAssets: [] } });
+  await store.updateCanvas(project.id, canvas.id, { consistencyLock: { locked: true, characterIds: ['actor'] } });
+  await reloadSavedCanvas(page);
+  await page.waitForSelector(selector);
+  await page.$eval(selector, el => (el as HTMLElement).click());
+  await page.waitForSelector(row + ' button');
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, locale + '-locked.png') });
+  assert.equal(await page.$eval(row + ' button', button => (button as HTMLButtonElement).disabled), true);
+  assert.equal(await page.$(row + ' > img'), null);
 });

@@ -443,7 +443,7 @@ export async function runWorkflow(
         expectedVideoSpecs, canvas, scope, revision) : undefined;
   if (needsReview && !confirmation) return;
   if (targetNodes.some(n => n.data.imageMask) &&
-      (!await confirmImageMasks(get(), canvas, targetNodes) || !stillOnCanvas(canvas))) return;
+      (!await confirmImageMasks(get(), canvas, targetNodes, true) || !stillOnCanvas(canvas))) return;
   const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
   const targetKey = canvasKey(activeProjectId, activeCanvasId);
   const clearedErrorSnapshots = new Map<

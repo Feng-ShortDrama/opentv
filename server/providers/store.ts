@@ -601,6 +601,8 @@ function sanitizeProviderForClient(provider: ProviderConfig): ProviderConfig {
   };
 }
 
+const environmentProviderRevision = new Date().toISOString();
+
 function buildDefaultProviders(): ProviderConfig[] {
   loadLocalEnvOnce();
   const atlasKey = process.env.ATLASCLOUD_API_KEY?.trim() || '';
@@ -666,7 +668,7 @@ function buildDefaultProviders(): ProviderConfig[] {
       baseUrl: 'https://openrouter.ai/api/v1',
       ...(openRouterKey ? { apiKey: openRouterKey } : {}),
       notes: 'Unified OpenAI-compatible gateway for Claude, GPT, Gemini, and DeepSeek.',
-      updatedAt: now,
+      updatedAt: environmentProviderRevision,
     },
     {
       id: 'new-api',
@@ -685,7 +687,7 @@ function buildDefaultProviders(): ProviderConfig[] {
       baseUrl: 'https://api.openai.com/v1',
       ...(openAiKey ? { apiKey: openAiKey } : {}),
       notes: 'GPT-5, GPT-4.1, gpt-image-1, and TTS models.',
-      updatedAt: now,
+      updatedAt: environmentProviderRevision,
     },
     {
       id: 'gemini',
@@ -726,7 +728,7 @@ function buildDefaultProviders(): ProviderConfig[] {
       enabled: true,
       baseUrl: compatUrl,
       ...(compatKey ? { apiKey: compatKey } : {}),
-      updatedAt: now,
+      updatedAt: environmentProviderRevision,
     });
   }
   return list;

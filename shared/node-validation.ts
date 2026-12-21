@@ -1185,6 +1185,7 @@ export function collectConsumedNodeMediaRefs(
     for (const img of imageEntries) {
       if (!img.planned) push('image', img.key, img.label, img.sourceProjectId);
     }
+    if (options.editImagesOnly && !consumed.length) return [];
     if (imageMode !== 'upscale') {
       for (const img of consistencyImageEntries) {
         push('image', img.key, img.label, img.sourceProjectId);
