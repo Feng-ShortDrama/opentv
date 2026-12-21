@@ -64,6 +64,12 @@ function limit(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+export function compatibleInputLimit(first?: number, second?: number): number | undefined {
+  const a = limit(first);
+  const b = limit(second);
+  return a === undefined || b === undefined ? a ?? b : Math.min(a, b);
+}
+
 // Read only recognized output metadata. Vision inputs do not imply image generation.
 export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclaration {
   const row = fields(value);
@@ -171,8 +177,8 @@ function mergeDeclaration(manual?: ModelDescriptor, row?: CompatibleModelDeclara
     supportsAudioOutput: flag(manual?.compatible ? undefined : manual?.supportsAudioOutput,
       declared?.supportsAudioOutput, row?.supportsAudioOutput),
     audioControl: audioControl(declared?.audioControl, row?.audioControl),
-    maxInputImages: row?.maxInputImages === 0 ? 0 : images ?? row?.maxInputImages,
-    maxInputVideos: row?.maxInputVideos === 0 ? 0 : videos ?? row?.maxInputVideos,
+    maxInputImages: compatibleInputLimit(images, row?.maxInputImages),
+    maxInputVideos: compatibleInputLimit(videos, row?.maxInputVideos),
     audioTask: declared?.audioTask ?? row?.audioTask,
   };
 }
@@ -255,8 +261,7 @@ function resolveModel(
         permitsOpenAIVideo(id, declared.protocol)) {
       info.protocol = video;
       if (permits('text-to-video')) model.supportedModes.push('text-to-video');
-      const max = row?.maxInputImages === undefined ? declared.maxInputImages
-        : Math.min(declared.maxInputImages ?? row.maxInputImages, row.maxInputImages);
+      const max = declared.maxInputImages;
       const first = max !== 0 && declared.supportsFirstFrame !== false && permits('image-to-video') &&
         (declared.supportsFirstFrame || !!modes);
       const refs = max !== 0 && declared.supportsReferenceImages !== false && permits('reference-to-video') &&
