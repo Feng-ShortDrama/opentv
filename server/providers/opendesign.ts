@@ -1776,6 +1776,8 @@ const FIRST_FRAME_RATIO_VIDEO_MODELS = new Set([
   'wan-2.7',
   'doubao-seedance-2-5-260628',
   'doubao-seedance-2-5-flash-261115',
+  'doubao-seedance-2-6-261215',
+  'doubao-seedance-2-6-flash-261215',
   'kling-4.5-preview',
 ]);
 
@@ -1789,6 +1791,8 @@ const NO_AUDIO_PARAM_VIDEO_MODELS = new Set(['wan-2.7']);
 const NATIVE_AUDIO_VIDEO_MODELS = new Set([
   'doubao-seedance-2-5-260628',
   'doubao-seedance-2-5-flash-261115',
+  'doubao-seedance-2-6-261215',
+  'doubao-seedance-2-6-flash-261215',
   'magi-2',
   'wan-2.7',
   'happywan',
@@ -2562,9 +2566,25 @@ export class VideoSubmissionUnknownError extends Error {
   }
 }
 
+function extractOpenDesignBodyCode(errText: string): string | undefined {
+  try {
+    const parsed = JSON.parse(errText) as Record<string, any>;
+    const raw =
+      (typeof parsed?.error?.code === 'string' && parsed.error.code) ||
+      (typeof parsed?.code === 'string' && parsed.code) ||
+      (typeof parsed?.error === 'string' && parsed.error) ||
+      '';
+    const trimmed = raw.trim().toLowerCase();
+    return trimmed || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'poll' | 'download';
   readonly policyCategory?: string;
   readonly limitCode?: MediaLimit;
+  readonly code?: string;
   readonly status: number;
   readonly retryAfterMs?: number;
   readonly billing?: LinkBilling;
@@ -2581,6 +2601,7 @@ export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'po
     const policy = contentPolicyCategory(errText);
     const blocked = status === 403 && policy;
     const code = phase === 'download' ? undefined : status === 402 ? 'insufficient_balance' : status === 403 && !blocked ? 'tier_limit_exceeded' : limit;
+    const bodyCode = extractOpenDesignBodyCode(errText);
     const requiredCredits = status === 402 ? /required\s+credits\s*[:=]\s*(\d+)/i.exec(errText)?.[1] : undefined;
     const baseMessage = mediaLimitMessage(code, false);
     const unknownState = status === 409 ? parseUnknownRequestState(errText) : undefined;
@@ -2598,6 +2619,7 @@ export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'po
     super(message); this.phase = phase;
     this.policyCategory = policy;
     this.limitCode = limit;
+    this.code = code ?? (unknownState?.isUnknownState ? 'request_state_unknown' : bodyCode);
     this.status = status;
     this.retryAfterMs = retryAfterMs;
     if (phase !== 'download' && (status === 402 || (status === 403 && !blocked))) {
@@ -2651,7 +2673,19 @@ export function createOpenDesignTaskFailureError(
   if (['rate_limited', 'rate_limit_exceeded', 'too_many_requests'].includes(rawCode)) {
     return new OpenDesignMediaError(modality, 429, detail);
   }
-  return new Error(`OpenDesign task ${taskStatus}: ${rawSerialized}${taskRef ?? ''}`);
+  const err = new Error(`OpenDesign task ${taskStatus}: ${rawSerialized}${taskRef ?? ''}`);
+  const normalizedStatus = taskStatus.trim().toLowerCase();
+  const structuredCode =
+    rawCode ||
+    (normalizedStatus === 'expired' ? 'expired' : normalizedStatus === 'cancelled' || normalizedStatus === 'canceled' ? 'cancelled' : '');
+  const policy = contentPolicyCategory(`${rawCode} ${rawMessage}`);
+  if (structuredCode || policy) {
+    return Object.assign(err, {
+      ...(structuredCode ? { code: structuredCode } : {}),
+      ...(policy ? { policyCategory: policy } : {}),
+    });
+  }
+  return err;
 }
 
 function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {

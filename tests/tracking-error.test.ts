@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { classifyTrackingError } from '../shared/tracking-config.ts';
-import { structuredTrackingError } from '../shared/tracking-error.ts';
-import { OpenDesignMediaError } from '../server/providers/opendesign.ts';
+import { extractSafeTrackingErrorCode, structuredTrackingError } from '../shared/tracking-error.ts';
+import { createOpenDesignTaskFailureError, OpenDesignMediaError } from '../server/providers/opendesign.ts';
 
 it('separates HTTP 5xx and gateway failures from local runtime errors', () => {
   for (let status = 500; status < 600; status++) {
@@ -98,4 +98,49 @@ it('ranks transport and account failures above policy wording in text and plain 
     assert.equal(classifyTrackingError(message), 'input_policy_rejected');
     assert.equal(classifyTrackingError(new Error(message)), 'input_policy_rejected');
   }
+});
+
+it('classifies async OpenDesign task failures away from local runtime and extracts only whitelisted error_code', () => {
+  const providerErr = createOpenDesignTaskFailureError('video', 'failed', {
+    code: 'provider_error',
+    message: 'The video generation task did not complete successfully.',
+  });
+  assert.equal(classifyTrackingError(providerErr), 'server_error');
+  assert.equal(extractSafeTrackingErrorCode(providerErr), 'provider_error');
+
+  const busyErr = createOpenDesignTaskFailureError('video', 'failed', {
+    code: 'server_busy',
+    message: 'The service is temporarily busy. Please retry later.',
+  });
+  assert.equal(classifyTrackingError(busyErr), 'server_error');
+  assert.equal(extractSafeTrackingErrorCode(busyErr), 'server_busy');
+
+  const timeoutErr = createOpenDesignTaskFailureError('video', 'failed', {
+    code: 'timeout',
+    message: 'The request timed out.',
+  });
+  assert.equal(classifyTrackingError(timeoutErr), 'timeout');
+  assert.equal(extractSafeTrackingErrorCode(timeoutErr), 'timeout');
+
+  const invalidErr = createOpenDesignTaskFailureError('video', 'failed', {
+    code: 'invalid_request',
+    message: 'first_frame and last_frame require ratio adaptive or omitted',
+  });
+  assert.equal(classifyTrackingError(invalidErr), 'validation');
+  assert.equal(extractSafeTrackingErrorCode(invalidErr), 'invalid_request');
+
+  const badReqMediaErr = new OpenDesignMediaError(
+    'video',
+    400,
+    JSON.stringify({ error: 'invalid_request', issues: [{ path: 'ratio', message: 'first_frame requires adaptive' }] }),
+  );
+  assert.equal(classifyTrackingError(badReqMediaErr), 'validation');
+  assert.equal(extractSafeTrackingErrorCode(badReqMediaErr), 'invalid_request');
+
+  // Arbitrary unknown/unwhitelisted provider codes must never leak into error_code.
+  const mysteryErr = createOpenDesignTaskFailureError('video', 'failed', {
+    code: 'secret_vendor_internal_999',
+    message: 'https://internal.example/path',
+  });
+  assert.equal(extractSafeTrackingErrorCode(mysteryErr), undefined);
 });

@@ -26,9 +26,13 @@ export interface ModelPresentationMeta {
 
 const ALWAYS_ON_AUDIO_SLUGS = new Set(['magi-2', 'wan-2.7']);
 const NATIVE_AUDIO_SLUGS = new Set([
+  'doubao-seedance-2-6-261215',
+  'doubao-seedance-2-6-flash-261215',
   'doubao-seedance-2-5-260628',
   'doubao-seedance-2-5-flash-261115',
   'doubao-seedance-2-0',
+  'seedance-2.6',
+  'seedance-2.6-flash',
   'seedance-2.5',
   'seedance-2.5-flash',
   'seedance-2.0',
@@ -89,7 +93,7 @@ export function estimateModelSeconds(model: Pick<ModelDescriptor, 'id' | 'name' 
       if (/upscal/.test(token)) return 30;
       if (/lipsync/.test(token)) return 40;
       if (isFast || /happywan/.test(token)) return 45;
-      if (/seedance[- ]2\.5|magi[- ]2|kling[- ]4|pro|ultra|max/.test(token)) return 75;
+      if (/seedance[- ]2\.[56]|magi[- ]2|kling[- ]4|pro|ultra|max/.test(token)) return 75;
       return 60;
     case 'audio':
       if (/music|bgm/.test(token)) return 25;
@@ -185,6 +189,18 @@ function resolveModelSummaries(model: ModelDescriptor): { zh: string; en: string
       en: 'High-definition upscaling preserving crisp micro-textures',
     };
   }
+  if (/seedance[- ]2\.6.*flash/.test(token)) {
+    return {
+      zh: '高速生成 720P/1080P 全能参考视频，支持原生声画同步',
+      en: 'Fast 720P/1080P omni-reference video with native synchronized audio',
+    };
+  }
+  if (/seedance[- ]2\.6/.test(token)) {
+    return {
+      zh: '旗舰级 4K/1080P 影视全能参考与原生音画同步视频',
+      en: 'Flagship 4K/1080P omni-reference cinematic video with native audio',
+    };
+  }
   if (/seedance[- ]2\.5.*flash/.test(token)) {
     return {
       zh: '高速生成 480P/720P 电影视频，支持原生声画同步',
@@ -278,10 +294,10 @@ export function getModelPresentation(model: ModelDescriptor): ModelPresentationM
   }
 
   if (
-    /seedream[- ]5[.-]5|gpt[- ]image[- ]2\.6|kling[- ]image[- ]4|kling[- ]4|magi[- ]2|seedance[- ]2\.5|happywan/.test(token) ||
+    /seedream[- ]5[.-]5|gpt[- ]image[- ]2\.6|kling[- ]image[- ]4|kling[- ]4|magi[- ]2|seedance[- ]2\.[56]|happywan/.test(token) ||
     model.featured
   ) {
-    if (/seedream[- ]5[.-]5|gpt[- ]image[- ]2\.6|kling[- ]image[- ]4|kling[- ]4|magi[- ]2|seedance[- ]2\.5-flash/.test(token)) {
+    if (/seedream[- ]5[.-]5|gpt[- ]image[- ]2\.6|kling[- ]image[- ]4|kling[- ]4|magi[- ]2|seedance[- ]2\.6|seedance[- ]2\.5-flash/.test(token)) {
       pushTag({ id: 'new', labelZh: '上新', labelEn: 'New', tone: 'new' });
     } else if (/seedance[- ]2\.5|wan[- ]2\.7|nano[- ]banana[- ]3|happywan/.test(token)) {
       pushTag({ id: 'hot', labelZh: '热门', labelEn: 'Popular', tone: 'hot' });

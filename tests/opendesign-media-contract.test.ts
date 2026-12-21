@@ -766,4 +766,65 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
     assert.deepEqual(payload.videos, [{ asset_id: 'vid-block-1', role: 'reference' }]);
     assert.deepEqual(payload.images, [{ asset_id: 'img-style-1', role: 'reference' }]);
   });
+
+  it('normalizes Seedance 2.6 capabilities, enforces adaptive ratio on first/last frame, preserves fixed ratio on reference-only, and keeps generate_audio', () => {
+    const sd26Row = {
+      model: 'doubao-seedance-2-6-261215',
+      kind: 'video',
+      display_name: 'Seedance 2.6',
+      description: 'Flagship 720p/1080p/4K omni-reference video with audio',
+      recommended_capabilities: ['text_to_video', 'image_to_video', 'multi_reference'],
+      capabilities: {
+        max_input_images: 30,
+        max_input_videos: 10,
+        durations: { values: [4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 20, 30], default: 5 },
+        resolutions: { values: ['720p', '1080p', '4k'], default: '720p' },
+        ratios: { values: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'], default: '16:9' },
+      },
+      input_schema: {
+        properties: {
+          omni_reference_task_type: { enum: ['auto', 'reference', 'edit', 'extend'] },
+        },
+      },
+    };
+    const desc = normalizeOpenDesignRow(sd26Row)!;
+    assert.equal(desc.id, 'opendesign:doubao-seedance-2-6-261215');
+    assert.equal(desc.supportsAudioOutput, true);
+    assert.equal(desc.supportsFirstLastFrame, true);
+    assert.ok(desc.supportedModes?.includes('reference-to-video'));
+    assert.ok(desc.supportedModes?.includes('video-extend'));
+    assert.ok(desc.paramSpecs?.some((s) => s.key === 'generateAudio'));
+
+    // First-frame input must coerce ratio to "adaptive" so AMR does not reject with HTTP 400.
+    const firstFramePayload = buildOpenDesignVideoPayload(
+      {
+        modelId: 'doubao-seedance-2-6-261215',
+        prompt: 'Cinematic dolly shot',
+        images: [{ asset_id: 'img-1', role: 'first_frame' }],
+        aspectRatio: '16:9',
+        resolution: '720p',
+        duration: 5,
+        generateAudio: true,
+      },
+      desc,
+    );
+    assert.equal(firstFramePayload.ratio, 'adaptive');
+    assert.equal(firstFramePayload.generate_audio, true);
+
+    // Reference-only input preserves fixed ratio.
+    const refPayload = buildOpenDesignVideoPayload(
+      {
+        modelId: 'doubao-seedance-2-6-261215',
+        prompt: 'Character walks through neon market',
+        images: [{ asset_id: 'ref-1', role: 'reference' }],
+        aspectRatio: '9:16',
+        resolution: '1080p',
+        duration: 10,
+        generateAudio: false,
+      },
+      desc,
+    );
+    assert.equal(refPayload.ratio, '9:16');
+    assert.equal(refPayload.generate_audio, false);
+  });
 });

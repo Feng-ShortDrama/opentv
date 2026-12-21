@@ -1,5 +1,6 @@
 import { dshDiagnostics } from './agents/dsh-errors.ts';
 import { localDiagnostics } from './providers/local-diagnostics.ts';
+import { extractSafeTrackingErrorCode } from '../shared/tracking-error.ts';
 import type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
 export type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
 import { mcpMutationProperties } from './tracking-inputs.ts';
@@ -782,7 +783,12 @@ export class OpenTvTracker extends OpenTvTrackingClient {
           : { estimated_cost_usd: 'unknown', estimated_cost_usd_unknown_reason: input.outcome === 'success' ? 'not_priced' : input.outcome }),
         outcome: input.outcome,
         ...(input.outcome !== 'success' && input.error !== undefined
-          ? { error_category: classifyTrackingError(input.error) }
+          ? {
+              error_category: classifyTrackingError(input.error),
+              ...(extractSafeTrackingErrorCode(input.error)
+                ? { error_code: extractSafeTrackingErrorCode(input.error) }
+                : {}),
+            }
           : {}),
       },
       input.ctx,
@@ -814,7 +820,12 @@ export class OpenTvTracker extends OpenTvTrackingClient {
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         outcome: input.outcome,
         ...(input.outcome !== 'success' && input.error !== undefined
-          ? { error_category: classifyTrackingError(input.error) }
+          ? {
+              error_category: classifyTrackingError(input.error),
+              ...(extractSafeTrackingErrorCode(input.error)
+                ? { error_code: extractSafeTrackingErrorCode(input.error) }
+                : {}),
+            }
           : {}),
       },
       input.ctx,
