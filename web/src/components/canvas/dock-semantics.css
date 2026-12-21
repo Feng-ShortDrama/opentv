@@ -617,7 +617,7 @@
 }
 
 .otv-param-dock [data-run-input="prompt"] {
-  outline-offset: 2px;
+  padding: var(--od-space-4) var(--od-space-6);
 }
 
 .otv-param-dock button[data-run-input] {
