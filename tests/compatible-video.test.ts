@@ -1,3 +1,4 @@
+import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nodeModelAvailability.ts';
 import { reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
 import { estimateModelSeconds, getVideoAudioCapability } from '../shared/model-presentation.ts';
 import { listCompatibleModels } from '../server/providers/compatible.ts';
@@ -316,7 +317,15 @@ test('a manual compatible resolution default reaches both POST and take history'
     providerId, model, mode: 'text-to-video', prompt: 'Ocean', durationSec: 5, aspectRatio: '16:9',
   } });
   const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
-  await executor.runNode(project.id, canvas.id, node.id, { requiredProviderId: providerId });
+  const availability = evaluateCanvasNodeAvailability({
+    node, models: await service.listModels({ providerId }), providers: await service.listProviders(),
+    accountStatus: null, modelsLoaded: true, modelWarnings: [], forExecution: true, isZh: false,
+  });
+  assert.ok(availability.ready && availability.videoSpec);
+  assert.deepEqual(availability.videoSpec, { durationSec: 5, resolution: '1080p' });
+  await executor.runNode(project.id, canvas.id, node.id, {
+    requiredProviderId: providerId, expectedVideoSpecs: { [node.id]: availability.videoSpec },
+  });
   assert.equal(size, '1920x1080');
   const saved = (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === node.id)!;
   assert.equal(saved.data.resolution, '1080p');

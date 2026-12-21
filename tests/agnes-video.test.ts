@@ -1,3 +1,4 @@
+import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nodeModelAvailability.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -221,7 +222,20 @@ test('Preview resolves omitted canvas resolution to 1080p before submission', as
     model: preview, providerId, prompt: 'Waves', mode: 'text-to-video', aspectRatio: '16:9', durationSec: 5,
   } });
   const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
-  await executor.runNode(project.id, canvas.id, node.id, { requiredProviderId: providerId });
+  const availability = evaluateCanvasNodeAvailability({
+    node, models: await service.listModels({ providerId }), providers: await service.listProviders(),
+    accountStatus: null, modelsLoaded: true, modelWarnings: [], forExecution: true, isZh: false,
+  });
+  assert.ok(availability.ready && availability.videoSpec);
+  assert.deepEqual(availability.videoSpec, { durationSec: 5, resolution: '1080p' });
+  const loading = evaluateCanvasNodeAvailability({
+    node, models: [], providers: await service.listProviders(),
+    accountStatus: null, modelsLoaded: false, modelWarnings: [], forExecution: true, isZh: false,
+  });
+  assert.deepEqual(loading.videoSpec, availability.videoSpec);
+  await executor.runNode(project.id, canvas.id, node.id, {
+    requiredProviderId: providerId, expectedVideoSpecs: { [node.id]: availability.videoSpec },
+  });
   assert.equal((calls[0].body as { size: string }).size, '1080P');
   const saved = (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === node.id)!;
   assert.equal(saved.data.resolution, '1080p');
@@ -244,4 +258,33 @@ test('Agnes 2.5 accepts 1K only for square clips through the picker, preflight a
   const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
   await executor.runNode(project.id, canvas.id, node.id, { requiredProviderId: providerId });
   assert.equal((calls[0].body as { size: string }).size, '1K');
+});
+
+test('a failed catalog only permits an exact pinned native model or manually declared video', async t => {
+  const { service } = await setup(t);
+  const relay = 'relay';
+  const generic = { id: 'clip', name: 'Clip', displayName: 'Clip', providerId: relay, providerKind: 'openai-compatible',
+    modality: 'video', categories: ['TEXT-TO-VIDEO'], costTier: 'standard' } as const;
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string | URL) => {
+    calls.push(String(url));
+    return Response.json({}, { status: 503 });
+  });
+  await service.upsertProvider({ id: providerId, apiKey: 'offline-test' });
+  await service.upsertProvider({ id: relay, name: 'Relay', kind: 'openai-compatible', baseUrl: 'https://relay.example/v1',
+    apiKey: 'offline-test', customModels: [{ ...generic, categories: [] }] });
+  const resolve = (id: string, channel = providerId) => service.resolveModel(id, 'video', channel, undefined, true);
+  const native = (await resolve(preview)).model;
+  assert.equal(native.compatible?.protocol, 'agnes-video');
+  assert.equal(native.capabilities?.defaultResolution, '1080p');
+  assert.equal((await resolve('clip', relay)).model.compatible?.protocol, 'openai-videos');
+  await assert.rejects(resolve('unknown', relay));
+  await assert.rejects(resolve('agnes-video-unknown'));
+  await service.upsertProvider({ id: providerId, customModels: [
+    { ...generic, providerId, categories: [], id: model, available: false },
+    { ...generic, providerId, categories: [], id: preview, modality: 'text' },
+  ] });
+  await assert.rejects(resolve(model));
+  await assert.rejects(resolve(preview));
+  assert.ok(calls.length >= 2 && calls.every(url => url.endsWith('/models')));
 });

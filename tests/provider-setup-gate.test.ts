@@ -484,3 +484,17 @@ test('an Agnes manual override or loaded disabled entry blocks a pinned video ev
   assert.equal(blocked([model], [{ ...model, modality: 'text' }]), true);
   assert.equal(blocked(undefined, [{ ...model, available: false }]), true);
 });
+
+test('native video names on a relay need an explicit Videos API declaration before discovery', () => {
+  const provider: ProviderConfig = { id: 'relay', name: 'Relay', kind: 'openai-compatible', enabled: true,
+    baseUrl: 'https://relay.example/v1', hasApiKey: true };
+  for (const id of ['agnes-video-2.5', 'doubao-seedance-1-5-pro']) {
+    const model: ModelDescriptor = { id, name: id, displayName: id, modality: 'video', providerId: provider.id,
+      providerKind: provider.kind, categories: ['TEXT-TO-VIDEO'], costTier: 'standard' };
+    const node = makeNode('video', 'video', { providerId: provider.id, model: id });
+    const blocked = () => needsProviderSetupForNode(node, SIGNED_OUT, [{ ...provider, customModels: [model] }], true);
+    assert.equal(blocked(), true);
+    model.compatible = { source: 'manual', protocol: 'openai-videos', declared: { protocol: 'openai-videos' } };
+    assert.equal(blocked(), false);
+  }
+});

@@ -7,7 +7,7 @@ import {
 import { compatibleImageCount } from '../../../../shared/compatible-image-inputs.ts';
 import { compatibleImageSpec } from '../../../../shared/ark-image.ts';
 import {
-  compatibleMediaFallback,
+  compatibleMediaFallback, compatibleVideoResolution,
   isArkMediaModel,
   isArkProvider,
   KEY_REQUIRED_PRESETS,
@@ -1062,9 +1062,9 @@ export function evaluateCanvasNodeAvailability(params: {
         mode: resolveCanvasVideoMode(params.canvas, node, hasImage),
       });
     }
-    // Match the executor defaults before checking the account catalog.
     const durationSec = node.data.durationSec ?? 5;
-    const resolution = node.data.resolution ?? '720p';
+    const pinned = providers.find(p => p.id === node.data.providerId);
+    const resolution = node.data.resolution ?? compatibleVideoResolution(currentModel, pinned, modelId) ?? '720p';
     // A configured BYOK route can share an alias with an account model.
     const patch = model?.providerKind === 'opendesign-account' &&
       !providerSatisfiesNodeWithoutAccount(node, modelId, currentModel, providers)

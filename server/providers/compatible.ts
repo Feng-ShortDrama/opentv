@@ -204,18 +204,19 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   customModels?: ModelDescriptor[];
   onCatalogFailure?: (error?: unknown, retryAt?: () => number) => void;
 }): Promise<ModelDescriptor[]> {
-  const resolveCatalog = (rows: ReturnType<typeof readCompatibleCatalog>) => {
+  function resolve(rows: ReturnType<typeof readCompatibleCatalog>) {
     const models = compatibleCatalog(opts, rows);
     if (!opts.apiKey?.trim()) {
       for (const model of models) {
-        if (model.modality !== 'video') continue;
+        if (model.available === false) continue;
+        const video = model.modality === 'video';
+        if (!video && model.compatible?.protocol !== 'elevenlabs-sfx') continue;
         model.available = false;
-        model.disabledReason ??= 'Compatible video API key is missing.';
-        model.unavailableReason ??= model.disabledReason;
+        model.disabledReason = model.unavailableReason = video ? 'Compatible video API key is missing.' : 'Sound effects require an API key.';
       }
     }
     return models;
-  };
+  }
   const key = catalogKey(opts);
   // A probe can restore discovery before an aggregate cache entry expires.
   const retryAt = () => failures.get(key)?.retryAt ?? 0;
@@ -225,22 +226,22 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   // including callers sharing a single in-flight request.
   const cached = compatibleModelsCache.get(key);
   if (useCache && cached && !failures.has(key) && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
-    return resolveCatalog(cached.rows);
+    return resolve(cached.rows);
   }
   let data: CatalogResponse['data'];
   try {
     ({ data } = await catalogResponse(opts));
   } catch (error) {
     opts.onCatalogFailure?.(error, retryAt);
-    return resolveCatalog(new Map());
+    return resolve(new Map());
   }
   if (!data) {
     opts.onCatalogFailure?.(undefined, retryAt);
-    return resolveCatalog(new Map());
+    return resolve(new Map());
   }
   const rows = readCompatibleCatalog(data);
   if (!opts.preview) compatibleModelsCache.set(key, { fetchedAt: Date.now(), rows });
-  return resolveCatalog(rows);
+  return resolve(rows);
 }
 
 export interface CompatibleTextOptions {

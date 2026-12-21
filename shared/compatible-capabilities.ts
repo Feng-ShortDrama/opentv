@@ -1,5 +1,5 @@
 import { arkImageFeatures, standardImageFeatures } from './ark-image.ts';
-import { agnesVideoFeatures, arkVideoModes, compatibleVideoProtocol, isArkProvider, isSeedanceModel } from './compatible-provider.ts';
+import { agnesVideoFeatures, arkVideoModes, compatibleVideoProtocol, isArkProvider, permitsOpenAIVideo } from './compatible-provider.ts';
 import { canonicalizeImageMode, canonicalizeVideoMode } from './model-capabilities.ts';
 import { compatibleProtocols } from './model-types.ts';
 import type { CompatibleModelDeclaration, CompatibleModelInfo, ModelDescriptor, ModelModality } from './types.ts';
@@ -90,10 +90,24 @@ export function readCompatibleCatalog(data: readonly unknown[]) {
 
 type Channel = { providerId: string; baseUrl: string; customModels?: ModelDescriptor[] };
 
+export function compatibleSfxEndpoint(baseUrl: string) {
+  const url = URL.parse(baseUrl);
+  if (!url || url.username || url.password || url.search || url.hash || !['http:', 'https:'].includes(url.protocol)) return;
+  const path = url.pathname.replace(/\/+$/, '');
+  url.pathname = (path.endsWith('/v1') ? path : path + '/v1') + '/sound-generation';
+  return url.href;
+}
+
+function isElevenLabsSfx(id: string) {
+  return id === 'eleven_text_to_sound_v2' || id === 'eleven_text_to_sound_v3';
+}
+
 function classify(id: string, knownVideo: boolean, manual?: ModelDescriptor, row?: CompatibleModelDeclaration):
   [ModelModality, CompatibleModelInfo['source']] {
   if (manual?.modality) return [manual.modality, 'manual'];
   if (row?.modality) return [row.modality, 'catalog'];
+  if (row?.protocol === 'elevenlabs-sfx') return ['audio', 'catalog'];
+  if (isElevenLabsSfx(id)) return ['audio', 'known'];
   if (knownVideo) return ['video', 'known'];
   if (/^(?:tts-1(?:-hd)?|gpt-4o-mini-tts(?:-2025-12-15)?|whisper-1)$/.test(id)) return ['audio', 'known'];
   if (/^(?:gpt-image-[\d.]+(?:-mini)?|dall-e-[23])$/i.test(id)) return ['image', 'known'];
@@ -202,7 +216,7 @@ function resolveModel(
       model.supportedModes = ['text-to-video'];
       model.capabilities = agnesVideoFeatures(baseUrl, id)!.capabilities;
     } else if (video === 'openai-videos' && (source === 'manual' || source === 'catalog') &&
-        (declared.protocol === video || (!isSeedanceModel(id) && !/^agnes-video-/i.test(id)))) {
+        permitsOpenAIVideo(id, declared.protocol)) {
       info.protocol = video;
       if (permits('text-to-video')) model.supportedModes.push('text-to-video');
       const max = declared.maxInputImages;
@@ -214,6 +228,19 @@ function resolveModel(
       if (refs) model.supportedModes.push('reference-to-video');
       model.supportsReferenceImages = refs;
       model.capabilities = { ...model.capabilities, supportsFirstFrame: first, maxInputImages: refs ? max ?? 1 : first ? 1 : 0 };
+    }
+  } else if (modality === 'audio' && (isElevenLabsSfx(id) || declared.protocol === 'elevenlabs-sfx')) {
+    // A generic audio/SFX task does not establish the wire protocol. A
+    // conflicting declaration must not fall through to the speech sender.
+    if (!ark && compatibleSfxEndpoint(baseUrl) && declared.supportsAudioOutput !== false &&
+        [declared, row].every(claim =>
+          (!claim?.modality || claim.modality === 'audio') &&
+          (!claim?.protocol || claim.protocol === 'elevenlabs-sfx') &&
+          (!claim?.audioTask || claim.audioTask === 'sound-effects') &&
+          (!claim?.supportedModes || claim.supportedModes.some(mode => audioTask(mode) === 'sound-effects')))) {
+      info.protocol = 'elevenlabs-sfx';
+      model.supportsAudioOutput = true;
+      model.supportedModes = ['text-to-sfx'];
     }
   } else if (modality === 'audio') {
     const voices = /^tts-1(?:-hd)?$/.test(id) ? standardVoices

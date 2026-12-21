@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
-import { compatibleVideoProtocol } from '../../shared/compatible-provider.ts';
+import { compatibleVideoProtocol, compatibleVideoResolution } from '../../shared/compatible-provider.ts';
 import type { ModelDescriptor } from '../../shared/types.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
@@ -129,7 +129,7 @@ export async function generateCompatibleVideo(opts: Options & { providerId: stri
   }
   await opts.onQueueState?.({ status: 'running', reason: 'direct' });
   const caps = model.capabilities;
-  const resolution = opts.useModelResolution ? caps?.defaultResolution ?? opts.resolution : opts.resolution;
+  const resolution = opts.useModelResolution ? compatibleVideoResolution(model) ?? opts.resolution : opts.resolution;
   // Record the selected specification at the same boundary as the actual POST.
   const request = {
     ...opts, resolution, apiKey: opts.apiKey,

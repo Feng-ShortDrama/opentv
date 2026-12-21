@@ -1,4 +1,5 @@
 import type { ProviderConfig, ModelDescriptor, ModelModality } from '../../shared/types.ts';
+import { compatibleCatalog } from '../../shared/compatible-capabilities.ts';
 import { compatibleVideoProtocol } from '../../shared/compatible-provider.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
@@ -11,6 +12,18 @@ import { localFailure } from './local-diagnostics.ts';
 export function canResolveCompatibleVideo(provider: ProviderConfig, model: string) {
   const protocol = compatibleVideoProtocol(provider.id, provider.baseUrl ?? '', model);
   return protocol !== 'unsupported' && (protocol !== 'openai-videos' || Boolean(provider.apiKey?.trim()));
+}
+
+// An unavailable catalog cannot establish a generic sender. Only exact pinned
+// native IDs have a known protocol without a row. Manual overrides still win.
+export function pinnedCompatibleVideo(provider: ProviderConfig | undefined, id: string, models: ModelDescriptor[]) {
+  if (provider?.kind !== 'openai-compatible' || !provider.apiKey?.trim() || !provider.baseUrl) return;
+  const listed = models.find(m => m.providerId === provider.id && m.id === id);
+  if (listed) return listed.modality === 'video' && listed.available !== false ? listed : undefined;
+  const protocol = compatibleVideoProtocol(provider.id, provider.baseUrl, id);
+  if (protocol !== 'agnes-video' && protocol !== 'ark-video') return;
+  const channel = { providerId: provider.id, baseUrl: provider.baseUrl, customModels: provider.customModels };
+  return compatibleCatalog(channel, new Map([[id, {}]])).find(m => m.id === id && m.modality === 'video' && m.available !== false);
 }
 
 // Known incompatibilities are preflight failures. Marking a request as dispatched

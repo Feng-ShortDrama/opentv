@@ -1,4 +1,4 @@
-import type { ModelModality, ProviderConfig } from './types.ts';
+import type { CompatibleProtocol, ModelDescriptor, ModelModality, ProviderConfig } from './types.ts';
 
 export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api', 'volcengine-ark']);
 
@@ -47,6 +47,22 @@ export function agnesVideoFeatures(baseUrl: string, model: string) {
       defaultResolution: preview ? '1080p' : '720p',
     },
   };
+}
+
+export function compatibleVideoResolution(model?: ModelDescriptor, provider?: ProviderConfig, modelId?: string) {
+  if (model) return model.providerKind === 'openai-compatible' ? model.capabilities?.defaultResolution : undefined;
+  // Pinned videos can run before discovery, or while this provider's catalog is down.
+  if (provider?.kind !== 'openai-compatible' || !provider.baseUrl) return;
+  const raw = modelId?.trim() || provider.defaultVideoModel?.trim();
+  if (!raw) return;
+  const id = raw.startsWith(provider.id + '/') ? raw.slice(provider.id.length + 1) : raw;
+  const manual = provider.customModels?.find(m => m.id === id || m.aliases?.some(a => a.toLowerCase() === id.toLowerCase()));
+  return agnesVideoFeatures(provider.baseUrl, manual?.id ?? id)?.capabilities.defaultResolution ??
+    manual?.capabilities?.defaultResolution;
+}
+
+export function permitsOpenAIVideo(id: string, declared?: CompatibleProtocol) {
+  return declared ? declared === 'openai-videos' : !isSeedanceModel(id) && !/^agnes-video-/i.test(id);
 }
 
 // Dedicated hosts never fall through to the generic Videos API.
