@@ -69,9 +69,9 @@ jobs:
             BASE_SHA="$PUSH_BEFORE_SHA"
           else
             # Keep every commit on a topic branch. On squash-only main, recheck the last merge.
-            BASE_SHA=$(git merge-base HEAD "refs/remotes/origin/$DEFAULT_BRANCH")
-            if [[ "$BASE_SHA" == "$(git rev-parse HEAD)" ]]; then
-              BASE_SHA=$(git rev-parse --verify HEAD^1)
+            BASE_SHA=$(git merge-base HEAD "refs/remotes/origin/${DEFAULT_BRANCH:-main}" 2>/dev/null) || BASE_SHA=""
+            if [[ -n "$BASE_SHA" && "$BASE_SHA" == "$(git rev-parse HEAD)" ]]; then
+              BASE_SHA=$(git rev-parse --verify --quiet HEAD^1) || BASE_SHA=""
             fi
           fi
 
