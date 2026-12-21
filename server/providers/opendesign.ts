@@ -2630,7 +2630,7 @@ export function createOpenDesignTaskFailureError(
     rawCode === 'insufficient_credits' ||
     /insufficient[_\s]*(balance|credits?)/i.test(rawMessage)
   ) {
-    return new OpenDesignMediaError(modality, 402, detail);
+    return new OpenDesignMediaError(modality, 402, rawSerialized);
   }
   if (
     rawCode === 'tier_limit_exceeded' ||

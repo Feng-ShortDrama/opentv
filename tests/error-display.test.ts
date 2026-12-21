@@ -36,6 +36,24 @@ describe('createOpenDesignTaskFailureError', () => {
     );
   });
 
+  it('respects price_is_estimate on async balance failures even with a required credits message', () => {
+    for (const modality of ['image', 'video', 'audio'] as const) {
+      for (const estimated of [true, false]) {
+        const error = createOpenDesignTaskFailureError(modality, 'failed', {
+          code: 'insufficient_balance',
+          message: 'Required credits: 395.',
+          details: { price_is_estimate: estimated },
+        });
+        assert.ok(error instanceof OpenDesignMediaError);
+        assert.equal(error.status, 402);
+        assert.equal(error.billing?.code, 'insufficient_balance');
+        assert.equal(extractRequiredCredits(error.message), estimated ? undefined : 395);
+        assert.doesNotMatch(error.message, /price_is_estimate/);
+        if (estimated) assert.doesNotMatch(error.message, /395/);
+      }
+    }
+  });
+
   it('maps async poll tier_limit_exceeded, unauthorized, and rate_limited to structured HTTP statuses', () => {
     const tierErr = createOpenDesignTaskFailureError('video', 'failed', {
       code: 'tier_limit_exceeded',

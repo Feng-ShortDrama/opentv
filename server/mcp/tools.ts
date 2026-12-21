@@ -1,4 +1,4 @@
-import { mutationMessage, publicSnapshot, toolFailure } from './tool-failure.ts';
+import { diagnosticMessage, mutationMessage, publicSnapshot, toolFailure } from './tool-failure.ts';
 import type { McpRetryAction } from '../tracking-inputs.ts';
 import { isOpenDesignVideoTake } from '../../shared/video-take.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -91,7 +91,6 @@ import { normalizeTrackingHostId } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { accountHint, accountResult, accountSummary, needsLogin } from './account.ts';
-import { redactSecrets } from './doctor.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
 import { readRuntimeState, resolveOpenTvHome } from './runtime-state.ts';
 
@@ -3752,7 +3751,7 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
     const retry = mutation ? { retryable: retryAction === 'retry_later', retryAction } : {};
     const message = needsLogin(error) && retryAction !== 'cancelled' ? accountHint(deps)
       : mutation ? mutationMessage(error, retryAction, name === 'opentv_import_asset')
-      : redactSecrets(error instanceof Error ? error.message : String(error)) +
+      : diagnosticMessage(error, Boolean(deps.turn)) +
         (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
     deps.onFailure?.(error);
     deps.turn?.progress.recordToolFailure(name, message);
