@@ -7,7 +7,8 @@ import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { openMediaLightbox } from '@/utils/nodeVisuals';
-import './image-mask.css';
+import { LazyStyle } from '../common/LazyStyle';
+import imageMaskCss from './image-mask.css?inline';
 
 async function validMask(file: File, first: HTMLImageElement | null) {
   if (!first?.naturalWidth || file.size >= maskByteLimit) return false;
@@ -72,6 +73,7 @@ export function DockImageMask({ node, model, busy, setBusy }: {
   };
 
   return <div className="otv-image-mask">
+    <LazyStyle id="image-mask" css={imageMaskCss} />
     {destination && first && <>
       <img ref={source} src={api.getAssetFileUrl(projectId, first)} alt={t.first} />
       <span>{t.first}</span>
