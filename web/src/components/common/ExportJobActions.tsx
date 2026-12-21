@@ -93,7 +93,7 @@ export function ExportJobActions({ job }: { job: WorkflowJob }) {
           const latest = await api.getCanvas(job.projectId, job.canvasId);
           if (stitchSources(latest, options).blocked) throw new Error(copy.noVisuals);
         }
-        const video = retry ? await api.stitchCanvas(job.projectId, job.canvasId, options) : result;
+        const video = retry ? await api.stitchCanvas(job.projectId, job.canvasId, options, undefined, useAppStore.getState().locale) : result;
         if (!video.asset) throw new Error(copy.unavailable);
         if (!retry || options?.downloadName || !job.nodeId) {
           downloadExport(api.getAssetFileUrl(job.projectId, video.asset), options?.downloadName || result.downloadName || video.asset.name);

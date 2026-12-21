@@ -52,10 +52,12 @@ async function fixture(t: TestContext) {
   const click = (id: string) => page.locator(`[data-testid="${id}"]`).click();
   // Inspect the submitted settings without starting a renderer during teardown.
   const posts: string[] = [];
+  const languages: string[] = [];
   await page.setRequestInterception(true);
   page.on('request', async req => {
     if (req.url().endsWith('/stitch') && req.method() === 'POST') {
       posts.push(req.postData()!);
+      languages.push(req.headers()['accept-language']);
       await req.respond({ status: 400, contentType: 'application/json', body: '{}' });
     } else {
       await req.continue({}, 0);
@@ -63,6 +65,7 @@ async function fixture(t: TestContext) {
   });
   async function submitted() {
     await t.waitFor(() => assert.equal(posts.length, 1));
+    assert.deepEqual(languages, ['en-US']);
     return JSON.parse(posts[0]);
   }
   return { ...data, page, click, open, submitted, posts };
@@ -200,4 +203,25 @@ test('opening a template before the shot is ready leaves no empty saved timeline
   await page.waitForSelector('[data-testid="video-editor-workbench"]', { hidden: true });
   const saved = await server.store.getCanvas(project.id, canvas.id);
   assert.equal(saved.nodes.find(node => node.id === editor.id)?.data.editorTimeline, undefined);
+});
+
+test('zero-visual validation localizes the node list and preserves the HTTP error contract', async t => {
+  const { server, base, setup, editor, missing } = await projectFixture(t);
+  const other: CanvasNode = { ...missing, id: 'last', position: { x: 0, y: 400 },
+    data: { ...missing.data, label: 'Ending' } };
+  await setup([missing, other], [missing.id, other.id]);
+  for (const [language, message] of [
+    ['zh-CN', '请先完成上游节点（Opening、Ending），或连接可用的视频或图片后再合成。'],
+    ['en-US', 'Finish the upstream nodes (Opening, Ending) or connect a usable video or image before stitching.'],
+  ]) {
+    const response = await server.app.request(base + '/stitch?wait=1', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept-Language': language },
+      body: JSON.stringify({ nodeId: editor.id }),
+    });
+    assert.equal(response.status, 400);
+    const body = await response.json() as { code: string; reason: string; error: string };
+    assert.equal(body.code, 'node_validation_error');
+    assert.equal(body.reason, 'editor_missing_media');
+    assert.equal(body.error, message);
+  }
 });

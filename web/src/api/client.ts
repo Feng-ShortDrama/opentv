@@ -1,4 +1,5 @@
 import type { CreateSessionInput, UpdateAgentSessionPatch } from '@shared/agent-session-utils';
+import type { Locale } from '../i18n/locale';
 import type { StitchOptions } from './stitch-options';
 import { BRAND } from '../../../shared/brand.ts';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
@@ -622,13 +623,12 @@ export const api = {
   },
 
   async stitchCanvas(
-    projectId: string,
-    canvasId: string,
-    opts?: StitchOptions,
-    onSubmitted?: (job: WorkflowJob) => void,
+    projectId: string, canvasId: string, opts?: StitchOptions,
+    onSubmitted?: (job: WorkflowJob) => void, locale?: Locale,
   ): Promise<{ job?: WorkflowJob; asset?: AssetItem; canvas?: CanvasDocument }> {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/stitch`, {
       method: 'POST',
+      headers: locale ? { 'Accept-Language': locale } : undefined,
       body: JSON.stringify(opts ?? {}),
     }, onSubmitted);
   },
