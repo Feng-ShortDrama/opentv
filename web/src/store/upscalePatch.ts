@@ -20,13 +20,16 @@ export function initializeUpscale({ type, data }: CanvasNode, resolution: string
   }
 }
 
-export function upscalePatch(existingNode: CanvasNode, dataPatch: Partial<CanvasNodeData>) {
+export function upscalePatch(existingNode: CanvasNode, dataPatch: Partial<CanvasNodeData>, models?: readonly ModelDescriptor[]) {
+  const providerId = dataPatch.providerId ?? existingNode.data.providerId;
+  if (existingNode.type === 'video' && videoUpscaleProtocol(dataPatch.model) &&
+      (dataPatch.model !== existingNode.data.model || providerId !== existingNode.data.providerId)) {
+    const model = models?.find(row => row.id === dataPatch.model && row.providerId === providerId);
+    return { ...dataPatch, ...videoUpscaleDefaults(dataPatch, dataPatch.resolution, model?.capabilities?.outscales) };
+  }
   if (dataPatch.model && dataPatch.model !== existingNode.data.model) {
     const previous = atlasUpscalerId(existingNode.type, existingNode.data);
     const upscaler = atlasUpscalerId(existingNode.type, { ...existingNode.data, ...dataPatch });
-    if (existingNode.type === 'video' && videoUpscaleProtocol(dataPatch.model)) {
-      return { ...dataPatch, ...videoUpscaleDefaults(dataPatch) };
-    }
     if (existingNode.type === 'video' && videoUpscaleProtocol(existingNode.data.model)) {
       dataPatch = { ...dataPatch, outscale: undefined };
     }

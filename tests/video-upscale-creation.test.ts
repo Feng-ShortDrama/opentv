@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { getQuickSpawnOptions } from '../shared/canvas-quick-spawn.ts';
-import { findModelAlternatives, type AlternativeRequest } from '../shared/model-alternatives.ts';
+import { alternativeModelPatch, findModelAlternatives, type AlternativeRequest } from '../shared/model-alternatives.ts';
 import { runwayUrl, runwayVideoModel } from '../shared/runway.ts';
 import { fluxVideo, validUpscaleSpec, videoUpscaleCapabilities } from '../shared/video-upscale.ts';
 import type { ModelDescriptor, ProviderConfig } from '../shared/types.ts';
+import { resolveNodeModeSwitchPatch } from '../web/src/components/canvas/nodeModeSelection.ts';
 import { canvasFixture, loadUi } from './helpers/agent-context-fixture.ts';
 
 const runway: ProviderConfig = { id: runwayVideoModel.providerId, kind: 'runway', baseUrl: runwayUrl,
@@ -80,5 +81,53 @@ test('Magnific alternatives require one local video and a supported resolution w
   }
   for (const patch of [{ resolution: '1080p' }, { outscale: 2 }]) {
     assert.deepEqual(choices({ data: { ...data, ...patch }, videos: 1 }), []);
+  }
+});
+
+async function switchingStore(t: TestContext, models: ModelDescriptor[], providers: ProviderConfig[]) {
+  const { store } = await loadUi(t);
+  store.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvasFixture() },
+    models, providers, saveActiveCanvas: async () => {} });
+  return store.getState();
+}
+
+test('accepting a Magnific alternative preserves the selected target resolution', async t => {
+  const catalog = { models: [runwayVideoModel], providers: [runway], signedIn: false };
+  const { addNode, updateNode, getActiveCanvas } = await switchingStore(t, catalog.models, catalog.providers);
+  for (const resolution of ['4k', '2k', '1k']) {
+    const node = addNode('video', { data: { mode: 'upscale', model: 'other', providerId: 'other', resolution } });
+    const [target] = findModelAlternatives({ modality: 'video', data: node.data, videos: 1 }, catalog);
+    assert.equal(target.id, runwayVideoModel.id);
+    updateNode(node.id, alternativeModelPatch(target, node.data));
+    const data = getActiveCanvas().nodes.at(-1).data;
+    assert.deepEqual([data.model, data.resolution, data.outscale], [runwayVideoModel.id, resolution, undefined]);
+  }
+});
+
+test('plain model and mode switches to Magnific default to 720p', async t => {
+  const models = [runwayVideoModel], providers = [runway];
+  const { addNode, updateNode, getActiveCanvas } = await switchingStore(t, models, providers);
+  for (const switchMode of [false, true]) {
+    const node = addNode('video', { data: { mode: 'text-to-video', model: 'ordinary', resolution: '1080p' } });
+    const patch = switchMode ? resolveNodeModeSwitchPatch({ nodeType: 'video', nodeData: node.data,
+      modeId: 'upscale', models, providers, accountStatus: null }) : { model: runwayVideoModel.id, providerId: runway.id };
+    updateNode(node.id, patch);
+    const data = getActiveCanvas().nodes.at(-1).data;
+    assert.deepEqual([data.mode, data.model, data.resolution], ['upscale', runwayVideoModel.id, '720p']);
+  }
+});
+
+test('switching to FLUX uses the scale range of the selected channel even when model IDs match', async t => {
+  const relay = { ...router, id: 'relay' };
+  const restricted: ModelDescriptor = { ...flux, providerId: relay.id,
+    compatible: { source: 'catalog', protocol, declared: { protocol, upscaleRange: [2.5, 3] } },
+    capabilities: videoUpscaleCapabilities(fluxVideo, { protocol }, { upscaleRange: [2.5, 3] }) };
+  const { addNode, updateNode, getActiveCanvas } = await switchingStore(t, [flux, restricted], [router, relay]);
+  for (const model of ['ordinary', fluxVideo]) {
+    const node = addNode('video', { data: { model, providerId: router.id } });
+    updateNode(node.id, { model: fluxVideo, providerId: relay.id });
+    const data = getActiveCanvas().nodes.at(-1).data;
+    assert.deepEqual([data.providerId, data.outscale, data.resolution], [relay.id, 2.5, undefined]);
+    assert.ok(validUpscaleSpec(restricted, data.resolution, data.outscale));
   }
 });
