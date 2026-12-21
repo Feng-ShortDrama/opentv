@@ -1,3 +1,4 @@
+import { referenceProtocol } from '@shared/video-references';
 import { findDownstreamNodeIds, getDirectorBranches, getStaleNodeIds } from '@shared/canvas-graph';
 import { getTranslations } from '../i18n';
 import type { StoreApi } from 'zustand';
@@ -78,8 +79,9 @@ export async function runNode(
     lastOrder.status === 'pending' && !lastOrder.supersededBy);
   // Without that choice the server only checks an unconfirmed order and places nothing.
   const checkOnly = changed && lastOrder?.status === 'pending' && !supersede;
-  if ((lastOrder?.waitTimedOut || lastOrder?.compatible?.protocol.endsWith('-upscale') ||
-      lastOrder?.compatible?.protocol === 'sync-lipsync') && !changed &&
+  const protocol = lastOrder?.compatible?.protocol;
+  if (lastOrder && !changed && (lastOrder.waitTimedOut || protocol?.endsWith('-upscale') ||
+      protocol === 'sync-lipsync' || referenceProtocol(protocol)) &&
       (lastOrder.status === 'pending' || lastOrder.status === 'succeeded')) {
     return get().recoverVideoOrder(lastOrder.id);
   }

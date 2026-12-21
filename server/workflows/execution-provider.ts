@@ -85,6 +85,8 @@ export interface WorkflowVideoInput {
   outscale?: number;
   syncBinding?: string;
   beforeDispatch?: BeforeVideoDispatch;
+  references?: import('../../shared/video-references.ts').VideoReferences;
+  referenceReview?: import('../../shared/video-references.ts').ReferenceReview;
   useModelResolution?: boolean;
   useModelDuration?: boolean;
   onDispatchRejected?: () => void;

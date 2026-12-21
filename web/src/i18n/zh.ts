@@ -1,3 +1,4 @@
+import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
 import { compatibleFailureCopy } from '../../../shared/compatible-failure.ts';
 import { modelAdviceCopy } from '../../../shared/model-advice-copy.ts';
 import { zhRemakeInput } from './remake-input.ts';
@@ -65,7 +66,17 @@ export const zh = {
   modelAdvice: modelAdviceCopy['zh-CN'],
   invalidScultaOutput: (format: string) => `生成的 ${format} 文件格式无效，未保存。请检查建模工具版本后重试。`,
   emptyScultaOutput: (format: string) => `生成的 ${format} 文件为空，未保存。请检查模型后重试。`,
+  videoReferences: {
+    title: '音视频链接', done: '完成', saved: '链接随项目保存，请勿填写含密钥的链接。',
+    video: '参考视频', audio: '参考音频', add: '添加链接', remove: '移除', earlier: '上移',
+    local: referenceLinkCopy.video_ref_local['zh-CN'], formats: '支持 MP4、WebM、MP3 或 WAV。链接排在本地文件之后。',
+    remote: '视频和音频请填写公网 HTTPS 链接，不会上传本地音视频。',
+    limit: '视频、音频各最多 3 段，每类总长最多 15 秒。',
+    confirm: 'OpenTV 将检查链接。渠道及其上游可读取提示词和素材，可能产生费用。',
+    summary: (images: number, videos: number, audio: number) => `参考图 ${images} 张 · 视频 ${videos} 段 · 音频 ${audio} 段`,
+  },
   modelDeclaration: {
+    audio: '参考音频上限',
     all: '全部', filter: '模型模态筛选', search: '搜索模型...',
     title: '模型能力', id: '模型 ID 或渠道别名', placeholder: '选择模型或输入完整 ID',
     type: '模型类型', protocol: '协议', auto: '自动识别', remove: '撤销声明',
@@ -79,6 +90,7 @@ export const zh = {
       'chat-completions': '文本对话', images: '生成图片',
       'openai-images-edit': '编辑图片（表单上传）', 'openai-images-edit-json': '编辑图片（JSON）',
       'runway-video-upscale': '按目标分辨率放大视频', 'openrouter-video-upscale': '按倍率放大视频',
+      'runway-reference': '全能参考 · seedance2', 'openrouter-reference': '全能参考 · bytedance/seedance-2.0',
       'openai-videos': '生成视频', 'agnes-video': '用 Agnes 生成视频',
       'openai-speech': '朗读文本', 'elevenlabs-music': '生成音乐',
       'elevenlabs-sfx': '生成音效', 'openai-transcription': '语音转文字',

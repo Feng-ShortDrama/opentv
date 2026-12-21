@@ -44,9 +44,15 @@ export function videoOrderInputKey(project: ProjectInputs, canvas: CanvasDocumen
     for (const char of url) link = Math.imul(link ^ char.charCodeAt(0), 16777619) >>> 0;
     return JSON.stringify([node.data.providerId, protocol, model, mode, resolution, node.data.outscale, 'source', media, link]);
   }
+  // Record the role and order without retaining signed links on the receipt.
+  const links = Array.isArray(node.data.referenceLinks) ? node.data.referenceLinks.map((link, index) => {
+    let hash = 2166136261;
+    for (const c of String(link?.url)) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
+    return [index, link?.kind, hash];
+  }) : [];
   return JSON.stringify([
     modelKey(model) ?? '', mode?.trim().toLowerCase() ?? '', durationSec ?? 5, resolution?.trim().toLowerCase() ?? '',
-    aspectRatio ?? project.aspectRatio ?? '9:16', media, generateAudio ?? false,
+    aspectRatio ?? project.aspectRatio ?? '9:16', media, generateAudio ?? false, ...(links.length ? [links] : []),
   ]);
 }
 

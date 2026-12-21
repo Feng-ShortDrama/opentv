@@ -1,7 +1,7 @@
 import { videoUpscaleProtocol } from '../../shared/video-upscale.ts';
 import { runwayModel, runwayVideoModel, runwayProviderId, runwayUrl, usesRunway, type UpscaleReview } from '../../shared/runway.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
-import type { VideoGenerationRequest } from './video-request.ts';
+import { validateVideoRequest, type VideoGenerationRequest } from './video-request.ts';
 export type { VideoGenerationRequest } from './video-request.ts';
 import type { NodeModelValidationContext, WorkflowVideoInput } from '../workflows/execution-provider.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
@@ -23,6 +23,7 @@ import {
 } from '../../shared/ui-preferences.ts';
 import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
+import { hasReferenceMedia, referenceProtocol } from '../../shared/video-references.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey, sameCompatibleGateway } from '../../shared/compatible-provider.ts';
 import { isMusicTrack, supportsCompatibleMusic } from './compatible-music.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
@@ -1324,11 +1325,11 @@ export class ProviderService {
         }
       } else if (provider.kind === 'openai-compatible') {
         if (!baseUrl) return { ok: false, message: 'Base URL is required.' };
-        if (!input.catalogOnly) return testCompatibleConnection({ providerId: id, baseUrl, apiKey });
+        const customModels = !changed || sameCompatibleGateway(provider.baseUrl, baseUrl) ? provider.customModels : undefined;
+        if (!input.catalogOnly) return testCompatibleConnection({ providerId: id, baseUrl, apiKey, customModels });
         let failed = false;
         models = await listCompatibleModels({
-          providerId: id, baseUrl, apiKey, preview: true,
-          customModels: !changed || sameCompatibleGateway(provider.baseUrl, baseUrl) ? provider.customModels : undefined,
+          providerId: id, baseUrl, apiKey, preview: true, customModels,
           onCatalogFailure: (error) => {
             failed = true;
             if (error !== undefined) catalogError = error;
@@ -2958,6 +2959,7 @@ export class ProviderService {
     const videoMode = normalizeVideoMode(req.mode, model.id);
     if (req.audio && videoMode === 'lipsync') assertLipsyncAudioSupport(model, provider);
     const confirmed = confirmedSyncRequest(req, model, provider, () => this.listProviders());
+    const beforeDispatch = await validateVideoRequest(model, provider, { ...req, beforeDispatch: confirmed }, !!edit, () => this.getAgentProviderApiKey(provider));
     const referenceOnly = videoMode === 'reference-to-video';
     const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
     if (engine && model.id === 'local/minimax-h3-ref2va' && !req.image && !req.referenceImages?.length) {
@@ -2969,17 +2971,9 @@ export class ProviderService {
     }
     const image = referenceOnly && singleInput ? req.referenceImages?.[0] ?? (engine ? req.image : undefined) : req.image;
 
-    if (!edit) {
-      if (req.image) await validateProviderMediaInput(req.image, 'image', { signal: req.signal });
-      if (req.lastImage) await validateProviderMediaInput(req.lastImage, 'image', { signal: req.signal });
-      for (const ref of req.referenceImages ?? []) await validateProviderMediaInput(ref, 'image', { signal: req.signal });
-      if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
-      if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
-    }
-
     if (compatibleVideo && provider.baseUrl) {
       const result = await compatibleVideo.generateCompatibleVideo({
-        ...req, beforeDispatch: confirmed, channel: provider, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
+        ...req, beforeDispatch, channel: provider, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
       }, this.compatibleVideoTasks);
       const outputs = await saveOutputIfRequested(result.outputs, req.saveToPath);
       return { modelId: model.id, providerId: provider.id, predictionId: result.predictionId, estimatedCostUsd: 0, outputs };
@@ -3478,9 +3472,14 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         }
         const checkVideoSpecs = modeLower !== 'upscale' && (data.durationSec !== undefined || data.resolution);
         const inputs = context.videoInputs;
-        if (type === 'video' && ((rawModel && checkVideoSpecs) || (checkCompatible &&
+        const mixed = context.referenceReview || hasReferenceMedia(inputs?.references);
+        if (type === 'video' && (mixed || (rawModel && checkVideoSpecs) || (checkCompatible &&
             (rawModel || data.providerId || inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
           const { model, provider } = await resolveBinding().catch(error => videoBindingError(error, data, compatibleProviders));
+          if (mixed || referenceProtocol(model.compatible?.protocol)) {
+            const { preflightReferences } = await import('./reference-inputs.ts');
+            await preflightReferences(model, provider, data, context, workflowPreflight, signal);
+          }
           if (provider.kind === 'openai-compatible') {
             const { assertCompatibleFrameMode, compatibleEditRequest, validateCompatibleEdit } = await import('./compatible-video.ts');
             const edit = compatibleEditRequest(model, {
@@ -3691,6 +3690,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         frameIssue: input.frameIssue,
         image: input.firstFramePath,
         lastImage: input.lastFramePath,
+        references: input.references, referenceReview: input.referenceReview,
         referenceImages: input.referenceImagePaths,
         syncBinding: input.syncBinding,
         videoEditInputs: input.videoEditInputs,

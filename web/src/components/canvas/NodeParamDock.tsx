@@ -1,5 +1,7 @@
+import { compatibleVideoModel } from '@shared/media-model';
 import { videoUpscaleProtocol } from '@shared/video-upscale';
 import { LipsyncService, lipsyncServicePatch } from './LipsyncService';
+import { videoReferenceAsset, VideoReferenceLinks } from './VideoReferenceLinks';
 import { runwayModel, usesRunway } from '@shared/runway';
 import { FrameInput, FrameConflict, useRunInput } from './RunInput';
 import { connectedSources, timelineSources } from '@shared/stitch-sources';
@@ -1061,11 +1063,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       return selectAudioNodeModel({ models, providers, accountStatus }, modelId, node.data.providerId);
     }
     if (nodeModality === 'text') {
-      const localMatch = allLocalAgentTextModels.find(
-        (m) =>
-          (!node.data.providerId || m.providerId === node.data.providerId) &&
-          m.id === modelId,
-      );
+      const localMatch = allLocalAgentTextModels.find(m =>
+        (!node.data.providerId || m.providerId === node.data.providerId) && m.id === modelId);
       if (localMatch) return localMatch;
     }
     return findDockSelection(models, nodeModality, modelId, node.data.providerId);
@@ -1463,7 +1462,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       const uploaded = [];
       for (const f of Array.from(files)) {
         const asset = await uploadAsset(activeProjectId, f, { role: 'reference' });
-        uploaded.push(asset);
+        uploaded.push(videoReferenceAsset(asset, activeVideoMode));
       }
       const prevInputs = node.data.inputAssets ?? [];
       updateNode(node.id, { inputAssets: [...prevInputs, ...uploaded] });
@@ -1488,12 +1487,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     ) {
       const a = opts.attachAsset;
       const alreadyAttached =
-        (node.data.inputAssets ?? []).some(
-          (item) => item.id === a.id || item.relativePath === a.relativePath,
-        ) ||
-        upstreamThumbs.some(
-          (item) => item.relativePath === a.relativePath || item.assetId === a.id,
-        );
+        node.data.inputAssets?.some(item => item.id === a.id || item.relativePath === a.relativePath) ||
+        upstreamThumbs.some(item => item.relativePath === a.relativePath || item.assetId === a.id);
       if (!alreadyAttached) {
         const assetRef: AssetRef = {
           id: a.id,
@@ -1510,7 +1505,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           sizeBytes: a.sizeBytes,
           createdAt: a.createdAt,
         };
-        updateNode(node.id, { inputAssets: [...(node.data.inputAssets ?? []), assetRef] });
+        updateNode(node.id, { inputAssets: [...(node.data.inputAssets ?? []), videoReferenceAsset(assetRef, activeVideoMode)] });
       }
     }
 
@@ -2776,6 +2771,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               <span>{isZh ? '上传' : 'Upload'}</span>
             </Button>
 
+            {activeVideoMode === 'reference-to-video' && (
+              <VideoReferenceLinks model={currentModel ?? compatibleVideoModel(models, node.data.model, node.data.providerId)}
+                links={node.data.referenceLinks} media={videoMediaInputs}
+                onChange={referenceLinks => updateNode(node.id, { referenceLinks })} />
+            )}
             <div className="otv-popover-anchor">
               <Button
                 ref={triggerRefHandlers['add-ref']}

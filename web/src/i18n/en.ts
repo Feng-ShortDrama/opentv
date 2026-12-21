@@ -1,3 +1,4 @@
+import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
 import { compatibleFailureCopy } from '../../../shared/compatible-failure.ts';
 import { modelAdviceCopy } from '../../../shared/model-advice-copy.ts';
 import { enRemakeInput } from './remake-input.ts';
@@ -65,7 +66,17 @@ export const en = {
   modelAdvice: modelAdviceCopy['en-US'],
   invalidScultaOutput: (format: string) => `The modeling tool produced an invalid ${format} file. Nothing was saved. Check the tool version and try again.`,
   emptyScultaOutput: (format: string) => `The generated ${format} file is empty. Nothing was saved. Check the model and try again.`,
+  videoReferences: {
+    title: 'Video & audio links', done: 'Done', saved: 'Links are saved with this project. Do not include credentials.',
+    video: 'Reference video', audio: 'Reference audio', add: 'Add link', remove: 'Remove', earlier: 'Move up',
+    local: referenceLinkCopy.video_ref_local['en-US'], formats: 'MP4, WebM, MP3 or WAV. Links follow local files.',
+    remote: 'Use public HTTPS links for video and audio. Local clips are not uploaded.',
+    limit: 'Up to 3 videos and 3 audio clips, 15 s total per type.',
+    confirm: 'OpenTV will check the links. The channel and its upstream providers can access the prompt and media. Charges may apply.',
+    summary: (images: number, videos: number, audio: number) => `Images: ${images} · Videos: ${videos} · Audio: ${audio}`,
+  },
   modelDeclaration: {
+    audio: 'Max input audio clips',
     all: 'All', filter: 'Model modality filter', search: 'Search models...',
     title: 'Model capabilities', id: 'Model ID or gateway alias', placeholder: 'Select a model or enter its exact ID',
     type: 'Model type', protocol: 'Protocol', auto: 'Automatic', remove: 'Remove override',
@@ -79,6 +90,7 @@ export const en = {
       'chat-completions': 'Text chat', images: 'Generate images',
       'openai-images-edit': 'Edit images (multipart upload)', 'openai-images-edit-json': 'Edit images (JSON)',
       'runway-video-upscale': 'Upscale video to a target resolution', 'openrouter-video-upscale': 'Upscale video by a scale factor',
+      'runway-reference': 'References · seedance2', 'openrouter-reference': 'References · bytedance/seedance-2.0',
       'openai-videos': 'Generate video', 'agnes-video': 'Generate video with Agnes',
       'openai-speech': 'Read text aloud', 'elevenlabs-music': 'Music generation',
       'elevenlabs-sfx': 'Generate sound effects', 'openai-transcription': 'Speech to text',

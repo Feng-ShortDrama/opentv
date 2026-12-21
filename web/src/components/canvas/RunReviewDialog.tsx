@@ -15,7 +15,7 @@ export function RunReviewDialog() {
 }
 
 function Review({ review, notices, finish }: NonNullable<AppState['runReview']>) {
-  const { app, upscale: copy, videoUpscale } = useI18n();
+  const { app, upscale: copy, videoUpscale, videoReferences } = useI18n();
   const zh = useAppStore(s => s.locale === 'zh-CN');
   const [selections, setSelections] = useState<Record<string, number>>({});
   const [retries, setRetries] = useState<Record<string, string>>({});
@@ -53,6 +53,14 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
                         <div>{row.videoUpscale.channel} · {row.videoUpscale.host}</div>
                         <div>{videoUpscale.source} · {row.videoUpscale.resolution?.toUpperCase() ?? row.videoUpscale.outscale + '×'}</div>
                         {row.videoUpscale.sourceHost && <div>{videoUpscale.url} · {row.videoUpscale.sourceHost}</div>}
+                      </>
+                    )}
+                    {row.references && (
+                      <>
+                        <div>{row.references.channel} · {row.references.host}</div>
+                        <div>{videoReferences.summary(row.references.images, row.references.videos, row.references.audio)}</div>
+                        {row.references.protocol === 'runway-reference' && <div>{videoReferences.local}</div>}
+                        <div className="otv-run-row-hint">{videoReferences.confirm}</div>
                       </>
                     )}
                     {row.upscale && (

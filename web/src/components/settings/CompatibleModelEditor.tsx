@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from 'open-design-ui/button';
+import { referenceProtocol } from '@shared/video-references';
 import { compatibleVideoProtocol, isManualCompatibleModel } from '@shared/compatible-provider';
 import { compatibleInputLimit, readCompatibleDeclaration } from '@shared/compatible-capabilities';
 import type { CompatibleModelDeclaration, CompatibleProtocol, ModelDescriptor, ModelModality, ProviderConfig } from '@shared/types';
@@ -9,7 +10,7 @@ import { SelectDropdown } from '../common/SelectDropdown';
 const protocols = {
   text: ['chat-completions'],
   image: ['images', 'openai-images-edit', 'openai-images-edit-json'],
-  video: ['openai-videos', 'agnes-video', 'runway-video-upscale', 'openrouter-video-upscale', 'sync-lipsync'],
+  video: ['openai-videos', 'agnes-video', 'runway-video-upscale', 'openrouter-video-upscale', 'sync-lipsync', 'runway-reference', 'openrouter-reference'],
   audio: ['openai-speech', 'elevenlabs-music', 'elevenlabs-sfx', 'openai-transcription'],
 } as const satisfies Record<ModelModality, readonly CompatibleProtocol[]>;
 
@@ -63,10 +64,13 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
   const [protocol, setProtocol] = useState<CompatibleProtocol | undefined>(prior.protocol);
   const showImages = type === 'image' || (type === 'video' && protocol !== 'sync-lipsync');
   const showVideos = type === 'video';
-  const initialLimit = (key: 'maxInputImages' | 'maxInputVideos') =>
+  const automatic = type === 'video' ? compatibleVideoProtocol(provider.id, provider.baseUrl ?? '', id) : 'unsupported';
+  const showAudio = showVideos && referenceProtocol(protocol ?? automatic);
+  const initialLimit = (key: 'maxInputImages' | 'maxInputVideos' | 'maxInputAudio') =>
     String(compatibleInputLimit(old?.capabilities?.[key], prior[key]) ?? '');
   const [images, setImages] = useState(() => showImages ? initialLimit('maxInputImages') : '');
   const [videos, setVideos] = useState(() => showVideos ? initialLimit('maxInputVideos') : '');
+  const [audio, setAudio] = useState(() => showVideos ? initialLimit('maxInputAudio') : '');
   const limit = (label: string, value: string, change: (v: string) => void) => (
     <label className="otv-sc-field">
       <span className="otv-sc-field-label">{label}</span>
@@ -79,10 +83,10 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
     const sameType = old?.modality === type;
     // Legacy custom entries predate compatible metadata and carry modes directly on the row.
     const sameProtocol = sameType && protocol === prior.protocol;
-    const automatic = type === 'video' ? compatibleVideoProtocol(provider.id, provider.baseUrl ?? '', id) : 'unsupported';
     const declared: CompatibleModelDeclaration = {
       ...(sameProtocol ? prior : { available: prior.available }), modality: type, protocol,
       maxInputImages: showImages && images ? Number(images) : undefined,
+      maxInputAudio: showAudio && audio ? Number(audio) : undefined,
       maxInputVideos: showVideos && videos ? Number(videos) : undefined,
     };
     if (sameProtocol && !old.compatible && old.supportsAudioOutput !== undefined) {
@@ -98,6 +102,7 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
     if (capabilities) {
       delete capabilities.maxInputImages;
       delete capabilities.maxInputVideos;
+      delete capabilities.maxInputAudio;
       if (!sameProtocol) {
         delete capabilities.supportsImageEdits;
         delete capabilities.supportsFirstFrame;
@@ -123,7 +128,7 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
     onSave([...others, row]);
   };
   const invalidLimit = (value: string) => value !== '' && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)));
-  const invalid = (showImages && invalidLimit(images)) || (showVideos && invalidLimit(videos));
+  const invalid = (showImages && invalidLimit(images)) || (showVideos && invalidLimit(videos)) || (showAudio && invalidLimit(audio));
   return (
     <>
       <div className="otv-sc-form-grid">
@@ -137,6 +142,7 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
               setProtocol(undefined);
               setImages('');
               setVideos('');
+              setAudio('');
             }} />
         </div>
         <div className="otv-sc-field">
@@ -149,6 +155,7 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
         </div>
         {showImages && limit(t.images, images, setImages)}
         {showVideos && limit(t.videos, videos, setVideos)}
+        {showAudio && limit(t.audio, audio, setAudio)}
       </div>
       <div className="otv-sc-connection">{invalid ? t.invalid : protocol === 'sync-lipsync' ? t.syncHint : t.hint}</div>
       <div className="otv-sc-row-actions" style={{ justifyContent: 'flex-end' }}>

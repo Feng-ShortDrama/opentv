@@ -377,3 +377,20 @@ for (const kind of ['image', 'audio'] as const) {
     assert.deepEqual(f.calls, []);
   });
 }
+
+test('a completed unchanged video upscale is reused in an all-node run without another confirmation', async t => {
+  const f = await fixture(t, false);
+  const id = 'completed';
+  f.responses.push(Response.json({ id }), Response.json({ id, status: 'SUCCEEDED', output: [output] }),
+    new Response(clip('1280x720')));
+  await f.run(await f.checked());
+  const { node: other } = await f.store.addNode(f.project.id, f.current.id, { type: 'text', data: { prompt: 'Write a caption' } });
+  const current = await f.store.getCanvas(f.project.id, f.current.id);
+  const review = await reviewRun(f.store, f.project.id, f.current.id, { all: true }, current.revision!, f.models, () => true, f.service);
+  assert.equal(review.rows[0].state, 'reuse');
+  assert.equal(review.rows[0].videoUpscale, undefined);
+  assert.equal(f.payloads.length, 1);
+  const confirmed = confirmRun(review, { signature: review.signature, selections: {} }, current, f.models, f.project);
+  assert.deepEqual(confirmed.nodeIds, [other.id]);
+  assert.equal(confirmed.upscales.size, 0);
+});

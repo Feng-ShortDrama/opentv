@@ -1606,11 +1606,10 @@ export async function createServer(
     const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
     const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
     const { idempotencyKey: _ignoredKey, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId, ...overrides } = rawBody;
-    let upscales: ReturnType<typeof confirmRun>['upscales'] | undefined;
+    let checked: ReturnType<typeof confirmRun> | undefined;
     if (confirmation !== undefined) {
       if (Object.keys(overrides).length) throw new NodeValidationError('Review overrides separately.');
-      const checked = await checkedSelection(c, projectId, canvasId, { nodeIds: [nodeId] }, expectedRevision, confirmation as RunConfirmation);
-      upscales = checked.upscales;
+      checked = await checkedSelection(c, projectId, canvasId, { nodeIds: [nodeId] }, expectedRevision, confirmation as RunConfirmation);
       Object.assign(overrides, checked.overrides.get(nodeId));
     }
     if (expectedRevision !== undefined && typeof expectedRevision !== 'string') {
@@ -1624,7 +1623,7 @@ export async function createServer(
         jobId,
         idempotencyKey,
         expectedRevision,
-        upscales, expectedVideoSpecs: expectedVideoSpecs as ExpectedVideoSpecs | undefined,
+        referenceReviews: checked?.referenceReviews, upscales: checked?.upscales, expectedVideoSpecs: expectedVideoSpecs as ExpectedVideoSpecs | undefined,
         confirmedVideoOrderId: typeof confirmedVideoOrderId === 'string' ? confirmedVideoOrderId : undefined,
         overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
         signal,
@@ -1700,7 +1699,7 @@ export async function createServer(
         checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
         jobId,
         idempotencyKey,
-        ...(checked ? { nodeIds: checked.nodeIds, reviewedOverrides: checked.overrides, upscales: checked.upscales } : scope),
+        ...(checked ? { nodeIds: checked.nodeIds, reviewedOverrides: checked.overrides, upscales: checked.upscales, referenceReviews: checked.referenceReviews } : scope),
         expectedRevision: body.expectedRevision,
         expectedVideoSpecs: body.expectedVideoSpecs,
         concurrency: body.concurrency,

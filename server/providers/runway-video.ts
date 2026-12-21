@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { compatibleApiBase } from '../../shared/video-references.ts';
 import { compatibleVideoProtocol, runwayFrameCapabilities } from '../../shared/compatible-provider.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import type { ModelDescriptor } from '../../shared/types.ts';
@@ -84,7 +85,7 @@ export async function generateRunwayVideo(opts: Options, tasks: VideoSubmissions
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) throw new Error('Install FFmpeg before generating Runway videos.');
   // Equivalent spellings of the same origin must share the uncertain-submission guard.
-  const base = new URL(opts.baseUrl).href.replace(/\/+$/, '');
+  const base = new URL(compatibleApiBase(opts.baseUrl)).href.replace(/\/+$/, '');
   signal.throwIfAborted();
   await opts.beforeDispatch?.();
   signal.throwIfAborted();
@@ -98,10 +99,10 @@ export async function generateRunwayVideo(opts: Options, tasks: VideoSubmissions
   return acceptedVideo(opts, tasks, 'runway-video', id, signal, context => lookupRunwayVideo(context, id, ffmpeg));
 }
 
-export async function lookupRunwayVideo(opts: VideoLookup, id: string, ffmpeg: string) {
+export async function lookupRunwayVideo(opts: VideoLookup, id: string, ffmpeg: string, reference = false) {
   if (!taskId.test(id)) throw new Error('Invalid Runway task ID.');
   const { signal } = opts;
-  const statusUrl = new URL(opts.baseUrl).href.replace(/\/+$/, '') + '/tasks/' + id;
+  const statusUrl = new URL(compatibleApiBase(opts.baseUrl)).href.replace(/\/+$/, '') + '/tasks/' + id;
   for (;;) {
     const job = await lookupVideoJob(statusUrl, opts.apiKey, signal, 5000, 60_000,
       response => task(response, signal), opts.once, version);
@@ -110,6 +111,18 @@ export async function lookupRunwayVideo(opts: VideoLookup, id: string, ffmpeg: s
       await opts.update('succeeded');
       const output = Array.isArray(job.output) ? job.output[0] : undefined;
       const url = typeof output === 'string' && URL.parse(output);
+      if (reference) {
+        const { publicMedia, referenceDownloadError } = await import('./reference-inputs.ts');
+        if (!url) throw referenceDownloadError('UNSAFE_URL');
+        const bytes = await publicMedia(url.href, 256 * 1024 * 1024, signal, true);
+        try {
+          await validateMp4Buffer(bytes, ffmpeg, signal, false, { selfContained: true });
+        } catch {
+          signal.throwIfAborted();
+          throw referenceDownloadError();
+        }
+        return bytes;
+      }
       if (!url || url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid Runway output URL.');
       const response = await compatibleFetch(url.href, {
         redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),

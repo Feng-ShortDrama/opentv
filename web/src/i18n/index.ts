@@ -1,3 +1,4 @@
+import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
 import { transcriptionEn, transcriptionZh, transcriptionJa, transcriptionKo } from './file-transcription.ts';
 import { jaStageActors, koStageActors } from './stage3d.ts';
 import { en as enBase } from './en.ts';
@@ -56,6 +57,15 @@ const ja = { ...en, fileTranscription: transcriptionJa,
     'runway-video-upscale': '解像度を指定して動画を高画質化', 'openrouter-video-upscale': '倍率を指定して動画を高画質化',
       'sync-lipsync': 'Sync で Lip-Sync' },
   },
+  videoReferences: {
+    title: '動画と音声のリンク', done: '完了', saved: 'リンクはプロジェクトに保存されます。認証情報を含めないでください。',
+    video: '参照動画', audio: '参照音声', add: 'リンクを追加', remove: '削除', earlier: '上へ移動',
+    local: referenceLinkCopy.video_ref_local['ja-JP'], formats: 'MP4、WebM、MP3、WAV に対応しています。リンクはローカルファイルの後に並びます。',
+    remote: '動画と音声には公開 HTTPS リンクを入力してください。ローカルの動画と音声はアップロードされません。',
+    limit: '動画と音声はそれぞれ最大 3 件、種類ごとに合計 15 秒までです。',
+    confirm: 'OpenTV がリンクを確認します。このチャンネルとその連携先はプロンプトと素材にアクセスできます。料金が発生する場合があります。',
+    summary: (images: number, videos: number, audio: number) => `参照画像 ${images} 枚 · 動画 ${videos} 件 · 音声 ${audio} 件`,
+  },
   upscale: { resume: '既存の Runway タスクを照会して結果を取得します。画像は再送信しません。', replace: '元画像を再送信して新しいタスクを開始します。Runway で再度料金が発生する場合があります。', retry: '前回の送信結果は不明です。Runway で確認し、二重課金の可能性を承知の上で再送信します。', reused: 'すべての結果を再利用', limits: 'Runway はエンコード後 5 MiB 以下、各辺 300～8000 px の画像 1 枚に対応します。出力は 2530 万画素以下にしてください。', confirm: '送信前に画像と送信先を確認してください。Runway の料金が発生する場合があります。', image: '元画像 1 枚', output: '出力予定', setup: '設定で Runway の専用 API キーを入力して有効にしてください。' },
   imageMask: {
     first: '先頭画像', confirm: '選択したチャンネルに次の素材を送信して部分編集しますか？',
@@ -107,6 +117,15 @@ const ko = { ...en, fileTranscription: transcriptionKo,
     protocols: { ...en.modelDeclaration.protocols,
     'runway-video-upscale': '목표 해상도로 동영상 업스케일링', 'openrouter-video-upscale': '배율을 지정해 동영상 업스케일링',
       'sync-lipsync': 'Sync로 Lip-Sync' },
+  },
+  videoReferences: {
+    title: '동영상 및 오디오 링크', done: '완료', saved: '링크는 프로젝트에 저장됩니다. 인증 정보를 포함하지 마세요.',
+    video: '참조 동영상', audio: '참조 오디오', add: '링크 추가', remove: '삭제', earlier: '위로 이동',
+    local: referenceLinkCopy.video_ref_local['ko-KR'], formats: 'MP4, WebM, MP3, WAV를 지원합니다. 링크는 로컬 파일 뒤에 배치됩니다.',
+    remote: '동영상과 오디오에는 공개 HTTPS 링크를 입력하세요. 로컬 동영상과 오디오는 업로드되지 않습니다.',
+    limit: '동영상과 오디오는 각각 최대 3개, 종류별로 총 15초까지 가능합니다.',
+    confirm: 'OpenTV가 링크를 확인합니다. 이 채널과 상위 서비스 제공자가 프롬프트와 미디어에 접근할 수 있으며 요금이 부과될 수 있습니다.',
+    summary: (images: number, videos: number, audio: number) => `참조 이미지 ${images}장 · 동영상 ${videos}개 · 오디오 ${audio}개`,
   },
   upscale: { resume: '기존 Runway 작업을 조회하고 결과를 가져옵니다. 이미지를 다시 보내지 않습니다.', replace: '원본을 다시 보내 새 작업을 시작합니다. Runway에서 다시 요금이 청구될 수 있습니다.', retry: '이전 제출 결과가 불분명합니다. Runway에서 확인했으며 중복 과금 가능성을 이해하고 다시 제출합니다.', reused: '모든 결과 재사용', limits: 'Runway 원본은 인코딩 후 5 MiB 이하, 각 변 300~8000 px인 이미지 한 장이어야 합니다. 출력은 2530만 픽셀 이하여야 합니다.', confirm: '전송 전에 원본과 전송 대상을 확인하세요. Runway에서 요금이 부과될 수 있습니다.', image: '원본 이미지 1장', output: '예상 출력', setup: '설정에서 별도 API 키로 Runway를 활성화하세요.' },
   imageMask: {

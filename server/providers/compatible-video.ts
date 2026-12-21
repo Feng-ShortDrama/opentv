@@ -1,4 +1,5 @@
 import { runwayProviderId, runwayUrl } from '../../shared/runway.ts';
+import { compatibleApiBase, referenceProtocol } from '../../shared/video-references.ts';
 import { createHash } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -65,7 +66,7 @@ export function compatibleEditRequest(model: ModelDescriptor, opts: VideoGenerat
     throw new NodeValidationError('Video editing requires one source video without an audio track input.');
   }
   const styles = inputs?.styles ?? opts.referenceImages ?? [];
-  if (inputs?.missingStyle || (styles.length && (!model.compatible.declared.supportsVideoEditImages ||
+  if (inputs?.missingStyle || (styles.length && (!model.compatible.declared?.supportsVideoEditImages ||
       !model.supportsReferenceImages || styles.length > (model.capabilities.maxInputImages ?? 0)))) {
     throw new NodeValidationError('Compatible video model does not support these style images.');
   }
@@ -305,6 +306,13 @@ export async function generateCompatibleVideo(opts: Options & { providerId: stri
     generateAudio: model.supportsAudioOutput ? opts.generateAudio : undefined,
     beforeDispatch: async () => opts.beforeDispatch?.(undefined, { durationSec: duration, resolution }),
   };
+  if (referenceProtocol(protocol)) {
+    const { generateReferenceVideo } = await import('./reference-video.ts');
+    return generateReferenceVideo(request, protocol, tasks);
+  }
+  if (opts.referenceReview || opts.references && (opts.references.links.length || opts.references.videos.length || opts.references.audio.length)) {
+    throw new Error('Unsupported reference video protocol.');
+  }
   if (protocol === 'ark-video') {
     const mode = opts.mode ? canonicalizeVideoMode(opts.mode) : opts.lastImage ? 'first-last-frame' :
       opts.image ? 'image-to-video' : opts.referenceImages?.length ? 'reference-to-video' : 'text-to-video';
@@ -339,7 +347,7 @@ async function submitOpenAIVideo(opts: Options, tasks: VideoSubmissions) {
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) throw new Error('Install FFmpeg before generating compatible videos.');
   const { body, identity } = await videoPayload(opts, ffmpeg, signal);
-  const url = opts.baseUrl.trim().replace(/\/+$/, '') + '/videos';
+  const url = compatibleApiBase(opts.baseUrl).trim().replace(/\/+$/, '') + '/videos';
   const headers = compatHeaders(opts.apiKey, typeof body === 'string' ? { 'Content-Type': 'application/json' } : {});
   if (opts.idempotencyKey) headers['Idempotency-Key'] = createHash('sha256').update(opts.idempotencyKey).digest('hex');
   signal.throwIfAborted();
@@ -364,7 +372,7 @@ async function submitOpenAIVideo(opts: Options, tasks: VideoSubmissions) {
 
 async function lookupOpenAIVideo(opts: VideoLookup, id: string, ffmpeg: string, job?: Job) {
   const { signal } = opts;
-  const url = opts.baseUrl.trim().replace(/\/+$/, '') + '/videos';
+  const url = compatibleApiBase(opts.baseUrl).trim().replace(/\/+$/, '') + '/videos';
   const statusUrl = url + '/' + encodeURIComponent(id);
   for (;;) {
     if (job) {
@@ -402,7 +410,10 @@ export async function recoverCompatibleVideo(
   const direct = provider?.kind === 'runway' && provider.id === runwayProviderId && provider.baseUrl === runwayUrl &&
     compatible?.protocol === 'runway-video-upscale';
   if (!compatible || !provider?.enabled || provider.id !== compatible.providerId || (!direct && provider.kind !== 'openai-compatible') || !provider.baseUrl || !provider.apiKey?.trim() ||
-      !model || provider.id !== take.providerId || compatibleVideoProtocol(provider.id, provider.baseUrl, model, compatible.protocol) !== compatible.protocol ||
+      !model || provider.id !== take.providerId || compatibleVideoProtocol(provider.id, provider.baseUrl, model,
+        referenceProtocol(compatible.protocol)
+          ? provider.customModels?.find(m => m.id === model && m.compatible?.source === 'manual')?.compatible?.declared?.protocol
+          : compatible.protocol) !== compatible.protocol ||
       videoChannelHash(provider.id, compatible.protocol, provider.baseUrl, provider.apiKey) !== order.accountHash ||
       typeof taskId !== 'string' || !taskId.trim() || taskId === '.' || taskId === '..') {
     throw new VideoRecoveryAccessError(403);
@@ -425,6 +436,10 @@ export async function recoverCompatibleVideo(
   if (compatible.protocol === 'sync-lipsync') {
     const { lookupSyncVideo } = await import('./lipsync.ts');
     return lookupSyncVideo(opts, taskId, ffmpeg, take.durationSec);
+  }
+  if (referenceProtocol(compatible.protocol)) {
+    const { lookupReferenceVideo } = await import('./reference-video.ts');
+    return lookupReferenceVideo(opts, compatible.protocol, taskId, ffmpeg);
   }
   if (compatible.protocol === 'ark-video') return lookupArkVideo(opts, taskId, ffmpeg);
   if (compatible.protocol === 'runway-video') {

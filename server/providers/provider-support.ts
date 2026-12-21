@@ -15,7 +15,8 @@ import { localFailure } from './local-diagnostics.ts';
 // This is a preflight check only. Non-Ark models still need an exact video
 // catalog or custom model match before dispatch.
 export function canResolveCompatibleVideo(provider: ProviderConfig, model: string) {
-  const declared = provider.customModels?.find(m => m.id === model)?.compatible?.declared?.protocol;
+  const saved = provider.customModels?.find(m => m.id === model)?.compatible;
+  const declared = saved?.source === 'manual' || saved?.declared?.protocol === 'sync-lipsync' ? saved.declared?.protocol : undefined;
   const protocol = compatibleVideoProtocol(provider.id, provider.baseUrl ?? '', model, declared);
   if (protocol === 'runway-video-upscale' || protocol === 'openrouter-video-upscale' || protocol === 'sync-lipsync') return Boolean(provider.apiKey?.trim());
   return protocol !== 'unsupported' && (protocol !== 'openai-videos' || Boolean(provider.apiKey?.trim()));

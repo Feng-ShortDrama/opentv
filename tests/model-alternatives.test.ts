@@ -619,3 +619,42 @@ test('disabled image suggestions keep the requested modality when a text model s
   assert.equal(result.failure?.code, 'disabled');
   assert.equal(result.suggestedModel, image);
 });
+
+const referenceChannels = [
+  { ...relay, id: 'runway-refs', baseUrl: 'https://api.dev.runwayml.com/v1', hasApiKey: true },
+  { ...relay, id: 'router-refs', baseUrl: 'https://openrouter.ai/api/v1', hasApiKey: true },
+];
+const referenceIds = ['seedance2', 'bytedance/seedance-2.0'];
+const referenceModels = referenceChannels.flatMap(({ id, baseUrl }, i) =>
+  compatibleCatalog({ providerId: id, baseUrl }, readCompatibleCatalog([{ id: referenceIds[i] }])));
+const referenceRequest = { modality: 'video', images: 1, data: { mode: 'reference-to-video' } } as const;
+
+test('external reference links require a compatible model even with a usable image', () => {
+  const legacy = { ...cloud, id: 'opendesign:reference', modality: 'video' as const, categories: ['REFERENCE-TO-VIDEO'], supportsReferenceImages: true };
+  const choices = { providers: [account, ...referenceChannels], models: [legacy, ...referenceModels], signedIn: true };
+  const link = { kind: 'video' as const, url: 'https://cdn.example/sea.mp4' };
+  const linked = { ...referenceRequest, data: { ...referenceRequest.data, referenceLinks: [link] } };
+  const ids = (req: AlternativeRequest) => findModelAlternatives(req, choices).map(model => model.id);
+  assert.deepEqual(ids(referenceRequest), [legacy.id, ...referenceIds]);
+  assert.deepEqual(ids(linked), referenceIds);
+  assert.deepEqual(ids({ ...linked, images: 0 }), referenceIds);
+  assert.deepEqual(ids({ ...linked, videos: 1 }), ['seedance2']);
+  const audioOnly = { ...linked, images: 0, data: { ...linked.data, referenceLinks: [{ ...link, kind: 'audio' as const }] } };
+  assert.deepEqual(ids(audioOnly), referenceIds);
+  const noImages = { ...referenceModels[0], supportsReferenceImages: false,
+    capabilities: { ...referenceModels[0].capabilities, maxInputImages: 0 } };
+  assert.equal(findModelAlternatives(audioOnly, { ...choices, models: [noImages] }).length, 1);
+  assert.deepEqual(findModelAlternatives(linked, { ...choices, models: [noImages] }), []);
+  assert.deepEqual(ids({ ...linked, videos: 3 }), []);
+  assert.deepEqual(ids({ ...linked, data: { ...linked.data, referenceLinks: [{ ...link, url: 'invalid' }] } }), []);
+});
+
+test('Seedance alternatives respect negative prompts, explicit seeds and supported aspect ratios', () => {
+  const ids = (settings: AlternativeRequest['data']) => findModelAlternatives({
+    ...referenceRequest, data: { ...referenceRequest.data, ...settings },
+  }, { providers: referenceChannels, models: referenceModels, signedIn: false }).map(model => model.id);
+  assert.deepEqual(ids({ aspectRatio: '16:9' }), referenceIds);
+  for (const option of [{ negativePrompt: 'blur' }, { seed: 0 }, { aspectRatio: 'auto' }, { aspectRatio: '3:2' }] as const) {
+    assert.deepEqual(ids(option), [], JSON.stringify(option));
+  }
+});

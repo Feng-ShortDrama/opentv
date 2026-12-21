@@ -6,7 +6,8 @@ import { resolveInputAsset, type ProjectAccess } from '../projects/source-access
 import type { ProjectStore } from '../projects/store.ts';
 
 export interface NodeModelValidationContext {
-  videoInputs?: { image?: string; lastImage?: string; referenceImages: string[]; video?: string };
+  videoInputs?: { image?: string; lastImage?: string; referenceImages: string[]; video?: string; references?: import('../../shared/video-references.ts').VideoReferences };
+  referenceReview?: import('../../shared/video-references.ts').ReferenceReview;
   requireProvider?: boolean;
   resolvedMask?: { path: string; route: string };
   imagePaths?: string[];

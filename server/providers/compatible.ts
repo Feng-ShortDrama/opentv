@@ -15,9 +15,9 @@ import { appendTextPath } from './text-url.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { readErrorBody } from './error-body.ts';
-import { compatibleVideoModel } from '../../shared/media-model.ts';
+import { compatibleApiBase } from '../../shared/video-references.ts';
 import { arkVideoModes, isArkProvider, isRunwayEndpoint } from '../../shared/compatible-provider.ts';
-import { compatibleCatalog, readCompatibleCatalog } from '../../shared/compatible-capabilities.ts';
+import { readCompatibleCatalog } from '../../shared/compatible-capabilities.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import type { ModelDescriptor, ProviderTestResult } from '../../shared/types.ts';
 import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
@@ -29,7 +29,7 @@ import { sendCompatibleSfx } from './compatible-sfx.ts';
 import type { AudioGenerationRequest, ImageGenerationRequest, VideoGenerationRequest } from './store.ts';
 
 function cleanBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  const trimmed = compatibleApiBase(baseUrl).trim().replace(/\/+$/, '');
   if (!trimmed) throw new Error('OpenAI-compatible baseUrl is required');
   return trimmed;
 }
@@ -108,6 +108,11 @@ function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefin
   let success = false;
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+  const url = URL.parse(opts.baseUrl);
+  if ((url?.hostname === 'api.dev.runwayml.com' || url?.hostname === 'openrouter.ai') &&
+      (url.protocol !== 'https:' || url.username || url.password || /[?#]/.test(url.href))) {
+    throw new Error('Invalid compatible catalog endpoint.');
+  }
   const direct = isSyncHost(opts.baseUrl);
   const request = (direct ? syncModels(opts, signal, compatibleFetch) :
     requestCompatibleApi({ ...opts, signal }, opts.videoCatalog ? '/videos/models' : '/models')).then(async res => {
@@ -163,6 +168,7 @@ async function catalogResponse(opts: CatalogRequest): Promise<CatalogResponse> {
 export async function testCompatibleConnection(opts: CatalogRequest): Promise<ProviderTestResult> {
   const startedAt = Date.now();
   try {
+    opts = { ...opts, baseUrl: compatibleApiBase(opts.baseUrl) };
     if (isRunwayEndpoint(opts.baseUrl)) {
       await (await import('./runway.ts')).testRunway(runwayUrl, opts.apiKey);
       return { ok: true, message: 'Connected to Runway', latencyMs: Date.now() - startedAt };
@@ -230,43 +236,18 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   defaultVideoModel?: string;
   onCatalogFailure?: (error?: unknown, retryAt?: () => number) => void;
 }): Promise<ModelDescriptor[]> {
-  function resolve(rows: ReturnType<typeof readCompatibleCatalog>) {
-    const models = compatibleCatalog(opts, rows);
-    for (const model of models) {
-      const info = model.compatible;
-      if (info?.protocol !== 'openai-videos' || info.declared.protocol === 'openai-videos' || !/\/agnes-video-/i.test(model.id)) continue;
-      info.protocol = 'unsupported';
-      model.available = false;
-      model.supportedModes = [];
-      model.categories = [];
-      model.disabledReason ??= 'This channel does not support the requested generation modes.';
-      model.unavailableReason ??= model.disabledReason;
-    }
-    if (!opts.apiKey?.trim()) {
-      for (const model of models) {
-        if (model.available === false) continue;
-        const video = model.modality === 'video';
-        const protocol = model.compatible?.protocol;
-        if (!video && protocol !== 'elevenlabs-sfx' && protocol !== 'elevenlabs-music') continue;
-        model.available = false;
-        model.disabledReason = model.unavailableReason = video ? 'Compatible videos require an API key.'
-          : protocol === 'elevenlabs-music' ? 'Music generation requires an API key.' : 'Sound effects require an API key.';
-      }
-    }
-    const selected = compatibleVideoModel(models, opts.defaultVideoModel, opts.providerId);
-    if (selected?.compatible?.protocol === 'runway-video' || selected?.compatible?.protocol === 'openai-videos') {
-      selected.compatible.providerDefault = true;
-    }
-    return models;
-  }
+  opts = { ...opts, baseUrl: compatibleApiBase(opts.baseUrl) };
   // Runway has no OpenAI model discovery. Its manual catalog is complete.
   if (isRunwayEndpoint(opts.baseUrl)) {
     opts.signal?.throwIfAborted();
-    return resolve(new Map());
+    const { resolveModels } = await import('./video-upscale-catalog.ts');
+    opts.signal?.throwIfAborted();
+    return resolveModels(opts, new Map());
   }
+  // Register the shared request synchronously so probes, invalidation and cancellation see it.
   const rows = await cachedCatalog(opts, readCompatibleCatalog, opts.onCatalogFailure);
-  const { discoverUpscaler, readVideoCatalog } = await import('./video-upscale-catalog.ts');
-  return resolve(await discoverUpscaler(opts, rows, baseUrl =>
+  const { discoverVideoModels, readVideoCatalog, resolveModels } = await import('./video-upscale-catalog.ts');
+  return resolveModels(opts, await discoverVideoModels(opts, rows, baseUrl =>
     cachedCatalog({ ...opts, baseUrl, videoCatalog: true }, readVideoCatalog)));
 }
 

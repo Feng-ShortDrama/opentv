@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { configureCompatibleProxy, clearCompatibleModelsCache, listCompatibleModels, testCompatibleConnection } from '../server/providers/compatible.ts';
+import { publicMedia } from '../server/providers/reference-inputs.ts';
 import { externalVideo, reviewVideoUpscale } from '../server/providers/upscale-media.ts';
 import { runwayVideoModel, runwayUrl } from '../shared/runway.ts';
 import { fluxVideo, videoSourceUrl } from '../shared/video-upscale.ts';
@@ -198,4 +199,12 @@ test('split DNS routes external media over localhost, private and IPv6 CONNECT p
   assert.ok(!localLookups.includes('api.example.invalid'));
   assert.deepEqual(tunnels, Array(3).fill('api.example.invalid:443'));
   assert.deepEqual(hits, Array(3).fill(['/clip.mp4', undefined, undefined]));
+
+  // Signed reference results also rely on proxy-side DNS. Use a real CONNECT tunnel.
+  configureCompatibleProxy({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://127.0.0.1:' + ipv4 });
+  const result = await publicMedia('https://api.example.invalid/result.mp4', VALID_MP4_BUFFER.length, AbortSignal.timeout(5000), true);
+  assert.deepEqual(result, VALID_MP4_BUFFER);
+  assert.equal(tunnels.length, 4);
+  assert.deepEqual(hits[3], ['/result.mp4', undefined, undefined]);
+  assert.ok(!localLookups.includes('api.example.invalid'));
 });
