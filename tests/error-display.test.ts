@@ -1,3 +1,4 @@
+import { formatConsumerAgentError, formatAgentToolSummary } from '../shared/agent-utils.ts';
 import { getTranslations } from '../web/src/i18n/index.ts';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -322,5 +323,33 @@ it('distinguishes empty Sculta output from a mismatched format', () => {
       assert.match(localized, new RegExp(`${format} (文件为空|file is empty)`));
       assert.equal(formatUserError(localized, locale, { context: 'toast' }), localized);
     }
+  }
+});
+
+it('only unambiguous AMR rejections carry a required credit count, never into agent messages', () => {
+  for (const detail of [
+    '{"message":"Required credits: 395.","details":{"price_is_estimate":true}}',
+    'Estimated required credits: 395.', 'Required credits: 99.5', 'Required credits: 1,500',
+    'Required credits: 12e3', 'Required credits: 9007199254740992', 'Required credits: 8. Required credits: 9.',
+  ]) {
+    const error = new OpenDesignMediaError('video', 402, detail);
+    assert.equal(extractRequiredCredits(error.message), undefined, detail);
+    assert.equal(extractRequiredCredits(detail), undefined, detail);
+  }
+  const error = new OpenDesignMediaError('image', 402, '{"message":"Required credits: 395."}');
+  assert.equal(extractRequiredCredits(error.message), 395);
+  assert.doesNotMatch(formatUserError(error, 'en-US', { context: 'agent', errorCode: 'insufficient_balance' }), /395/);
+  assert.doesNotMatch(formatUserError('HTTP 402 Required credits: 395.', 'zh-CN', { context: 'agent' }), /395/);
+});
+
+it('suppresses media amounts in Agent recovery summaries, hover text and tool results', () => {
+  for (const raw of [
+    'Insufficient workspace credits. No charge. (Required credits: 395)',
+    'HTTP 402 Estimated required credits: 395.',
+    'OpenDesign video download HTTP 402: Required credits: 395.',
+  ]) {
+    assert.doesNotMatch(JSON.stringify(formatConsumerAgentError(raw, false)), /395/);
+    assert.doesNotMatch(formatUserError(raw, 'zh-CN', { context: 'agent' }), /395/);
+    assert.doesNotMatch(formatAgentToolSummary({ tool: 'opentv_run_workflow', summary: raw }, false)!, /395/);
   }
 });

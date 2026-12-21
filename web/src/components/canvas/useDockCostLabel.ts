@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { buildMediaEstimateRequest, isVideoConditionedEstimate } from '@shared/media-estimate';
+import { buildMediaEstimateRequest, CREDITS_PER_USD, isVideoConditionedEstimate } from '@shared/media-estimate';
 import { computeEstimatedCostUsd, isLiteModelId, quoteModelGenerationCostUsd } from '@shared/model-presets';
 import { isLocalCodingAgentModel } from '@shared/local-agent-models';
 import type { CanvasDocument, CanvasNode, ModelDescriptor } from '@shared/types';
@@ -7,6 +7,7 @@ import { useI18n } from '@/store/useI18n';
 import { tvMembership } from '@/i18n/tvMembership';
 import { apiFetch } from '@/api/transport';
 import { useAppStore } from '@/store/useAppStore';
+import { usePublishDockPrice } from './NodeBalanceCost';
 import { canQuoteAudioModel } from './nodeModelAvailability';
 
 function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, canvas?: CanvasDocument) {
@@ -17,7 +18,7 @@ function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, 
   const request = model && buildMediaEstimateRequest(node, model, canvas, ratio, assets);
   const body = request && JSON.stringify(request);
   const [quote, setQuote] = useState<{
-    scope: string; body: string; costUsd: number; waived?: boolean; concurrency?: number; until?: number;
+    scope: string; body: string; costUsd: number; credits?: number; waived?: boolean; concurrency?: number; until?: number;
   }>();
   const [nonce, retry] = useState(0);
   // Keep a matching quote during refresh, but never past its actual expiry,
@@ -50,7 +51,7 @@ function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, 
           setQuote(undefined);
           return;
         }
-        const { costUsd, concurrency, expiresAt } = await response.json();
+        const { costUsd, confirmedCredits: credits, concurrency, expiresAt } = await response.json();
         if (controller.signal.aborted) return;
         const until = typeof expiresAt === 'string' ? Date.parse(expiresAt) : Number.NaN;
         const validConcurrency = concurrency === undefined
@@ -65,7 +66,8 @@ function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, 
             return;
           }
           const nextUntil = Number.isFinite(until) ? until : undefined;
-          setQuote({ scope, body, costUsd, ...(nextUntil ? { until: nextUntil } : {}) });
+          const paid = Number.isSafeInteger(credits) && credits > 0 && credits / CREDITS_PER_USD === costUsd;
+          setQuote({ scope, body, costUsd, ...(paid ? { credits } : {}), ...(nextUntil ? { until: nextUntil } : {}) });
           if (nextUntil) expiry = window.setTimeout(() => retry(n => n + 1), Math.min(nextUntil - Date.now(), 60000));
         } else {
           setQuote(undefined);
@@ -103,6 +105,7 @@ export function useDockCostLabel({
   const media = node.type === 'image' || node.type === 'video';
   const online = useMediaEstimate(node, media && cloud && !blocked && catalogReady && !lite ? model : undefined, canvas);
   const { usage } = useI18n();
+  usePublishDockPrice(node.id, online);
   const text = tvMembership[useAppStore(s => s.locale)];
   if (blocked || node.type === 'editor') return '';
   if (isLocalCodingAgentModel(modelId, model?.providerId)) return '';
@@ -123,6 +126,7 @@ export function useDockCostLabel({
     ? online?.costUsd ?? quoteModelGenerationCostUsd(model, { durationSec, resolution, charCount: promptLength })
     : modelId && computeEstimatedCostUsd(modelId, { durationSec });
   const cost = unitCost ? unitCost * count : 0;
+  if (online?.credits && (online.credits * count) % 10) return `~$${cost.toFixed(4)}`;
   if (cost) return `~$${cost < 0.001 ? Number(cost.toPrecision(3)) : cost.toFixed(3)}`;
   return '';
 }

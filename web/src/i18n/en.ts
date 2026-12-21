@@ -244,6 +244,9 @@ export const en = {
   },
   workspace: {
     portraitHint: 'Reference images with realistic faces may be restricted.',
+    estimatedRun: (cost: string) => `Estimated per run: ${cost}`,
+    estimatedBatch: (unit: string, total: string, count: number) => `Estimated: ${unit} each · ${total} total for ${count}`,
+    rejectedCredits: (credits: number) => `The failed request needed ${credits} ${credits === 1 ? 'credit' : 'credits'}`,
     editRejectedInput: 'Edit inputs',
     ...enStageRecording,
     matchFirstFrame: 'Match first frame',

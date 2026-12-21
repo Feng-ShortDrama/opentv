@@ -2,7 +2,7 @@ import { findDownstreamNodeIds, getDirectorBranches, getStaleNodeIds } from '@sh
 import { getTranslations } from '../i18n';
 import type { StoreApi } from 'zustand';
 import { isWorkflowSource } from '@shared/node-validation';
-import { mediaLimitMessage } from '@shared/media-limit';
+import { extractRequiredCredits, mediaLimitMessage } from '@shared/media-limit';
 import { isOpenDesignVideoDownloadError } from '@shared/video-download-error';
 import type { RunConfirmation } from '@shared/run-review';
 import type { CanvasDocument, CanvasNodeData, ModelDescriptor, WorkflowJob } from '@shared/types';
@@ -320,7 +320,9 @@ export async function runNode(
     }
     if (canUpdate) {
       const rawErrorMessage = err instanceof Error ? err.message : '';
-      const errorMessage = isOpenDesignVideoDownloadError(rawErrorMessage) ? rawErrorMessage : msg;
+      const required = errorCode === 'insufficient_balance' && extractRequiredCredits(rawErrorMessage);
+      const errorMessage = isOpenDesignVideoDownloadError(rawErrorMessage) ? rawErrorMessage
+        : required ? `${msg} (Required credits: ${required})` : msg;
       get().updateNode(nodeId, { status: 'error', errorMessage, errorCode }, false);
     }
     if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {

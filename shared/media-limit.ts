@@ -3,6 +3,17 @@ import dshTextErrors from './dsh-text-errors.json' with { type: 'json' };
 
 export type MediaLimit = 'video_concurrency_limit_exceeded' | 'tier_limit_exceeded' | 'rate_limited';
 
+export const requiredCreditsLabel = /\brequired\s+credits\s*[:=]\s*/i;
+
+export function extractRequiredCredits(message?: string | null): number | undefined {
+  if (!message || /estimated\s+required\s+credits|"price_is_estimate"\s*:\s*true/i.test(message)) return;
+  const parts = message.split(requiredCreditsLabel);
+  if (parts.length !== 2) return;
+  const match = /^(\d+)\.?(?=\s*(?:$|[")]))/.exec(parts[1]);
+  const credits = Number(match?.[1]);
+  return Number.isSafeInteger(credits) && credits > 0 ? credits : undefined;
+}
+
 export function mediaLimitMessage(code: string | undefined, zh: boolean) {
   switch (code) {
     case 'video_concurrency_limit_exceeded':

@@ -243,6 +243,9 @@ export const zh = {
   },
   workspace: {
     portraitHint: '含写实人脸的参考图可能受到限制。',
+    estimatedRun: (cost: string) => `单次预计 ${cost}`,
+    estimatedBatch: (unit: string, total: string, count: number) => `单次预计 ${unit} · ${count} 次共约 ${total}`,
+    rejectedCredits: (credits: number) => `失败的这次请求需 ${credits} 积分`,
     editRejectedInput: '修改输入',
     ...zhStageRecording,
     matchFirstFrame: '跟随首帧',
