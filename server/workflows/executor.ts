@@ -3283,7 +3283,7 @@ export class WorkflowExecutor {
         'completed',
         {
           ...updatePatch,
-          lastCostUsd: videoOrder && !costUsd ? videoOrder.take.costUsd : costUsd,
+          lastCostUsd: videoOrder ? take.costUsd : costUsd,
           lastDurationMs: durationMs,
           errorMessage: undefined,
           stale: false,
@@ -3349,7 +3349,7 @@ export class WorkflowExecutor {
       emitGenerationFinished({
         model: usedModel ?? finalNode.data.model,
         modelProvider: finalProviderId,
-        estimatedCostUsd: finalNode.data.lastCostUsd ?? job.totalCostUsd,
+        estimatedCostUsd: job.totalCostUsd ?? finalNode.data.lastCostUsd,
         outcome: finalOutcome,
         ...(finalOutcome !== 'success' && job.error ? { error: job.error } : {}),
       });
@@ -4365,7 +4365,7 @@ export class WorkflowExecutor {
             executedNodes += 1;
             succeededNodes += 1;
             if (res.job.videoTask?.status === 'saved') recoveredVideos.add(res.node.id);
-            totalCostUsd += res.node.data.lastCostUsd ?? 0;
+            totalCostUsd += res.job.totalCostUsd ?? res.node.data.lastCostUsd ?? 0;
             job = this.upsertJob({
               ...job,
               progress: Math.round((succeededNodes / totalNodes) * 100),

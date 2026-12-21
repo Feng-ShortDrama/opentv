@@ -1686,7 +1686,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             ) {
               takePatch.durationSec = chosen.durationSec;
             }
-            if (chosen.costUsd !== undefined) {
+            if (chosen.costUsd !== undefined || (existing.type === 'video' && chosen.providerId === 'opendesign-account')) {
               takePatch.lastCostUsd = chosen.costUsd;
             }
             if (chosen.durationMs !== undefined) {

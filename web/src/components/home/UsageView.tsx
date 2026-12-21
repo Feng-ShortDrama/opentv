@@ -621,7 +621,9 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
             <div className="otv-ledger-list">
               {topModels.map((m) => {
                 const accountVideo = m.modality === 'video' && m.modelIds.some(id => id.startsWith('opendesign:'));
-                const details = costDetails(m, m.costUsd, isZh, accountVideo ? t.usage.estimated : undefined);
+                const details = accountVideo && m.unknownCostCount === m.count
+                  ? t.usage.unknownCost
+                  : costDetails(m, m.costUsd, isZh, accountVideo ? t.usage.estimated : undefined);
                 const ratio = maxModelCost > 0 ? (m.costUsd / maxModelCost) * 100 : 0;
                 return (
                   <div key={m.key} className="otv-ledger-row" title={m.modelIds.join(', ')}>

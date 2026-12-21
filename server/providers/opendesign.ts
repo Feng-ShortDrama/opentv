@@ -2055,7 +2055,7 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     ...(summary ? { description: summary.slice(0, 500) } : {}),
     costTier: 'standard',
     ...price,
-    priceLabel: modality !== 'audio' && !price.priceUnit ? 'TBD' : 'OpenDesign Cloud',
+    priceLabel: modality !== 'audio' && (!price.priceUnit || price.priceUnit === '1m-tokens') ? 'TBD' : 'OpenDesign Cloud',
     supportedModes,
     ...(capabilities ? { capabilities } : {}),
     ...(defaultParams ? { defaultParams } : {}),
@@ -3010,7 +3010,7 @@ export function buildOpenDesignVideoPayload(
     generateAudio?: boolean;
   },
   modelDesc?: ModelDescriptor,
-): Record<string, unknown> & { resolution?: string; duration?: number; ratio?: string } {
+): Record<string, unknown> & { resolution?: string; duration?: number } {
   const caps = modelDesc?.capabilities;
   const images = opts.images ?? [];
   const videos = opts.videos ?? [];
@@ -3239,7 +3239,7 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
   let activePermit: VideoQueuePermit | undefined;
   let activeAuth = initialAuth;
   let activePayload: ReturnType<typeof buildOpenDesignVideoPayload> | undefined;
-  let activeSpec: Partial<VideoSpec> & { aspectRatio?: string } | undefined;
+  let activeSpec: Partial<VideoSpec> | undefined;
   let submittedTaskId: string | undefined;
   let recoveredFromUnknown409 = false;
 
@@ -3442,7 +3442,7 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
       currentGeneration()?.accepted(submittedTaskId!);
       permit.markAccepted();
       activePayload = payload;
-      activeSpec = { ...spec, aspectRatio: payload.ratio };
+      activeSpec = spec;
       break;
     } catch (err) {
       opts.onTerminalError?.(err);

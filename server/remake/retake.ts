@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { computeEstimatedCostUsd } from '../../shared/model-presets.ts';
 import type { AssetItem, AssetRef, CanvasDocument, CanvasNode, NodeTake, ProjectMetadata } from '../../shared/types.ts';
 import { buildSrtFromShots, ffmpegMedia } from '../media/ffmpeg.ts';
 import type { ProjectStore } from '../projects/store.ts';
@@ -122,7 +121,7 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
         mode: firstFramePath ? 'image-to-video' : 'text-to-video', nodeMode: data.mode, firstFramePath,
         referenceImagePaths: firstFramePath ? [firstFramePath] : [], signal, idempotencyKey: opts.key + ':retake:' + video.id,
       }));
-      cost = result.costUsd ?? (computeEstimatedCostUsd(model, { durationSec: data.durationSec }) || undefined);
+      cost = result.costUsd;
       trace.move('save');
       if (cost && cost > 0) await opts.bill(cost);
       await check();

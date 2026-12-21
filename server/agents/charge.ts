@@ -1,7 +1,8 @@
+import type { AgentApproval } from '../../shared/agent-types.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { quoteModelGenerationCostUsd } from '../../shared/model-presets.ts';
-import { applyNodeOverrides, normalizeVideoMode } from '../../shared/node-validation.ts';
+import { applyNodeOverrides } from '../../shared/node-validation.ts';
 import type { AccountStatus, CanvasDocument, CanvasNode, ModelDescriptor } from '../../shared/types.ts';
 
 // Keep the snapshot server-side. The account scope rotates on credential or workspace changes.
@@ -41,20 +42,22 @@ export function chargeSnapshot(
 export type ChargeSnapshot = ReturnType<typeof chargeSnapshot>;
 
 export function chargeDetail(snapshot: ChargeSnapshot, models: ModelDescriptor[]) {
-  return snapshot.nodes.map(node => {
+  const videoAudio: NonNullable<AgentApproval['charge']>['videoAudio'] = [];
+  const description = snapshot.nodes.map(node => {
     const model = models.find(m => m.id === node.model && (!node.provider || m.providerId === node.provider));
-    const mode = node.type === 'video' && normalizeVideoMode(node.mode, node.model);
+    if (node.type === 'video') videoAudio.push({
+      id: node.id, enabled: node.audio,
+      ...(model?.providerKind === 'opendesign-account' && model.priceUnit === '1m-tokens' && { unknownCost: true }),
+    });
     const cost = model && (node.type === 'video' || node.type === 'image')
-      ? quoteModelGenerationCostUsd(model, {
-        durationSec: node.durationSec, resolution: node.resolution, count: Number(node.count),
-        aspectRatio: node.aspectRatio, hasVideoInput: mode === 'video-to-video' || mode === 'video-extend',
-      })
+      ? quoteModelGenerationCostUsd(model, { durationSec: node.durationSec, resolution: node.resolution, count: Number(node.count) })
       : undefined;
     return [node.id, node.provider, node.model || node.type, node.mode, node.durationSec && node.durationSec + 's',
       node.resolution, node.aspectRatio, node.width && node.width + 'px W', node.height && node.height + 'px H',
       node.fps && node.fps + ' fps', node.outscale && node.outscale + '×', '×' + node.count,
       cost !== undefined && '≈ $' + cost].filter(Boolean).join(' · ');
   }).join('\n');
+  return { description, videoAudio };
 }
 
 // Carries only the current tool's approval through the write queue and nested workflow calls.

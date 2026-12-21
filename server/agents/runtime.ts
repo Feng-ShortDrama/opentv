@@ -2111,8 +2111,8 @@ ${choiceHint}
       const workspaceId = snapshot.scope ? account.activeWorkspace?.workspaceId : undefined;
       const workspace = workspaceId && account.workspaceName ? account.workspaceName + ' (' + workspaceId + ')' : workspaceId;
       const localOnly = snapshot.nodes.length > 0 && snapshot.nodes.every(node => node.type === 'editor');
-      const description = chargeDetail(snapshot, await this.promptModels()) || detail;
-      const videoAudio = snapshot.nodes.filter(node => node.type === 'video').map(node => ({ id: node.id, enabled: node.audio }));
+      const { description: settings, videoAudio } = chargeDetail(snapshot, await this.promptModels());
+      const description = settings || detail;
       let remember = false;
       const workflow = tool === 'opentv_run_workflow';
       if (!await this.requestApproval(id, projectId, meta ? 'generation' : 'tool', title, workflow ? detail : description, meta ?? tool,

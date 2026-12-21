@@ -7,7 +7,7 @@ export interface OpenDesignVideoOptions {
   onDispatchRejected?: () => void;
   onTerminalError?: (error: unknown) => void;
   onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
-  onReceipt?: (receipt: VideoReceipt, spec: Partial<VideoSpec> & { aspectRatio?: string }) => Promise<void>;
+  onReceipt?: (receipt: VideoReceipt, spec: Partial<VideoSpec>) => Promise<void>;
   recoverableOrder?: boolean; // Only persisted receipts with account identity support recovery.
   onProgress?: (progress: number, message?: string) => void;
   model: string;

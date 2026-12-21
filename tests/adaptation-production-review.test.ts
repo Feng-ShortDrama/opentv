@@ -39,7 +39,7 @@ after(() => rm(dir, { force: true, recursive: true }));
 
 async function fixture(opts: {
   handoff?: ScriptShot['handoff']; changedScene?: boolean; enabled?: boolean; frames?: boolean;
-  failedReview?: boolean; partial?: boolean;
+  failedReview?: boolean; partial?: boolean; videoModel?: string;
   retake?: 'accepted' | 'kept' | 'failed' | 'story' | 'empty';
   tracker?: OpenTvTracker;
 } = {}) {
@@ -48,7 +48,7 @@ async function fixture(opts: {
     name: 'integration', tags: ['adaptation'],
     adaptationMeta: { sourceAnalysisId: 'source', sourceTitle: 'title', runId: 'test' },
   });
-  const videoModel = 'opendesign:magi-2', imageModel = 'opendesign:nano-banana-2';
+  const videoModel = opts.videoModel ?? 'opendesign:magi-2', imageModel = 'opendesign:nano-banana-2';
   const shots: ScriptShot[] = ids.map((id, i) => ({
     id: 's' + i, index: i + 1, title: '动作' + i, scene: '室内', sceneId: i && opts.changedScene ? 'hall' : 'room',
     characters: ['阿青'], handoff: i ? opts.handoff ?? 'continue' : 'reset',
@@ -241,4 +241,13 @@ test('an empty retake candidate keeps the charged cost and reports failure', med
   assert.equal(videos.length, 3);
   assert.equal(videos[2].arguments[1]?.estimated_cost_usd, 0.15);
   assert.equal(videos[2].arguments[1]?.outcome, 'failure');
+});
+
+test('an unpriced account retake never adds its own curated fallback', media, async () => {
+  const f = await fixture({ retake: 'accepted', videoModel: 'opendesign:doubao-seedance-2-5-260628' });
+  const canvas = await f.run([...ids, editorId]);
+  const video = canvas.nodes.find(n => n.id === ids[1])!.data;
+  assert.equal(video.activeTakeIndex, 1);
+  assert.equal(video.takeHistory?.[1].costUsd, undefined);
+  assert.equal(video.lastCostUsd, undefined);
 });

@@ -115,7 +115,8 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
     allowedDurations.every((val, idx) => idx === 0 || val === allowedDurations[idx - 1]! + 1);
   const ticks = useMemo(() => durationTicks(allowedDurations), [allowedDurations]);
 
-  const { app } = useI18n();
+  const { app, usage } = useI18n();
+  const accountTake = takes[currentTake]?.providerId === 'opendesign-account';
   const audioCap = effectiveModel ? getModelPresentation(effectiveModel).audioCapability : 'unknown';
   const fixedAudio = effectiveModel?.providerKind === 'openai-compatible' && audioCap !== 'toggle';
   const effectiveAudioOn = audioCap === 'always-on' ? true : audioCap === 'unsupported' ? false : Boolean(node.data.generateAudio);
@@ -146,10 +147,10 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
 
       {takeSpecsContent}
 
-      {cost != null && cost > 0 && (
+      {(accountTake || (cost != null && cost > 0)) && (
         <div className="otv-spec-inline-row">
           <span className="otv-spec-label">{isZh ? '当前版本费用' : 'Current take cost'}</span>
-          <span className="otv-spec-value">${cost.toFixed(4)}</span>
+          <span className="otv-spec-value">{cost == null ? usage.unknownCost : `$${cost.toFixed(4)}`}</span>
         </div>
       )}
 

@@ -58,7 +58,6 @@ const MISSING_DECODER_RE = /Unknown decoder|Decoder\s+.+\s+not found|No decoder 
 export interface MediaFileValidationResult {
   ok: boolean;
   kind: MediaInputKind;
-  durationSec?: number;
   reason?: MediaInputInvalidReason;
   sizeBytes?: number;
   detail?: string;
@@ -69,7 +68,6 @@ export interface MediaInputCheckItem {
   kind: MediaInputKind;
   label?: string;
   relativePath?: string;
-  onVideoDuration?: (seconds: number) => void;
   forcedReason?: MediaInputInvalidReason;
 }
 
@@ -917,8 +915,7 @@ async function inspectMediaFile(
           return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'FFmpeg failed to decode video frame' };
         }
       }
-      const durationSec = Number(validVideoStream.duration ?? probed.format?.duration);
-      return { ok: true, kind, sizeBytes: info.size, ...(durationSec > 0 && Number.isFinite(durationSec) ? { durationSec } : {}) };
+      return { ok: true, kind, sizeBytes: info.size };
     }
 
     // kind === 'audio'
@@ -1006,7 +1003,6 @@ export async function validateMediaInputs(
         return;
       }
       const check = await validateMediaFile(item.absPath, item.kind, { signal: options.signal });
-      if (check.durationSec) item.onVideoDuration?.(check.durationSec);
       if (check.ok) return;
       if (options.ignoreMissing && check.reason === 'missing') return;
       results[index] = {
@@ -1032,11 +1028,12 @@ export async function assertValidMediaInputs(
   throw new NodeValidationError(message, code);
 }
 
-type ProviderMediaOptions = Pick<MediaInputCheckItem, 'label' | 'onVideoDuration'> & {
-  signal?: AbortSignal; locale?: NodeValidationLocale; selfContained?: boolean;
-};
-
-async function validateMediaBuffer(buffer: Buffer, kind: MediaInputKind, label: string, options: ProviderMediaOptions) {
+async function validateMediaBuffer(
+  buffer: Buffer,
+  kind: MediaInputKind,
+  label: string,
+  options: { signal?: AbortSignal; locale?: NodeValidationLocale; selfContained?: boolean } = {},
+): Promise<void> {
   const invalid = (reason: MediaInputInvalidReason) => {
     const { code, message } = formatMediaInputDiagnostics(
       [{ relativePath: label, name: label, kind, reason, sizeBytes: buffer.length }], options.locale ?? 'zh-CN',
@@ -1051,7 +1048,6 @@ async function validateMediaBuffer(buffer: Buffer, kind: MediaInputKind, label: 
     await writeFile(tmpFile, buffer);
     const check = await validateMediaFile(tmpFile, kind, options);
     if (!check.ok) throw invalid(check.reason ?? 'corrupt');
-    if (check.durationSec) options.onVideoDuration?.(check.durationSec);
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -1060,13 +1056,17 @@ async function validateMediaBuffer(buffer: Buffer, kind: MediaInputKind, label: 
 export async function validateProviderMediaInput(
   input: string | Buffer,
   kind: MediaInputKind,
-  options: ProviderMediaOptions = {},
+  options: { signal?: AbortSignal; locale?: NodeValidationLocale; label?: string; selfContained?: boolean } = {},
 ): Promise<void> {
-  const fallbackLabel = options.label?.trim() || kind;
-  if (Buffer.isBuffer(input)) return validateMediaBuffer(input, kind, fallbackLabel, options);
+  if (Buffer.isBuffer(input)) {
+    const fallbackLabel = options.label?.trim() || (kind === 'image' ? 'image' : kind === 'video' ? 'video' : 'audio');
+    await validateMediaBuffer(input, kind, fallbackLabel, options);
+    return;
+  }
 
   const trimmed = input.trim();
   if (!trimmed) {
+    const fallbackLabel = options.label?.trim() || kind;
     const { code, message } = formatMediaInputDiagnostics(
       [{ relativePath: fallbackLabel, name: fallbackLabel, kind, reason: 'empty', sizeBytes: 0 }],
       options.locale ?? 'zh-CN',
@@ -1084,18 +1084,21 @@ export async function validateProviderMediaInput(
     try {
       decoded = isBase64 ? Buffer.from(payload, 'base64') : Buffer.from(decodeURIComponent(payload), 'utf8');
     } catch {
+      const fallbackLabel = options.label?.trim() || kind;
       const { code, message } = formatMediaInputDiagnostics(
         [{ relativePath: fallbackLabel, name: fallbackLabel, kind, reason: 'corrupt' }],
         options.locale ?? 'zh-CN',
       );
       throw new NodeValidationError(message, code);
     }
-    return validateMediaBuffer(decoded, kind, fallbackLabel, options);
+    const fallbackLabel = options.label?.trim() || kind;
+    await validateMediaBuffer(decoded, kind, fallbackLabel, options);
+    return;
   }
 
   const baseName = options.label?.trim() || path.basename(trimmed);
   await assertValidMediaInputs(
-    [{ absPath: trimmed, kind, label: baseName, relativePath: baseName, onVideoDuration: options.onVideoDuration }],
+    [{ absPath: trimmed, kind, label: baseName, relativePath: baseName }],
     { signal: options.signal, locale: options.locale },
   );
 }
