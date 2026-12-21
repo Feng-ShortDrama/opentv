@@ -7,15 +7,19 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { it, type TestContext } from 'node:test';
 import { generateLocalImage, generateLocalVideo } from '../server/providers/local-video.ts';
+import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 
 const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
-type Candidate = [filename: string, body: Buffer, mime?: string, status?: number | 'disconnect' | 'truncated'];
+type Candidate = [filename: string, body: Buffer, mime?: string, status?: number | 'disconnect' | 'truncated', type?: string | null];
 
-async function workflow(t: TestContext, files: Candidate[], onView?: () => void) {
+async function workflow(t: TestContext, files: Candidate[], onView?: () => void, duplicate = false) {
   const outputs = Object.fromEntries(files.map(([filename], index) => [
-    index, { [filename.endsWith('.png') ? 'images' : 'videos']: [{ filename }] },
+    index, { [filename.endsWith('.png') ? 'images' : 'videos']: [{ filename, ...(files[index][4] !== undefined ? { type: files[index][4] } : {}) }] },
   ]));
+  if (duplicate && files[0]) {
+    outputs.duplicate = { videos: [{ filename: files[0][0] }], gifs: [{ filename: files[0][0] }] };
+  }
   const server = createServer((req, res) => {
     req.resume();
     const url = new URL(req.url!, 'http://localhost');
@@ -142,6 +146,114 @@ it('retains valid media before and after an expired preview but reports download
   }
   await assert.rejects(generateLocalVideo(await workflow(t, [expired])), /HTTP 404/);
 });
+
+it('downloads a ComfyUI file once when videos and gifs both reference it', async t => {
+  let downloads = 0;
+  const opts = await workflow(t, [['clip.mp4', mp4]], () => { downloads++; }, true);
+  const result = await generateLocalVideo(opts);
+  assert.deepEqual(result.outputs.map(o => o.buffer), [mp4]);
+  assert.equal(downloads, 1);
+});
+
+it('reports invalid formal output instead of an expired temp preview failure', async t => {
+  const temp: Candidate = ['preview.png', Buffer.alloc(0), undefined, 404, 'temp'];
+  const output: Candidate = ['clip.mp4', Buffer.alloc(0), 'video/mp4'];
+  await assert.rejects(generateLocalVideo(await workflow(t, [temp, output])), { code: 'LOCAL_OUTPUT_INVALID' });
+});
+
+it('preserves formal ComfyUI download errors and diagnostics', async t => {
+  let caught: unknown;
+  try {
+    await generateLocalVideo(await workflow(t, [['clip.mp4', Buffer.alloc(0), 'video/mp4', 502, 'output']]));
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught instanceof Error);
+  assert.match(caught.message, /HTTP 502/);
+  assert.equal('code' in caught, false);
+  assert.deepEqual(localDiagnostics('comfyui', caught, true), {
+    local_engine: 'comfyui', local_failure_source: 'output', http_status: 502,
+  });
+});
+
+it('treats formal image output as invalid before a temporary preview failure', async t => {
+  await assert.rejects(
+    generateLocalImage(await workflow(t, [
+      ['preview.png', Buffer.alloc(0), undefined, 404, 'temp'],
+      ['still.png', Buffer.alloc(0), 'image/png', 200, 'output'],
+    ])),
+    { code: 'LOCAL_OUTPUT_INVALID' },
+  );
+});
+
+it('treats formal GIF video output as invalid before a temporary preview failure', async t => {
+  await assert.rejects(
+    generateLocalVideo(await workflow(t, [
+      ['preview.png', Buffer.alloc(0), undefined, 404, 'temp'],
+      ['clip.gif', Buffer.alloc(0), 'image/gif', 200, 'output'],
+    ])),
+    { code: 'LOCAL_OUTPUT_INVALID' },
+  );
+});
+
+it('does not let an unrelated formal video hide an image download error', async t => {
+  let caught: unknown;
+  try {
+    await generateLocalImage(await workflow(t, [
+      ['still.png', Buffer.alloc(0), 'image/png', 500, 'output'],
+      ['clip.mp4', Buffer.alloc(0), 'video/mp4', 200, 'output'],
+    ]));
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught instanceof Error);
+  assert.match(caught.message, /HTTP 500/);
+  assert.deepEqual(localDiagnostics('comfyui', caught, true), {
+    local_engine: 'comfyui', local_failure_source: 'output', http_status: 500,
+  });
+});
+
+for (const type of ['', null]) {
+  it(`treats ${type === null ? 'null' : 'empty'} ComfyUI output types as formal outputs`, async t => {
+    await assert.rejects(
+      generateLocalVideo(await workflow(t, [
+        ['preview.mp4', Buffer.alloc(0), 'video/mp4', 502, 'temp'],
+        ['clip.mp4', Buffer.alloc(0), 'video/mp4', 200, type],
+      ])),
+      { code: 'LOCAL_OUTPUT_INVALID' },
+    );
+  });
+}
+
+it('does not let a valid opposite-moda formal output hide a temporary video failure', async t => {
+  let caught: unknown;
+  try {
+    await generateLocalVideo(await workflow(t, [
+      ['still.png', png, 'image/png', 200, 'output'],
+      ['preview.mp4', Buffer.alloc(0), 'video/mp4', 500, 'temp'],
+    ]));
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught instanceof Error);
+  assert.match(caught.message, /HTTP 500/);
+  assert.equal('code' in caught, false);
+  assert.deepEqual(localDiagnostics('comfyui', caught, true), {
+    local_engine: 'comfyui', local_failure_source: 'output', http_status: 500,
+  });
+});
+
+for (const [label, filename, mime] of [['extension', 'clip.mp4', undefined], ['content type', 'clip.bin', 'video/mp4']] as const) {
+  it(`rejects a target-declared but byte-mislabeled formal output before ${label} preview failure`, async t => {
+    await assert.rejects(
+      generateLocalVideo(await workflow(t, [
+        ['preview.png', Buffer.alloc(0), undefined, 404, 'temp'],
+        [filename, png, mime, 200, 'output'],
+      ])),
+      { code: 'LOCAL_OUTPUT_INVALID' },
+    );
+  });
+}
 
 for (const failure of ['disconnect', 'truncated'] as const) {
   it(`keeps a usable clip after a preview ${failure} and rejects isolated failures`, async t => {

@@ -1,4 +1,4 @@
-import type { ProviderConfig, ModelDescriptor, ModelModality } from '../../shared/types.ts';
+import type { ProviderConfig, ProviderEndpointExpectation, ModelDescriptor, ModelModality } from '../../shared/types.ts';
 import { isArkVideoModel } from '../../shared/compatible-provider.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
@@ -38,6 +38,39 @@ export function localFallback(provider: ProviderConfig, id: string, modality: Mo
     id, name: id, displayName: `${id} (Local · Free)`,
     providerId: provider.id, providerKind: 'local-video', modality,
     categories: ['local', 'free'], costTier: 'budget-10x', priceUsd: 0, priceLabel: 'Local · Free',
+  };
+}
+
+export function isConfigured(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+function maskApiKey(key?: string): string | undefined {
+  const trimmed = key?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length <= 8) return `${trimmed.slice(0, 2)}***`;
+  return `${trimmed.slice(0, 6)}...${trimmed.slice(-4)}`;
+}
+
+export function endpointChanged(provider: ProviderConfig | undefined, input: ProviderEndpointExpectation): boolean {
+  return input.expectedKind !== undefined &&
+    (input.expectedKind !== provider?.kind || input.expectedBaseUrl !== provider?.baseUrl);
+}
+
+export function withDefaultKey(provider: ProviderConfig, fallback?: ProviderConfig): ProviderConfig {
+  if (provider.credentialError || provider.apiKey?.trim() || !fallback?.apiKey || provider.kind !== fallback.kind ||
+    (provider.baseUrl && provider.baseUrl.trim() !== fallback.baseUrl)) return provider;
+  return { ...provider, apiKey: fallback.apiKey };
+}
+
+export function sanitizeProviderForClient(provider: ProviderConfig): ProviderConfig {
+  const { apiKey, ...rest } = provider;
+  const hasApiKey = Boolean(apiKey?.trim());
+  const apiKeyPreview = maskApiKey(apiKey);
+  return {
+    ...rest,
+    hasApiKey,
+    ...(apiKeyPreview ? { apiKeyPreview } : {}),
   };
 }
 

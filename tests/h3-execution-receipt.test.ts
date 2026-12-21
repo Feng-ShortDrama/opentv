@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -143,12 +143,25 @@ for (const transport of ['http', 'stdio'] as const) {
 }
 
 test('all other local video engines respect a failed dispatch guard before I/O', async t => {
-  await isolateHome(t);
+  const home = await isolateHome(t);
+  const h3Bin = path.join(home, 'h3');
+  const h3Models = path.join(home, 'h3-models');
+  await mkdir(h3Models);
+  await writeFile(path.join(h3Models, 'fixture'), 'weights');
+  await writeFile(h3Bin, '#!/usr/bin/env node\nprocess.exit(0);');
+  await chmod(h3Bin, 0o755);
+  const originalSpawn = childProcess.spawn;
+  const spawnMock = t.mock.method(childProcess, 'spawn', (file: string, args: string[], opts: childProcess.SpawnOptions) =>
+    file === h3Bin ? originalSpawn(process.execPath, ['-e', 'process.exit(0)'], opts) : originalSpawn(file, args, opts));
+  syncBuiltinESMExports();
+  t.after(() => { spawnMock.mock.restore(); syncBuiltinESMExports(); });
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected HTTP'); });
   const stopped = new Error('blocked by guard');
   for (const engine of ['h3c', 'sglang', 'tela', 'freevideo', 'comfyui']) {
+    const h3Notes = engine === 'h3c' ? `engine=h3c;h3cBin=${h3Bin};h3cModelDir=${h3Models}` : undefined;
     await assert.rejects(generateLocalVideo({
-      notes: 'engine=' + engine, model: 'synthetic', prompt: 'fixture',
+      ...(engine === 'h3c' ? { baseUrl: 'h3c://' + h3Models } : {}),
+      notes: h3Notes ?? 'engine=' + engine, model: 'synthetic', prompt: 'fixture',
       beforeDispatch: async () => { throw stopped; },
     }), error => error === stopped);
   }

@@ -9,6 +9,7 @@ import { prepareWeights } from '../server/providers/h3-weights.ts';
 import { prepareH3NcnnWeights } from '../server/providers/h3-ncnn-install.ts';
 import h3NcnnManifest from '../scripts/local-h3/h3-ncnn.json' with { type: 'json' };
 import { bundledH3, verifyBundledH3 } from '../server/providers/h3-runtime.ts';
+import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import manifest from '../scripts/local-h3/fl2va.json' with { type: 'json' };
 import { fingerprint, verifiedWeights } from '../scripts/local-h3/weights.mjs';
@@ -1231,8 +1232,19 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
       assert.equal(genRes.outputs[0].mimeType, 'video/mp4');
       assert.deepEqual(genRes.outputs[0].buffer, SYNTHETIC_MP4);
     }
-    await writeFile(mockBin, '#!/usr/bin/env node\nrequire("node:fs").writeFileSync(process.argv[process.argv.indexOf("-o")+1], "");');
-    await assert.rejects(generateLocalVideo({ ...provider, model: 'local/minimax-h3-fl2va', prompt: 'empty' }), /empty/i);
+    await writeFile(mockBin, [
+      '#!/usr/bin/env node',
+      'const fs = require("node:fs");',
+      'const args = process.argv.slice(2);',
+      'if (args.includes("--info")) process.exit(0);',
+      'const outIdx = args.indexOf("-o");',
+      'if (outIdx >= 0 && args[outIdx + 1]) fs.writeFileSync(args[outIdx + 1], "");',
+    ].join('\n'));
+    await assert.rejects(
+      generateLocalVideo({ ...provider, model: 'local/minimax-h3-fl2va', prompt: 'empty' }),
+      error => error instanceof Error && (error as Error & { code?: string }).code === 'LOCAL_OUTPUT_INVALID' &&
+        localDiagnostics('h3c', error, true).local_failure_source === 'output',
+    );
     await writeFile(path.join(install, 'verified-fl2va.json'), '{}');
     assert.equal((await testLocalVideoConnection(provider)).ok, false, 'a stale receipt must not enable legacy fallback');
   });

@@ -66,7 +66,6 @@ import type {
   ModelModality,
   NodeType,
   ProviderConfig,
-  ProviderEndpointExpectation,
   ProviderKind,
   ProviderSaveInput,
   ProviderTestInput,
@@ -108,7 +107,7 @@ import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
-import { checkProviderSupport, localFallback } from './provider-support.ts';
+import { checkProviderSupport, endpointChanged, isConfigured, localFallback, sanitizeProviderForClient, withDefaultKey } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
 import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
@@ -564,41 +563,8 @@ export function getOpenTvConfigPath(): string {
   });
 }
 
-function isConfigured(value: unknown): boolean {
-  return typeof value === 'string' && value.trim() !== '';
-}
-
-function maskApiKey(key?: string): string | undefined {
-  const trimmed = key?.trim();
-  if (!trimmed) return undefined;
-  if (trimmed.length <= 8) return `${trimmed.slice(0, 2)}***`;
-  return `${trimmed.slice(0, 6)}...${trimmed.slice(-4)}`;
-}
-
-function endpointChanged(provider: ProviderConfig | undefined, input: ProviderEndpointExpectation): boolean {
-  return input.expectedKind !== undefined &&
-    (input.expectedKind !== provider?.kind || input.expectedBaseUrl !== provider?.baseUrl);
-}
-
-function withDefaultKey(provider: ProviderConfig, fallback?: ProviderConfig): ProviderConfig {
-  if (provider.credentialError || provider.apiKey?.trim() || !fallback?.apiKey || provider.kind !== fallback.kind ||
-    (provider.baseUrl && provider.baseUrl.trim() !== fallback.baseUrl)) return provider;
-  return { ...provider, apiKey: fallback.apiKey };
-}
-
 function writableProviders(cfg: OpenTvConfigFile, defaults: ProviderConfig[]): ProviderConfig[] {
   return Array.isArray(cfg.providers) ? [...cfg.providers] : defaults.map(({ apiKey, ...provider }) => provider);
-}
-
-function sanitizeProviderForClient(provider: ProviderConfig): ProviderConfig {
-  const { apiKey, ...rest } = provider;
-  const hasApiKey = Boolean(apiKey?.trim());
-  const apiKeyPreview = maskApiKey(apiKey);
-  return {
-    ...rest,
-    hasApiKey,
-    ...(apiKeyPreview ? { apiKeyPreview } : {}),
-  };
 }
 
 function buildDefaultProviders(): ProviderConfig[] {

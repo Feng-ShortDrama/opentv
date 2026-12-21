@@ -3,6 +3,7 @@ import test from 'node:test';
 import { getModelPresentation } from '../shared/model-presentation.ts';
 import { sanitizeUserErrorMessage } from '../shared/media-limit.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
+import { formatProviderTestFailureMessage } from '../shared/provider-errors.ts';
 
 test('only local H3 video drops the cloud cost comparison', () => {
   const local = { id: 'local/minimax-h3-fl2va', name: 'H3', displayName: 'H3', providerId: 'local',
@@ -12,6 +13,13 @@ test('only local H3 video drops the cloud cost comparison', () => {
   assert.match(meta.summaryEn, /local/i);
   assert.doesNotMatch(meta.summaryZh + meta.summaryEn, /1\/10|成本|cost/i);
   assert.match(getModelPresentation({ ...local, categories: [], id: 'cloud/h3', providerKind: 'openai-compatible' }).summaryEn, /1\/10/);
+});
+
+test('provider connection tests localize missing H3 weights', () => {
+  const message = 'h3.c binary connected, but model weights are missing, empty, or failed verification.';
+  assert.match(formatProviderTestFailureMessage({ message, isLocalEndpoint: true }, {
+    providerKind: 'local-video', isZh: true,
+  }), /下载权重并启用/);
 });
 
 for (const [engine, message] of [

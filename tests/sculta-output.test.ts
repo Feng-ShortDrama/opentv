@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import type { ChildProcess } from 'node:child_process';
 import { ChildProcessRegistry } from '../server/child-processes.ts';
 import { buildScultaAsset, renderScultaGlbView } from '../server/media/sculta.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -70,8 +71,10 @@ test('Sculta survives early exit with stdin pending and concurrent cancellation'
   const track = registry.track.bind(registry);
   const controller = new AbortController();
   const closed: Promise<unknown>[] = [];
+  const children: ChildProcess[] = [];
   registry.track = child => {
     track(child);
+    children.push(child);
     closed.push(once(child, 'close'));
     // Fill the pipe before the short load script so early exit reliably breaks a pending write.
     child.stdin!.write(Buffer.alloc(4 * 1024 * 1024));
@@ -79,8 +82,9 @@ test('Sculta survives early exit with stdin pending and concurrent cancellation'
   };
   await registry.run(async () => {
     await assert.rejects(f.render(), { code: 'process', message: /stdin/ });
-    await f.cli('render', 'setInterval(() => {}, 1000)');
+    await f.cli('render', 'process.on("SIGTERM", () => setTimeout(() => process.exit(0), 100)); setInterval(() => {}, 1000)');
     await assert.rejects(f.render(controller.signal), /cancelled/);
+    assert.ok(children[1].exitCode !== null || children[1].signalCode !== null);
   });
   await Promise.all(closed);
   assert.equal(closed.length, 2);
@@ -101,4 +105,27 @@ test('Sculta rejects mismatched formats before publishing any assets', async t =
   await f.intact();
   await f.cli('eval', `write('--out', 'glTF'); write('--draw', '<?xml version="1.0"?> <!-- drawing --> <svg/>');`);
   assert.ok((await f.build(true)).blueprintAsset);
+});
+
+test('Sculta paired renders do not require an unused stdin pipe', async t => {
+  const f = await fixture(t);
+  const registry = new ChildProcessRegistry();
+  const track = registry.track.bind(registry);
+  let stdinIgnored = false;
+  registry.track = child => { track(child); stdinIgnored = child.stdin === null; };
+  await mkdir(path.join(f.root, 'assets', 'scripts'), { recursive: true });
+  await writeFile(path.join(f.root, 'assets', 'scripts', 'input.sculta'), 'box()');
+  await f.cli('render', `write('--out', Buffer.from('${png}', 'base64')); process.exit(0);`);
+  const result = await registry.run(() => f.render());
+  assert.ok(result.previewAsset);
+  assert.equal(stdinIgnored, true);
+});
+
+test('Sculta preserves stdout diagnostics when stdin closes after a failed process', async t => {
+  const f = await fixture(t);
+  const registry = new ChildProcessRegistry();
+  const track = registry.track.bind(registry);
+  registry.track = child => { track(child); child.stdin?.write(Buffer.alloc(4 * 1024 * 1024)); };
+  await f.cli('render', "process.stdout.write('stdout diagnostic'); process.exit(1);");
+  await assert.rejects(registry.run(() => f.render()), /stdout diagnostic/);
 });

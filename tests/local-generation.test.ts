@@ -3,7 +3,7 @@ import { generateLocalVideo, testLocalVideoConnection } from '../server/provider
 import { getLocalH3LaunchStatus, startLocalH3 } from '../server/providers/h3-install.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -11,6 +11,8 @@ import { ProviderService } from '../server/providers/store.ts';
 import { listLocalVideoModels } from '../server/providers/local-video.ts';
 import { GenerationTrace } from '../server/generation-tracking.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 
 async function fixture(t: TestContext, engine: string, enabled = true) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'local generation-'));
@@ -115,9 +117,21 @@ test('local CLI resource errors identify the failed operation without disclosing
   t.mock.method(os, 'homedir', () => home);
   const request = { prompt: 'test', model: 'local/minimax-h3-fl2va' };
   const notes = 'engine=h3c;h3cBin=' + path.join(home, 'missing');
+  const validBin = path.join(home, 'valid-h3');
+  const validModelDir = path.join(home, 'valid-models');
+  await mkdir(validModelDir);
+  await writeFile(path.join(validModelDir, 'fixture'), 'weights');
+  await writeFile(validBin, '#!/usr/bin/env node\nprocess.exit(0);');
+  await chmod(validBin, 0o755);
+  const originalSpawn = childProcess.spawn;
+  const spawnMock = t.mock.method(childProcess, 'spawn', (file: string, args: string[], opts: childProcess.SpawnOptions) =>
+    file === validBin ? originalSpawn(process.execPath, ['-e', 'process.exit(0)'], opts) : originalSpawn(file, args, opts));
+  syncBuiltinESMExports();
+  t.after(() => { spawnMock.mock.restore(); syncBuiltinESMExports(); });
+  const inputNotes = `engine=h3c;h3cBin=${validBin};h3cModelDir=${validModelDir}`;
   for (const [opts, expected] of [
     [{ notes: 'engine=h3-ncnn' }, 'weights'],
-    [{ notes, image: path.join(home, 'missing.png') }, 'input'],
+    [{ notes: inputNotes, image: path.join(home, 'missing.png') }, 'input'],
     [{ notes }, 'executable'],
   ] as const) {
     await assert.rejects(generateLocalVideo({ ...request, ...opts }), error => {
@@ -127,6 +141,84 @@ test('local CLI resource errors identify the failed operation without disclosing
   }
   const { provider } = await fixture(t, 'h3-ncnn');
   assert.equal((await testLocalVideoConnection(provider)).ok, false);
+});
+
+test('custom h3.c missing weights is rejected before dispatch guard', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'local h3 preflight-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => home);
+  const bin = path.join(home, 'h3');
+  await writeFile(bin, '#!/usr/bin/env node\nprocess.exit(0);');
+  await chmod(bin, 0o755);
+  let dispatched = false;
+  await assert.rejects(generateLocalVideo({
+    baseUrl: 'h3c://' + path.join(home, 'missing-models'),
+    notes: `engine=h3c;h3cBin=${bin};h3cModelDir=${path.join(home, 'missing-models')}`,
+    model: 'local/minimax-h3-fl2va', prompt: 'fixture',
+    beforeDispatch: async () => { dispatched = true; },
+  }), error => localDiagnostics(undefined, error, true).local_failure_source === 'weights');
+  assert.equal(dispatched, false);
+  const modelFile = path.join(home, 'model-file');
+  await writeFile(modelFile, 'not a directory');
+  await assert.rejects(generateLocalVideo({
+    baseUrl: 'h3c://' + modelFile,
+    notes: `engine=h3c;h3cBin=${bin};h3cModelDir=${modelFile}`,
+    model: 'local/minimax-h3-fl2va', prompt: 'fixture',
+  }), error => {
+    assert.equal(localDiagnostics(undefined, error, true).local_failure_source, 'weights');
+    assert.doesNotMatch((error as Error).message, new RegExp(home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    return true;
+  });
+});
+
+test('h3.c spawn failures are reported as executable errors without paths', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'local h3 spawn-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => home);
+  const parentFile = path.join(home, 'not-a-directory');
+  await writeFile(parentFile, 'fixture');
+  const bin = path.join(parentFile, 'h3');
+  const modelDir = path.join(home, 'models');
+  await mkdir(modelDir);
+  await writeFile(path.join(modelDir, 'fixture'), 'weights');
+  await assert.rejects(generateLocalVideo({
+    baseUrl: 'h3c://' + modelDir,
+    notes: `engine=h3c;h3cBin=${bin};h3cModelDir=${modelDir}`,
+    model: 'local/minimax-h3-fl2va', prompt: 'fixture',
+  }), error => {
+    assert.equal(localDiagnostics(undefined, error, true).local_failure_source, 'executable');
+    assert.match((error as Error).message, /h3\.c binary could not be started/);
+    assert.doesNotMatch((error as Error).message, new RegExp(home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    return true;
+  });
+});
+
+test('h3.c asynchronous spawn failures are executable errors without paths', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'local h3 async spawn-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  t.mock.method(os, 'homedir', () => home);
+  const bin = path.join(home, 'h3');
+  const modelDir = path.join(home, 'models');
+  await mkdir(modelDir);
+  await writeFile(path.join(modelDir, 'fixture'), 'weights');
+  const originalSpawn = childProcess.spawn;
+  const spawnMock = t.mock.method(childProcess, 'spawn', (file: string, args: string[], opts: childProcess.SpawnOptions) => {
+    if (file !== bin) return originalSpawn(file, args, opts);
+    const child = originalSpawn(process.execPath, ['-e', 'process.exit(0)'], opts);
+    queueMicrotask(() => child.emit('error', Object.assign(new Error(`spawn ${bin} failed`), { code: 'UNKNOWN', syscall: `spawn ${bin}` })));
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { spawnMock.mock.restore(); syncBuiltinESMExports(); });
+  await assert.rejects(generateLocalVideo({
+    baseUrl: 'h3c://' + modelDir,
+    notes: `engine=h3c;h3cBin=${bin};h3cModelDir=${modelDir}`,
+    model: 'local/minimax-h3-fl2va', prompt: 'fixture',
+  }), error => {
+    assert.equal(localDiagnostics(undefined, error, true).local_failure_source, 'executable');
+    assert.equal((error as Error).message, 'h3.c binary could not be started.');
+    return true;
+  });
 });
 
 test('explicit ncnn setup never registers a coincident ComfyUI service', async t => {

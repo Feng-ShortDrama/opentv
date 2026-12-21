@@ -16,6 +16,7 @@ import {
   ModelUnavailableError,
   NoAccountModelError,
   ProviderService,
+  loadLocalEnvOnce,
 } from '../server/providers/store.ts';
 import { extractProjectEntities } from '../server/projects/entities.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
@@ -3087,7 +3088,7 @@ if (args.at(-1).includes('FAIL')) {
       OPENTV_VELA_BIN: process.env.OPENTV_VELA_BIN,
       ATLASCLOUD_API_KEY: process.env.ATLASCLOUD_API_KEY,
       FAL_API_KEY: process.env.FAL_API_KEY,
-      WAVESPEED_API_KEY: process.env.WAVESPEED_API_KEY, IMAGINE_API_KEY: process.env.IMAGINE_API_KEY,
+      WAVESPEED_API_KEY: process.env.WAVESPEED_API_KEY, IMAGINE_API_KEY: loadLocalEnvOnce().IMAGINE_API_KEY,
       OPENAI_API_KEY: process.env.OPENAI_API_KEY,
       OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
       GEMINI_API_KEY: process.env.GEMINI_API_KEY,
@@ -3110,7 +3111,7 @@ if (args.at(-1).includes('FAIL')) {
     process.env.OPENTV_VELA_BIN = path.join(tmpRoot, 'nonexistent-vela');
     delete process.env.ATLASCLOUD_API_KEY;
     delete process.env.FAL_API_KEY;
-    delete process.env.WAVESPEED_API_KEY; delete process.env.IMAGINE_API_KEY;
+    delete process.env.WAVESPEED_API_KEY; delete loadLocalEnvOnce().IMAGINE_API_KEY;
     delete process.env.OPENAI_API_KEY;
     delete process.env.OPENROUTER_API_KEY;
     delete process.env.GEMINI_API_KEY;
