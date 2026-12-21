@@ -102,11 +102,31 @@ test('unknown aliases and legacy models never inherit custom sizes from display 
   }
 });
 
+test('every Ark Seedream fixed size is aligned to eight pixels at the exact requested ratio', () => {
+  const versions = ['5-5', '5-0-pro', '5-0-flash', '5-0-lite', '4-5', '4-0', '3-0-t2i'];
+  const rows = versions.map(version => ({ id: 'doubao-seedream-' + version }));
+  for (const entry of compatibleCatalog(ark, readCompatibleCatalog(rows))) {
+    const fixed = getAllowedAspectRatios('image', entry).filter(ratio => ratio !== 'auto');
+    assert.equal(fixed.length, entry.id.endsWith('3-0-t2i') ? 5 : ratios.length);
+    for (const aspectRatio of fixed) {
+      const [x, y] = aspectRatio.split(':').map(Number);
+      for (const resolution of getAllowedResolutions('image', entry, aspectRatio)) {
+        const { size, error } = compatibleImageSpec(ark.providerId, ark.baseUrl, entry, { aspectRatio, resolution }, 0);
+        assert.ok(size, error);
+        const [w, h] = size.split('x').map(Number);
+        const context = `${entry.id} ${resolution} ${aspectRatio} → ${size}`;
+        assert.ok(w > 0 && h > 0 && w % 8 === 0 && h % 8 === 0, context);
+        assert.equal(w * y, h * x, context);
+      }
+    }
+  }
+});
+
 test('Seedream extended ratios retain version limits and reject fixed scale before dispatch', async t => {
   const calls = mockImages(t);
   const seedream = { ...request, ...ark, model: 'doubao-seedream-5-0-flash-260915', aspectRatio: '9:21', resolution: '2K' };
   await generateCompatibleImage(seedream);
-  assert.equal((await calls[0].json()).size, '1338x3122');
+  assert.equal((await calls[0].json()).size, '1320x3080');
   let dispatches = 0;
   const beforeDispatch = async () => { dispatches++; };
   for (const invalid of [

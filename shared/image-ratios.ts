@@ -34,7 +34,7 @@ export function fixedImageSize(ratio: string, resolution: string, gpt: boolean) 
   const x = width / divisor;
   const y = height / divisor;
   const pixels = (Number.parseFloat(resolution) * 1024) ** 2;
-  const step = gpt ? 16 : 1;
+  const step = gpt ? 16 : 8;
   const units = Math.sqrt(Math.min(pixels, gpt ? 8_294_400 : Infinity) / (x * y));
   const limit = gpt ? 3840 / Math.max(x, y) : Infinity;
   const scale = Math.floor(Math.min(units, limit) / step) * step;
