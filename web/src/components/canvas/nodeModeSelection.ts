@@ -1,3 +1,4 @@
+import { videoUpscaleProtocol } from '../../../../shared/video-upscale.ts';
 import { autoModelMessage, videoSwitchMessages } from '../../i18n/generation-modes.ts';
 import { reconcileDockSelection } from './dockSpecChoices.ts';
 import { atlasUpscaler } from '../../../../shared/atlas-upscaler.ts';
@@ -382,6 +383,16 @@ export function resolveNodeModeSwitchPatch({
 
     const currentModel = findCurrentModelForNode(modality, nodeData, models);
     const modalityModels = models.filter((m) => m.modality === modality);
+    let sameChannel: ModelDescriptor | undefined;
+    const pinned = providers.find(p => p.id === (nodeData.providerId || currentModel?.providerId));
+    if (nodeType === 'video' && pinned && (pinned.kind === 'openai-compatible' || pinned.kind === 'runway') &&
+        (targetMode === 'upscale' || videoUpscaleProtocol(nodeData.model))) {
+      const candidates = modalityModels.filter(m => m.providerId === pinned.id && pinned.enabled &&
+        (pinned.hasApiKey || pinned.apiKey?.trim()) && isModelAvailable(m) && modelSupportsMode(m, 'video', targetMode));
+      const prior = nodeData.takeHistory?.findLast(t => t.providerId === pinned.id && candidates.some(m => m.id === t.modelId));
+      sameChannel = candidates.find(m => m.id === nodeData.model) ?? candidates.find(m => m.id === prior?.modelId) ?? candidates[0];
+      if (!sameChannel && targetMode === 'upscale') return patch;
+    }
     const atlasHasKey = hasAtlasCloudApiKey(providers);
     const odEnabled = Boolean(
       accountStatus?.signedIn &&
@@ -390,12 +401,12 @@ export function resolveNodeModeSwitchPatch({
     const preferOpenDesign =
       odEnabled && (!atlasHasKey || currentModel?.providerKind === 'opendesign-account');
 
-    let targetModel =
-      currentModel &&
+    let targetModel = sameChannel ?? (currentModel &&
       isModelReadyForCurrentAccount(currentModel, providers, accountStatus) &&
       modelSupportsMode(currentModel, modality, targetMode)
         ? currentModel
-        : undefined;
+        : undefined);
+    if (sameChannel) Object.assign(patch, { model: sameChannel.id, providerId: sameChannel.providerId });
 
     if (!targetModel) {
       let picked: ModelDescriptor | undefined;

@@ -2058,10 +2058,11 @@ export class WorkflowExecutor {
 
   private async restoreVideoOrder(project: ProjectMetadata, order: VideoOrder, revision: ExecutionRevision, signal?: AbortSignal) {
     if (!this.providers.recoverVideo) throw new NodeValidationError('Video recovery unavailable / 暂时无法查询视频订单');
-    const { canvasId, nodeId } = order;
+    const { canvasId, nodeId, take: { durationSec, resolution } } = order;
     const projectId = project.id;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
-    const buffer = await this.providers.recoverVideo(order, async (status, cost) => {
+    const buffer = await this.providers.recoverVideo(order, async (status, cost, upscaleNeedsReview) => {
+      if (upscaleNeedsReview) order.take.upscaleNeedsReview = true;
       order.status = status;
       order.actualCostUsd = cost;
       order.take.costUsd = cost ?? order.take.costUsd;
@@ -2082,24 +2083,21 @@ export class WorkflowExecutor {
     if (!node) throw new NodeValidationError('Original video node unavailable / 原视频节点不存在');
     const history = node.data.takeHistory ?? [];
     let canvas = current;
-    if (order.supersededBy && !history.some(take => take.id === order.take.id)) {
-      const { outputAssets, outputMetadataSource } = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take, [{ buffer, mimeType: 'video/mp4' }]);
-      // A newer confirmed order stays active. This video becomes another version.
-      canvas = await this.setNodeStatus(projectId, canvasId, nodeId, existing => existing.data.status ?? 'idle', {
-        takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], errorCode: node.data.errorCode,
-      }, undefined, revision);
-      emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
-    } else if (!history.some(take => take.id === order.take.id)) {
+    if (!history.some(take => take.id === order.take.id)) {
       const { outputAssets, outputMetadataSource } = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take,
         [{ buffer, mimeType: 'video/mp4' }]);
-      canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
-        ...(order.take.durationSec !== undefined ? { durationSec: order.take.durationSec } : {}),
-        ...(order.take.resolution !== undefined ? { resolution: order.take.resolution } : {}),
-        outputAssets, takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], activeTakeIndex: history.length,
-        lastCostUsd: order.take.costUsd, errorMessage: undefined, stale: false,
-        staleReason: undefined, staleSince: undefined,
-      }, undefined, revision);
-      canvas = (await this.propagateDownstreamStale(projectId, canvas, nodeId, '上游视频已更新', revision)).canvas;
+      const takeHistory = [...history, { ...order.take, outputMetadataSource, outputAssets }];
+      // A superseded order adds a version without replacing the active order or its settings.
+      canvas = order.supersededBy
+        ? await this.setNodeStatus(projectId, canvasId, nodeId, existing => existing.data.status ?? 'idle',
+          { takeHistory, errorCode: node.data.errorCode }, undefined, revision)
+        : await this.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
+          ...(!order.compatible?.protocol.endsWith('-upscale') && durationSec !== undefined ? { durationSec } : {}),
+          ...(resolution !== undefined ? { resolution } : {}),
+          outputAssets, takeHistory, activeTakeIndex: history.length, lastCostUsd: order.take.costUsd,
+          errorMessage: undefined, stale: false, staleReason: undefined, staleSince: undefined,
+        }, undefined, revision);
+      if (!order.supersededBy) canvas = (await this.propagateDownstreamStale(projectId, canvas, nodeId, '上游视频已更新', revision)).canvas;
       emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
     }
     await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
@@ -2177,12 +2175,13 @@ export class WorkflowExecutor {
     // transitioning node status to running, resolving models, or calling providers.
     const requestedNode = applyNodeOverrides(targetNode, options.overrides as Record<string, unknown> | undefined);
     const { node: effectiveNode, requiredProviderId } = bindExecutionProvider(requestedNode, options);
-    requireUpscaleReview(effectiveNode, options);
+    const upscale = options.upscales?.get(nodeId);
     // Recovery uses the submitted take. A draft may have lost its prompt or references
     // since the gateway accepted the order. Changed settings are a new request.
     const outstanding = targetNode.type === 'video' ? outstandingVideoOrder(project, canvas.id, nodeId) : undefined;
     const switched = Boolean(outstanding && videoOrderInputsChanged(outstanding, project, canvas, requestedNode));
     const accepted = switched ? undefined : outstanding;
+    if (!accepted) requireUpscaleReview(effectiveNode, options);
     let invalidInputs: unknown;
     const inputs = accepted ? undefined : await this.prepareAndValidateNodeInputs(
       project,
@@ -2628,7 +2627,7 @@ export class WorkflowExecutor {
                   costUsd: 0,
                 }
               : await this.providers.generateImage({
-                  upscaleReview: options.upscales?.get(nodeId),
+                  upscaleReview: upscale && !('kind' in upscale) ? upscale : undefined,
                   beforeDispatch: batchIdx === 0 || options.externalMcp || validationContext.resolvedMask ? beforeDispatch : undefined,
                   model: requestedModel,
                   ...mediaRoute,
@@ -2721,17 +2720,18 @@ export class WorkflowExecutor {
           (updatePatch as Record<string, unknown>).__extraTakes = extraTakes;
         }
       } else if (effectiveNode.type === 'video') {
+        const videoReview = upscale && 'kind' in upscale ? upscale : undefined;
         const isLipsync = videoMode === 'lipsync';
         const isUpscale = videoMode === 'upscale';
         const isTextToVideo = videoMode === 'text-to-video';
         const upstreamAudioPath = upstream.audioTracks[0]?.path;
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
-        const durationSec = effectiveNode.data.durationSec ?? 5;
-        const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
+        const durationSec = videoReview ? undefined : effectiveNode.data.durationSec ?? 5;
+        const aspectRatio = videoReview ? 'auto' : effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
         resolvedTakeAspectRatio = aspectRatio;
         resolvedTakeDurationSec = durationSec;
-        if (!atlasUpscalerId('video', effectiveNode.data)) resolvedTakeResolution ??= '720p';
+        if (!videoReview && !atlasUpscalerId('video', effectiveNode.data)) resolvedTakeResolution ??= '720p';
         const videoPrompt =
           isTextToVideo || isLipsync || isUpscale
             ? combinedPrompt
@@ -2759,7 +2759,7 @@ export class WorkflowExecutor {
                 return beforeDispatch(submission);
               }
               // The catalog can change between confirmation and the actual gateway request.
-              if (options.expectedVideoSpecs) {
+              if (!videoReview && options.expectedVideoSpecs) {
                 const expected = options.expectedVideoSpecs[nodeId];
                 if (!expected || expected.durationSec !== spec.durationSec ||
                     typeof expected.resolution !== 'string' ||
@@ -2769,8 +2769,8 @@ export class WorkflowExecutor {
               }
               resolvedTakeDurationSec = spec.durationSec ?? durationSec;
               resolvedTakeResolution = spec.resolution ?? effectiveNode.data.resolution;
-              submittedVideoSpec = { durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution };
-              if (options.overrides?.durationSec === undefined) updatePatch.durationSec = resolvedTakeDurationSec;
+              if (!videoReview) submittedVideoSpec = { durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution };
+              if (!videoReview && options.overrides?.durationSec === undefined) updatePatch.durationSec = resolvedTakeDurationSec;
               if (options.overrides?.resolution === undefined) updatePatch.resolution = resolvedTakeResolution;
               await beforeDispatch(submission);
             },
@@ -2856,7 +2856,8 @@ export class WorkflowExecutor {
               const take = {
                 id: `take-${orderId}`, createdAt: startedAt, modelId, providerId: task.compatible?.providerId ?? 'opendesign-account',
                 prompt: combinedPrompt, aspectRatio, durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution,
-                mode: validationContext.mode, costUsd: actualCostUsd ?? estimatedCostUsd,
+                upscaleNeedsReview: task.compatible?.upscaleNeedsReview,
+                mode: validationContext.mode, outscale: videoReview?.outscale, costUsd: actualCostUsd ?? estimatedCostUsd,
               };
               job = this.upsertJob({ ...job, videoDispatch: undefined, videoTask: { taskId, workspaceId, status, actualCostUsd } });
               await markSuperseded();
@@ -2880,7 +2881,8 @@ export class WorkflowExecutor {
             lastFramePath: validationContext.videoInputs?.lastImage,
             referenceImagePaths: validationContext.videoInputs?.referenceImages,
             videoEditInputs: validationContext.videoEditInputs,
-            videoPath: validationContext.videoInputs?.video,
+            videoReview, outscale: videoReview ? effectiveNode.data.outscale : undefined,
+            videoPath: videoReview?.sourceHost ? effectiveNode.data.videoUpscaleUrl : validationContext.videoInputs?.video,
             audioPath: isLipsync ? upstreamAudioPath : undefined,
             mode: validationContext.mode,
             nodeMode: modeLower,
@@ -2912,10 +2914,7 @@ export class WorkflowExecutor {
           trace.batchCompleted(costUsd);
           trace.move('save');
           // Retain the gateway duration for asset indexing if probing fails, but never label it as measured.
-          const savedVideo = await this.saveVideoOutputs(
-            project.id,
-            canvas.id,
-            nodeId,
+          const savedVideo = await this.saveVideoOutputs(project.id, canvas.id, nodeId,
             { modelId: usedModel, prompt: combinedPrompt, durationSec: videoOrder?.take.durationSec },
             res.outputs,
           );
@@ -3180,6 +3179,7 @@ export class WorkflowExecutor {
       const extraTakes = ((updatePatch as Record<string, unknown>).__extraTakes as NodeTake[] | undefined) ?? [];
       delete (updatePatch as Record<string, unknown>).__extraTakes;
       const take: NodeTake = {
+        ...(videoOrder?.take.upscaleNeedsReview && { upscaleNeedsReview: true as const }),
         id: videoOrder?.take.id ?? `take-${randomUUID().slice(0, 6)}`,
         createdAt: new Date().toISOString(),
         modelId: usedModel,
@@ -3195,7 +3195,7 @@ export class WorkflowExecutor {
           ? {
               mode: validationContext.mode,
               outputMetadataSource: effectiveNode.type === 'video' ? videoMetadataSource : 'file' as const,
-              ...(effectiveNode.type === 'image' ? { outscale: effectiveNode.data.outscale } : {}),
+              ...(effectiveNode.type === 'image' || upscale ? { outscale: effectiveNode.data.outscale } : {}),
             }
           : {}),
         ...((effectiveNode.type === 'video' || effectiveNode.type === 'audio') &&
@@ -3896,7 +3896,7 @@ export class WorkflowExecutor {
     const totalNodes = levels.reduce((acc, lvl) => acc + lvl.length, 0);
     const requestedConcurrency = options.concurrency ?? 3;
     const concurrency = Number.isInteger(requestedConcurrency) ? Math.max(1, Math.min(4, requestedConcurrency)) : 3;
-    for (const node of levels.flat()) requireUpscaleReview(node, options);
+    for (const node of levels.flat()) if (!restoreOnlyVideoOrder(project, initialCanvas, node)) requireUpscaleReview(node, options);
     const stopOnError = guarded || (options.stopOnError ?? !isAdaptation);
 
     // A stale selection can invalidate every take. Refresh once for this run's

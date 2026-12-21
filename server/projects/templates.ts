@@ -482,7 +482,7 @@ async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?
     idMap.set(node.id, newId);
     const clonedData = structuredClone(node.data);
     if (!isWorkflowSource(template, node)) clonedData.status = 'idle';
-    delete clonedData.imageMask;
+    for (const key of ['imageMask', 'videoUpscaleUrl']) delete clonedData[key];
     delete clonedData.lastJobId;
     delete clonedData.errorMessage;
     // A/B comparisons need distinct video families even when only one alternative exists.
@@ -664,7 +664,7 @@ export class TemplateStore {
     const existing = await this.readCustomTemplates();
     const sanitizedNodes: CanvasNode[] = storedNodes(input.nodes ?? []).map((node) => {
       const cloned = structuredClone(node);
-      delete cloned.data.imageMask;
+      for (const key of ['imageMask', 'videoUpscaleUrl']) delete cloned.data[key];
       cloned.data.status = 'idle';
       cloned.data.stale = false;
       cloned.data.staleReason = undefined;

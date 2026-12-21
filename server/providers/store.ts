@@ -1,8 +1,9 @@
-import { runwayModel, runwayProviderId, runwayUrl, usesRunway, type UpscaleReview } from '../../shared/runway.ts';
+import { videoUpscaleProtocol } from '../../shared/video-upscale.ts';
+import { runwayModel, runwayVideoModel, runwayProviderId, runwayUrl, usesRunway, type UpscaleReview } from '../../shared/runway.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
 import type { VideoGenerationRequest } from './video-request.ts';
 export type { VideoGenerationRequest } from './video-request.ts';
-import type { NodeModelValidationContext, VideoEditInputs } from '../workflows/execution-provider.ts';
+import type { NodeModelValidationContext, WorkflowVideoInput } from '../workflows/execution-provider.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
 import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
 import { currentGeneration } from '../generation-tracking.ts';
@@ -808,6 +809,11 @@ export class ProviderService {
     return provider.apiKey?.trim() || (provider.kind === 'openai-compatible' ? '' : undefined);
   }
 
+  async reviewVideoUpscale(data: CanvasNodeData, model?: ModelDescriptor, source?: string) {
+    const provider = (await this.loadInternalProviders()).find(p => p.id === data.providerId);
+    return (await (await import('./upscale-media.ts')).reviewVideoUpscale(provider, model, data, source)).review;
+  }
+
   async reviewRunway(ids: string[], file: string, model?: string, providerId?: string, scale?: number) {
     const { reviewRunway, runwayProvider } = await import('./runway.ts');
     return reviewRunway(this.configPath, runwayProvider(await this.loadInternalProviders(), model, providerId), ids, file, scale);
@@ -1473,7 +1479,7 @@ export class ProviderService {
           warnings.push(...result.warnings);
           return annotateProviderModels(p, result.models);
         }
-        if (p.kind === 'runway') return annotateProviderModels(p, [runwayModel]);
+        if (p.kind === 'runway') return annotateProviderModels(p, [runwayModel, runwayVideoModel]);
         if (p.kind === 'atlascloud') {
           const models = await fetchAtlasCloudModels({
             onCatalogFailure: reportFailure,
@@ -1600,7 +1606,14 @@ export class ProviderService {
     const providers = await this.loadInternalProviders();
     checkSavedKey(providers, explicitProviderId);
     if (usesRunway({ model: rawId, providerId: explicitProviderId })) {
-      if (fallbackModality !== 'image') throw new NodeValidationError('Runway only supports image upscale.');
+      if (fallbackModality === 'video' && rawId === runwayVideoModel.id && explicitProviderId === runwayProviderId) {
+        const provider = providers.find(p => p.id === runwayProviderId);
+        if (!provider?.enabled || provider.kind !== 'runway' || provider.baseUrl !== runwayUrl || !provider.apiKey?.trim()) {
+          throw new NodeValidationError('Configure and enable Runway with its own API key.');
+        }
+        return { model: runwayVideoModel, provider };
+      }
+      if (fallbackModality !== 'image') throw new NodeValidationError('Choose a Runway upscaler.');
       return { model: runwayModel, provider: (await import('./runway.ts')).runwayProvider(providers, rawId, explicitProviderId) };
     }
     if (!rawId && (fallbackModality === 'image' || fallbackModality === 'video')) {
@@ -2310,7 +2323,7 @@ export class ProviderService {
     const retainBinding = h3 && ('previousModel' in input ? input.previousModel?.trim() === rawModel : h3.id !== rawModel);
     const rawProviderId = input.providerId?.trim() || (retainBinding && input.previousProviderId?.trim()) || '';
     const modeLower = (input.mode ?? '').trim().toLowerCase();
-    if (usesRunway(input)) return { model: rawModel, providerId: rawProviderId };
+    if (usesRunway(input) || (input.nodeType === 'video' && videoUpscaleProtocol(rawModel))) return { model: rawModel, providerId: rawProviderId };
     if ((rawModel || rawProviderId === 'atlascloud') && atlasUpscalerForNode(input.nodeType, input)) {
       return { model: rawModel || undefined, providerId: 'atlascloud' };
     }
@@ -2930,8 +2943,11 @@ export class ProviderService {
       hasAudioInput: Boolean(req.audio),
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
+    if (req.videoReview && ((provider.kind !== 'openai-compatible' && provider.kind !== 'runway') || req.providerId !== provider.id || req.model !== model.id)) {
+      throw new NodeValidationError('The video upscale channel changed. Review it again.');
+    }
     checkProviderSupport(provider, 'video', model.id);
-    const compatibleVideo = provider.kind === 'openai-compatible' ? await import('./compatible-video.ts') : undefined;
+    const compatibleVideo = provider.kind === 'openai-compatible' || provider.kind === 'runway' ? await import('./compatible-video.ts') : undefined;
     const edit = compatibleVideo?.compatibleEditRequest(model, req);
     if (edit) req = edit;
     checkCompatibleLimits(model, req);
@@ -2959,7 +2975,7 @@ export class ProviderService {
     if (provider.kind === 'imagineart') await validateImagineArtVideo(provider, model, req, image);
     if (compatibleVideo && provider.baseUrl) {
       const result = await compatibleVideo.generateCompatibleVideo({
-        ...req, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
+        ...req, channel: provider, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
       }, this.compatibleVideoTasks);
       const outputs = await saveOutputIfRequested(result.outputs, req.saveToPath);
       return { modelId: model.id, providerId: provider.id, predictionId: result.predictionId, estimatedCostUsd: 0, outputs };
@@ -3455,7 +3471,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
             const params = { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio };
             const { assertCompatibleImage } = await import('./model-availability.ts');
             const edit = assertCompatibleImage(binding.model, binding.provider, params, paths,
-              providers, service.alternativeCatalog?.(), context.imagePaths?.length ?? (paths ? 0 : undefined));
+              providers, service.alternativeCatalog?.(), context);
             const existing = paths?.filter(path => !path.startsWith('__planned_image__:')) ?? [];
             if (edit) await (await import('./compatible-image.ts')).editInputs(existing, edit === 'json', signal, context.resolvedMask?.path);
             else for (const path of existing) await arkImageInput(path, true);
@@ -3640,33 +3656,12 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         return false;
       }
     },
-    async generateVideo(input: Pick<VideoGenerationRequest,
-      'beforeDispatch' | 'useModelDuration' | 'useModelResolution' | 'onDispatchRejected' | 'onTerminalError' |
-      'onQueueState' | 'requiredProviderId' | 'onReceipt' | 'frameIssue' | 'model' | 'providerId' | 'prompt' | 'aspectRatio' | 'resolution'> & {
-      onProgress?: (progress: number, message?: string) => void;
-      negativePrompt?: string;
-      durationSec?: number;
-      generateAudio?: boolean;
-      firstFramePath?: string;
-      lastFramePath?: string;
-      referenceImagePaths?: string[];
-      videoEditInputs?: VideoEditInputs;
-      videoPath?: string;
-      audioPath?: string;
-      mode?: string;
-      nodeMode?: string;
-      seed?: number;
-      idempotencyKey?: string;
-      queueTicket?: number;
-      queueMaxConcurrency?: number;
-      queueAbortSignal?: AbortSignal;
-      onQueueEntered?: () => void;
-      signal?: AbortSignal;
-    }) {
+    async generateVideo(input: WorkflowVideoInput) {
       let vidStatusPolls = 0;
       let vidDirectProgress = false;
       const vidStartedAt = Date.now();
       const res = await service.generateVideo({
+        videoReview: input.videoReview, outscale: input.outscale,
         useModelResolution: input.useModelResolution,
         useModelDuration: input.useModelDuration,
         beforeDispatch: input.beforeDispatch,

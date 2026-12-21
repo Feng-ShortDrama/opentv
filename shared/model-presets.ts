@@ -987,15 +987,7 @@ export function atlasUpscalerForNode(
   return models?.find(model => model.id === id && model.providerKind === 'atlascloud') ?? findCuratedModel(id);
 }
 
-export function validUpscaleSpec(model: ModelDescriptor, resolution: unknown, outscale?: unknown): boolean {
-  if (model.modality === 'image') {
-    return resolution === undefined && (model.capabilities?.outscales ?? []).some(scale => scale === (outscale ?? 2));
-  }
-  const target = resolution ?? '1080p';
-  return typeof target === 'string' && Boolean(model.capabilities?.resolutions?.some(
-    value => value.toLowerCase() === target.trim().toLowerCase(),
-  ));
-}
+export { validUpscaleSpec } from './video-upscale.ts';
 
 export function findPricingModel(idOrAlias: string): ModelDescriptor | undefined {
   const trimmed = idOrAlias.trim();

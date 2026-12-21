@@ -1,8 +1,9 @@
-import { alternativeInputs } from '../../shared/alternative-inputs.ts';
+import { alternativeInputs, alternativeSettings } from '../../shared/alternative-inputs.ts';
 export { pendingMediaNodes } from '../../shared/alternative-inputs.ts';
 import { compatibleModelAdvice, type AlternativeCatalog } from '../../shared/model-alternatives.ts';
 import { bilingualModelAdvice } from '../../shared/model-advice-copy.ts';
-import { imageAspectRatio } from '../../shared/image-ratios.ts';
+import { compatibleModelForChecks } from '../../shared/compatible-failure.ts';
+import { acceptsConsistencyImages } from '../../shared/consistency-images.ts';
 import type { CanvasDocument, CanvasNode, ModelDescriptor, ProjectMetadata, ProviderConfig } from '../../shared/types.ts';
 import type { BlockedNode } from './account-models.ts';
 
@@ -14,9 +15,11 @@ export function compatibleBlock(
 ): BlockedNode | undefined {
   const { id, type, data } = node;
   if (type !== 'image' && type !== 'video' && type !== 'audio') return;
-  const settings = type === 'image' ? { ...data, aspectRatio: imageAspectRatio(data.aspectRatio, project?.aspectRatio) } : data;
+  const settings = alternativeSettings(node, project?.aspectRatio);
+  const includeLocks = Boolean(type === 'image' && canvas?.consistencyLock?.locked && model &&
+    acceptsConsistencyImages(compatibleModelForChecks(model, provider), provider));
   const advice = compatibleModelAdvice(model, provider, {
-    modality: type, data: settings, ...alternativeInputs(node, canvas, planned, project?.entities, model?.supportsReferenceImages),
+    modality: type, data: settings, ...alternativeInputs(node, canvas, planned, project?.entities, includeLocks),
   }, catalog, catalogError);
   // Input validation reports unwired sources separately.
   if (!advice || advice.failure.code === 'missing_source') return;

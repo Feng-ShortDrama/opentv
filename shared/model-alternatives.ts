@@ -1,5 +1,6 @@
 import { compatibleFailure, type CompatibleFailure } from './compatible-failure.ts';
 import { arkImageFeatures, compatibleImageSpec } from './ark-image.ts';
+import { acceptsConsistencyImages } from './consistency-images.ts';
 import { atlasUpscaler } from './atlas-upscaler.ts';
 import { isArkProvider, requiresCompatibleKey, unsupportedRunwayRatio } from './compatible-provider.ts';
 import {
@@ -19,6 +20,8 @@ export interface AlternativeRequest {
   images?: number;
   /** Direct sources exclude optional consistency references, which cannot satisfy an edit-only model. */
   directImages?: number;
+  /** Additional distinct references available to candidates, even if the current model ignores them. */
+  lockedImages?: number;
   videos?: number;
   audio?: number;
   firstFrame?: boolean;
@@ -50,7 +53,8 @@ export interface ModelAdvice {
   alternatives?: ModelAlternative[];
 }
 
-function requestedMode({ modality, data, images }: AlternativeRequest) {
+function requestedMode(request: AlternativeRequest, images = request.images) {
+  const { modality, data } = request;
   if (modality === 'image') {
     const mode = canonicalizeImageMode(data.mode);
     return images && mode !== 'upscale' ? 'image-to-image' : mode ?? 'text-to-image';
@@ -95,8 +99,13 @@ function imageLimit(model: ModelDescriptor, provider: ProviderConfig, mode: stri
 }
 
 function matchesRequest(model: ModelDescriptor, provider: ProviderConfig, request: AlternativeRequest) {
-  const { modality, data, images = 0, videos = 0, audio = 0 } = request;
-  const mode = requestedMode(request);
+  const { modality, data, lockedImages, videos = 0, audio = 0 } = request;
+  // A mask is bound to the exact provider, endpoint, model and edit protocol.
+  if (modality === 'image' && data.imageMask) return false;
+  const images = modality === 'image' && lockedImages
+    ? (request.directImages ?? request.images ?? 0) + (acceptsConsistencyImages(model, provider) ? lockedImages : 0)
+    : request.images ?? 0;
+  const mode = requestedMode(request, images);
   if (!mode || !declaredMode(model, mode) || data.mode?.trim().toLowerCase() === 'inpaint') return false;
   if (mode === 'image-to-image' && images && !declaredMode(model, 'text-to-image') &&
       !(request.directImages ?? 0) && canonicalizeImageMode(data.mode) !== 'image-to-image') return false;

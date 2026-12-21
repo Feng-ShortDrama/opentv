@@ -11,6 +11,13 @@ import { zhStageActors, zhStageRecording } from './stage3d.ts';
 import { openskydiveZh, voiceCompanionZh, voiceLauncherZh } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
+  videoUpscale: {
+    checkOutput: '高清放大后的视频已保存。尺寸或时长与预期不符，请检查成片。',
+    url: '源视频 HTTPS 链接', source: '源视频 1 段（含原声）',
+    local: '使用一段本地 MP4，最长 30 秒，编码后不超过 5 MB，会发送给该渠道。不使用临时上传。',
+    linkHint: '仅支持可公开访问的 MP4 链接。链接会保存在画布中，不会上传本地文件。',
+    confirm: '确认后，所选渠道及其上游服务将收到并处理下列素材，可能产生费用。',
+  },
   upscale: { resume: '查询原任务并取回结果，不重新发送图片。', replace: '重新发送原图并新建任务，Runway 可能再次收费。', retry: '上次提交结果不明。我已在 Runway 核对，确认重新提交，可能重复计费。', reused: '已复用全部成品', limits: 'Runway 直传单张原图编码后上限为 5 MiB，每边须为 300–8000 像素。请先压缩图片或降低倍率，输出最多 2530 万像素。', confirm: '发送前请核对原图和接收渠道。Runway 可能会收取费用。', image: '原图 1 张', output: '预计输出', setup: '请在设置中单独配置 Runway 密钥并启用渠道，再放大图片。' },
   compatibleFailure: compatibleFailureCopy['zh-CN'],
   imageMask: {
@@ -62,6 +69,7 @@ export const zh = {
     protocols: {
       'chat-completions': '文本对话', images: '生成图片',
       'openai-images-edit': '编辑图片（表单上传）', 'openai-images-edit-json': '编辑图片（JSON）',
+      'runway-video-upscale': '按目标分辨率放大视频', 'openrouter-video-upscale': '按倍率放大视频',
       'openai-videos': '生成视频', 'agnes-video': '用 Agnes 生成视频',
       'openai-speech': '朗读文本', 'elevenlabs-music': '生成音乐',
       'elevenlabs-sfx': '生成音效', 'openai-transcription': '语音转文字',

@@ -240,7 +240,7 @@ export async function reviewBeforeRun(
     initial.pushToast(zh ? '画布或模型已变化，请重新检查。' : 'Canvas or models changed. Check again.', 'warning');
   } catch (err) {
     if (err instanceof ApiError && (err.body as { reason?: string })?.reason === 'upscale_invalid_spec' &&
-        doc.nodes.some(n => usesRunway(n.data) && ('all' in scope || scope.nodeIds.includes(n.id)))) {
+        doc.nodes.some(n => n.type === 'image' && usesRunway(n.data) && ('all' in scope || scope.nodeIds.includes(n.id)))) {
       initial.pushToast(getTranslations(initial.locale).upscale.limits, 'error');
       return;
     }

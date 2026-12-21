@@ -1,3 +1,4 @@
+import { videoUpscaleProtocol } from '../../shared/video-upscale.ts';
 import { usesRunway } from '../../shared/runway.ts';
 import type { ProviderGatewayLike } from './executor.ts';
 import { assertValidMediaInputs, type MediaInputCheckItem } from '../media/validate-media.ts';
@@ -37,6 +38,10 @@ export function bindExecutionProvider(node: CanvasNode, options: ExecutionOption
 }
 
 export function requireUpscaleReview(node: CanvasNode, options: ExecutionOptions) {
+  const review = options.upscales?.get(node.id);
+  if (node.type === 'video' && videoUpscaleProtocol(node.data.model) && (!review || !('kind' in review) || (node.data.batchCount ?? 1) !== 1)) {
+    throw new NodeValidationError('Review the source video and channel before upscaling.');
+  }
   if (node.type === 'image' && usesRunway(node.data) && (!options.upscales?.has(node.id) || (node.data.batchCount ?? 1) !== 1)) {
     throw new NodeValidationError('Review the Runway upscale before running.');
   }
@@ -63,6 +68,8 @@ export interface VideoEditInputs {
 }
 
 export interface WorkflowVideoInput {
+  videoReview?: import('../../shared/video-upscale.ts').VideoUpscaleReview;
+  outscale?: number;
   beforeDispatch?: BeforeVideoDispatch;
   useModelResolution?: boolean;
   useModelDuration?: boolean;

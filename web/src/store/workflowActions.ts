@@ -78,7 +78,8 @@ export async function runNode(
     lastOrder.status === 'pending' && !lastOrder.supersededBy);
   // Without that choice the server only checks an unconfirmed order and places nothing.
   const checkOnly = changed && lastOrder?.status === 'pending' && !supersede;
-  if (lastOrder?.waitTimedOut && !changed && (lastOrder.status === 'pending' || lastOrder.status === 'succeeded')) {
+  if ((lastOrder?.waitTimedOut || lastOrder?.compatible?.protocol.endsWith('-upscale')) && !changed &&
+      (lastOrder.status === 'pending' || lastOrder.status === 'succeeded')) {
     return get().recoverVideoOrder(lastOrder.id);
   }
 

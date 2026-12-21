@@ -1,3 +1,4 @@
+import { runwayProviderId, runwayUrl } from '../../shared/runway.ts';
 import { createHash } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -18,7 +19,7 @@ import { MissingProviderCredentialsError, VideoRecoveryAccessError } from './err
 import { readErrorBody } from './error-body.ts';
 import type { VideoGenerationRequest } from './video-request.ts';
 
-type Options = VideoGenerationRequest & { baseUrl: string; model: string; apiKey?: string; descriptor?: ModelDescriptor };
+type Options = VideoGenerationRequest & { channel?: ProviderConfig; baseUrl: string; model: string; apiKey?: string; descriptor?: ModelDescriptor };
 type Job = { id?: string; status?: string; progress?: number; error?: unknown };
 
 function videoSize(ratio = '16:9', resolution = '720p') {
@@ -250,6 +251,9 @@ async function download(url: string, apiKey: string | undefined, signal: AbortSi
 
 export function assertCompatibleFrameMode(model: ModelDescriptor,
   { mode, frameIssue: issue, aspectRatio }: Pick<VideoGenerationRequest, 'mode' | 'frameIssue' | 'aspectRatio'>) {
+  if (canonicalizeVideoMode(mode) === 'upscale' && !model.supportedModes?.includes('upscale')) {
+    throw new NodeValidationError(validationMessage('video_upscale_unsupported', 'en-US'), 'video_upscale_unsupported');
+  }
   if (canonicalizeVideoMode(mode) !== 'first-last-frame') {
     if (model.compatible?.protocol !== 'runway-video') return;
     throw new NodeValidationError(validationMessage('video_flf_mode_required', 'en-US'), 'video_flf_mode_required');
@@ -279,6 +283,10 @@ export async function generateCompatibleVideo(opts: Options & { providerId: stri
     throw new Error('Video generateAudio must be a boolean.');
   }
   await opts.onQueueState?.({ status: 'running', reason: 'direct' });
+  if (protocol === 'runway-video-upscale' || protocol === 'openrouter-video-upscale') {
+    return (await import('./video-upscale.ts')).upscaleVideo({ ...opts, apiKey: opts.apiKey }, tasks);
+  }
+  if (opts.videoReview || opts.mode === 'upscale') throw new NodeValidationError(validationMessage('video_upscale_unsupported', 'en-US'), 'video_upscale_unsupported');
   const caps = model.capabilities;
   const resolution = opts.useModelResolution ? compatibleVideoResolution(model) ?? opts.resolution : opts.resolution;
   const duration = protocol === 'runway-video' && (opts.useModelDuration || opts.duration === undefined)
@@ -384,7 +392,9 @@ export async function recoverCompatibleVideo(
 ) {
   const { compatible, taskId, take } = order;
   const model = take.modelId;
-  if (!compatible || !provider?.enabled || provider.id !== compatible.providerId || provider.kind !== 'openai-compatible' || !provider.baseUrl || !provider.apiKey?.trim() ||
+  const direct = provider?.kind === 'runway' && provider.id === runwayProviderId && provider.baseUrl === runwayUrl &&
+    compatible?.protocol === 'runway-video-upscale';
+  if (!compatible || !provider?.enabled || provider.id !== compatible.providerId || (!direct && provider.kind !== 'openai-compatible') || !provider.baseUrl || !provider.apiKey?.trim() ||
       !model || provider.id !== take.providerId || compatibleVideoProtocol(provider.id, provider.baseUrl, model) !== compatible.protocol ||
       videoChannelHash(provider.id, compatible.protocol, provider.baseUrl, provider.apiKey) !== order.accountHash ||
       typeof taskId !== 'string' || !taskId.trim() || taskId === '.' || taskId === '..') {
@@ -396,11 +406,15 @@ export async function recoverCompatibleVideo(
   const opts: VideoLookup = {
     baseUrl: provider.baseUrl, apiKey: provider.apiKey, model, signal: signal ?? new AbortController().signal,
     once: true,
-    update: async status => {
+    update: async (status, _cost, upscaleNeedsReview) => {
       if (status === 'failed') forgetFailedVideo(tasks, order.accountHash, taskId);
-      if (order.status !== status) await update(status);
+      if (upscaleNeedsReview) await update(status, undefined, true);
+      else if (order.status !== status) await update(status);
     },
   };
+  if (compatible.protocol === 'openrouter-video-upscale' || compatible.protocol === 'runway-video-upscale') {
+    return (await import('./video-upscale.ts')).lookupUpscale(opts, taskId, take, compatible.source);
+  }
   if (compatible.protocol === 'ark-video') return lookupArkVideo(opts, taskId, ffmpeg);
   if (compatible.protocol === 'runway-video') {
     const { lookupRunwayVideo } = await import('./runway-video.ts');

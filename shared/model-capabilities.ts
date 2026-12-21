@@ -1,3 +1,4 @@
+import { videoUpscaleProtocol } from './video-upscale.ts';
 import { runwayModelId } from './runway-id.ts';
 import { agnesVideoResolutions, requiresCompatibleKey } from './compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
@@ -16,9 +17,7 @@ export const NODE_RESOLUTIONS = ['480p', '720p', '1080p', '1k', '1.5k', '2k', '3
 const DEFAULT_ASPECT_RATIOS: AspectRatio[] = ['auto', '9:16', '16:9', '1:1'];
 const COMMON_ASPECT_ORDER = ['auto', '9:16', '16:9', '1:1', '3:4', '4:3', '2:3', '3:2', '4:5', '5:4', '21:9', '9:21'];
 
-export function isModelAvailable(
-  model?: Pick<ModelDescriptor, 'available'> | null,
-): boolean {
+export function isModelAvailable(model?: Pick<ModelDescriptor, 'available'> | null): boolean {
   return model != null && model.available !== false;
 }
 
@@ -100,7 +99,7 @@ export function getAllowedResolutions(
   aspectRatio?: string,
   mode?: string,
 ): string[] {
-  if (atlasUpscaler(model) || model?.providerKind === 'runway') return model?.capabilities?.resolutions ?? [];
+  if (atlasUpscaler(model) || videoUpscaleProtocol(model?.id) || model?.providerKind === 'runway') return model?.capabilities?.resolutions ?? [];
   if (nodeType === 'image') {
     const { profiles } = getActiveImageProfiles(model, mode);
     if (profiles.length > 0) {
@@ -212,7 +211,7 @@ export function reconcileNodeParamsForModel(
     }
   }
   if (nodeType !== 'image' && nodeType !== 'video') return patch;
-  if (atlasUpscaler(model) || model?.providerKind === 'runway') return patch;
+  if (atlasUpscaler(model) || videoUpscaleProtocol(model?.id) || model?.providerKind === 'runway') return patch;
 
   const caps = model?.capabilities;
   // Restoring a saved strict request must never silently change the intended output.
@@ -1013,7 +1012,7 @@ function hasCredentialedNonAtlasProvider(
     const matchesProvider = p.id ? p.id === model.providerId : p.kind === model.providerKind;
     if (!matchesProvider) return false;
     if (p.kind === 'local-video') return true;
-    if (p.kind === 'fal' || p.kind === 'wavespeed' || p.kind === 'imagineart') {
+    if (p.kind === 'fal' || p.kind === 'wavespeed' || p.kind === 'imagineart' || p.kind === 'runway') {
       return Boolean(p.hasApiKey || p.apiKey?.trim());
     }
     if (p.kind === 'openai-compatible') {
@@ -1056,7 +1055,8 @@ export function selectMediaModel(
   const normalizedMode = (mode ?? '').trim().toLowerCase();
   const runway = modality === 'image' && normalizedMode === 'upscale' &&
     providers.some(p => p.kind === 'runway' && p.enabled && (p.hasApiKey || p.apiKey?.trim()));
-  const allModalityModels = models.filter((m) => m.modality === modality && (m.providerKind !== 'runway' || runway));
+  const allModalityModels = models.filter(m => m.modality === modality && (videoUpscaleProtocol(m.id)
+    ? normalizedMode === 'upscale' : m.providerKind !== 'runway' || runway));
   const availablePool = allModalityModels.filter(isModelAvailable);
   const upscale = runway && !atlasHasKey && availablePool.find(m => m.id === runwayModelId && m.providerKind === 'runway');
   if (upscale) return upscale;

@@ -36,6 +36,16 @@ const koNavigation = {
 
 export const navigationOverrides = { 'ja-JP': jaNavigation, 'ko-KR': koNavigation };
 const ja = { ...en, fileTranscription: transcriptionJa,
+  videoUpscale: {
+    checkOutput: '高画質化した動画を保存しました。サイズまたは長さが想定と異なるため、仕上がりを確認してください。',
+    url: '元の動画の HTTPS URL', source: '元の動画 1 本（元の音声を含む）',
+    local: 'ローカルの MP4 動画を 1 本選択してください。長さは 30 秒以内、エンコード後のサイズは 5 MB 以下です。動画はこのチャンネルに送信されます。一時アップロードは使用しません。',
+    linkHint: '公開されている MP4 の URL のみ使用できます。URL はキャンバスに保存され、ローカルファイルはアップロードされません。',
+    confirm: '確認すると、選択したチャンネルとその上流サービスが以下の素材を受信して処理します。料金が発生する場合があります。',
+  },
+  modelDeclaration: { ...en.modelDeclaration, protocols: { ...en.modelDeclaration.protocols,
+    'runway-video-upscale': '解像度を指定して動画を高画質化', 'openrouter-video-upscale': '倍率を指定して動画を高画質化',
+  } },
   upscale: { resume: '既存の Runway タスクを照会して結果を取得します。画像は再送信しません。', replace: '元画像を再送信して新しいタスクを開始します。Runway で再度料金が発生する場合があります。', retry: '前回の送信結果は不明です。Runway で確認し、二重課金の可能性を承知の上で再送信します。', reused: 'すべての結果を再利用', limits: 'Runway はエンコード後 5 MiB 以下、各辺 300～8000 px の画像 1 枚に対応します。出力は 2530 万画素以下にしてください。', confirm: '送信前に画像と送信先を確認してください。Runway の料金が発生する場合があります。', image: '元画像 1 枚', output: '出力予定', setup: '設定で Runway の専用 API キーを入力して有効にしてください。' },
   imageMask: {
     first: '先頭画像', confirm: '選択したチャンネルに次の素材を送信して部分編集しますか？',
@@ -68,6 +78,16 @@ const ja = { ...en, fileTranscription: transcriptionJa,
   ...jaNavigation,
 } };
 const ko = { ...en, fileTranscription: transcriptionKo,
+  videoUpscale: {
+    checkOutput: '업스케일링한 동영상을 저장했습니다. 크기 또는 길이가 예상과 다르므로 결과를 확인하세요.',
+    url: '원본 동영상 HTTPS 링크', source: '원본 동영상 1개(원음 포함)',
+    local: '길이가 최대 30초이고 인코딩 후 크기가 5 MB 이하인 로컬 MP4 파일 하나를 사용하세요. 파일은 이 채널로 전송됩니다. 임시 업로드는 사용하지 않습니다.',
+    linkHint: '공개적으로 접근 가능한 MP4 링크만 사용할 수 있습니다. 링크는 캔버스에 저장되며 로컬 파일은 업로드하지 않습니다.',
+    confirm: '확인하면 선택한 채널과 해당 채널의 상위 서비스에서 아래 미디어를 받아 처리합니다. 요금이 부과될 수 있습니다.',
+  },
+  modelDeclaration: { ...en.modelDeclaration, protocols: { ...en.modelDeclaration.protocols,
+    'runway-video-upscale': '목표 해상도로 동영상 업스케일링', 'openrouter-video-upscale': '배율을 지정해 동영상 업스케일링',
+  } },
   upscale: { resume: '기존 Runway 작업을 조회하고 결과를 가져옵니다. 이미지를 다시 보내지 않습니다.', replace: '원본을 다시 보내 새 작업을 시작합니다. Runway에서 다시 요금이 청구될 수 있습니다.', retry: '이전 제출 결과가 불분명합니다. Runway에서 확인했으며 중복 과금 가능성을 이해하고 다시 제출합니다.', reused: '모든 결과 재사용', limits: 'Runway 원본은 인코딩 후 5 MiB 이하, 각 변 300~8000 px인 이미지 한 장이어야 합니다. 출력은 2530만 픽셀 이하여야 합니다.', confirm: '전송 전에 원본과 전송 대상을 확인하세요. Runway에서 요금이 부과될 수 있습니다.', image: '원본 이미지 1장', output: '예상 출력', setup: '설정에서 별도 API 키로 Runway를 활성화하세요.' },
   imageMask: {
     first: '첫 이미지', confirm: '다음 입력을 선택한 채널에 보내 마스크 편집을 진행할까요?',

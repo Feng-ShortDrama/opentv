@@ -1,3 +1,4 @@
+import { videoUpscaleProtocol } from '@shared/video-upscale';
 import { runwayModel, usesRunway } from '@shared/runway';
 import { FrameInput, FrameConflict, useRunInput } from './RunInput';
 import { connectedSources, timelineSources } from '@shared/stitch-sources';
@@ -1068,10 +1069,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     }
     return findDockSelection(models, nodeModality, modelId, node.data.providerId);
   }, [models, allLocalAgentTextModels, modelId, nodeModality, node.data.providerId, providers, accountStatus]);
-  const atlasHasApiKey = useMemo(
-    () => providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey),
-    [providers],
-  );
+  const atlasHasApiKey = providers.some(p => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   const odModelsForModality = useMemo(
     () =>
       models.filter(
@@ -1095,11 +1093,12 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const runway = node.type === 'image' && usesRunway(node.data);
   const setupRunway = runway && !providers.some(p => p.kind === 'runway' && p.enabled && p.hasApiKey);
-  const upscaler = runway ? runwayModel : atlasUpscalerForNode(node.type, node.data, models);
+  const videoUpscaler = node.type === 'video' && videoUpscaleProtocol(currentModel?.id) ? currentModel : undefined;
+  const upscaler = videoUpscaler ?? (runway ? runwayModel : atlasUpscalerForNode(node.type, node.data, models));
   const effectiveModel = upscaler ?? mappedOpenDesignModel ?? currentModel;
   const scaleOptions = upscaler?.capabilities?.outscales;
   const invalidSpec = upscaler && !validUpscaleSpec(upscaler, node.data.resolution, node.data.outscale);
-  const invalidUpscale = setupRunway || invalidSpec || Boolean(!runway && upscaler && mappedOpenDesignModel);
+  const invalidUpscale = setupRunway || invalidSpec || Boolean(!videoUpscaler && !runway && upscaler && mappedOpenDesignModel);
   const upscaleWarning = setupRunway ? translations.upscale.setup : !invalidSpec && mappedOpenDesignModel
     ? (isZh ? '请配置 AtlasCloud 密钥或选择其他渠道的高清放大模型。' : 'Configure AtlasCloud or select another upscaler.')
     : scaleOptions
@@ -3374,9 +3373,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             )}
           </div>
         )}
-        {invalidUpscale && (
-          <div role="alert" className="otv-muted">{upscaleWarning}</div>
-        )}
+        {invalidUpscale && <div role="alert" className="otv-muted">{upscaleWarning}</div>}
+        {takes[currentTake]?.upscaleNeedsReview && <div role="alert" className="otv-muted">{translations.videoUpscale.checkOutput}</div>}
         {!nodeModelCheck.ready && !catalogPending && (
           <div
             data-testid="dock-model-unavailable-banner"

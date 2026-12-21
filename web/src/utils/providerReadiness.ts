@@ -1,3 +1,4 @@
+import { magnificVideo } from '../../../shared/video-upscale.ts';
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
 import { compatibleVideoProtocol, permitsOpenAIVideo, isArkProvider, isManualCompatibleModel, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
 import { isLocalCodingAgentModel } from '../../../shared/local-agent-models.ts';
@@ -67,6 +68,11 @@ function isCompatibleVideoReady(
     const info = model.compatible;
     // Older automatic overrides stored 'unsupported' before the catalog was resolved.
     const expected = info?.source === 'manual' ? info.declared?.protocol : info?.protocol;
+    if (protocol === 'openrouter-video-upscale' || protocol === 'runway-video-upscale') {
+      if ((expected && expected !== protocol) || info?.declared.maxInputVideos === 0 || model.capabilities?.maxInputVideos === 0 ||
+          (node && (node.data.mode !== 'upscale' || node.data.providerId !== provider.id))) return false;
+    }
+    if (node?.data.mode === 'upscale' && protocol !== 'openrouter-video-upscale' && protocol !== 'runway-video-upscale') return false;
     if (protocol === 'openai-videos' && !permitsOpenAIVideo(model.id, info?.declared?.protocol)) return false;
     return model.modality === 'video' && model.available !== false && protocol !== 'unsupported' &&
       info?.declared?.available !== false && (!expected || expected === protocol);
@@ -89,7 +95,8 @@ function providerCoversNodeType(
   models?: readonly ModelDescriptor[],
 ): boolean {
   if (!isRemoteByokReady(provider)) return false;
-  if (provider.kind === 'runway') return nodeType === 'image' && node?.data.providerId === provider.id;
+  if (provider.kind === 'runway') return node?.data.providerId === provider.id &&
+    (nodeType === 'image' || (nodeType === 'video' && node.data.model === magnificVideo && node.data.mode === 'upscale'));
   if (nodeType === 'video' && provider.kind === 'openai-compatible') {
     return isCompatibleVideoReady(provider, node, models);
   }

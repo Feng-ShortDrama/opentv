@@ -7,7 +7,7 @@ export interface ModelOutputProfile {
 
 export const compatibleProtocols = [
   'chat-completions', 'images', 'ark-images', 'ark-video', 'speech', 'unsupported',
-  'openai-images-edit', 'openai-images-edit-json', 'openai-videos', 'agnes-video', 'runway-video',
+  'openai-images-edit', 'openai-images-edit-json', 'openai-videos', 'agnes-video', 'runway-video', 'openrouter-video-upscale', 'runway-video-upscale',
   'elevenlabs-music', 'elevenlabs-sfx', 'openai-speech', 'openai-transcription',
 ] as const;
 export type CompatibleProtocol = typeof compatibleProtocols[number];
@@ -16,6 +16,7 @@ export type VideoAudioCapability = 'toggle' | 'always-on' | 'unsupported' | 'unk
 
 /** Provider-scoped claims, never permission to dispatch. Zero is an explicit input limit. */
 export interface CompatibleModelDeclaration {
+  upscaleRange?: [number, number];
   protocol?: CompatibleProtocol;
   modality?: ModelModality;
   available?: boolean;

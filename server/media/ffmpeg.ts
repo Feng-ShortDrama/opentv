@@ -31,6 +31,7 @@ export interface MediaProbeResult {
   durationSec: number;
   /** The container can outlast the picture (for example, a longer audio track). */
   videoDurationSec?: number;
+  rotation?: number;
   width: number;
   height: number;
   hasAudio: boolean;
@@ -276,10 +277,9 @@ export async function probeMedia(filePath: string, signal?: AbortSignal, allowed
   const parsed = JSON.parse(stdout) as {
     format?: { duration?: string };
     streams?: Array<{
-      codec_type?: string;
-      codec_name?: string;
-      width?: number;
-      height?: number;
+      codec_type?: string; codec_name?: string;
+      side_data_list?: { rotation?: number }[];
+      width?: number; height?: number;
       avg_frame_rate?: string;
       r_frame_rate?: string;
       duration?: string;
@@ -304,13 +304,13 @@ export async function probeMedia(filePath: string, signal?: AbortSignal, allowed
       : 0;
 
   const videoDurationSec = Number(videoStream?.duration);
+  const rotation = videoStream?.side_data_list?.find(item => Number.isFinite(item.rotation))?.rotation;
   return {
     durationSec,
     ...(Number.isFinite(videoDurationSec) && videoDurationSec > 0 ? { videoDurationSec } : {}),
-    width: videoStream?.width ?? 0,
-    height: videoStream?.height ?? 0,
-    hasAudio: Boolean(audioStream),
-    hasVideo: Boolean(videoStream),
+    ...(rotation && { rotation }),
+    width: videoStream?.width ?? 0, height: videoStream?.height ?? 0,
+    hasAudio: Boolean(audioStream), hasVideo: Boolean(videoStream),
     videoCodec: videoStream?.codec_name,
     audioCodec: audioStream?.codec_name,
     fps: parseFrameRate(videoStream?.avg_frame_rate ?? videoStream?.r_frame_rate),

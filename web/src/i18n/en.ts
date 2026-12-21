@@ -11,6 +11,13 @@ import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
+  videoUpscale: {
+    checkOutput: 'The upscaled video was saved. Check the result because its dimensions or duration differ from the expected settings.',
+    url: 'Source video HTTPS URL', source: '1 source video including original audio',
+    local: 'Use one local MP4, up to 30 seconds and 5 MB after encoding. It is sent to this channel. No temporary uploads.',
+    linkHint: 'Use a public MP4 URL. The canvas saves the link. Local files stay on this device.',
+    confirm: 'Once you confirm, the selected channels and their upstream services will receive and process the media below. Charges may apply.',
+  },
   upscale: { resume: 'Check the existing Runway task and retrieve its result. No new image will be sent.', replace: 'Send the original again as a new task. Runway may charge again.', retry: 'I checked Runway. The previous submission is unconfirmed. Submit again even if I may be charged twice.', reused: 'All results reused', limits: 'Runway accepts one image up to 5 MiB after encoding, 300–8000 px per side. Compress the image or choose a scale that keeps output under 25.3 MP.', confirm: 'Review the image and destination before sending. Runway may charge for this task.', image: '1 original image', output: 'Estimated output', setup: 'Enable Runway with a separate API key in Settings to upscale images.' },
   compatibleFailure: compatibleFailureCopy['en-US'],
   imageMask: {
@@ -62,6 +69,7 @@ export const en = {
     protocols: {
       'chat-completions': 'Text chat', images: 'Generate images',
       'openai-images-edit': 'Edit images (multipart upload)', 'openai-images-edit-json': 'Edit images (JSON)',
+      'runway-video-upscale': 'Upscale video to a target resolution', 'openrouter-video-upscale': 'Upscale video by a scale factor',
       'openai-videos': 'Generate video', 'agnes-video': 'Generate video with Agnes',
       'openai-speech': 'Read text aloud', 'elevenlabs-music': 'Music generation',
       'elevenlabs-sfx': 'Generate sound effects', 'openai-transcription': 'Speech to text',

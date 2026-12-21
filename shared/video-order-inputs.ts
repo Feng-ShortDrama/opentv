@@ -1,3 +1,4 @@
+import { videoUpscaleProtocol } from './video-upscale.ts';
 import { collectConsumedNodeMediaRefs } from './node-validation.ts';
 import type { CanvasDocument, CanvasNode, ProjectMetadata, VideoOrder } from './types.ts';
 
@@ -35,6 +36,14 @@ export function videoOrderInputKey(project: ProjectInputs, canvas: CanvasDocumen
   const { model, mode, durationSec, resolution, aspectRatio, generateAudio } = node.data;
   const media = collectConsumedNodeMediaRefs(canvas, node, { entities: project.entities })
     .map(ref => [ref.sourceProjectId ?? '', ref.kind, ref.relativePath]);
+  const protocol = videoUpscaleProtocol(model);
+  if (protocol) {
+    // Keep signed URLs out of receipts. The server separately binds the full URL to confirmation.
+    let link = 0;
+    const url = protocol === 'openrouter-video-upscale' && typeof node.data.videoUpscaleUrl === 'string' ? node.data.videoUpscaleUrl : '';
+    for (const char of url) link = Math.imul(link ^ char.charCodeAt(0), 16777619) >>> 0;
+    return JSON.stringify([node.data.providerId, protocol, model, mode, resolution, node.data.outscale, 'source', media, link]);
+  }
   return JSON.stringify([
     modelKey(model) ?? '', mode?.trim().toLowerCase() ?? '', durationSec ?? 5, resolution?.trim().toLowerCase() ?? '',
     aspectRatio ?? project.aspectRatio ?? '9:16', media, generateAudio ?? false,

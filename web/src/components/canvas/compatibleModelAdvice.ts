@@ -1,6 +1,7 @@
-import { alternativeInputs } from '../../../../shared/alternative-inputs.ts';
+import { alternativeInputs, alternativeSettings } from '../../../../shared/alternative-inputs.ts';
 import { compatibleImageSpec } from '../../../../shared/ark-image.ts';
-import { imageAspectRatio } from '../../../../shared/image-ratios.ts';
+import { compatibleModelForChecks } from '../../../../shared/compatible-failure.ts';
+import { acceptsConsistencyImages } from '../../../../shared/consistency-images.ts';
 import { compatibleModelAdvice, findModelAlternatives } from '../../../../shared/model-alternatives.ts';
 import type { ModelDescriptor, ProviderConfig } from '../../../../shared/types.ts';
 import { compatibleBlockReason, describeCompatibleFailure } from '../../i18n/provider-failures.ts';
@@ -11,9 +12,10 @@ export function compatibleCanvasBlock(
   input: EvaluateNodeModelAvailabilityInput, model: ModelDescriptor, provider?: ProviderConfig,
 ) {
   const { node, nodeModality, models, providers, accountStatus, modelsStatus, modelWarnings, isZh } = input;
-  const data = node.type === 'image'
-    ? { ...node.data, aspectRatio: imageAspectRatio(node.data.aspectRatio, input.projectAspectRatio) } : node.data;
-  const inputs = alternativeInputs(node, input.canvas, input.plannedNodeIds, input.entities, model.supportsReferenceImages);
+  const data = alternativeSettings(node, input.projectAspectRatio);
+  const includeLocks = Boolean(node.type === 'image' && input.canvas?.consistencyLock?.locked && provider &&
+    acceptsConsistencyImages(compatibleModelForChecks(model, provider), provider));
+  const inputs = alternativeInputs(node, input.canvas, input.plannedNodeIds, input.entities, includeLocks);
   if (model.available !== false) {
     const { error } = compatibleImageSpec(model.providerId, provider?.baseUrl ?? '', model, data, inputs.images);
     if (!error) return;
