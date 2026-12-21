@@ -1,3 +1,5 @@
+import { lookupVideoJob } from '../server/providers/video-lookup.ts';
+import { submitVideoOnce, type VideoSubmissions } from '../server/providers/video-submission.ts';
 import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nodeModelAvailability.ts';
 import { reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
 import { estimateModelSeconds, getVideoAudioCapability } from '../shared/model-presentation.ts';
@@ -330,4 +332,100 @@ test('a manual compatible resolution default reaches both POST and take history'
   const saved = (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === node.id)!;
   assert.equal(saved.data.resolution, '1080p');
   assert.equal(saved.data.takeHistory?.at(-1)?.resolution, '1080p');
+});
+
+test('a keyless video is disabled in canvas preflight even on a keyless-ready text channel', async t => {
+  const baseUrl = await listen(t, (_req, res) => res.end(JSON.stringify({ data: [{ id: model, type: 'video' }] })));
+  const models = await listCompatibleModels({ providerId, baseUrl, preview: true });
+  const result = evaluateCanvasNodeAvailability({
+    node: { id: 'clip', type: 'video', position: { x: 0, y: 0 }, data: {
+      nodeType: 'video', label: 'Clip', title: 'Clip', status: 'idle', model, providerId, mode: 'text-to-video',
+    } },
+    models, providers: [{ id: providerId, name: 'Studio', kind: 'openai-compatible', baseUrl, enabled: true, hasApiKey: false }],
+    accountStatus: null, modelsLoaded: true, modelWarnings: [], forExecution: true, isZh: false,
+  });
+  assert.ok(!result.ready);
+  assert.equal(result.kind, 'model_disabled');
+});
+
+test('an offline keyless catalog cannot block an unbound keyed video route', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'offline-keyless-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const service = new ProviderService(path.join(dir, 'config.json'));
+  await service.upsertProvider({ id: 'opendesign-account', enabled: false });
+  const offline = 'https://offline.invalid/v1';
+  const keyed = 'https://keyed.invalid/v1';
+  await service.upsertProvider({ id: 'local', kind: 'openai-compatible', baseUrl: offline });
+  await service.upsertProvider({ id: providerId, kind: 'openai-compatible', baseUrl: keyed, apiKey: options.apiKey });
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    return url.startsWith(offline) ? new Response(null, { status: 503 }) : Response.json({ data: [{ id: model, type: 'video' }] });
+  });
+  assert.equal((await service.resolveModel(model, 'video')).provider.id, providerId);
+  assert.ok(calls.includes(offline + '/models'));
+  await service.upsertProvider({ id: 'local', apiKey: 'offline-test' });
+  await assert.rejects(service.resolveModel(model, 'video'));
+  assert.ok(calls.every(url => url.endsWith('/models')));
+});
+
+test('OpenAI video retries interrupted lookup bodies on the accepted ID without another POST', async t => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push((init.method ?? 'GET') + ' ' + url.slice(options.baseUrl.length));
+    if (init.method === 'POST') return Response.json({ id: 'paid', status: 'queued' });
+    if (url.endsWith('/content')) return new Response(mp4);
+    if (calls.length === 2) return new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError('terminated', { cause: new Error('socket closed') })); },
+    }));
+    return Response.json({ id: 'paid', status: 'completed' });
+  });
+  assert.equal((await generateOpenAIVideo(options)).predictionId, 'paid');
+  assert.deepEqual(calls, ['POST videos', 'GET videos/paid', 'GET videos/paid', 'GET videos/paid/content']);
+});
+
+test('video status GETs back off on 408, 429, 5xx and network failures but stop on cancellation', async t => {
+  let cancelled = 0;
+  const statuses = [408, 429, 503];
+  const controller = new AbortController();
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    assert.equal(init.method ?? 'GET', 'GET');
+    if (++calls === 1) throw new TypeError('fetch failed', { cause: new Error('reset') });
+    const status = statuses.shift();
+    return status ? new Response(new ReadableStream({ cancel() { cancelled++; } }), { status }) : Response.json({});
+  });
+  const lookup = () => lookupVideoJob(options.baseUrl + 'videos/paid', options.apiKey, controller.signal, 1, 500, async r => r.status);
+  assert.equal(await lookup(), 200);
+  assert.equal(cancelled, 3);
+  controller.abort();
+  await assert.rejects(lookup(), { name: 'AbortError' });
+  assert.equal(calls, 5);
+});
+
+test('compatible downloads release error bodies and honor the declared size before buffering', async t => {
+  let cancelled = 0;
+  const replies = [new Response(new ReadableStream({ cancel() { cancelled++; } }), { status: 403 }),
+    new Response(new ReadableStream({ cancel() { cancelled++; } }), { headers: { 'content-length': String(257 * 1024 * 1024) } })];
+  t.mock.method(globalThis, 'fetch', async (url: string) =>
+    url.endsWith('/content') ? replies.shift()! : Response.json({ id: 'a', status: 'completed' }));
+  await assert.rejects(generateOpenAIVideo(options), /download failed/);
+  await assert.rejects(generateOpenAIVideo(options), /exceeds limit/);
+  assert.equal(cancelled, 2);
+});
+
+test('a full submission history blocks new orders without evicting uncertain or accepted keys', async () => {
+  const tasks: VideoSubmissions = new Map();
+  let posts = 0;
+  const run = (idempotencyKey: string) => submitVideoOnce(tasks, { ...options, idempotencyKey }, 'openai-videos', 'body', async () => {
+    if (++posts === 1) throw new Error('interrupted');
+    return 'paid';
+  });
+  await assert.rejects(run('lost'), /interrupted/);
+  assert.equal(await run('saved'), 'paid');
+  for (let i = tasks.size; i < 10_000; i++) tasks.set(String(i), { fingerprint: 'fixture' });
+  await assert.rejects(run('new'), /history is full/);
+  await assert.rejects(run('lost'), /outcome unknown/);
+  assert.equal(await run('saved'), 'paid');
+  assert.equal(posts, 2);
 });

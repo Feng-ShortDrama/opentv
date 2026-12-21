@@ -330,11 +330,11 @@ An ID alone can help group a model in the picker. It cannot establish support fo
 }
 ```
 
-When a model advertises `capabilities.first_frame` or `capabilities.input_reference`, choose **First Frame** and connect one first frame. OpenTV sends it as `input_reference`. For models advertising `capabilities.max_reference_images`, choose **Reference** to guide a clip with ordered images. This mode uses the optional `reference_images` extension. Each local JPEG, PNG or WebP is sent as a separate multipart field.
+When a model advertises `capabilities.first_frame` or `capabilities.input_reference`, choose **First Frame** and connect one first frame. OpenTV sends it as `input_reference`. For models declaring `reference_images`, a positive `max_reference_images` or the `reference-to-video` mode, choose **Reference** to guide a clip with ordered images. A general `max_input_images` limit alone does not enable this mode. This mode uses the optional `reference_images` extension. Each local JPEG, PNG or WebP is sent as a separate multipart field.
 
 An explicit `capabilities.protocol` must match the channel. Use `openai-videos` for the generic contract. Seedance and Agnes IDs on relays need that explicit declaration to opt in. Native Ark uses `ark-video` with Seedance IDs. Official Agnes hosts use `agnes-video` and poll `/agnesapi` by `video_id`. These protocols never substitute for each other. Video requires a key even if the same channel serves text or images without one.
 
-Within a running server, retries with the same endpoint, account, idempotency key and payload reuse the accepted job ID. If submission was interrupted before an ID arrived, check the provider’s orders before creating a new job. The server does not automatically resubmit or switch providers.
+Within a running server, retries with the same endpoint, account, idempotency key and payload reuse the accepted job ID. If submission was interrupted before an ID arrived, check the provider’s orders before creating a new job. Transient status lookup failures retry the same accepted job. The server does not automatically resubmit or switch providers. At 10,000 retained keys, new keyed orders are blocked to preserve existing receipts and unresolved submissions.
 
 For **Agnes text-to-video**, add an OpenAI-compatible provider with the base URL for your key
 ([China](https://agnes-ai.cn/zh-Hans/docs/agnes-video-25) `https://api.agnes-ai.cn/v1` or

@@ -74,7 +74,8 @@ function isCompatibleVideoReady(
   if (catalog?.length) return catalog.some(model => matches(model) && available(model));
   if (manual.some(available)) return true;
   if (!nodeModel) return false;
-  const protocol = compatibleVideoProtocol(provider.id, baseUrl, nodeModel);
+  const bare = nodeModel.startsWith(provider.id + '/') ? nodeModel.slice(provider.id.length + 1) : nodeModel;
+  const protocol = compatibleVideoProtocol(provider.id, baseUrl, bare);
   return protocol === 'ark-video' || protocol === 'agnes-video';
 }
 

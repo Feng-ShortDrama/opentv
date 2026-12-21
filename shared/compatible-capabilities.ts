@@ -53,6 +53,8 @@ export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclar
   const taskMode = [row.modality, row.type, row.task].map(token).find(mode =>
     canonicalizeImageMode(mode) || canonicalizeVideoMode(mode));
   const protocol = token(caps.protocol ?? row.protocol);
+  const references = limit(caps.max_reference_images);
+  const images = limit(caps.max_input_images ?? caps.maxInputImages);
   return {
     protocol: compatibleProtocols.find(name => name === protocol),
     modality: modality(row.modality) ?? modality(row.type) ?? modality(row.task) ?? (task ? 'audio' : output),
@@ -63,9 +65,10 @@ export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclar
     supportsImageEdits: flag(caps.image_edits, caps.edits, caps.supportsImageEdits),
     supportsFirstFrame: flag(caps.first_frame, caps.input_reference, caps.supportsFirstFrame),
     supportsFirstLastFrame: flag(caps.first_last_frame, caps.supportsFirstLastFrame),
-    supportsReferenceImages: flag(caps.reference_images, caps.supportsReferenceImages),
+    supportsReferenceImages: flag(caps.reference_images, caps.supportsReferenceImages,
+      references === undefined ? undefined : references > 0),
     supportsAudioOutput: flag(caps.audio_output, caps.supportsAudioOutput),
-    maxInputImages: limit(caps.max_input_images ?? caps.max_reference_images ?? caps.maxInputImages),
+    maxInputImages: references ? Math.min(images ?? references, references) : images,
     maxInputVideos: limit(caps.max_input_videos ?? caps.maxInputVideos),
   };
 }
@@ -219,11 +222,12 @@ function resolveModel(
         permitsOpenAIVideo(id, declared.protocol)) {
       info.protocol = video;
       if (permits('text-to-video')) model.supportedModes.push('text-to-video');
-      const max = declared.maxInputImages;
+      const max = row?.maxInputImages === undefined ? declared.maxInputImages
+        : Math.min(declared.maxInputImages ?? row.maxInputImages, row.maxInputImages);
       const first = max !== 0 && declared.supportsFirstFrame !== false && permits('image-to-video') &&
         (declared.supportsFirstFrame || !!modes);
       const refs = max !== 0 && declared.supportsReferenceImages !== false && permits('reference-to-video') &&
-        (declared.supportsReferenceImages || !!max || !!modes);
+        (declared.supportsReferenceImages || !!modes);
       if (first) model.supportedModes.push('image-to-video');
       if (refs) model.supportedModes.push('reference-to-video');
       model.supportsReferenceImages = refs;

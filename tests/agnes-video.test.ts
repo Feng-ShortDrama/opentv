@@ -122,7 +122,7 @@ test('rejects unsupported controls and cancelled runs before claiming dispatch',
   for (const input of [
     { aspectRatio: '16:9', resolution: '1K' }, { duration: 3 }, { duration: 13 }, { resolution: '1280x720' }, { model: flash, resolution: '1080p' },
     { model: preview, resolution: '720p' }, { aspectRatio: '7:3' }, { prompt: '' },
-    { extraParams: { seed: 1.5 } }, { extraParams: { negative_prompt: 'fog' } }, { generateAudio: true },
+    { extraParams: { seed: 1.5 } }, { extraParams: { negative_prompt: 'fog' } },
   ]) {
     await assert.rejects(service.generateVideo({ ...request, beforeDispatch, ...input }), /Agnes/);
   }
@@ -288,4 +288,20 @@ test('a failed catalog only permits an exact pinned native model or manually dec
   await assert.rejects(resolve(model));
   await assert.rejects(resolve(preview));
   assert.ok(calls.length >= 2 && calls.every(url => url.endsWith('/models')));
+});
+
+test('a stale audio toggle is omitted from silent Agnes orders', async t => {
+  const { service, calls } = await setup(t, cn, [queued(), done(), new Response(mp4)]);
+  await service.generateVideo({ ...request, generateAudio: true });
+  assert.deepEqual(calls[0].body, { model, prompt: request.prompt, mode: 'text', seconds: '5', size: '720P', aspect_ratio: '16:9' });
+});
+
+test('Agnes releases non-success response streams on submit, lookup and download', async t => {
+  let cancelled = 0;
+  const denial = () => new Response(new ReadableStream({ cancel() { cancelled++; } }), { status: 403 });
+  const { service } = await setup(t, cn, [denial(), queued(), denial(), queued(), done(), denial()]);
+  for (const step of ['submission', 'lookup', 'download']) {
+    await assert.rejects(service.generateVideo(request), new RegExp(step + ' failed'));
+  }
+  assert.equal(cancelled, 3);
 });

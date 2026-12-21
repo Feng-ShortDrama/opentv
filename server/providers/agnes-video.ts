@@ -1,3 +1,4 @@
+import { lookupVideoJob } from './video-lookup.ts';
 import { isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { agnesVideoFeatures, agnesVideoResolutions } from '../../shared/compatible-provider.ts';
@@ -33,17 +34,13 @@ function videoPayload(opts: Options) {
   return { model: opts.model, prompt: opts.prompt, mode: 'text', seconds: String(seconds), size, aspect_ratio: ratio, seed };
 }
 
-function interrupted(error: unknown, timeout: AbortSignal) {
-  return timeout.aborted || (error instanceof TypeError && !!error.cause);
-}
-
-async function readJob(response: Response, signal: AbortSignal, lookupTimeout?: AbortSignal): Promise<Job | undefined> {
+async function readJob(response: Response, signal: AbortSignal): Promise<Job> {
   let job: Job;
   try {
     job = await response.json();
   } catch (error) {
     signal.throwIfAborted();
-    if (lookupTimeout && interrupted(error, lookupTimeout)) return undefined;
+    if (error instanceof TypeError && error.cause) throw error;
     throw new Error('Invalid Agnes video response.');
   }
   if (!job || typeof job !== 'object') throw new Error('Invalid Agnes video response.');
@@ -56,30 +53,14 @@ async function poll(opts: Options, id: string, signal: AbortSignal) {
   url.searchParams.set('model_name', opts.model);
   const preview = opts.model === 'agnes-video-3.0-preview';
   const interval = preview ? 10_000 : 2_000;
-  let wait = 0;
   for (;;) {
-    if (wait) await delay(wait, undefined, { signal });
-    const timeout = AbortSignal.timeout(180_000);
-    const response = await compatibleFetch(url.href, {
-      headers: compatHeaders(opts.apiKey), redirect: 'error', signal: AbortSignal.any([signal, timeout]),
-    }).catch(error => {
-      signal.throwIfAborted();
-      if (!interrupted(error, timeout)) throw error;
-      return null;
-    });
-    // Only retry retrieval. A second POST could start a second paid job.
-    if (response && !response.ok) {
-      if (response.status !== 408 && response.status !== 429 && response.status < 500) {
+    const job = await lookupVideoJob(url.href, opts.apiKey, signal, interval, 180_000, async response => {
+      if (!response.ok) {
+        await response.body?.cancel();
         throw new Error(`Agnes video lookup failed (HTTP ${response.status}).`);
       }
-      await response.body?.cancel();
-    }
-    const job = response?.ok ? await readJob(response, signal, timeout) : undefined;
-    if (!job) {
-      const retrySeconds = Number(response?.headers.get('retry-after'));
-      wait = Math.min(60_000, Math.max(interval, wait * 2, Number.isFinite(retrySeconds) ? retrySeconds * 1000 : 0));
-      continue;
-    }
+      return readJob(response, signal);
+    });
     if (job.video_id !== undefined && job.video_id !== id) throw new Error('Mismatched Agnes video ID.');
     if (job.status === 'completed') return job.url;
     if (job.status === 'failed') {
@@ -94,7 +75,7 @@ async function poll(opts: Options, id: string, signal: AbortSignal) {
     if (typeof job.progress === 'number' && Number.isFinite(job.progress)) {
       opts.onProgressUpdate?.(Math.max(0, Math.min(99, job.progress)));
     }
-    wait = interval;
+    await delay(interval, undefined, { signal });
   }
 }
 
@@ -111,9 +92,10 @@ export async function generateAgnesVideo(opts: Options, accepted: VideoSubmissio
     });
     if (!response.ok) {
       if (isSubmissionRejected(response.status)) rejected();
+      await response.body?.cancel();
       throw new Error(`Agnes video submission failed (HTTP ${response.status}).`);
     }
-    const id = (await readJob(response, signal))?.video_id;
+    const id = (await readJob(response, signal)).video_id;
     if (typeof id !== 'string' || !id.trim()) throw new Error('Agnes did not return a video_id.');
     return id;
   };
@@ -127,7 +109,10 @@ export async function generateAgnesVideo(opts: Options, accepted: VideoSubmissio
   const response = await compatibleFetch(url.href, {
     redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
   });
-  if (!response.ok) throw new Error(`Agnes video download failed (HTTP ${response.status}).`);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Agnes video download failed (HTTP ${response.status}).`);
+  }
   const buffer = await readBoundedResponse(response, 256 * 1024 * 1024);
   await validateMp4Buffer(buffer, ffmpeg, signal);
   return { predictionId: id, outputs: [{ buffer, mimeType: 'video/mp4' }] };

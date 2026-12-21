@@ -1643,7 +1643,9 @@ export class ProviderService {
       }
       const knownArk = ark.length === 1 && isArkMediaModel(type, request.model) &&
         models.some(entry => entry.providerId === ark[0].id && entry.modality === type && entry.id === request.model);
-      const match = matchMedia(models, type, request, failed.size > 0 && channels.length > 1 && !knownArk, useAccount(request) ? account : []);
+      const eligible = type === 'video' ? channels.filter(p => p.kind !== 'openai-compatible' || p.apiKey?.trim()) : channels;
+      const incomplete = eligible.length > 1 && !knownArk && eligible.some(p => failed.has(p.id));
+      const match = matchMedia(models, type, request, incomplete, useAccount(request) ? account : []);
       if (type === 'video' && request.providerId && failed.has(request.providerId) && !match.entry && !match.conflict) {
         match.entry = pinnedCompatibleVideo(channels.find(p => p.id === request.providerId), match.model, models);
       }

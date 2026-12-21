@@ -498,3 +498,16 @@ test('native video names on a relay need an explicit Videos API declaration befo
     assert.equal(blocked(), false);
   }
 });
+
+test('prefixed native video IDs stay ready before the pinned catalog loads', () => {
+  for (const [baseUrl, id] of [
+    ['https://api.agnes-ai.cn/v1', 'agnes-video-3.0-preview'],
+    ['https://ark.cn-beijing.volces.com/api/v3', 'doubao-seedance-1-5-pro-251215'],
+  ]) {
+    const provider: ProviderConfig = { id: 'studio', name: 'Studio', kind: 'openai-compatible', enabled: true, baseUrl, hasApiKey: true };
+    const node = makeNode('video', 'video', { providerId: provider.id, model: 'studio/' + id });
+    assert.equal(needsProviderSetupForNode(node, SIGNED_OUT, [provider], true), false);
+    node.data.model = 'other/' + id;
+    assert.equal(needsProviderSetupForNode(node, SIGNED_OUT, [provider], true), true);
+  }
+});

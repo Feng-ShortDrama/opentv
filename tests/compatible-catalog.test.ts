@@ -124,3 +124,18 @@ test('edit-only output metadata cannot fall back to text-to-image on a generatio
   assert.equal(isModelAvailable(entry), false);
   assert.deepEqual(entry.supportedModes, []);
 });
+
+test('a generic image limit alone never opts a video model into ordered references', () => {
+  const rows = compatibleCatalog(relay, readCompatibleCatalog([
+    { id: 'limit', type: 'video', capabilities: { max_input_images: 4 } },
+    { id: 'first', type: 'video', capabilities: { input_reference: true, max_input_images: 1, max_reference_images: 0 } },
+    { id: 'refs', type: 'video', capabilities: { max_input_images: 5, max_reference_images: 2 } },
+    { id: 'mode', type: 'video', capabilities: { supported_modes: ['reference-to-video'], max_input_images: 3 } },
+    { id: 'flag', type: 'video', capabilities: { reference_images: true } },
+    { id: 'disabled', type: 'video', capabilities: { max_reference_images: 3, reference_images: false } },
+  ]));
+  assert.deepEqual(rows.map(m => m.supportsReferenceImages), [false, false, true, true, true, false]);
+  assert.deepEqual(rows.map(m => m.capabilities?.maxInputImages), [0, 1, 2, 3, 1, 0]);
+  assert.deepEqual(rows[1].supportedModes, ['text-to-video', 'image-to-video']);
+  assert.deepEqual(rows[3].supportedModes, ['reference-to-video']);
+});

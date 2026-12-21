@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { readBoundedResponse } from '../projects/prism-templates.ts';
+import { lookupVideoJob } from './video-lookup.ts';
 import { isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
 import { compatibleVideoProtocol, compatibleVideoResolution } from '../../shared/compatible-provider.ts';
 import type { ModelDescriptor } from '../../shared/types.ts';
@@ -91,8 +93,9 @@ async function readJob(response: Response, opts: Options, rejected?: () => void)
     if (isSubmissionRejected(response.status)) rejected?.();
     throw new Error(`Compatible video failed (HTTP ${response.status}) ${detail}`);
   }
-  const job = await response.json().catch(() => {
+  const job = await response.json().catch(error => {
     opts.signal?.throwIfAborted();
+    if (error instanceof TypeError && error.cause) throw error;
     throw new Error('Invalid compatible video response.');
   }) as Job;
   if (!job || typeof job !== 'object') throw new Error('Invalid compatible video response.');
@@ -109,15 +112,11 @@ async function download(url: string, apiKey: string | undefined, signal: AbortSi
   const response = await compatibleFetch(url, {
     headers: compatHeaders(apiKey), signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
   });
-  if (!response.ok || !response.body) throw new Error(`Compatible video download failed (HTTP ${response.status}).`);
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of response.body) {
-    size += chunk.byteLength;
-    if (size > 256 * 1024 * 1024) throw new Error('Compatible video exceeds 256 MiB.');
-    chunks.push(chunk);
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw new Error(`Compatible video download failed (HTTP ${response.status}).`);
   }
-  return Buffer.concat(chunks, size);
+  return readBoundedResponse(response, 256 * 1024 * 1024);
 }
 
 export async function generateCompatibleVideo(opts: Options & { providerId: string; descriptor: ModelDescriptor }, tasks: VideoSubmissions) {
@@ -133,12 +132,14 @@ export async function generateCompatibleVideo(opts: Options & { providerId: stri
   // Record the selected specification at the same boundary as the actual POST.
   const request = {
     ...opts, resolution, apiKey: opts.apiKey,
+    // Older canvases can retain the audio toggle after switching to a silent model.
+    generateAudio: model.supportsAudioOutput ? opts.generateAudio : undefined,
     beforeDispatch: async () => opts.beforeDispatch?.(undefined, { durationSec: opts.duration, resolution }),
   };
   if (protocol === 'ark-video') {
     const mode = opts.mode ? canonicalizeVideoMode(opts.mode) : opts.lastImage ? 'first-last-frame' :
       opts.image ? 'image-to-video' : opts.referenceImages?.length ? 'reference-to-video' : 'text-to-video';
-    if (!mode || !model.supportedModes?.includes(mode) || (opts.generateAudio && !model.supportsAudioOutput) ||
+    if (!mode || !model.supportedModes?.includes(mode) ||
         (mode === 'reference-to-video' && (opts.referenceImages?.length ?? 0) > (caps?.maxInputImages ?? Infinity))) {
       throw new Error('Ark model does not support these video inputs.');
     }
@@ -183,11 +184,7 @@ export async function generateOpenAIVideo(opts: Options, tasks: VideoSubmissions
       }
       await delay(3000, undefined, { signal });
     }
-    const response = await compatibleFetch(statusUrl, {
-      headers: compatHeaders(opts.apiKey), redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
-    });
-    // A poll failure cannot undo a previously accepted submission.
-    job = await readJob(response, opts);
+    job = await lookupVideoJob(statusUrl, opts.apiKey, signal, 3000, 60_000, response => readJob(response, opts));
     if (job.id !== undefined && job.id !== id) throw new Error('Mismatched compatible video job ID.');
   }
   const buffer = await download(statusUrl + '/content', opts.apiKey, signal);

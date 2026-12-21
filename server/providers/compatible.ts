@@ -212,7 +212,7 @@ export async function listCompatibleModels(opts: CatalogRequest & {
         const video = model.modality === 'video';
         if (!video && model.compatible?.protocol !== 'elevenlabs-sfx') continue;
         model.available = false;
-        model.disabledReason = model.unavailableReason = video ? 'Compatible video API key is missing.' : 'Sound effects require an API key.';
+        model.disabledReason = model.unavailableReason = video ? 'Compatible videos require an API key.' : 'Sound effects require an API key.';
       }
     }
     return models;

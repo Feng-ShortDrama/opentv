@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
-type Submission = { fingerprint: string; id?: Promise<string> };
+type Submission = { fingerprint: string; id?: Promise<string> | string };
+const maxSubmissions = 10_000;
 export type VideoSubmissions = Map<string, Submission>;
 
 export function isSubmissionRejected(status: number) {
@@ -40,6 +41,11 @@ export async function submitVideoOnce(
     if (previous.fingerprint !== signature) throw new Error('Video idempotency key already used for a different request.');
     return previous.id;
   }
+  // Never evict a receipt or unknown outcome to make room for another paid order.
+  if (tasks.size >= maxSubmissions) {
+    opts.onDispatchRejected?.();
+    throw new Error('Video submission history is full. Check outstanding orders before restarting the server.');
+  }
   const entry: Submission = { fingerprint: signature };
   tasks.set(key, entry);
   entry.id = submit(() => {
@@ -47,7 +53,8 @@ export async function submitVideoOnce(
     opts.onDispatchRejected?.();
   });
   try {
-    return await entry.id;
+    entry.id = await entry.id;
+    return entry.id;
   } catch (error) {
     // Do not retain raw errors, request bodies or references to a cancelled run.
     delete entry.id;
