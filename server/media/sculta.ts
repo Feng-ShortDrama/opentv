@@ -330,8 +330,8 @@ async function runSubprocess(
     child.stdout?.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
     child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
 
-    child.on('error', (err) => {
-      finish(new Error(`Failed to spawn Sculta (${command}): ${err.message}`));
+    child.on('error', (err: NodeJS.ErrnoException) => {
+      finish(Object.assign(new Error(`Failed to spawn Sculta (${command}): ${err.message}`), { code: err.code ?? 'SCULTA_PROCESS' }));
     });
 
     child.on('close', (code) => {

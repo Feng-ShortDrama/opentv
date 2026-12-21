@@ -1914,7 +1914,7 @@ export class ProviderService {
       throw new UnavailableSessionModelError(rawId);
     }
 
-    if (requireProvider && pinned?.kind === 'local-video') {
+    if (pinned?.kind === 'local-video' && (requireProvider || (!rawId && fallbackModality === 'image'))) {
       if (!rawId) {
         const preferred = fallbackModality === 'video' ? pinned.defaultVideoModel : pinned.defaultImageModel;
         const model = allModels.find(m => m.id === preferred && isModelAvailable(m)) ?? allModels.find(isModelAvailable);
@@ -2961,7 +2961,7 @@ export class ProviderService {
 
     if (provider.kind === 'local-video') {
       const res = await generateLocalImage({
-        baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL, apiKey: provider.apiKey, notes: provider.notes,
+        baseUrl: provider.baseUrl, apiKey: provider.apiKey, notes: provider.notes,
         model: model.id, prompt: req.prompt, aspectRatio: req.aspectRatio, resolution: req.resolution,
         referenceImages: req.referenceImages, signal: req.signal,
         beforeDispatch: req.beforeDispatch, onProgress: req.onProgress,
@@ -3481,8 +3481,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           }
           continue;
         }
-        // Dynamic account models and aliases are only known after resolution.
-        // Reuse the binding, including planned upstream images, without loading the full catalog.
+        // Resolve aliases and provider defaults before probing the actual route.
         const resolveBinding = async () => {
           const binding = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
           if (type === 'image' && context.hasReferenceImages) {
@@ -3490,21 +3489,23 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           }
           return binding;
         };
-        // Resolve every image with direct inputs before any upstream dispatch, including
-        // AtlasCloud BYOK and bare media catalog IDs. Compatible routes also check sizes.
+        // Direct inputs must be checked before any upstream dispatch, even on bare catalog IDs.
         const checkCompatible = compatibleProviders.length && !rawModel.startsWith('opendesign:') &&
           (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
             compatibleProviders.some(provider => provider.id === data.providerId));
-        const localImage = workflowPreflight && localH3Model(rawModel)?.modality === 'image';
+        const localImage = workflowPreflight && (localH3Model(rawModel)?.modality === 'image' ||
+          (!rawModel && providers.some(p => p.id === data.providerId && p.kind === 'local-video')));
         if (type === 'image' && (localImage || context.hasReferenceImages || context.consistencyImagePaths?.length || checkCompatible)) {
           const key = JSON.stringify([data.providerId, rawModel, context.mode, context.hasReferenceImages, context.requireProvider]);
           const binding = imageBindings.get(key) ?? await resolveBinding();
-          if (!imageBindings.has(key) && localImage && binding.provider.kind === 'local-video' && binding.model.id === 'local/minimax-h3-image') {
-            await preflightLocalImage({ ...binding.provider, baseUrl: binding.provider.baseUrl || DEFAULT_LOCAL_H3_URL }, Boolean(context.hasReferenceImages), signal);
-          }
           imageBindings.set(key, binding);
-          if (binding.provider.kind === 'openai-compatible') {
-            const paths = withConsistencyImages(binding.model, binding.provider, context.imagePaths, context.consistencyImagePaths);
+          const paths = withConsistencyImages(binding.model, binding.provider, context.imagePaths, context.consistencyImagePaths);
+          if (workflowPreflight && binding.provider.kind === 'local-video' && binding.model.id === 'local/minimax-h3-image') {
+            const edit = Boolean(context.hasReferenceImages || paths?.length);
+            const probe = JSON.stringify(['local-image', binding.provider.id, edit]);
+            if (!checked.has(probe)) await preflightLocalImage(binding.provider, edit, signal);
+            checked.add(probe);
+          } else if (binding.provider.kind === 'openai-compatible') {
             if (context.missingImageInput) throw new ModelUnavailableError(binding.model.id, 'Missing source image. 请检查原图文件或先生成上游图片。');
             checkCompatibleLimits(binding.model, { referenceImages: paths });
             const { error, edit } = compatibleImageSpec(binding.provider.id, binding.provider.baseUrl ?? '', binding.model,

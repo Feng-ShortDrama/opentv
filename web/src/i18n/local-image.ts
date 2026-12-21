@@ -5,6 +5,8 @@ import type { Locale } from './locale.ts';
 export function localImageMessage(message: string | undefined, locale: Locale) {
   if (!message) return;
   for (const copy of Object.values(errors)) {
-    if (message.endsWith(copy['en-US']) || Object.values(copy).includes(message)) return copy[locale];
+    if (Object.values(copy).includes(message)) return copy[locale];
+    const hint = copy['en-US'];
+    if (message.endsWith(' · ' + hint)) return message.slice(0, -hint.length) + copy[locale];
   }
 }
