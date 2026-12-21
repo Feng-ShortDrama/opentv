@@ -54,9 +54,9 @@ async function readMask(path: string, source: Buffer, total: number, signal?: Ab
       mask.width * mask.height > maskPixelLimit || !bytes.toString('latin1', 0, 8).startsWith('\x89PNG\r\n\x1a\n')) {
     throw new Error('Expected a PNG mask under 4 MiB matching the first image dimensions (up to 16 MP).');
   }
-  const { PNG } = await import('pngjs');
+  const { default: png } = await import('pngjs');
   try {
-    const { data } = PNG.sync.read(bytes);
+    const { data } = png.PNG.sync.read(bytes);
     for (let i = 3; i < data.length; i += 4) {
       if (!data[i]) return bytes;
     }

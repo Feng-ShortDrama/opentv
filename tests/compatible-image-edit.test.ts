@@ -534,3 +534,17 @@ test('a planned direct source stops a masked workflow even with stopOnError disa
   await assert.rejects(executor.runWorkflow(...ids, { all: true, stopOnError: false }), /mask/i);
   assert.equal(calls.length, 0);
 });
+
+test('the desktop ESM split bundle can decode and attach a valid PNG mask', async t => {
+  const { build } = await import('esbuild');
+  const { pathToFileURL } = await import('node:url');
+  const { root, resolvedMask } = await maskFixture(t);
+  await build({
+    entryPoints: ['server/providers/compatible-image.ts'], outdir: root, outExtension: { '.js': '.mjs' },
+    platform: 'node', target: 'node22', bundle: true, format: 'esm', splitting: true,
+    banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+  });
+  const bundled = await import(pathToFileURL(path.join(root, 'compatible-image.mjs')).href);
+  const inputs = await bundled.editInputs([png], false, undefined, resolvedMask.path);
+  assert.deepEqual(inputs.mask, maskPng());
+});
