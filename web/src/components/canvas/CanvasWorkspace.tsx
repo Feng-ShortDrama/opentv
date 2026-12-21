@@ -105,7 +105,8 @@ import {
 import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
-import { canDeleteCanvasSelection, guardCanvasDeletion, isCanvasControl } from './canvasDeletion';
+import { PortalContainer } from '@/productRoot';
+import { canDeleteCanvasSelection, guardCanvasDeletion } from './canvasDeletion';
 import { RunReviewDialog } from './RunReviewDialog';
 import { resolveUnsupportedMediaFallback, templateReferenceCount } from '@shared/account-models';
 import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
@@ -295,7 +296,9 @@ const CanvasInner: React.FC = () => {
   const nodesInitialized = useNodesInitialized();
   const viewport = useViewport();
   const stageRef = useRef<HTMLDivElement>(null);
-  useEffect(() => guardCanvasDeletion(stageRef.current, useAppStore.getState), []);
+  // Mounted products place the viewport and portal container under one private root.
+  const productRoot = React.use(PortalContainer)?.parentElement;
+  useEffect(() => guardCanvasDeletion(stageRef.current, useAppStore.getState, productRoot), [productRoot]);
   const spawnPickerRef = useRef<HTMLDivElement>(null);
   const spawnSearchInputRef = useRef<HTMLInputElement>(null);
   const spawnUploadInputRef = useRef<HTMLInputElement>(null);
@@ -2028,14 +2031,10 @@ const CanvasInner: React.FC = () => {
         onDragOver={handleCanvasDragOver}
         onDragLeave={handleCanvasDragLeave}
         onDrop={handleCanvasDrop}
-        onKeyDown={(event) => {
-          if ((event.key === 'Delete' || event.key === 'Backspace') && isCanvasControl(event.target)) event.stopPropagation();
-        }}
         onDoubleClick={(e) => {
           const el = e.target as HTMLElement;
           if (
-            el.closest('.react-flow__node') ||
-            el.closest('.otv-param-dock-wrap') ||
+            el.closest('.react-flow__node, .react-flow__nodesselection-rect, .otv-param-dock-wrap') ||
             el.closest('.otv-dock-popover') ||
             el.closest('.otv-canvas-bottom-bar') ||
             el.closest('.otv-multiselect-bar') ||
@@ -2100,7 +2099,7 @@ const CanvasInner: React.FC = () => {
           connectionDragThreshold={5}
           deleteKeyCode={checkingDraft ? null : ['Backspace', 'Delete']}
           // Keep listening for keyup when Enter opens the editor so the next canvas shortcut works.
-          onBeforeDelete={async () => canDeleteCanvasSelection(stageRef.current, useAppStore.getState())}
+          onBeforeDelete={async () => canDeleteCanvasSelection(stageRef.current, useAppStore.getState(), productRoot)}
           onPaneClick={(e) => {
             dismissCanvasMenus();
             selectNode(null);

@@ -5,7 +5,21 @@ type ShortcutKey = Pick<KeyboardEvent,
 export const shortcutOverlaySelector = [
   'dialog[open]', '[aria-modal="true"]', '[role="dialog"]', '[role="alertdialog"]',
   '[role="menu"]', '[role="listbox"]', '.otv-od-positioner', '.otv-picker-popover', '.otv-dock-popover',
+  '.otv-mention-popover', '.otv-spawn-picker',
 ].join(', ');
+
+export function isShortcutOverlayVisible(el: Pick<Element, 'checkVisibility'>) {
+  const visible = el.checkVisibility?.({ visibilityProperty: true });
+  if (visible !== undefined) return visible;
+  if (typeof Element === 'undefined' || !(el instanceof Element)) return true;
+  const style = getComputedStyle(el);
+  if (style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+  // display is not inherited, so an ancestor can hide an otherwise visible overlay.
+  for (let node: Element | null = el; node; node = node.parentElement) {
+    if (getComputedStyle(node).display === 'none') return false;
+  }
+  return true;
+}
 
 export function projectShortcut(
   event: ShortcutKey,
@@ -20,6 +34,6 @@ export function projectShortcut(
   if (key !== 'n' && key !== 'o') return null;
   // Some popovers stay mounted while hidden.
   const overlays = Array.from(root.querySelectorAll(shortcutOverlaySelector));
-  if (overlays.some((el) => el.checkVisibility({ visibilityProperty: true }))) return null;
+  if (overlays.some(isShortcutOverlayVisible)) return null;
   return key === 'n' ? 'new-project' : 'link-folder';
 }
