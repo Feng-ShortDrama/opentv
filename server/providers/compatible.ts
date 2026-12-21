@@ -21,6 +21,7 @@ import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts'
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
 import { downloadMediaOutput, toAtlasMediaInput } from './atlascloud.ts';
+import { sendCompatibleMusic } from './compatible-music.ts';
 import { sendCompatibleSfx } from './compatible-sfx.ts';
 import type { AudioGenerationRequest, ImageGenerationRequest, VideoGenerationRequest } from './store.ts';
 
@@ -212,9 +213,11 @@ export async function listCompatibleModels(opts: CatalogRequest & {
       for (const model of models) {
         if (model.available === false) continue;
         const video = model.modality === 'video';
-        if (!video && model.compatible?.protocol !== 'elevenlabs-sfx') continue;
+        const protocol = model.compatible?.protocol;
+        if (!video && protocol !== 'elevenlabs-sfx' && protocol !== 'elevenlabs-music') continue;
         model.available = false;
-        model.disabledReason = model.unavailableReason = video ? 'Compatible videos require an API key.' : 'Sound effects require an API key.';
+        model.disabledReason = model.unavailableReason = video ? 'Compatible videos require an API key.'
+          : protocol === 'elevenlabs-music' ? 'Music generation requires an API key.' : 'Sound effects require an API key.';
       }
     }
     return models;
@@ -692,6 +695,10 @@ export async function lookupArkVideo(opts: VideoLookup, id: string, ffmpeg: stri
     await opts.onProgress?.(task.status);
     await delay(3000, undefined, { signal });
   }
+}
+
+export function generateCompatibleMusic(baseUrl: string, apiKey: string | undefined, model: ModelDescriptor, req: AudioGenerationRequest) {
+  return sendCompatibleMusic(compatibleFetch, cleanBaseUrl(baseUrl), apiKey, model, req);
 }
 
 export function generateCompatibleSfx(baseUrl: string, apiKey: string | undefined, model: ModelDescriptor, req: AudioGenerationRequest) {

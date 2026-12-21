@@ -132,12 +132,24 @@ export function readCompatibleCatalog(data: readonly unknown[]) {
 
 type Channel = { providerId: string; baseUrl: string; customModels?: ModelDescriptor[] };
 
-export function compatibleSfxEndpoint(baseUrl: string) {
+function elevenLabsEndpoint(baseUrl: string, route: 'music' | 'sound-generation') {
   const url = URL.parse(baseUrl);
   if (!url || url.username || url.password || url.search || url.hash || !['http:', 'https:'].includes(url.protocol)) return;
   const path = url.pathname.replace(/\/+$/, '');
-  url.pathname = (path.endsWith('/v1') ? path : path + '/v1') + '/sound-generation';
+  url.pathname = (path.endsWith('/v1') ? path : path + '/v1') + '/' + route;
   return url.href;
+}
+
+export function compatibleSfxEndpoint(baseUrl: string) {
+  return elevenLabsEndpoint(baseUrl, 'sound-generation');
+}
+
+export function compatibleMusicEndpoint(baseUrl: string) {
+  return elevenLabsEndpoint(baseUrl, 'music');
+}
+
+export function isElevenLabsMusicModel(id: string) {
+  return ['music_v1', 'music_v2', 'music_v2_5'].includes(id);
 }
 
 function isElevenLabsSfx(id: string) {
@@ -148,7 +160,7 @@ function classify(id: string, knownVideo: boolean, manual?: ModelDescriptor, row
   [ModelModality, CompatibleModelInfo['source']] {
   if (manual?.modality) return [manual.modality, 'manual'];
   if (row?.modality) return [row.modality, 'catalog'];
-  if (row?.protocol === 'elevenlabs-sfx') return ['audio', 'catalog'];
+  if (row?.protocol === 'elevenlabs-sfx' || row?.protocol === 'elevenlabs-music') return ['audio', 'catalog'];
   if (isElevenLabsSfx(id)) return ['audio', 'known'];
   if (row?.protocol === 'openai-speech') return ['audio', 'catalog'];
   if (knownVideo) return ['video', 'known'];
@@ -288,6 +300,18 @@ function resolveModel(
       model.supportsReferenceImages = refs;
       model.capabilities = { ...model.capabilities, supportsFirstFrame: first, maxInputImages: refs ? max ?? 1 : first ? 1 : 0 };
     }
+  } else if (modality === 'audio' && declared.protocol === 'elevenlabs-music') {
+    // A saved declaration must not widen a speech-only catalog.
+    if (!ark && isElevenLabsMusicModel(id) && compatibleMusicEndpoint(baseUrl) && declared.supportsAudioOutput !== false &&
+        [declared, manual?.compatible?.declared, row].every(claim =>
+          (!claim?.modality || claim.modality === 'audio') &&
+          (!claim?.protocol || claim.protocol === 'elevenlabs-music') &&
+          (!claim?.audioTask || claim.audioTask === 'music') &&
+          (!claim?.supportedModes || claim.supportedModes.some(mode => audioTask(mode) === 'music')))) {
+      info.protocol = 'elevenlabs-music';
+      model.supportsAudioOutput = true;
+      model.supportedModes = ['text-to-music'];
+    }
   } else if (modality === 'audio' && (isElevenLabsSfx(id) || declared.protocol === 'elevenlabs-sfx')) {
     // A generic audio/SFX task does not establish the wire protocol. A
     // conflicting declaration must not fall through to the speech sender.
@@ -336,6 +360,8 @@ function resolveModel(
   if (declared.available === false || (modality !== 'text' && !model.supportedModes.length)) {
     model.available = false;
     const reason = declared.available === false ? 'Disabled by the provider or model configuration.'
+      : declared.protocol === 'elevenlabs-music' || declared.audioTask === 'music'
+        ? 'This channel does not support music generation with this model.'
       : isElevenLabsSfx(id) || declared.protocol === 'elevenlabs-sfx' || declared.audioTask === 'sound-effects'
         ? 'This channel does not support sound effects with this model.'
       : modality === 'audio' ? 'No compatible TTS endpoint. Choose a supported speech model.'

@@ -18,6 +18,7 @@ import {
 import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey, sameCompatibleGateway } from '../../shared/compatible-provider.ts';
+import { isMusicTrack, supportsCompatibleMusic } from './compatible-music.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
 import { editInputs } from './compatible-image.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -99,6 +100,7 @@ import {
   resetCompatibleFailures,
   configureCompatibleProxy,
   generateCompatibleImage,
+  generateCompatibleMusic,
   generateCompatibleSfx,
   generateCompatibleSpeech,
   generateByokText,
@@ -459,6 +461,23 @@ function assertImageReferenceSupport(model: ModelDescriptor, provider: ProviderC
   if (provider.kind === 'openai-compatible') return;
   const error = imageReferenceModelError(model, mode);
   if (error) throw new NodeValidationError(error, 'image_reference_model_conflict');
+}
+
+function assertCompatibleMusicMode(model: ModelDescriptor | undefined, mode: string, explicitModel = '') {
+  const music = mode === 'text-to-music';
+  if (music && explicitModel && supportsCompatibleMusic(model)) return;
+  if (!music && model?.compatible?.protocol !== 'elevenlabs-music') return;
+  if (model?.available === false) throw buildUnavailableModelError(model);
+  const reason = !music ? 'Music models require a music track.'
+    : model?.compatible?.protocol === 'openai-speech' ? 'TTS cannot generate music. Choose a music model.'
+    : 'Choose an available music model on this channel.';
+  throw new ModelUnavailableError(model?.id ?? explicitModel, reason);
+}
+
+function assertMusicTrack(model?: ModelDescriptor, context?: ResolveModelContext) {
+  if (model?.compatible?.protocol === 'elevenlabs-music' && !isMusicTrack(context)) {
+    throw new ModelUnavailableError(model.id, 'Music models require a music track.');
+  }
 }
 
 function assertLipsyncAudioSupport(model: ModelDescriptor, provider: ProviderConfig) {
@@ -1568,18 +1587,17 @@ export class ProviderService {
 
     opts.signal?.throwIfAborted();
     const seen = new Set<string>();
-    const effects: ModelDescriptor[] = [];
+    const effects: ModelDescriptor[] = [], music: ModelDescriptor[] = [];
     let combined: ModelDescriptor[] = [];
-    for (const group of lists) {
-      for (const m of group) {
-        const key = `${m.providerId}::${m.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        // Keep existing implicit audio defaults ahead of newly enabled effects.
-        (m.compatible?.protocol === 'elevenlabs-sfx' ? effects : combined).push(m);
-      }
+    for (const m of lists.flat()) {
+      const key = `${m.providerId}::${m.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      // Preserve implicit defaults in order of availability before each protocol was added.
+      const protocol = m.compatible?.protocol;
+      (protocol === 'elevenlabs-music' ? music : protocol === 'elevenlabs-sfx' ? effects : combined).push(m);
     }
-    if (effects.length) combined = combined.concat(effects);
+    if (effects.length || music.length) combined = combined.concat(effects, music);
     if (opts.modality) combined = combined.filter(m => m.modality === opts.modality);
     if (opts.query?.trim()) {
       const q = opts.query.trim().toLowerCase();
@@ -1618,8 +1636,8 @@ export class ProviderService {
     ) : [];
     const ark = channels.filter(channel => isArkProvider(channel.id, channel.baseUrl ?? ''));
     return (type: string, request: MediaRequest, audioMode?: string) => {
-      if (type === 'audio' && audioMode === 'text-to-sfx' && !request.model && request.providerId) {
-        const channel = channels.find(p => p.id === request.providerId);
+      const channel = type === 'audio' && request.providerId ? channels.find(p => p.id === request.providerId) : undefined;
+      if (!request.model && channel?.kind === 'openai-compatible' && audioMode === 'text-to-sfx') {
         request = { ...request, model: compatibleSfxDefault(models, channel) };
       }
       const knownArk = ark.length === 1 && isArkMediaModel(type, request.model) &&
@@ -1629,6 +1647,10 @@ export class ProviderService {
       const match = matchMedia(models, type, request, incomplete, useAccount(request) ? account : []);
       if (type === 'video' && request.providerId && failed.has(request.providerId) && !match.entry && !match.conflict) {
         match.entry = pinnedCompatibleVideo(channels.find(p => p.id === request.providerId), match.model, models);
+      }
+      // Catalog-only lookups omit the mode. Binding and generation supply it.
+      if (type === 'audio' && audioMode && (channel?.kind === 'openai-compatible' || match.entry?.providerKind === 'openai-compatible')) {
+        assertCompatibleMusicMode(match.entry, audioMode, request.model);
       }
       return match;
     };
@@ -1720,10 +1742,10 @@ export class ProviderService {
         throw new MissingProviderCredentialsError(`Required provider "${pinned.id}" has no credentials or conflicts with the requested model. No fallback is authorized.`);
       }
     }
+    const audioMode = canonicalizeAudioRequest(context?.mode, context?.audioTrackKind) ?? 'text-to-speech';
     const media = !localOnly && fallbackModality !== 'text' && mediaRequest(providers, fallbackModality, rawId, explicitProviderId);
     if (media) {
       const select = await this.mediaCatalog([media], enabled);
-      const audioMode = canonicalizeAudioRequest(context?.mode, context?.audioTrackKind);
       const { entry: model, providerId, conflict, model: bare } = select(fallbackModality, media, audioMode);
       if (!conflict) checkSavedKey(providers, providerId);
       const provider = pickProvider(providerId);
@@ -1733,8 +1755,9 @@ export class ProviderService {
         if (disabled) throw new MissingArkCredentialsError(`Provider "${disabled.id}" is disabled. 请启用火山方舟（Volcengine Ark）。`);
         throw new MissingArkCredentialsError();
       }
-      if (!conflict && providerId && !provider) {
-        throw new MissingProviderCredentialsError(`Provider "${providerId}" is missing or disabled.`);
+      if (!conflict && providerId && !provider) throw new MissingProviderCredentialsError(`Provider "${providerId}" is missing or disabled.`);
+      if (!conflict && fallbackModality === 'audio' && audioMode === 'text-to-music' && provider?.kind === 'openai-compatible' && !provider.baseUrl?.trim()) {
+        throw new MissingProviderCredentialsError(`Provider "${provider.id}" is missing a base URL.`);
       }
       const reason = missingMediaModel(media.providerId ?? providerId, fallbackModality, rawId);
       if (provider && (providerNeedsApiKey(provider) || (!model && fallbackModality !== 'audio' && findCuratedModel(rawId)?.modality === fallbackModality))) {
@@ -1742,6 +1765,7 @@ export class ProviderService {
       }
       if (conflict || !model || !provider) throw new ModelUnavailableError(rawId, reason);
       if (!isModelAvailable(model)) throw buildUnavailableModelError(model);
+      assertMusicTrack(model, context);
       if (requireProvider) checkProviderSupport(provider, fallbackModality, model.id);
       if (provider.kind !== 'opendesign-account') return { model, provider };
       rawId = model.id;
@@ -1852,7 +1876,10 @@ export class ProviderService {
         })
       ) {
         const provider = pickProvider(exact.providerId, exact.providerKind);
-        if (provider && !providerNeedsApiKey(provider)) return { model: exact, provider };
+        if (provider && !providerNeedsApiKey(provider)) {
+          if (fallbackModality === 'audio' && provider.kind === 'openai-compatible') assertCompatibleMusicMode(exact, audioMode, rawId);
+          return { model: exact, provider };
+        }
       }
     }
 
@@ -2248,12 +2275,7 @@ export class ProviderService {
           ? (!originalExplicitProviderId || originalExplicitProviderId === 'atlascloud')
             ? enabled.find((p) => p.kind === 'openai-compatible' && Boolean(p.baseUrl?.trim()) && !providerNeedsApiKey(p))
             : undefined
-          : compatibleMediaFallback(
-              enabled,
-              fallbackModality,
-              rawId || undefined,
-              originalExplicitProviderId,
-            );
+          : compatibleMediaFallback(enabled, fallbackModality, rawId || undefined, originalExplicitProviderId);
         if (!compat) {
           const missingProvider =
             originalExplicitProviderId &&
@@ -2271,45 +2293,29 @@ export class ProviderService {
       }
     }
 
-    const allowCompatFallback =
-      !originalExplicitProviderId ||
-      (originalExplicitProviderId === 'atlascloud' && (!rawId || text));
-    compat ??=
-      allowCompatFallback && fallbackModality !== 'video'
-        ? enabled.find((p) => {
-            if (p.kind !== 'openai-compatible' || !p.baseUrl?.trim() || providerNeedsApiKey(p)) {
-              return false;
-            }
-            if (fallbackModality === 'text') return true;
-            if (fallbackModality === 'audio' && isArkProvider(p.id, p.baseUrl)) return false;
-            const hasExplicitModalityDefault =
-              fallbackModality === 'image'
-                ? Boolean(p.defaultImageModel?.trim())
-                : Boolean(p.defaultAudioModel?.trim());
-            if (hasExplicitModalityDefault) return true;
-            return allModels.some(
-              (m) => m.providerId === p.id && m.modality === fallbackModality && isModelAvailable(m),
-            );
-          })
-        : undefined;
+    const allowCompatFallback = !originalExplicitProviderId || (originalExplicitProviderId === 'atlascloud' && (!rawId || text));
+    if (!compat && allowCompatFallback && fallbackModality !== 'video') {
+      compat = enabled.find(p => {
+        if (p.kind !== 'openai-compatible' || !isByokProviderReady(p)) return false;
+        if (fallbackModality === 'text') return true;
+        if (fallbackModality === 'audio' && isArkProvider(p.id, p.baseUrl ?? '')) return false;
+        if ((fallbackModality === 'image' ? p.defaultImageModel : p.defaultAudioModel)?.trim()) return true;
+        return allModels.some(m => m.providerId === p.id && m.modality === fallbackModality && isModelAvailable(m));
+      });
+    }
     if (compat) {
-      const compatDefault =
-        fallbackModality === 'text'
-          ? compat.defaultTextModel || resolvedId
-          : fallbackModality === 'image'
-            ? compat.defaultImageModel || resolvedId
-            : compat.defaultAudioModel || resolvedId;
+      const compatDefault = (text ? compat.defaultTextModel
+        : fallbackModality === 'image' ? compat.defaultImageModel : compat.defaultAudioModel) || resolvedId;
       if (!text) {
         const { entry: model } = matchMedia(allModels, fallbackModality, { providerId: compat.id, model: compatDefault });
+        if (fallbackModality === 'audio') assertCompatibleMusicMode(model, audioMode);
         if (!model) throw new ModelUnavailableError(compatDefault, missingMediaModel(compat.id, fallbackModality, compatDefault));
         if (!isModelAvailable(model)) throw buildUnavailableModelError(model);
         return { model, provider: compat };
       }
       return {
         model: {
-          id: compatDefault,
-          name: compatDefault,
-          displayName: compatDefault,
+          id: compatDefault, name: compatDefault, displayName: compatDefault,
           providerId: compat.id,
           providerKind: 'openai-compatible',
           modality: fallbackModality,
@@ -2372,10 +2378,7 @@ export class ProviderService {
     checkSavedKey(providers, rawProviderId);
     const enabled = providers.filter((p) => p.enabled);
 
-    const reconcileForPicked = (
-      picked: ModelDescriptor,
-      effectiveMode?: string,
-    ): NodeModelBindingResult['reconciledParams'] => {
+    const reconcileForPicked = (picked: ModelDescriptor, effectiveMode?: string): NodeModelBindingResult['reconciledParams'] => {
       // Only new shots opt in. A model change must never replace a user's voice.
       if (input.initializeVoice && input.nodeType === 'audio' && effectiveMode === 'text-to-speech') {
         const patch = reconcileNodeParamsForModel('audio', { mode: effectiveMode }, picked);
@@ -2402,12 +2405,13 @@ export class ProviderService {
     const localModel = routedH3Model(providers, rawModel, rawProviderId, modality);
     const media = !localModel && modality !== 'text' && mediaRequest(providers, modality, rawModel, rawProviderId || undefined);
     if (media && input.graphMedia) {
-      const audioMode = canonicalizeAudioRequest(input.mode, input.audioTrackKind);
-      if (!media.model && modality === 'audio' && audioMode !== 'text-to-sfx') {
+      const audioMode = canonicalizeAudioRequest(input.mode, input.audioTrackKind) ?? 'text-to-speech';
+      if (!media.model && modality === 'audio' && audioMode === 'text-to-speech') {
         media.model = enabled.find(provider => provider.id === media.providerId)?.defaultAudioModel?.trim() ?? '';
       }
       const match = input.graphMedia(input.nodeType, media, audioMode);
       if (match.conflict) throw new ModelUnavailableError(rawModel, missingMediaModel(rawProviderId, modality, rawModel));
+      assertMusicTrack(match.entry, input);
       if (modality === 'audio' && !match.providerId && /^doubao-seed-audio-/i.test(rawModel)) {
         return { providerId: 'volcengine-ark', model: rawModel };
       }
@@ -3271,9 +3275,11 @@ export class ProviderService {
     if (provider.kind === 'openai-compatible') {
       if (!provider.baseUrl) throw new Error(`Provider "${provider.id}" is missing baseUrl.`);
       const mode = canonicalizeAudioRequest(req.mode, req.audioTrackKind);
-      if (mode === 'text-to-sfx' || model.compatible?.protocol === 'elevenlabs-sfx') {
-        const effect = await generateCompatibleSfx(provider.baseUrl, provider.apiKey, model, req);
-        const outputs = await saveOutputIfRequested([effect], req.saveToPath);
+      const music = mode === 'text-to-music';
+      if (music || mode === 'text-to-sfx' || model.compatible?.protocol === 'elevenlabs-sfx') {
+        const generate = music ? generateCompatibleMusic : generateCompatibleSfx;
+        const audio = await generate(provider.baseUrl, provider.apiKey, model, req);
+        const outputs = await saveOutputIfRequested([audio], req.saveToPath);
         return { modelId: model.id, providerId: provider.id, estimatedCostUsd: 0, outputs };
       }
       if (!isSpeechRequest(req.mode, req.audioTrackKind)) throw new ModelUnavailableError(model.id, 'TTS requires a speech request.');
@@ -3523,11 +3529,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         if (type === 'audio' || type === 'video' || type === 'image') {
           const request = mediaRequest(providers, type, data.model, data.providerId);
           if (request) {
-            if (
-              type === 'audio' ||
-              missingArkKey(providers, type, request.model, request.providerId ?? request.prefix)
-            ) {
-              const key = JSON.stringify([type, request.providerId, request.model]);
+            if (type === 'audio' || missingArkKey(providers, type, request.model, request.providerId ?? request.prefix)) {
+              const key = JSON.stringify([type, request.providerId, request.model, context.mode, context.audioTrackKind]);
               if (!checked.has(key)) {
                 await service.resolveModel(request.model, type, request.providerId, signal, context);
                 checked.add(key);
@@ -3537,7 +3540,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           }
         }
 
-        if (accountModality(type, data) && (await isAccountRouted())) {
+        const audioFallback = type === 'audio' && !rawModel && !atlasHasKey && compatibleMediaFallback(providers, type, undefined, data.providerId);
+        if (audioFallback || (accountModality(type, data) && (await isAccountRouted()))) {
           const key = JSON.stringify([modality, data.providerId ?? '', rawModel, context]);
           if (!checked.has(key)) {
             await resolveBinding();
@@ -3797,11 +3801,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         signal: input.signal,
       });
       return {
-        outputs: res.outputs.map((o) => ({
-          buffer: o.buffer,
-          mimeType: o.mimeType,
-          url: o.sourceUrl,
-        })),
+        outputs: res.outputs.map(({ buffer, mimeType, sourceUrl }) => ({ buffer, mimeType, url: sourceUrl })),
         model: res.modelId,
         voiceId: res.voiceId,
         providerId: res.providerId,
