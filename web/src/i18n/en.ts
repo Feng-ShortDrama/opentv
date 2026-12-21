@@ -1,4 +1,5 @@
 import { compatibleFailureCopy } from '../../../shared/compatible-failure.ts';
+import { modelAdviceCopy } from '../../../shared/model-advice-copy.ts';
 import { enRemakeInput } from './remake-input.ts';
 import { mcpEn } from './mcp-session.ts';
 import { enTelemetry } from './telemetry.ts';
@@ -47,6 +48,7 @@ export const en = {
     retry: 'Retry',
     restart: 'Restart sign-in',
   },
+  modelAdvice: modelAdviceCopy['en-US'],
   invalidScultaOutput: (format: string) => `The modeling tool produced an invalid ${format} file. Nothing was saved. Check the tool version and try again.`,
   emptyScultaOutput: (format: string) => `The generated ${format} file is empty. Nothing was saved. Check the model and try again.`,
   modelDeclaration: {

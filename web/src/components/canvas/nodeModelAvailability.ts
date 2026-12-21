@@ -6,9 +6,9 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../../../shared/account-models.ts';
-import { imageAspectRatio } from '../../../../shared/image-ratios.ts';
-import { compatibleImageCount } from '../../../../shared/compatible-image-inputs.ts';
-import { compatibleImageSpec } from '../../../../shared/ark-image.ts';
+import { compatibleCanvasBlock } from './compatibleModelAdvice.ts';
+import type { ModelAlternative } from '../../../../shared/model-alternatives.ts';
+import type { CompatibleFailure } from '../../../../shared/compatible-failure.ts';
 import {
   compatibleMediaFallback, compatibleVideoResolution,
   isArkMediaModel, isArkProvider,
@@ -72,6 +72,8 @@ export type NodeModelAvailability =
       catalogState: CatalogAvailabilityState;
       kind: NodeModelUnavailableKind;
       reason: string;
+      failure?: CompatibleFailure;
+      alternatives?: ModelAlternative[];
       suggestedModel?: ModelDescriptor;
       canSwitchWorkspace?: boolean;
       requiresSignIn?: boolean;
@@ -81,6 +83,7 @@ export interface EvaluateNodeModelAvailabilityInput {
   canvas?: CanvasDocument;
   projectAspectRatio?: CanvasNode['data']['aspectRatio'];
   plannedNodeIds?: ReadonlySet<string>;
+  preferredModelId?: string;
   entities?: readonly StoryEntity[];
   node: CanvasNode;
   nodeModality: ModelModality;
@@ -556,15 +559,8 @@ export function evaluateNodeModelAvailability(
   const channel = providers.find((item) => item.id === node.data.providerId);
   if (node.type === 'image' && currentModel?.providerKind === 'openai-compatible' && isModelAvailable(currentModel)) {
     const provider = providers.find(item => item.id === currentModel.providerId);
-    const images = compatibleImageCount(node, input.canvas, input.plannedNodeIds, currentModel.supportsReferenceImages ? input.entities : undefined);
-    const data = { ...node.data, aspectRatio: imageAspectRatio(node.data.aspectRatio, input.projectAspectRatio) };
-    const { error } = compatibleImageSpec(currentModel.providerId, provider?.baseUrl ?? '', currentModel, data, images);
-    if (error) {
-      const reason = provider && compatibleBlockReason({
-        provider, model: currentModel, modality: 'image', data, images, warnings: [],
-      }, isZh);
-      return { ready: false, catalogState, kind: 'model_disabled', reason: reason ?? error };
-    }
+    const block = compatibleCanvasBlock(input, currentModel, provider);
+    if (block) return { ready: false, catalogState, kind: 'model_disabled', ...block };
   }
   if (node.type === 'audio' && isArkProvider(node.data.providerId ?? '', channel?.baseUrl ?? '')) {
     return {
@@ -830,20 +826,18 @@ export function evaluateNodeModelAvailability(
             /API key is missing/i.test(currentModelDisabledReason)))),
   );
   if (currentModel && !isModelAvailable(currentModel) && !isCredentialGatedByokModel) {
-    const reason = currentModelProvider?.kind === 'openai-compatible' && nodeModality !== 'text'
-      ? compatibleBlockReason({
-          provider: currentModelProvider, model: currentModel, modality: nodeModality, data: node.data,
-          warnings: [],
-        }, isZh)
-      : undefined;
+    if (currentModelProvider?.kind === 'openai-compatible' && nodeModality !== 'text') {
+      const block = compatibleCanvasBlock(input, currentModel, currentModelProvider);
+      if (block) return { ready: false, catalogState, kind: 'model_disabled', ...block };
+    }
     return {
       ready: false,
       catalogState,
       kind: 'model_disabled',
       suggestedModel: pickSuggestedModel({ includeByokFallback: true }),
-      reason: reason ?? (isZh
+      reason: isZh
         ? `当前模型「${currentModel.displayName}」暂不可用${currentModel.disabledReason ? `（${currentModel.disabledReason}）` : ''}，请切换为其他可用模型。`
-        : `Model "${currentModel.displayName}" is currently unavailable${currentModel.disabledReason ? ` (${currentModel.disabledReason})` : ''}. Switch to an available model.`),
+        : `Model "${currentModel.displayName}" is currently unavailable${currentModel.disabledReason ? ` (${currentModel.disabledReason})` : ''}. Switch to an available model.`,
     };
   }
 

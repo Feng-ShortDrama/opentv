@@ -10,7 +10,7 @@ import { editCopy, editFailure } from './compatible-edit.ts';
 import { isSeedanceModel } from './compatible-provider.ts';
 import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscaleSpec } from './model-presets.ts';
 import {
-  collectCanvasMediaRefs, isWorkflowSource,
+  collectCanvasMediaRefs, getOrderedIncomingEntries, isWorkflowSource,
   isLocalRelativeMediaPath,
   mediaBaseName,
   mediaHealthKey,
@@ -23,7 +23,7 @@ import {
 import type { AssetRef, AssetRole, CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, NodeType, StoryEntity } from './types.ts';
 
 export {
-  collectCanvasMediaRefs, isWorkflowSource,
+  collectCanvasMediaRefs, getOrderedIncomingEntries, isWorkflowSource,
   isLocalRelativeMediaPath,
   mediaHealthKey,
   type ConsumedMediaRef,
@@ -905,28 +905,6 @@ function hasConsistencyPrompt(
   });
 }
 
-export function getOrderedIncomingEntries(
-  canvas: CanvasDocument | undefined,
-  nodeId: string,
-): Array<{ edge: CanvasDocument['edges'][number]; source: CanvasNode }> {
-  if (!canvas) return [];
-  const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
-  return canvas.edges
-    .filter((edge) => edge.target === nodeId)
-    .map((edge) => ({ edge, source: byId.get(edge.source) }))
-    .filter(
-      (entry): entry is { edge: CanvasDocument['edges'][number]; source: CanvasNode } =>
-        Boolean(entry.source),
-    )
-    .sort((a, b) => {
-      const dy = a.source.position.y - b.source.position.y;
-      if (Math.abs(dy) > 20) return dy;
-      const dx = a.source.position.x - b.source.position.x;
-      if (dx !== 0) return dx;
-      return a.edge.id.localeCompare(b.edge.id);
-    });
-}
-
 export function upstreamTextParts(
   entries: readonly { source: CanvasNode }[],
   planned?: ReadonlySet<string>,
@@ -1291,28 +1269,11 @@ export function validateCanvasNodeMediaHealth(
   };
 }
 
-export function validateCanvasNodeInputs(
-  canvas: CanvasDocument | undefined,
-  node: CanvasNode,
-  options: {
-    overrides?: Record<string, unknown>;
-    locale?: NodeValidationLocale;
-    plannedUpstreamNodeIds?: ReadonlySet<string>;
-    entities?: readonly StoryEntity[];
-    models?: readonly ModelDescriptor[];
-    mediaHealth?: MediaHealthMap;
-  } = {},
-): NodeValidationIssue | null {
-  const effectiveNode = applyNodeOverrides(node, options.overrides);
-  const conflict = lipsyncInputConflict(canvas, effectiveNode, options.locale, options.plannedUpstreamNodeIds);
-  if (conflict) return conflict;
-
-  const incomingEntries = getOrderedIncomingEntries(canvas, effectiveNode.id);
-  const planned = options.plannedUpstreamNodeIds;
-
-  const promptParts = upstreamTextParts(incomingEntries, planned);
-  if (effectiveNode.data.prompt?.trim()) promptParts.unshift(effectiveNode.data.prompt.trim());
-
+export function canvasMediaInputs(
+  effectiveNode: CanvasNode,
+  incomingEntries: ReturnType<typeof getOrderedIncomingEntries>,
+  planned?: ReadonlySet<string>,
+) {
   const imageEntries: Array<{ key: string; role?: AssetRole; targetHandle?: string }> = [];
   const seenVideoKeys = new Set<string>();
   const seenAudioKeys = new Set<string>();
@@ -1391,6 +1352,33 @@ export function validateCanvasNodeInputs(
       directAudioCount += 1;
     }
   }
+
+  return { imageEntries, directVideoCount, directAudioCount };
+}
+
+export function validateCanvasNodeInputs(
+  canvas: CanvasDocument | undefined,
+  node: CanvasNode,
+  options: {
+    overrides?: Record<string, unknown>;
+    locale?: NodeValidationLocale;
+    plannedUpstreamNodeIds?: ReadonlySet<string>;
+    entities?: readonly StoryEntity[];
+    models?: readonly ModelDescriptor[];
+    mediaHealth?: MediaHealthMap;
+  } = {},
+): NodeValidationIssue | null {
+  const effectiveNode = applyNodeOverrides(node, options.overrides);
+  const conflict = lipsyncInputConflict(canvas, effectiveNode, options.locale, options.plannedUpstreamNodeIds);
+  if (conflict) return conflict;
+
+  const incomingEntries = getOrderedIncomingEntries(canvas, effectiveNode.id);
+  const planned = options.plannedUpstreamNodeIds;
+
+  const promptParts = upstreamTextParts(incomingEntries, planned);
+  if (effectiveNode.data.prompt?.trim()) promptParts.unshift(effectiveNode.data.prompt.trim());
+
+  const { imageEntries, directVideoCount, directAudioCount } = canvasMediaInputs(effectiveNode, incomingEntries, planned);
 
   if (effectiveNode.type !== 'audio' && hasAnyVisualPreset(effectiveNode)) {
     promptParts.push('__preset__');
