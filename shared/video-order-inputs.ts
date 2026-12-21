@@ -51,6 +51,7 @@ export function videoOrderInputsChanged(
   canvas: CanvasDocument | undefined,
   node: CanvasNode,
 ): boolean {
+  if (node.data.providerId && order.take?.providerId && node.data.providerId !== order.take.providerId) return true;
   if (order.inputKey) return order.inputKey !== videoOrderInputKey(project, canvas, node);
   const current = modelKey(node.data.model);
   return Boolean(current && current !== modelKey(order.take?.modelId));

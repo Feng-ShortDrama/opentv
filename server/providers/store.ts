@@ -75,6 +75,7 @@ import type {
   ProviderSaveInput,
   ProviderTestInput,
   ProviderTestResult,
+  VideoOrder,
   UserSettingsConfig,
 } from '../../shared/types.ts';
 import {
@@ -112,7 +113,8 @@ import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
-import { generateCompatibleVideo } from './compatible-video.ts';
+import type { VideoReceipt, VideoOrderUpdate } from './media-recovery.ts';
+import { generateCompatibleVideo, recoverCompatibleVideo } from './compatible-video.ts';
 import { canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, localFallback, pinnedCompatibleVideo } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
 import { localFailure } from './local-diagnostics.ts';
@@ -128,7 +130,7 @@ import {
   clearOpenDesignCaches, withWorkflowAccount, hasWorkflowAccount,
   generateOpenDesignAudio, generateOpenDesignImage, generateOpenDesignText, generateOpenDesignVideo,
   validateOpenDesignSpeechVoice, recoverOpenDesignVideo,
-  type BeforeVideoDispatch, type VideoQueueStateEvent, type VideoReceipt,
+  type BeforeVideoDispatch, type VideoQueueStateEvent,
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
   getAgentLinkProfile as getOpenDesignAgentLinkProfile,
@@ -2960,7 +2962,8 @@ export class ProviderService {
     throw new Error(`Provider "${provider.id}" does not support image generation.`);
   }
 
-  async recoverVideo(order: Parameters<typeof recoverOpenDesignVideo>[0], update: Parameters<typeof recoverOpenDesignVideo>[2]) {
+  async recoverVideo(order: VideoOrder, update: VideoOrderUpdate, signal?: AbortSignal) {
+    if (order.compatible) return recoverCompatibleVideo(order, await this.loadInternalProviders(true), update, signal);
     return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
   }
 
@@ -2994,11 +2997,7 @@ export class ProviderService {
 
     if (req.image) await validateProviderMediaInput(req.image, 'image', { signal: req.signal });
     if (req.lastImage) await validateProviderMediaInput(req.lastImage, 'image', { signal: req.signal });
-    if (req.referenceImages?.length) {
-      for (const ref of req.referenceImages) {
-        await validateProviderMediaInput(ref, 'image', { signal: req.signal });
-      }
-    }
+    for (const ref of req.referenceImages ?? []) await validateProviderMediaInput(ref, 'image', { signal: req.signal });
     if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 

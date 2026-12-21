@@ -146,7 +146,7 @@ test('video nodes keep the first frame and ordered reference images distinct', a
     assert.equal(new Headers(init.headers).has('content-type'), false);
     const req = new Request(url, init);
     forms.push(await req.formData());
-    return Response.json({ id: 'movie', status: 'completed' });
+    return Response.json({ id: 'movie-' + forms.length, status: 'completed' });
   });
   const store = new ProjectStore(root);
   const { project, canvas } = await store.createProject({ name: 'Input modes' });

@@ -74,7 +74,7 @@ export interface VideoOrder {
   id: string;
   /** Each item in a batch has its own order but shares the execution receipt. */
   jobId?: string;
-  /** Server-only receipt. Always rebuild the authenticated request from the current account. */
+  compatible?: { providerId: string; protocol: 'ark-video' | 'agnes-video' | 'openai-videos' };
   taskUrl?: string;
   waitTimedOut?: boolean | 'needs_reconciliation';
   taskId: string;

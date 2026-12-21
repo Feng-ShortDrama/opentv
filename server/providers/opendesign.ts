@@ -3108,10 +3108,7 @@ export function dedupeOpenDesignVideoReferenceImages(opts: {
 }
 
 type VideoAuth = NonNullable<Awaited<ReturnType<typeof getOpenDesignBearer>>>;
-export type VideoReceipt = Pick<VideoOrder, 'taskId' | 'taskUrl' | 'waitTimedOut' | 'workspaceId' | 'accountHash' | 'status' | 'actualCostUsd'> & {
-  modelId: string;
-  estimatedCostUsd?: number;
-};
+export type { VideoReceipt } from './media-recovery.ts';
 
 function videoAccountHash(auth: VideoAuth) {
   return createHash('sha256').update(JSON.stringify([auth.apiUrl, auth.userId ?? auth.email])).digest('hex');
@@ -3141,6 +3138,7 @@ export async function recoverOpenDesignVideo(
   order: VideoOrder, scope: GetAccountStatusOptions,
   update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>,
 ) {
+  if (order.compatible) throw new VideoRecoveryAccessError(403);
   const auth = await getOpenDesignBearer(scope);
   if (!auth) throw new VideoRecoveryAccessError(401);
   if (!(auth.userId || auth.email) || auth.workspaceId !== order.workspaceId ||
