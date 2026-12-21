@@ -17,7 +17,8 @@ import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts'
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
 import { downloadMediaOutput, toAtlasMediaInput } from './atlascloud.ts';
-import type { ImageGenerationRequest, VideoGenerationRequest } from './store.ts';
+import { sendCompatibleSfx } from './compatible-sfx.ts';
+import type { AudioGenerationRequest, ImageGenerationRequest, VideoGenerationRequest } from './store.ts';
 
 function cleanBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '');
@@ -201,6 +202,17 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   customModels?: ModelDescriptor[];
   onCatalogFailure?: (error?: unknown, retryAt?: () => number) => void;
 }): Promise<ModelDescriptor[]> {
+  function resolve(rows: ReturnType<typeof readCompatibleCatalog>) {
+    const models = compatibleCatalog(opts, rows);
+    if (!opts.apiKey?.trim()) {
+      for (const model of models) {
+        if (model.compatible?.protocol !== 'elevenlabs-sfx' || model.available === false) continue;
+        model.available = false;
+        model.disabledReason = model.unavailableReason = 'Sound effects require an API key.';
+      }
+    }
+    return models;
+  }
   const key = catalogKey(opts);
   // A probe can restore discovery before an aggregate cache entry expires.
   const retryAt = () => failures.get(key)?.retryAt ?? 0;
@@ -210,22 +222,22 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   // including callers sharing a single in-flight request.
   const cached = compatibleModelsCache.get(key);
   if (useCache && cached && !failures.has(key) && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
-    return compatibleCatalog(opts, cached.rows);
+    return resolve(cached.rows);
   }
   let data: CatalogResponse['data'];
   try {
     ({ data } = await catalogResponse(opts));
   } catch (error) {
     opts.onCatalogFailure?.(error, retryAt);
-    return compatibleCatalog(opts, new Map());
+    return resolve(new Map());
   }
   if (!data) {
     opts.onCatalogFailure?.(undefined, retryAt);
-    return compatibleCatalog(opts, new Map());
+    return resolve(new Map());
   }
   const rows = readCompatibleCatalog(data);
   if (!opts.preview) compatibleModelsCache.set(key, { fetchedAt: Date.now(), rows });
-  return compatibleCatalog(opts, rows);
+  return resolve(rows);
 }
 
 export interface CompatibleTextOptions {
@@ -635,6 +647,10 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<stri
     await opts.onProgress?.(task.status);
     await delay(3000, undefined, { signal });
   }
+}
+
+export function generateCompatibleSfx(baseUrl: string, apiKey: string | undefined, model: ModelDescriptor, req: AudioGenerationRequest) {
+  return sendCompatibleSfx(compatibleFetch, cleanBaseUrl(baseUrl), apiKey, model, req);
 }
 
 export async function generateCompatibleSpeech(opts: {

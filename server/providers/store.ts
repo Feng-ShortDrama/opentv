@@ -16,6 +16,7 @@ import {
 import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
+import { compatibleSfxDefault } from './compatible-sfx.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -95,6 +96,7 @@ import {
   configureCompatibleProxy,
   generateArkVideo,
   generateCompatibleImage,
+  generateCompatibleSfx,
   generateCompatibleSpeech,
   generateByokText,
   listCompatibleModels,
@@ -274,7 +276,7 @@ export interface NodeModelBindingInput {
   initializeVoice?: boolean;
   previousProviderId?: string;
   previousModel?: string;
-  graphMedia?: (type: NodeType, request: MediaRequest) => ReturnType<typeof matchMedia>;
+  graphMedia?: (type: NodeType, request: MediaRequest, audioMode?: string) => ReturnType<typeof matchMedia>;
   model?: string;
   providerId?: string;
   mode?: string;
@@ -407,12 +409,8 @@ function resolveDefaultAtlasModel(modality: ModelModality, context?: ResolveMode
   }
   if (modality === 'audio') {
     const audioMode = canonicalizeAudioRequest(context?.mode, context?.audioTrackKind);
-    if (audioMode === 'text-to-music') {
-      return 'minimax/music-3.0';
-    }
-    if (audioMode === 'text-to-sfx') {
-      return 'elevenlabs/sfx-v3/text-to-sound-effects';
-    }
+    if (audioMode === 'text-to-music') return 'minimax/music-3.0';
+    if (audioMode === 'text-to-sfx') return 'elevenlabs/sfx-v3/text-to-sound-effects';
     return DEFAULT_MODEL_BY_MODALITY.audio;
   }
   return DEFAULT_MODEL_BY_MODALITY.text;
@@ -1587,19 +1585,19 @@ export class ProviderService {
 
     opts.signal?.throwIfAborted();
     const seen = new Set<string>();
+    const effects: ModelDescriptor[] = [];
     let combined: ModelDescriptor[] = [];
     for (const group of lists) {
       for (const m of group) {
         const key = `${m.providerId}::${m.id}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        combined.push(m);
+        // Keep existing implicit audio defaults ahead of newly enabled effects.
+        (m.compatible?.protocol === 'elevenlabs-sfx' ? effects : combined).push(m);
       }
     }
-
-    if (opts.modality) {
-      combined = combined.filter((m) => m.modality === opts.modality);
-    }
+    if (effects.length) combined = combined.concat(effects);
+    if (opts.modality) combined = combined.filter(m => m.modality === opts.modality);
     if (opts.query?.trim()) {
       const q = opts.query.trim().toLowerCase();
       combined = combined.filter(
@@ -1636,7 +1634,11 @@ export class ProviderService {
       all.filter(p => p.enabled && p.kind === 'opendesign-account'), {},
     ) : [];
     const ark = channels.filter(channel => isArkProvider(channel.id, channel.baseUrl ?? ''));
-    return (type: string, request: MediaRequest) => {
+    return (type: string, request: MediaRequest, audioMode?: string) => {
+      if (type === 'audio' && audioMode === 'text-to-sfx' && !request.model && request.providerId) {
+        const channel = channels.find(p => p.id === request.providerId);
+        request = { ...request, model: compatibleSfxDefault(models, channel) };
+      }
       const knownArk = ark.length === 1 && isArkMediaModel(type, request.model) &&
         models.some(entry => entry.providerId === ark[0].id && entry.modality === type && entry.id === request.model);
       return matchMedia(models, type, request, incomplete && channels.length > 1 && !knownArk, useAccount(request) ? account : []);
@@ -1732,7 +1734,8 @@ export class ProviderService {
     const media = !localOnly && fallbackModality !== 'text' && mediaRequest(providers, fallbackModality, rawId, explicitProviderId);
     if (media) {
       const select = await this.mediaCatalog([media], enabled);
-      const { entry: model, providerId, conflict, model: bare } = select(fallbackModality, media);
+      const audioMode = canonicalizeAudioRequest(context?.mode, context?.audioTrackKind);
+      const { entry: model, providerId, conflict, model: bare } = select(fallbackModality, media, audioMode);
       if (!conflict) checkSavedKey(providers, providerId);
       const provider = pickProvider(providerId);
       if (!model && !conflict && missingArkKey(providers, fallbackModality, bare, providerId ?? media.prefix)) {
@@ -2417,10 +2420,11 @@ export class ProviderService {
     const localModel = routedH3Model(providers, rawModel, rawProviderId, modality);
     const media = !localModel && modality !== 'text' && mediaRequest(providers, modality, rawModel, rawProviderId || undefined);
     if (media && input.graphMedia) {
-      if (!media.model && modality === 'audio') {
+      const audioMode = canonicalizeAudioRequest(input.mode, input.audioTrackKind);
+      if (!media.model && modality === 'audio' && audioMode !== 'text-to-sfx') {
         media.model = enabled.find(provider => provider.id === media.providerId)?.defaultAudioModel?.trim() ?? '';
       }
-      const match = input.graphMedia(input.nodeType, media);
+      const match = input.graphMedia(input.nodeType, media, audioMode);
       if (match.conflict) throw new ModelUnavailableError(rawModel, missingMediaModel(rawProviderId, modality, rawModel));
       if (modality === 'audio' && !match.providerId && /^doubao-seed-audio-/i.test(rawModel)) {
         return { providerId: 'volcengine-ark', model: rawModel };
@@ -3288,27 +3292,22 @@ export class ProviderService {
     if (provider.kind === 'openai-compatible') {
       if (!provider.baseUrl) throw new Error(`Provider "${provider.id}" is missing baseUrl.`);
       const mode = canonicalizeAudioRequest(req.mode, req.audioTrackKind);
+      if (mode === 'text-to-sfx' || model.compatible?.protocol === 'elevenlabs-sfx') {
+        const effect = await generateCompatibleSfx(provider.baseUrl, provider.apiKey, model, req);
+        const outputs = await saveOutputIfRequested([effect], req.saveToPath);
+        return { modelId: model.id, providerId: provider.id, estimatedCostUsd: 0, outputs };
+      }
       if (mode && mode !== 'text-to-speech') throw new ModelUnavailableError(model.id, `TTS cannot generate ${mode}.`);
       const { voice, blocked } = speechVoiceState(model, { voiceId: req.voice });
       if (blocked) throw new ModelUnavailableError(model.id, `Invalid TTS voice for ${model.id}. 请选择该模型支持的音色。`);
       if (!req.prompt.trim()) throw new Error('Speech text is empty. 请先填写台词。');
       await req.beforeDispatch?.();
       const speech = await generateCompatibleSpeech({
-        baseUrl: provider.baseUrl,
-        apiKey: provider.apiKey,
-        model,
-        input: req.prompt,
-        voice,
-        signal: req.signal,
+        baseUrl: provider.baseUrl, apiKey: provider.apiKey,
+        model, input: req.prompt, voice, signal: req.signal,
       });
       const outputs = await saveOutputIfRequested([speech], req.saveToPath);
-      return {
-        modelId: model.id,
-        voiceId: voice,
-        providerId: provider.id,
-        estimatedCostUsd: 0,
-        outputs,
-      };
+      return { modelId: model.id, voiceId: voice, providerId: provider.id, estimatedCostUsd: 0, outputs };
     }
 
     if (provider.kind === 'fal') {
