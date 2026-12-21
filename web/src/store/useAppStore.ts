@@ -294,7 +294,7 @@ const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
   'audioTrackKind',
   'seed',
   'presets',
-  'inputAssets',
+  'inputAssets', 'imageMask',
   'scriptShots',
   'outputAssets',
   'outputText',
@@ -991,7 +991,7 @@ export interface AppState extends ConfirmationState {
   addUserPreset: (preset: Omit<MaterialPreset, 'id' | 'source'>) => void;
   deleteUserPreset: (id: string) => void;
 
-  refreshProviders: () => Promise<void>;
+  refreshProviders: (signal?: AbortSignal) => Promise<boolean>;
   saveProvider: (provider: ProviderSaveInput) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: typeof api.testProvider;
@@ -1417,9 +1417,8 @@ function createAppStore(
           doc.nodes.some(
             (n) =>
               n?.data &&
-              ((n.data.inputAssets?.length ?? 0) > 0 ||
-                (n.data.outputAssets?.length ?? 0) > 0 ||
-                (n.data.stage3d?.cameras?.length ?? 0) > 0),
+              (n.data.imageMask || n.data.inputAssets?.length ||
+                n.data.outputAssets?.length || n.data.stage3d?.cameras?.length),
           )),
     );
   async function probeCanvasMediaHealth(
@@ -2799,8 +2798,7 @@ function createAppStore(
         'info',
       );
     }
-    if (
-      dataPatch.inputAssets !== undefined ||
+    if (Object.hasOwn(dataPatch, 'imageMask') || dataPatch.inputAssets !== undefined ||
       dataPatch.outputAssets !== undefined ||
       dataPatch.stage3d !== undefined
     ) {
@@ -3716,13 +3714,13 @@ function createAppStore(
     set({ userPresets: next });
   },
 
-  refreshProviders: async () => {
+  refreshProviders: async (signal) => {
     try {
-      const providers = await api.listProviders();
+      const providers = await api.listProviders(signal);
+      if (signal?.aborted) return false;
       set({ providers });
-    } catch {
-      // ignore
-    }
+      return true;
+    } catch { return false; }
   },
 
   saveProvider: async (provider) => {

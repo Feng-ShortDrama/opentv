@@ -12,6 +12,17 @@ import { BRAND } from '../../../shared/brand.ts';
 export const en = {
   upscale: { resume: 'Check the existing Runway task and retrieve its result. No new image will be sent.', replace: 'Send the original again as a new task. Runway may charge again.', retry: 'I checked Runway. The previous submission is unconfirmed. Submit again even if I may be charged twice.', reused: 'All results reused', limits: 'Runway accepts one image up to 5 MiB after encoding, 300–8000 px per side. Compress the image or choose a scale that keeps output under 25.3 MP.', confirm: 'Review the image and destination before sending. Runway may charge for this task.', image: '1 original image', output: 'Estimated output', setup: 'Enable Runway with a separate API key in Settings to upscale images.' },
   compatibleFailure: compatibleFailureCopy['en-US'],
+  imageMask: {
+    first: 'First image', confirm: 'Send these inputs to the selected channel for masked editing?',
+    upload: 'PNG mask',
+    preview: 'Preview mask',
+    clear: 'Clear mask',
+    missing: 'Add the first image to use a mask.',
+    changed: 'Inputs changed. Reattach or clear the mask.',
+    hint: 'Transparent areas will be redrawn. Match the first image size.',
+    invalid: 'Choose a PNG under 4 MiB, up to 16 MP, with transparent areas.',
+    summary: (refs: number, masks: number) => `1 source · ${refs} reference${refs === 1 ? '' : 's'} · ${masks} mask${masks === 1 ? '' : 's'} · 1 prompt`,
+  },
   invalidScultaOutput: (format: string) => `The modeling tool produced an invalid ${format} file. Nothing was saved. Check the tool version and try again.`,
   emptyScultaOutput: (format: string) => `The generated ${format} file is empty. Nothing was saved. Check the model and try again.`,
   modelDeclaration: {

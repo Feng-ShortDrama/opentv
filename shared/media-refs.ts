@@ -107,6 +107,7 @@ export function collectCanvasMediaRefs(
     for (const ref of node.data.outputAssets ?? []) {
       if (!isTemplateMedia(ref)) push(ref.kind, ref.relativePath, ref.name);
     }
+    if (node.data.imageMask) push('image', node.data.imageMask.relativePath);
     for (const ref of node.data.inputAssets ?? []) {
       push(ref.kind, ref.relativePath, ref.name);
     }

@@ -25,7 +25,7 @@ function modality(value: unknown): ModelModality | undefined {
   }
 }
 
-function audioTask(value: unknown): CompatibleModelDeclaration['audioTask'] {
+export function audioTask(value: unknown): CompatibleModelDeclaration['audioTask'] {
   switch (token(value)) {
     case 'speech': case 'tts': case 'text-to-speech': return 'speech';
     case 'music': case 'text-to-music': return 'music';
@@ -84,12 +84,27 @@ function imageProfiles(group: unknown) {
   });
 }
 
+function outputModalities(row: Fields): unknown[] {
+  return [row.output_modalities, fields(row.architecture).output_modalities].flatMap(value => Array.isArray(value) ? value : []);
+}
+
+export function readTranscriptionDeclaration(value: unknown): CompatibleModelDeclaration {
+  const row = fields(value);
+  // A transcript normally has text output. Explicit model types and other outputs can still veto it.
+  const outputs = outputModalities(row).map(item => fields(item).type ?? item).filter(item => token(item) !== 'text');
+  for (const item of [row.modality, row.type, row.task, ...outputs]) {
+    const kind = modality(item);
+    const task = audioTask(item);
+    if ((kind && kind !== 'audio') || (task && task !== 'transcription')) return { available: false };
+  }
+  return readCompatibleDeclaration({ ...row, architecture: undefined, output_modalities: outputs });
+}
+
 // Read only recognized output metadata. Vision inputs do not imply image generation.
 export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclaration {
   const row = fields(value);
   const caps = fields(row.capabilities);
-  const architecture = fields(row.architecture);
-  const outputs = [row.output_modalities, architecture.output_modalities].flatMap(value => Array.isArray(value) ? value : []);
+  const outputs = outputModalities(row);
   const output = outputs.map(modality).find(Boolean);
   // A non-speech output must veto TTS even for known IDs or a conflicting speech claim.
   const tasks = [row.task, row.type, row.modality, ...outputs].map(audioTask);

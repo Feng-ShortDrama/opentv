@@ -105,6 +105,7 @@ import {
 import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
+import { canDeleteCanvasSelection, isCanvasControl } from './canvasDeletion';
 import { RunReviewDialog } from './RunReviewDialog';
 import { resolveUnsupportedMediaFallback, templateReferenceCount } from '@shared/account-models';
 import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
@@ -225,6 +226,10 @@ function getPointerClientCoords(ev: MouseEvent | TouchEvent): { clientX: number;
     return { clientX: ev.clientX, clientY: ev.clientY };
   }
   return null;
+}
+
+function isEditableTarget(target: EventTarget | null) {
+  return target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable);
 }
 
 const CanvasInner: React.FC = () => {
@@ -1463,16 +1468,7 @@ const CanvasInner: React.FC = () => {
 
     const onAutoLayoutEv = () => handleAutoLayout();
     const onKeyDown = (ev: KeyboardEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
+      if (isEditableTarget(ev.target)) return;
       if (ev.code === 'Space' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
         ev.preventDefault();
         setSpacePanning(true);
@@ -1570,16 +1566,7 @@ const CanvasInner: React.FC = () => {
     };
 
     const onPaste = (ev: ClipboardEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
+      if (isEditableTarget(ev.target)) return;
       const files = Array.from(ev.clipboardData?.files ?? []);
       if (files.length === 0 || !stageRef.current) return;
       ev.preventDefault();
@@ -2040,6 +2027,10 @@ const CanvasInner: React.FC = () => {
         onDragOver={handleCanvasDragOver}
         onDragLeave={handleCanvasDragLeave}
         onDrop={handleCanvasDrop}
+        onKeyDown={(event) => {
+          if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+          if (isCanvasControl(event.target)) event.stopPropagation();
+        }}
         onDoubleClick={(e) => {
           const el = e.target as HTMLElement;
           if (
@@ -2108,6 +2099,8 @@ const CanvasInner: React.FC = () => {
           connectOnClick={false}
           connectionDragThreshold={5}
           deleteKeyCode={checkingDraft ? null : ['Backspace', 'Delete']}
+          // Keep listening for keyup when Enter opens the editor so the next canvas shortcut works.
+          onBeforeDelete={async () => canDeleteCanvasSelection(stageRef.current, useAppStore.getState())}
           onPaneClick={(e) => {
             dismissCanvasMenus();
             selectNode(null);

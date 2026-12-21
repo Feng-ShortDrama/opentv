@@ -482,6 +482,7 @@ async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?
     idMap.set(node.id, newId);
     const clonedData = structuredClone(node.data);
     if (!isWorkflowSource(template, node)) clonedData.status = 'idle';
+    delete clonedData.imageMask;
     delete clonedData.lastJobId;
     delete clonedData.errorMessage;
     // A/B comparisons need distinct video families even when only one alternative exists.
@@ -661,16 +662,15 @@ export class TemplateStore {
       throw new Error('Template name is required');
     }
     const existing = await this.readCustomTemplates();
-    const sanitizedNodes: CanvasNode[] = storedNodes(input.nodes ?? []).map((n) => ({
-      ...structuredClone(n),
-      data: {
-        ...structuredClone(n.data),
-        status: 'idle',
-        stale: false,
-        staleReason: undefined,
-        staleSince: undefined,
-      },
-    }));
+    const sanitizedNodes: CanvasNode[] = storedNodes(input.nodes ?? []).map((node) => {
+      const cloned = structuredClone(node);
+      delete cloned.data.imageMask;
+      cloned.data.status = 'idle';
+      cloned.data.stale = false;
+      cloned.data.staleReason = undefined;
+      cloned.data.staleSince = undefined;
+      return cloned;
+    });
     const aspectRatio = input.aspectRatio ?? '9:16';
     const rawTags = input.tags?.length ? input.tags : ['自定义'];
     const dedupedTags = [...new Set(rawTags.filter((tag) => tag && tag !== aspectRatio))];

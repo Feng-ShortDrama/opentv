@@ -1,5 +1,7 @@
 import { usesRunway, type UpscaleReview } from '../../shared/runway.ts';
 import { imageAspectRatio } from '../../shared/image-ratios.ts';
+import { resolveImageMask, type NodeModelValidationContext } from './image-inputs.ts';
+export type { NodeModelValidationContext } from './image-inputs.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
 import type { NodeModelBindingInput, NodeModelBindingResult } from '../providers/store.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
@@ -98,23 +100,6 @@ export interface GeneratedMediaOutput {
   url?: string;
 }
 
-export interface NodeModelValidationContext {
-  videoInputs?: { image?: string; lastImage?: string; referenceImages: string[]; video?: string };
-  requireProvider?: boolean;
-  imagePaths?: string[];
-  consistencyImagePaths?: string[];
-  missingImageInput?: boolean;
-  aspectRatio?: AspectRatio;
-  mode?: string;
-  audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
-  frameIssue?: ReturnType<typeof explicitFrameIssue>;
-  hasFirstFrame?: boolean;
-  hasLastFrame?: boolean;
-  hasReferenceImages?: boolean;
-  hasVideoInput?: boolean;
-  hasAudioInput?: boolean;
-}
-
 export interface ProviderGatewayLike extends AudioModelSource {
   /** Adapters with asynchronous discovery check again immediately before submission. */
   checksDispatch?: boolean;
@@ -160,6 +145,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     resolution?: string;
     background?: 'auto' | 'opaque' | 'transparent';
     outscale?: number;
+    resolvedMask?: NodeModelValidationContext['resolvedMask'];
     imagePaths?: string[];
     consistencyImagePaths?: string[];
     seed?: number;
@@ -1321,6 +1307,7 @@ export class WorkflowExecutor {
   ): Promise<{
     promptParts: string[];
     shots: EditorShot[];
+    resolvedMask?: NodeModelValidationContext['resolvedMask'];
     directImagePaths: string[];
     missingImageInput: boolean;
     frameIssue?: ReturnType<typeof explicitFrameIssue>;
@@ -1725,6 +1712,8 @@ export class WorkflowExecutor {
       : [...consistency.refImagePaths, ...handleRefImages.map(img => img.path), ...directImagePaths]);
 
     return {
+      resolvedMask: await resolveImageMask(this.store, projectId, node, resolvedImages[0]?.ref,
+        mergedRefPaths, canAccessProject),
       promptParts: [...promptParts, ...consistency.promptSnippets],
       missingImageInput: missingImageInput || resolvedImages.length !== imageEntries.length ||
         (normalizeImageMode(node.data.mode, node.data.model) !== 'upscale' && Boolean(consistency.missingRef)),
@@ -1815,7 +1804,9 @@ export class WorkflowExecutor {
       return {
         mode: node.data.mode || imageMode,
         hasReferenceImages: imagePaths.length > 0,
-        imagePaths, consistencyImagePaths,
+        imagePaths,
+        resolvedMask: upstream.resolvedMask,
+        consistencyImagePaths,
         missingImageInput: upstream.missingImageInput,
         aspectRatio: imageAspectRatio(node.data.aspectRatio, project.aspectRatio),
       };
@@ -2664,7 +2655,7 @@ export class WorkflowExecutor {
                 }
               : await this.providers.generateImage({
                   upscaleReview: options.upscales?.get(nodeId),
-                  beforeDispatch: batchIdx === 0 || options.externalMcp ? beforeDispatch : undefined,
+                  beforeDispatch: batchIdx === 0 || options.externalMcp || validationContext.resolvedMask ? beforeDispatch : undefined,
                   model: requestedModel,
                   ...mediaRoute,
                   prompt: imagePrompt,
@@ -2674,6 +2665,7 @@ export class WorkflowExecutor {
                   background: effectiveNode.data.imageBackground,
                   outscale: effectiveNode.data.outscale,
                   imagePaths: validationContext.imagePaths,
+                  resolvedMask: validationContext.resolvedMask,
                   consistencyImagePaths: validationContext.consistencyImagePaths,
                   seed: batchSeed,
                   mode: effectiveNode.data.mode || imageMode,
@@ -3922,6 +3914,10 @@ export class WorkflowExecutor {
     const scheduled = isAdaptation && !guarded && project.adaptationMeta && this.providers.reviewVideo
       ? shootingSchedule(initialCanvas, targetIds) : initialCanvas;
     const levels = this.computeTopologicalLevels(scheduled, targetIds);
+    if (levels.some(level => level.some(node => node.data.imageMask)) &&
+        (await import('../../shared/image-mask.ts')).hasPlannedMaskInput(initialCanvas, levels.flat(), project.entities)) {
+      throw new NodeValidationError('Check the source and reattach the PNG mask.');
+    }
     const totalNodes = levels.reduce((acc, lvl) => acc + lvl.length, 0);
     const requestedConcurrency = options.concurrency ?? 3;
     const concurrency = Number.isInteger(requestedConcurrency) ? Math.max(1, Math.min(4, requestedConcurrency)) : 3;

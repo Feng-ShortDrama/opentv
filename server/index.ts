@@ -19,6 +19,7 @@ import { membershipRoutes } from './tv-membership.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { desktopPolicy, desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
 import { mountLazyVoice } from './lazy-voice.ts';
+import { fileTranscriptionRoutes } from './file-transcription.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
 import { catalogQuery } from './providers/catalog-query.ts';
@@ -2395,8 +2396,7 @@ export async function createServer(
     return c.json({ ok: true });
   });
 
-  // ==================== PROVIDERS, MODELS & ACCOUNT ====================
-
+  api.route('/file-transcription', fileTranscriptionRoutes(providers));
   api.get('/providers/:id/text-target', async (c) => {
     const target = await currentTextTarget(providers, c.req.param('id')).catch(() => null);
     return c.json({ target }, 200, { 'Cache-Control': 'no-store' });

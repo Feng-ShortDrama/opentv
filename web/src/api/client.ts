@@ -796,8 +796,8 @@ export const api = {
     return unwrap<UsageAnalyticsSummary>(data, 'summary');
   },
 
-  async listProviders(): Promise<ProviderConfig[]> {
-    const data = await request<unknown>('/providers');
+  async listProviders(signal?: AbortSignal): Promise<ProviderConfig[]> {
+    const data = await request<unknown>('/providers', { signal });
     return unwrap<ProviderConfig[]>(data, 'providers');
   },
 

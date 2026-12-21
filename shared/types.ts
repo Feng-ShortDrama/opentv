@@ -15,8 +15,7 @@ import type {
   AgentModelOption,
   AgentPermissionMode,
   AgentSessionState,
-  AgentToolEvent,
-  AgentTurnActivity, AgentTurnFeedback,
+  AgentToolEvent, AgentTurnActivity, AgentTurnFeedback,
   AgentUsage,
 } from './agent-types.ts';
 import type { LinkBilling } from './link-billing.ts';
@@ -406,6 +405,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   };
   adaptFrameReview?: { key: string; frameId: string; status: 'clear' | 'hold' | 'unavailable'; correction?: string };
   inputAssets?: AssetRef[];
+  imageMask?: import('./image-mask.ts').ImageMask;
   outputAssets?: AssetRef[];
   outputText?: string;
   lastJobId?: string;

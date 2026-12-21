@@ -12,6 +12,17 @@ import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
   upscale: { resume: '查询原任务并取回结果，不重新发送图片。', replace: '重新发送原图并新建任务，Runway 可能再次收费。', retry: '上次提交结果不明。我已在 Runway 核对，确认重新提交，可能重复计费。', reused: '已复用全部成品', limits: 'Runway 直传单张原图编码后上限为 5 MiB，每边须为 300–8000 像素。请先压缩图片或降低倍率，输出最多 2530 万像素。', confirm: '发送前请核对原图和接收渠道。Runway 可能会收取费用。', image: '原图 1 张', output: '预计输出', setup: '请在设置中单独配置 Runway 密钥并启用渠道，再放大图片。' },
   compatibleFailure: compatibleFailureCopy['zh-CN'],
+  imageMask: {
+    first: '首图', confirm: '将以下素材发送到所选渠道进行局部重绘？',
+    upload: 'PNG 蒙版',
+    preview: '预览蒙版',
+    clear: '清除蒙版',
+    missing: '添加首图后可上传蒙版',
+    changed: '输入已变化，请重新添加或清除蒙版',
+    hint: '透明区域将被重绘，尺寸需与首图一致',
+    invalid: '请选择带透明区域、小于 4 MiB 且不超过 1600 万像素的 PNG',
+    summary: (refs: number, masks: number) => `首图 1 张 · 参考图 ${refs} 张 · 蒙版 ${masks} 张 · 提示词 1 条`,
+  },
   invalidScultaOutput: (format: string) => `生成的 ${format} 文件格式无效，未保存。请检查建模工具版本后重试。`,
   emptyScultaOutput: (format: string) => `生成的 ${format} 文件为空，未保存。请检查模型后重试。`,
   modelDeclaration: {

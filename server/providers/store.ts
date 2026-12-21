@@ -190,6 +190,7 @@ export interface TextGenerationResult extends AtlasTextResponse {
 export interface ImageGenerationRequest {
   upscaleReview?: UpscaleReview;
   beforeResume?: () => Promise<void>;
+  resolvedMask?: NodeModelValidationContext['resolvedMask'];
   beforeDispatch?: () => Promise<void>;
   requiredProviderId?: string;
   model?: string;
@@ -448,16 +449,6 @@ class UnavailableSessionModelError extends ModelUnavailableError {
   }
 }
 
-function withConsistencyImages<T extends string | Buffer>(
-  model: ModelDescriptor, provider: ProviderConfig, direct: T[] | undefined, locked?: string[],
-) {
-  if (!locked?.length) return direct;
-  const supported = provider.kind === 'openai-compatible'
-    ? !compatibleImageSpec(provider.id, provider.baseUrl ?? '', model, {}, 1).error
-    : modelMatchesMediaMode(model, 'image', 'image-to-image');
-  return supported ? [...(direct ?? []), ...locked] : direct;
-}
-
 function assertImageReferenceSupport(model: ModelDescriptor, provider: ProviderConfig, mode?: string) {
   // Compatible endpoints have a stricter per-route check in compatibleImageSpec.
   if (provider.kind === 'openai-compatible') return;
@@ -577,6 +568,8 @@ function writableProviders(cfg: OpenTvConfigFile, defaults: ProviderConfig[]): P
   return Array.isArray(cfg.providers) ? [...cfg.providers] : defaults.map(({ apiKey, ...provider }) => provider);
 }
 
+const environmentProviderRevision = new Date().toISOString();
+
 function buildDefaultProviders(): ProviderConfig[] {
   const env = loadLocalEnvOnce();
   const atlasKey = process.env.ATLASCLOUD_API_KEY?.trim() || '';
@@ -643,7 +636,7 @@ function buildDefaultProviders(): ProviderConfig[] {
       baseUrl: 'https://openrouter.ai/api/v1',
       ...(openRouterKey ? { apiKey: openRouterKey } : {}),
       notes: 'Unified OpenAI-compatible gateway for Claude, GPT, Gemini, and DeepSeek.',
-      updatedAt: now,
+      updatedAt: environmentProviderRevision,
     },
     {
       id: 'new-api',
@@ -662,7 +655,7 @@ function buildDefaultProviders(): ProviderConfig[] {
       baseUrl: 'https://api.openai.com/v1',
       ...(openAiKey ? { apiKey: openAiKey } : {}),
       notes: 'GPT-5, GPT-4.1, gpt-image-1, and TTS models.',
-      updatedAt: now,
+      updatedAt: environmentProviderRevision,
     },
     {
       id: 'gemini',
@@ -703,7 +696,7 @@ function buildDefaultProviders(): ProviderConfig[] {
       enabled: true,
       baseUrl: compatUrl,
       ...(compatKey ? { apiKey: compatKey } : {}),
-      updatedAt: now,
+      updatedAt: environmentProviderRevision,
     });
   }
   return list;
@@ -2793,6 +2786,8 @@ export class ProviderService {
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'image', model.id);
+    const { checkMaskDestination, withConsistencyImages } = await import('./image-references.ts');
+    checkMaskDestination(provider, model, req.resolvedMask);
     if (provider.kind === 'runway') return (await import('./runway.ts')).upscale(req, provider, this.configPath);
     if (req.upscaleReview) throw new NodeValidationError('Runway provider changed.');
     req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
@@ -3493,6 +3488,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           const key = JSON.stringify([data.providerId, rawModel, context.mode, context.hasReferenceImages, context.requireProvider]);
           const binding = imageBindings.get(key) ?? await resolveBinding();
           imageBindings.set(key, binding);
+          const { checkMaskDestination, withConsistencyImages } = await import('./image-references.ts');
+          checkMaskDestination(binding.provider, binding.model, context.resolvedMask);
           const paths = withConsistencyImages(binding.model, binding.provider, context.imagePaths, context.consistencyImagePaths);
           if (workflowPreflight && binding.provider.kind === 'local-video' && binding.model.id === 'local/minimax-h3-image') {
             const edit = Boolean(context.hasReferenceImages || paths?.length);
@@ -3506,7 +3503,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
               { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio }, paths?.length);
             if (error) throw new ModelUnavailableError(binding.model.id, error);
             const existing = paths?.filter(path => !path.startsWith('__planned_image__:')) ?? [];
-            if (edit) await (await import('./compatible-image.ts')).editInputs(existing, edit === 'json', signal);
+            if (edit) await (await import('./compatible-image.ts')).editInputs(existing, edit === 'json', signal, context.resolvedMask?.path);
             else for (const path of existing) await arkImageInput(path, true);
           }
           continue;
@@ -3626,6 +3623,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         outscale: input.outscale,
         mode: input.mode,
         referenceImages: input.imagePaths,
+        resolvedMask: input.resolvedMask,
         consistencyImagePaths: input.consistencyImagePaths,
         extraParams: input.seed !== undefined ? { seed: input.seed } : undefined,
         idempotencyKey: input.idempotencyKey,

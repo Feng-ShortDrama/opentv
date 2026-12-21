@@ -54,7 +54,7 @@ export async function runNode(
   const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
   const {
     applyNodeOverrides, validateCanvasNodeInputs, needsProviderSetupForNode, setupProvider, reviewRow, reviewBeforeRun,
-    confirmVideoSettings, evaluateNodesForRun,
+    confirmImageMasks, confirmVideoSettings, evaluateNodesForRun,
     classifyNodeError, unchangedOutput, videoOrderChecks,
   } = await import('./runPreflight');
   const { handlePendingVideo, regenerationWarning, confirmVideoRegeneration, confirmNewOrder } = videoOrderChecks(store, refreshRemoteCanvas);
@@ -189,6 +189,7 @@ export async function runNode(
         { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
         expectedVideoSpecs, currentCanvas, { nodeIds: [nodeId] }, revision) : undefined;
   if (needsReview && !confirmation) return;
+  if (requestedNode?.data.imageMask && !await confirmImageMasks(get(), currentCanvas, [requestedNode])) return;
   const confirmations: [RunConfirmation?, string?] = confirmation ? [confirmation] : [];
   if (supersede) {
     // Ask only once the new request passed every check. The order may settle meanwhile.
@@ -362,7 +363,7 @@ export async function runWorkflow(
   const canvas = get().getActiveCanvas();
   const {
     parseWorkflowScope, workflowInputIssues, showWorkflowErrors, needsProviderSetupForWorkflow, setupProvider, reviewRow, reviewBeforeRun,
-    confirmVideoSettings, evaluateNodesForRun,
+    confirmImageMasks, confirmVideoSettings, evaluateNodesForRun,
     classifyNodeError, unchangedOutput, videoOrderChecks,
   } = await import('./runPreflight');
   const { handlePendingVideo, regenerationWarning, confirmVideoRegeneration } = videoOrderChecks(store, refreshRemoteCanvas);
@@ -441,6 +442,8 @@ export async function runWorkflow(
         { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
         expectedVideoSpecs, canvas, scope, revision) : undefined;
   if (needsReview && !confirmation) return;
+  if (targetNodes.some(n => n.data.imageMask) &&
+      (!await confirmImageMasks(get(), canvas, targetNodes, true) || !stillOnCanvas(canvas))) return;
   const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
   const targetKey = canvasKey(activeProjectId, activeCanvasId);
   const clearedErrorSnapshots = new Map<
