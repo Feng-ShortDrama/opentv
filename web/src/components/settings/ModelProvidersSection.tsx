@@ -987,13 +987,13 @@ export function ModelProvidersSection() {
                         </div>
                         <div className="otv-sc-model-right">
                           {!available && (
-                            <span
-                              className="otv-sc-pill otv-sc-pill--disabled"
-                              title={unavailableTitle}
-                              data-testid="model-unavailable-badge"
-                            >
+                            <span className="otv-sc-pill otv-sc-pill--disabled" title={unavailableTitle} data-testid="model-unavailable-badge">
                               {isZh ? '不可用' : 'Unavailable'}
                             </span>
+                          )}
+                          {m.compatible?.source === 'fallback' && (
+                            <span className="otv-sc-pill otv-sc-pill--warning" title={t.settings.modelTypeHint}
+                              data-testid="model-type-unconfirmed">{t.settings.modelTypeUnconfirmed}</span>
                           )}
                           <span className="otv-sc-pill">{typeLabel}</span>
                           {isDefault ? (

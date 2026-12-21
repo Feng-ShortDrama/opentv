@@ -525,11 +525,7 @@ function openDesignSupportedModes(model: ModelDescriptor, modality: ModelModalit
     if (categories.has('TEXT-TO-SFX') || categories.has('FOLEY')) supported.add('text-to-sfx');
   }
   const inferred = inferModeFromModelId(modality, model.id);
-  if (inferred) {
-    if (modality === 'image') add(canonicalizeImageMode(inferred));
-    else if (modality === 'video') add(canonicalizeVideoMode(inferred));
-    else if (modality === 'audio') add(canonicalizeAudioRequest(inferred));
-  }
+  if (inferred) add(canonicalizeRequestedMode(modality, { mode: inferred }));
   return supported;
 }
 
@@ -544,6 +540,8 @@ export function openDesignModelSupportsRequest(
   request?: OpenDesignCapabilityRequest,
 ): boolean {
   const requested = canonicalizeRequestedMode(modality, request);
+  if (model.compatible) return isModelAvailable(model) && model.modality === modality &&
+    (!requested || model.supportedModes?.includes(requested) === true);
   if (!requested) return true;
   const supported = openDesignSupportedModes(model, modality);
   if (requested === 'video-extend') {
@@ -916,6 +914,7 @@ export function modelMatchesMediaMode(
   modality: 'image' | 'video' | 'audio',
   mode: string,
 ): boolean {
+  if (model.compatible) return openDesignModelSupportsRequest(model, modality, { mode });
   const normalized = mode.trim().toLowerCase();
   if (!normalized) return true;
   const modes = (model.supportedModes ?? []).map((s) => s.toLowerCase().replace(/_/g, '-'));

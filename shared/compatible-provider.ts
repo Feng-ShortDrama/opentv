@@ -57,3 +57,12 @@ export function compatibleMediaFallback(
     return Boolean((modality === 'image' ? p.defaultImageModel : p.defaultAudioModel)?.trim());
   });
 }
+
+export function arkVideoModes(model: string): string[] {
+  if (/-t2v-/i.test(model)) return ['text-to-video'];
+  const modes = ['image-to-video'];
+  if (!/-i2v-/i.test(model)) modes.push('text-to-video');
+  if (!/-1-0-pro/i.test(model)) modes.push('first-last-frame');
+  if (!/-1-[05]-/.test(model) || /-1-0-lite-i2v-/i.test(model)) modes.push('reference-to-video');
+  return modes;
+}

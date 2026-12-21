@@ -370,6 +370,8 @@ export const zh = {
     canvasSettings: '画布设置',
     creativeAgent: '创作 Agent',
     pluginsExt: '插件扩展',
+    modelTypeUnconfirmed: '类型待确认',
+    modelTypeHint: '供应商未提供可识别的模型类型，已暂列为文本模型，可照常使用。',
     modelManager: '模型管理',
     computerControl: '操作电脑',
     other: '其他',

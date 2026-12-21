@@ -1,4 +1,8 @@
-import type { CompatibleModelDeclaration, ModelModality } from './types.ts';
+import { arkImageFeatures } from './ark-image.ts';
+import { arkVideoModes, isArkProvider, isArkVideoModel } from './compatible-provider.ts';
+import { canonicalizeImageMode, canonicalizeVideoMode } from './model-capabilities.ts';
+import { compatibleProtocols } from './model-types.ts';
+import type { CompatibleModelDeclaration, CompatibleModelInfo, ModelDescriptor, ModelModality } from './types.ts';
 
 type Fields = Record<string, unknown>;
 
@@ -45,12 +49,17 @@ export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclar
   const outputs = row.output_modalities ?? architecture.output_modalities;
   const output = Array.isArray(outputs) ? outputs.map(modality).find(Boolean) : undefined;
   const task = audioTask(row.task) ?? audioTask(row.type) ?? audioTask(row.modality);
-  const modes = caps.supported_modes ?? row.supported_modes;
+  const modes = caps.supported_modes ?? row.supported_modes ?? caps.supportedModes ?? row.supportedModes;
+  const taskMode = [row.modality, row.type, row.task].map(token).find(mode =>
+    canonicalizeImageMode(mode) || canonicalizeVideoMode(mode));
+  const protocol = token(caps.protocol ?? row.protocol);
   return {
-    modality: modality(row.modality) ?? modality(row.type) ?? (task ? 'audio' : output),
+    protocol: compatibleProtocols.find(name => name === protocol),
+    modality: modality(row.modality) ?? modality(row.type) ?? modality(row.task) ?? (task ? 'audio' : output),
     audioTask: task,
-    available: flag(row.available, row.enabled, caps.available, row.disabled === true ? false : undefined),
-    supportedModes: Array.isArray(modes) ? modes.map(token).filter(Boolean) : undefined,
+    available: flag(row.available, row.enabled, caps.available, caps.enabled,
+      row.disabled === true || caps.disabled === true ? false : undefined),
+    supportedModes: Array.isArray(modes) ? modes.map(token).filter(Boolean) : taskMode ? [taskMode] : undefined,
     supportsImageEdits: flag(caps.image_edits, caps.edits, caps.supportsImageEdits),
     supportsFirstFrame: flag(caps.first_frame, caps.input_reference, caps.supportsFirstFrame),
     supportsFirstLastFrame: flag(caps.first_last_frame, caps.supportsFirstLastFrame),
@@ -59,4 +68,156 @@ export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclar
     maxInputImages: limit(caps.max_input_images ?? caps.max_reference_images ?? caps.maxInputImages),
     maxInputVideos: limit(caps.max_input_videos ?? caps.maxInputVideos),
   };
+}
+
+const standardVoices = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'];
+const miniVoices = [...standardVoices, 'ballad', 'verse', 'marin', 'cedar'];
+const nonSpeech = /whisper|transcrib|transcription|recognition|(?:^|[-_/])(?:asr|stt|realtime)(?:[-_/]|$)|seed-audio|gpt-(?:4o-)?audio/i;
+
+export function readCompatibleCatalog(data: readonly unknown[]) {
+  const rows = new Map<string, CompatibleModelDeclaration>();
+  for (const value of data) {
+    const { id } = fields(value);
+    if (typeof id !== 'string' || !id.trim()) continue;
+    const key = id.trim();
+    const declaration = readCompatibleDeclaration(value);
+    const prior = rows.get(key);
+    if (!prior) rows.set(key, declaration);
+    else if (declaration.available === false) prior.available = false;
+  }
+  return rows;
+}
+
+type Channel = { providerId: string; baseUrl: string; customModels?: ModelDescriptor[] };
+
+function classify(id: string, arkVideo: boolean, manual?: ModelDescriptor, row?: CompatibleModelDeclaration):
+  [ModelModality, CompatibleModelInfo['source']] {
+  if (manual?.modality) return [manual.modality, 'manual'];
+  if (row?.modality) return [row.modality, 'catalog'];
+  if (arkVideo) return ['video', 'known'];
+  if (/^(?:tts-1(?:-hd)?|gpt-4o-mini-tts(?:-2025-12-15)?|whisper-1)$/.test(id)) return ['audio', 'known'];
+  if (/^(?:gpt-image-[\d.]+(?:-mini)?|dall-e-[23])$/i.test(id)) return ['image', 'known'];
+  if (/(?:^|[-_/])(?:text-to-video|image-to-video|t2v|i2v|seedance|agnes-video)(?:[-_./]|$)/i.test(id)) return ['video', 'name'];
+  if (/tts|speech|audio|(?:^|[-_/])(?:music|sfx|sound[-_]effects)(?:[-_./]|$)/i.test(id) || nonSpeech.test(id)) return ['audio', 'name'];
+  if (/dall-e|image|flux|sdxl|nano[-_]?banana|(?:^|\/)(?:doubao-)?seedream(?:[-.]|$)/i.test(id)) return ['image', 'name'];
+  if (/(?:^|\/)(?:gpt-\d|claude-|gemini-\d|deepseek-|doubao-seed-)|(?:^|[-_/])(?:chat|llm)(?:[-_./]|$)/i.test(id)) return ['text', 'name'];
+  return ['text', 'fallback'];
+}
+
+function mergeDeclaration(manual?: ModelDescriptor, row?: CompatibleModelDeclaration): CompatibleModelDeclaration {
+  const caps = manual?.capabilities;
+  const declared = manual?.compatible?.declared;
+  const modes = manual?.supportedModes?.length ? manual.supportedModes : declared?.supportedModes ?? row?.supportedModes;
+  const images = limit(caps?.maxInputImages) ?? limit(declared?.maxInputImages);
+  const videos = limit(caps?.maxInputVideos) ?? limit(declared?.maxInputVideos);
+  return {
+    protocol: declared?.protocol ?? row?.protocol,
+    modality: manual?.modality ?? row?.modality,
+    available: flag(manual?.available, declared?.available, row?.available),
+    supportedModes: modes?.map(token),
+    supportsImageEdits: flag(caps?.supportsImageEdits, declared?.supportsImageEdits, row?.supportsImageEdits),
+    supportsFirstFrame: flag(caps?.supportsFirstFrame, declared?.supportsFirstFrame, row?.supportsFirstFrame),
+    supportsFirstLastFrame: flag(manual?.supportsFirstLastFrame, declared?.supportsFirstLastFrame, row?.supportsFirstLastFrame),
+    supportsReferenceImages: flag(manual?.supportsReferenceImages, declared?.supportsReferenceImages, row?.supportsReferenceImages),
+    supportsAudioOutput: flag(manual?.supportsAudioOutput, declared?.supportsAudioOutput, row?.supportsAudioOutput),
+    maxInputImages: row?.maxInputImages === 0 ? 0 : images ?? row?.maxInputImages,
+    maxInputVideos: row?.maxInputVideos === 0 ? 0 : videos ?? row?.maxInputVideos,
+    audioTask: declared?.audioTask ?? row?.audioTask,
+  };
+}
+
+function resolveModel(
+  { providerId, baseUrl }: Channel, ark: boolean, id: string, manual?: ModelDescriptor, row?: CompatibleModelDeclaration,
+): ModelDescriptor {
+  const arkVideo = ark && isArkVideoModel(providerId, baseUrl, id);
+  const [modality, source] = classify(id, arkVideo, manual, row);
+  const declared = mergeDeclaration(manual, row);
+  const info: CompatibleModelInfo = { source, declared, protocol: 'unsupported' };
+  const model: ModelDescriptor & { supportedModes: string[] } = {
+    name: id, displayName: id, costTier: 'standard', ...manual, id, providerId, providerKind: 'openai-compatible',
+    modality, compatible: info, categories: [], supportedModes: [],
+    supportsReferenceImages: false, supportsFirstLastFrame: false, supportsAudioOutput: false,
+    capabilities: {
+      ...manual?.capabilities, maxInputImages: 0, maxInputVideos: 0, supportsFirstFrame: false,
+      supportsImageEdits: false, supportsOmniReferenceExtend: false, imageEditProfiles: undefined,
+    },
+  };
+  const requested = declared.supportedModes;
+  if (modality === 'text') {
+    info.protocol = 'chat-completions';
+    model.categories = ['LLM'];
+  } else if (modality === 'image') {
+    info.protocol = ark ? 'ark-images' : 'images';
+    const modes = requested?.map(canonicalizeImageMode);
+    const features = ark && arkImageFeatures(id, {
+      ...model, supportedModes: undefined, supportsReferenceImages: declared.supportsReferenceImages,
+      capabilities: { ...model.capabilities, maxInputImages: declared.maxInputImages },
+    });
+    const supported = features ? features.supportedModes : ['text-to-image'];
+    model.supportedModes = supported.filter(mode =>
+      (!modes?.length || modes.includes(canonicalizeImageMode(mode))) &&
+      (mode !== 'image-to-image' || declared.supportsImageEdits !== false));
+    model.supportsReferenceImages = model.supportedModes.some(mode => mode !== 'text-to-image');
+    model.capabilities = {
+      ...(features ? features.capabilities : model.capabilities),
+      supportsImageEdits: model.supportedModes.includes('image-to-image'),
+      maxInputImages: features && model.supportsReferenceImages ? features.capabilities.maxInputImages : 0,
+    };
+  } else if (modality === 'video' && arkVideo) {
+    info.protocol = 'ark-video';
+    const modes = requested?.map(canonicalizeVideoMode);
+    const max = declared.maxInputImages;
+    model.supportedModes = arkVideoModes(id).filter(mode => {
+      if (modes?.length && !modes.includes(canonicalizeVideoMode(mode))) return false;
+      if (mode === 'text-to-video') return true;
+      if (max === 0) return false;
+      if (mode === 'reference-to-video') return declared.supportsReferenceImages !== false;
+      return declared.supportsFirstFrame !== false &&
+        (mode !== 'first-last-frame' || (max !== 1 && declared.supportsFirstLastFrame !== false));
+    });
+    model.supportsFirstLastFrame = model.supportedModes.includes('first-last-frame');
+    model.supportsReferenceImages = model.supportedModes.includes('reference-to-video');
+    model.supportsAudioOutput = !id.includes('-1-0-') && declared.supportsAudioOutput !== false;
+    model.capabilities = {
+      aspectRatios: ['adaptive', '16:9', '9:16', '1:1', '4:3', '3:4'], ...model.capabilities,
+      ...(/-(flash|fast|mini)-/i.test(id) && { resolutions: ['480p', '720p'] }),
+      supportsFirstFrame: model.supportedModes.includes('image-to-video'),
+      maxInputImages: model.supportsReferenceImages ? max : model.supportsFirstLastFrame ? 2
+        : model.supportedModes.includes('image-to-video') ? 1 : 0,
+    };
+  } else if (modality === 'audio') {
+    const voices = /^tts-1(?:-hd)?$/.test(id) ? standardVoices
+      : /^gpt-4o-mini-tts(?:-2025-12-15)?$/.test(id) ? miniVoices : undefined;
+    // A gateway task or name alone must never activate the speech sender.
+    const speech = manual?.categories?.includes('TEXT-TO-SPEECH') || manual?.supportedModes?.includes('text-to-speech');
+    if (!ark && !nonSpeech.test(id) && (voices || speech) && (!declared.audioTask || declared.audioTask === 'speech')
+        && (!requested?.length || requested.includes('text-to-speech'))) {
+      info.protocol = 'speech';
+      model.supportedModes = ['text-to-speech'];
+      if (voices && !manual?.capabilities?.voices?.length && !manual?.capabilities?.defaultVoice) {
+        model.capabilities = { ...model.capabilities, voices: [...voices], defaultVoice: 'alloy' };
+      }
+    }
+  }
+  if (modality !== 'text') model.categories = model.supportedModes.map(mode => mode.toUpperCase());
+  if (declared.available === false || (modality !== 'text' && !model.supportedModes.length)) {
+    model.available = false;
+    const reason = declared.available === false ? 'Disabled by the provider or model configuration.'
+      : modality === 'audio' ? 'No compatible TTS endpoint. Choose a supported speech model.'
+        : 'This channel does not support the requested generation modes.';
+    model.disabledReason ??= reason;
+    model.unavailableReason ??= model.disabledReason;
+  }
+  return model;
+}
+
+export function compatibleCatalog(channel: Channel, rows: ReadonlyMap<string, CompatibleModelDeclaration>): ModelDescriptor[] {
+  const custom = new Map<string, ModelDescriptor>();
+  for (const model of channel.customModels ?? []) {
+    const id = model.id?.trim();
+    if (id && custom.get(id)?.available !== false) custom.set(id, model);
+  }
+  const ids = new Set([...custom.keys(), ...rows.keys()]);
+  const ark = isArkProvider(channel.providerId, channel.baseUrl);
+  return Array.from(ids, id => resolveModel(channel, ark, id, custom.get(id), rows.get(id)));
 }

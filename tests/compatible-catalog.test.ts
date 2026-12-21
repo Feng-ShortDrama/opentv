@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { compatibleCatalog, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
+import { compatibleImageSpec } from '../shared/ark-image.ts';
+import { isModelAvailable, modelMatchesMediaMode, openDesignModelSupportsRequest } from '../shared/model-capabilities.ts';
+import type { ModelDescriptor, ModelModality } from '../shared/types.ts';
+
+const relay = { providerId: 'relay', baseUrl: 'https://relay.invalid/v1' };
+const ark = { providerId: 'volcengine-ark', baseUrl: 'https://ark.example.invalid/v3' };
+const image = 'doubao-seedream-5-0-flash-260915';
+const video = 'doubao-seedance-2-5-flash-261115';
+
+function manual(id: string, modality: ModelModality, extra: Partial<ModelDescriptor> = {}): ModelDescriptor {
+  return {
+    id, name: id, displayName: id, modality, categories: [], costTier: 'standard',
+    providerId: 'old', providerKind: 'openai-compatible', ...extra,
+  };
+}
+
+test('output metadata takes precedence over names and inputs across all four modalities', () => {
+  const models = compatibleCatalog(relay, readCompatibleCatalog([
+    { id: 'image-chat', modality: ' TEXT ', type: 'video' },
+    { id: 'visual', architecture: { input_modalities: ['text'], output_modalities: ['image'] } },
+    { id: 'clip', type: 'Video', capabilities: { first_frame: true, max_reference_images: 3, protocol: 'openai-videos' } },
+    { id: 'track', modality: 'audio', task: 'music' },
+    { id: 'vision', input_modalities: ['image'], output_modalities: ['text'] },
+  ]));
+  assert.deepEqual(models.map(m => m.modality), ['text', 'image', 'video', 'audio', 'text']);
+  assert.ok(models.every(m => m.compatible?.source === 'catalog'));
+  assert.deepEqual(models.map(isModelAvailable), [true, true, false, false, true]);
+  const clip = models[2];
+  assert.equal(clip.compatible?.declared.protocol, 'openai-videos');
+  assert.equal(clip.compatible?.declared.supportsFirstFrame, true);
+  assert.equal(clip.compatible?.declared.maxInputImages, 3);
+  assert.equal(clip.compatible?.protocol, 'unsupported');
+  assert.equal(clip.capabilities?.maxInputImages, 0);
+  assert.equal(models[3].compatible?.declared.audioTask, 'music');
+});
+
+test('unrecognized types stay usable as text and only fallback rows need confirmation', () => {
+  const models = compatibleCatalog(relay, readCompatibleCatalog([
+    null, {}, { id: 123 }, { id: ' ' }, { id: '  studio-v2 ' },
+    { id: 'beta', type: {}, modality: 'unknown', capabilities: { max_reference_images: -1 } },
+    { id: 'known', type: 'llm' }, { id: 'gpt-4o' },
+  ]));
+  assert.deepEqual(models.map(m => m.id), ['studio-v2', 'beta', 'known', 'gpt-4o']);
+  assert.deepEqual(models.map(m => m.compatible?.source), ['fallback', 'fallback', 'catalog', 'name']);
+  assert.ok(models.every(m => isModelAvailable(m) && m.modality === 'text' && m.categories.includes('LLM')));
+  assert.equal(models[1].compatible?.declared.maxInputImages, undefined);
+});
+
+test('manual overrides keep ordering and aliases, but a disable in any source wins', () => {
+  const customModels = [
+    manual('clip', 'text', { available: true, aliases: ['studio'] }),
+    manual('off', 'image', { available: false }), manual('local', 'text'),
+  ];
+  const models = compatibleCatalog({ ...relay, customModels }, readCompatibleCatalog([
+    { id: 'off', enabled: true }, { id: 'clip', type: 'video' }, { id: 'clip', disabled: true },
+    { id: 'other', available: false },
+  ]));
+  assert.deepEqual(models.map(m => m.id), ['clip', 'off', 'local', 'other']);
+  assert.deepEqual(models.map(isModelAvailable), [false, false, true, false]);
+  assert.equal(models[0].modality, 'text');
+  assert.equal(models[0].compatible?.source, 'manual');
+  assert.deepEqual(models[0].aliases, ['studio']);
+  assert.ok(models.every(m => m.providerId === relay.providerId));
+});
+
+test('the same image declaration cannot bypass either the relay sender or the Ark profile', () => {
+  const rows = readCompatibleCatalog([{ id: image, type: 'image', capabilities: { image_edits: true, max_input_images: 99 } }]);
+  const [native] = compatibleCatalog(ark, rows);
+  assert.equal(native.capabilities?.maxInputImages, 10);
+  assert.equal(native.capabilities?.supportsImageEdits, true);
+  assert.match(compatibleImageSpec(ark.providerId, ark.baseUrl, native, {}, 11).error!, /10/);
+  const [proxy] = compatibleCatalog({ ...relay, customModels: [native] }, rows);
+  assert.equal(proxy.compatible?.protocol, 'images');
+  assert.equal(proxy.compatible?.declared.supportsImageEdits, true);
+  assert.deepEqual(proxy.supportedModes, ['text-to-image']);
+  assert.equal(proxy.capabilities?.supportsImageEdits, false);
+  assert.equal(proxy.capabilities?.maxInputImages, 0);
+  assert.equal(modelMatchesMediaMode(proxy, 'image', 'edit'), false);
+  assert.equal(openDesignModelSupportsRequest(proxy, 'image', { mode: 'upscale', allowUnadvertisedImageModes: true }), false);
+  assert.ok(compatibleImageSpec(relay.providerId, relay.baseUrl, proxy, {}, 1).error);
+  const [limited] = compatibleCatalog({ ...ark, customModels: [manual(image, 'image', { capabilities: { maxInputImages: 2 } })] }, rows);
+  assert.equal(limited.capabilities?.maxInputImages, 2);
+  const [disabled] = compatibleCatalog({ ...ark, customModels: [native] },
+    readCompatibleCatalog([{ id: image, capabilities: { edits: false } }]));
+  assert.equal(modelMatchesMediaMode(disabled, 'image', 'image-to-image'), false);
+});
+
+test('manual and gateway video capabilities only narrow the actual Ark sender modes', () => {
+  const rows = readCompatibleCatalog([{ id: video, modality: 'video', capabilities: { input_reference: false } }]);
+  const customModels = [manual(video, 'video', {
+    supportedModes: ['image-to-video', 'first-last-frame', 'text-to-video', 'video-to-video'], supportsFirstLastFrame: true,
+  })];
+  const [native] = compatibleCatalog({ ...ark, customModels }, rows);
+  assert.deepEqual(native.supportedModes, ['text-to-video']);
+  assert.equal(native.supportsFirstLastFrame, false);
+  const [proxy] = compatibleCatalog({ ...relay, customModels }, rows);
+  assert.equal(isModelAvailable(proxy), false);
+  assert.deepEqual(proxy.supportedModes, []);
+  assert.equal(modelMatchesMediaMode(proxy, 'video', 'text-to-video'), false);
+  const [legacy] = compatibleCatalog(ark, readCompatibleCatalog([
+    { id: 'seedance-1-0-pro-t2v-1', capabilities: { first_frame: true, audio_output: true } },
+  ]));
+  assert.deepEqual(legacy.supportedModes, ['text-to-video']);
+  assert.equal(legacy.supportsAudioOutput, false);
+});
+
+test('task names cannot grant TTS to music, effects, transcription or unknown speech models', () => {
+  const rows = readCompatibleCatalog([
+    { id: 'tts-1' }, { id: 'studio-music' }, { id: 'studio-sfx' }, { id: 'whisper-1' },
+    { id: 'voice', type: 'tts' }, { id: 'tts-1-hd', type: 'transcription' },
+  ]);
+  const models = compatibleCatalog(relay, rows);
+  assert.ok(models.every(m => m.modality === 'audio'));
+  assert.deepEqual(models.map(isModelAvailable), [true, false, false, false, false, false]);
+  assert.ok(compatibleCatalog(ark, rows).every(m => !isModelAvailable(m)));
+});
+
+test('edit-only output metadata cannot fall back to text-to-image on a generation-only sender', () => {
+  const [entry] = compatibleCatalog(relay, readCompatibleCatalog([{ id: 'custom', type: 'image-to-image' }]));
+  assert.equal(entry.modality, 'image');
+  assert.equal(isModelAvailable(entry), false);
+  assert.deepEqual(entry.supportedModes, []);
+});
