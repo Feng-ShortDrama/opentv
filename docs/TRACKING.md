@@ -327,6 +327,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 - **`export_started` / `export_finished`**
   - `export_id` 为每次执行独立生成的 UUID，用于关联同一导出的开始与结束。排队未执行不计。仅终态包含耗时、结果、片段、字幕和错误字段。
   - `work_id`: 项目 ID；`export_kind`: `'video_stitch' | 'project_zip'`；`format`: `'mp4' | 'zip'`；`caller`: `'ui' | 'agent' | 'external_mcp'`
+  - 界面拦下的空画面不提交导出。服务端复查时间线、已连接上游、指定路径或整画布时，缺少可合成画面的请求以 `clip_count=0` 和 `error_category=validation` 结束。
   - 覆盖完整 `POST .../stitch`（含 pre-stitch 校验失败）、`POST .../export`、Remake 成片拼接与自动补拍重拼，以及 MCP 导出/合成。
   - `duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure' | 'cancelled'`；`clip_count` / `has_subtitles`（仅 `video_stitch`）；`error_category`: 仅非 `success` 时上报
 - **`turn_finished`**

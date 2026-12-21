@@ -1752,18 +1752,24 @@ export async function createServer(
       let subtitleCues: SubtitleCue[] | undefined = body.subtitles;
       let storyboardShots: Parameters<typeof buildEditorSrt>[0] = [];
 
-      if (timeline) {
-        const videoTimelineClips = [...timeline.clips]
-          .filter((cl) => cl.track === 'video')
-          .sort((a, b) => a.startSec - b.startSec);
-
-        if (videoTimelineClips.length === 0) {
-          const error = '没有可合并的视频或画面片段，请先添加片段到时间线。';
-          if (submittedId) throw new Error(error);
-          finishExport({ outcome: 'failure', error, clipCount: 0 });
-          return Response.json({ error }, { status: 400 });
-        }
-
+      const { stitchSources } = await import('../shared/stitch-sources.ts');
+      const plan = stitchSources(canvas, body);
+      if (plan.blocked) {
+        const names = plan.scope === 'connected' ? plan.missingNodes.map(n => n.data.label || n.id) : [];
+        const labels = names.join('、');
+        const message = labels && plan.scope === 'connected' && !plan.sources.length
+          ? /^(en|ja|ko)(?:[-_,;]|$)/i.test(c.req.header('Accept-Language') ?? '')
+            ? `Finish the upstream nodes (${names.join(', ')}) or connect a usable video or image before stitching.`
+            : `请先完成上游节点（${labels}），或连接可用的视频或图片后再合成。`
+          : labels ? `剪辑器连接的上游镜头尚未就绪（${labels}），请先完成或断开连接后再合成。`
+          : plan.scope === 'timeline' ? '没有可合并的视频或画面片段，请先添加片段到时间线。'
+          : plan.scope === 'canvas' ? '没有可合并的视频或画面片段，请先生成镜头。'
+          : '没有已连接的视频或画面片段，请先连接素材节点后再合成。';
+        throw new NodeValidationError(message, 'editor_missing_media');
+      }
+      if (plan.scope === 'timeline') {
+        const timeline = body.timeline!;
+        const videoTimelineClips = plan.clips.sort((a, b) => a.startSec - b.startSec);
         const resolveClipPath = (clip: EditorTimelineClip) => {
           const owner = clip.sourceProjectId || projectId;
           if (!canReadProject(c, owner)) throw new Error('Asset not found');
@@ -1811,15 +1817,9 @@ export async function createServer(
           }));
           resolvedSrt = buildSrtFromCues(subtitleCues);
         }
-      } else if (body.nodeId && canvas.nodes.some((n) => n.id === body.nodeId && n.type === 'editor')) {
-        if (Array.isArray(body.clipPaths) && body.clipPaths.length === 0) {
-          const error = '没有已连接的视频或画面片段，请先连接素材节点到剪辑器。';
-          if (submittedId) throw new NodeValidationError(error, 'editor_missing_media');
-          finishExport({ outcome: 'failure', error, clipCount: 0 });
-          return Response.json({ error }, { status: 400 });
-        }
+      } else if (plan.scope === 'connected') {
         const resolved = await executor.resolveEditorStitchInputs(
-          project, canvas, body.nodeId, signal, id => canReadProject(c, id),
+          project, canvas, body.nodeId!, signal, id => canReadProject(c, id),
         );
         editorSettings = editorRenderSettings(resolved.editorNode.data, project.aspectRatio);
         absClips.push(...resolved.clips);
@@ -1831,40 +1831,7 @@ export async function createServer(
           resolvedSrt = await buildEditorSrt(resolved.shots, absClips, signal, sourceProbes);
         }
       } else {
-        const hasExplicitClips = Array.isArray(body.clipPaths);
-        const clipRelPaths: string[] = hasExplicitClips
-          ? body.clipPaths!
-          : [...canvas.nodes]
-              .filter((n) => n.type === 'video' && n.data.outputAssets?.length)
-              .sort((a, b) =>
-                Math.abs(a.position.y - b.position.y) > 20
-                  ? a.position.y - b.position.y
-                  : a.position.x - b.position.x,
-              )
-              .flatMap((n) => n.data.outputAssets!.map((a) => a.relativePath));
-
-        if (!hasExplicitClips && clipRelPaths.length === 0) {
-          // Fall back to generated image frames only when caller omitted clipPaths
-          for (const n of [...canvas.nodes].sort((a, b) =>
-            Math.abs(a.position.y - b.position.y) > 20
-              ? a.position.y - b.position.y
-              : a.position.x - b.position.x,
-          )) {
-            if (n.type === 'image' && n.data.outputAssets?.length) {
-              clipRelPaths.push(n.data.outputAssets[0].relativePath);
-            }
-          }
-        }
-
-        if (clipRelPaths.length === 0) {
-          const error = hasExplicitClips
-            ? '没有已连接的视频或画面片段，请先连接素材节点后再合成。'
-            : '没有可合并的视频或画面片段，请先生成镜头。';
-          if (submittedId) throw new Error(error);
-          finishExport({ outcome: 'failure', error, clipCount: 0 });
-          return Response.json({ error }, { status: 400 });
-        }
-
+        const clipRelPaths = plan.paths;
         const audioNodeByPath = new Map<string, { node: CanvasNode; asset: AssetRef }>();
         for (const n of canvas.nodes) {
           if (n.type !== 'audio') continue;
