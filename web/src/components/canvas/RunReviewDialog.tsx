@@ -15,7 +15,7 @@ export function RunReviewDialog() {
 }
 
 function Review({ review, notices, finish }: NonNullable<AppState['runReview']>) {
-  const { app } = useI18n();
+  const { app, upscale: copy } = useI18n();
   const zh = useAppStore(s => s.locale === 'zh-CN');
   const [selections, setSelections] = useState<Record<string, number>>({});
   const unresolved = review.rows.filter(r => r.state === 'blocked' && !Object.hasOwn(selections, r.id)).length;
@@ -33,7 +33,7 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
             </div>
             <div className="otv-modal-body">
               <Dialog.Description className="otv-confirm-description">
-                {zh ? '手动选择只对本次运行生效，画布保留原设置。' : 'Your selections apply to this run only. Canvas settings stay unchanged.'}
+                {review.rows.some(r => r.upscale) ? copy.confirm : zh ? '手动选择只对本次运行生效，画布保留原设置。' : 'Your selections apply to this run only. Canvas settings stay unchanged.'}
               </Dialog.Description>
               {notices.map((notice, i) => <div key={i} className="otv-run-row-hint">{notice}</div>)}
               {review.rows.map(row => {
@@ -44,6 +44,12 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
                 return (
                   <div key={row.id} className="otv-run-row" data-state={blocked ? 'blocked' : row.state === 'reuse' ? 'reuse' : 'run'}>
                     <div className="otv-run-row-title"><strong>{row.label}</strong><span>{label}</span></div>
+                    {row.upscale && (
+                      <>
+                        <div>{row.upscale.channel} · {row.upscale.host}</div>
+                        <div>{copy.image} · {row.upscale.scale}× · {copy.output} {row.upscale.width} × {row.upscale.height} px</div>
+                      </>
+                    )}
                     {row.reason && (
                       <>
                         <div className="otv-run-row-hint">

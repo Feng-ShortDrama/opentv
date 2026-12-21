@@ -1,3 +1,5 @@
+import { runwayModel } from '@shared/runway';
+import { upscalePatch } from './upscalePatch';
 import { createConfirmationRequest, type ConfirmationState } from './appConfirmation';
 import { BRAND } from '../../../shared/brand.ts';
 import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
@@ -2602,7 +2604,7 @@ function createAppStore(
         nodeType,
       },
     };
-    if (atlasUpscalerId(nodeType, newNode.data) && opts?.data?.resolution === undefined) {
+    if ((newNode.data.model === runwayModel.id || atlasUpscalerId(nodeType, newNode.data)) && opts?.data?.resolution === undefined) {
       newNode.data.resolution = nodeType === 'video' ? '1080p' : undefined;
       if (nodeType === 'image') newNode.data.outscale ??= 2;
     }
@@ -2709,17 +2711,7 @@ function createAppStore(
     const existingNode = current.nodes.find((n) => n.id === nodeId);
     if (!existingNode) return;
 
-    if (dataPatch.model && dataPatch.model !== existingNode.data.model) {
-      const previous = atlasUpscalerId(existingNode.type, existingNode.data);
-      const upscaler = atlasUpscalerId(existingNode.type, { ...existingNode.data, ...dataPatch });
-      if (upscaler && !previous && dataPatch.resolution === undefined) {
-        dataPatch = existingNode.type === 'image'
-          ? { ...dataPatch, resolution: undefined, outscale: dataPatch.outscale ?? 2 }
-          : { ...dataPatch, resolution: '1080p' };
-      } else if (!upscaler && existingNode.data.outscale !== undefined) {
-        dataPatch = { ...dataPatch, outscale: undefined };
-      }
-    }
+    dataPatch = upscalePatch(existingNode, dataPatch);
 
     if (existingNode.type === 'audio' && ['model', 'providerId', 'mode', 'voiceId', 'speakerVoice'].some(key => Object.hasOwn(dataPatch, key))) {
       const model = selectAudioNodeModel(get(), dataPatch.model ?? existingNode.data.model, dataPatch.providerId ?? existingNode.data.providerId);

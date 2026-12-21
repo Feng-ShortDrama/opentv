@@ -1,3 +1,4 @@
+import type { UpscaleReview } from '../../shared/runway.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
 import type { NodeModelBindingInput, NodeModelBindingResult } from '../providers/store.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
@@ -20,7 +21,7 @@ import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts'; import { clearFailedVideoReceipt } from './receipt-protection.ts';
 import { MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
-import { bindExecutionProvider } from './execution-provider.ts';
+import { bindExecutionProvider, requireUpscaleReview } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
@@ -78,10 +79,7 @@ import {
   reconcileAudioNodeModelUpdate,
 } from '../projects/account-models.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
-import {
-  type TrackingCaller,
-  type TrackingRunScope,
-} from '../../shared/tracking-config.ts';
+import type { TrackingCaller, TrackingRunScope } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 
 function isWorkspaceFatalError(error: unknown): boolean {
@@ -153,6 +151,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
   }>;
 
   generateImage(input: {
+    upscaleReview?: UpscaleReview;
     beforeDispatch?: () => Promise<void>;
     requiredProviderId?: string;
     model?: string;
@@ -2213,6 +2212,7 @@ export class WorkflowExecutor {
     // transitioning node status to running, resolving models, or calling providers.
     const requestedNode = applyNodeOverrides(targetNode, options.overrides as Record<string, unknown> | undefined);
     const { node: effectiveNode, requiredProviderId } = bindExecutionProvider(requestedNode, options);
+    requireUpscaleReview(effectiveNode, options);
     // Recovery uses the submitted take. A draft may have lost its prompt or references
     // since the gateway accepted the order. Changed settings are a new request.
     const outstanding = targetNode.type === 'video' ? outstandingVideoOrder(project, canvas.id, nodeId) : undefined;
@@ -2665,6 +2665,7 @@ export class WorkflowExecutor {
                   costUsd: 0,
                 }
               : await this.providers.generateImage({
+                  upscaleReview: options.upscales?.get(nodeId),
                   beforeDispatch: batchIdx === 0 || options.externalMcp ? beforeDispatch : undefined,
                   model: requestedModel,
                   ...mediaRoute,
@@ -3923,6 +3924,7 @@ export class WorkflowExecutor {
     const totalNodes = levels.reduce((acc, lvl) => acc + lvl.length, 0);
     const requestedConcurrency = options.concurrency ?? 3;
     const concurrency = Number.isInteger(requestedConcurrency) ? Math.max(1, Math.min(4, requestedConcurrency)) : 3;
+    for (const node of levels.flat()) requireUpscaleReview(node, options);
     const stopOnError = guarded || (options.stopOnError ?? !isAdaptation);
 
     // A stale selection can invalidate every take. Refresh once for this run's
@@ -4311,7 +4313,7 @@ export class WorkflowExecutor {
               {
                 guarded,
                 canAccessProject: options.canAccessProject,
-                expectedVideoSpecs: options.expectedVideoSpecs,
+                upscales: options.upscales, expectedVideoSpecs: options.expectedVideoSpecs,
                 checkLogin: options.checkLogin,
                 onRejected: (_rev, failedCanvas) => {
                   rejected = true;

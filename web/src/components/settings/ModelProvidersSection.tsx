@@ -439,7 +439,7 @@ export function ModelProvidersSection() {
   const emptyMessage = !visibleModels.length && emptyModels();
 
   const isBuiltinProvider = (id: string) =>
-    ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
+    ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'runway', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
 
   return (
     <div className="otv-sc-split otv-sc-providers" data-testid="settings-providers-panel">
@@ -838,7 +838,7 @@ export function ModelProvidersSection() {
                         <span className="otv-sc-field-label">Base URL</span>
                         <input
                           className="otv-sc-input"
-                          value={getDraft(activeProvider).baseUrl ?? activeProvider.baseUrl ?? ''}
+                          readOnly={activeProvider.kind === 'runway'} value={getDraft(activeProvider).baseUrl ?? activeProvider.baseUrl ?? ''}
                           disabled={savingId === activeProvider.id}
                           onChange={(event) => editDraft(activeProvider, { baseUrl: event.target.value })}
                           placeholder="https://api.example.com/v1"
@@ -942,7 +942,7 @@ export function ModelProvidersSection() {
                 </div>
               )}
 
-              {visibleModels.length > 0 && !result?.preview && (
+              {visibleModels.length > 0 && !result?.preview && activeProvider.kind !== 'runway' && (
                 <div className="otv-sc-default-hint">
                   {isZh ? '默认模型用于新建同类型节点，也可在「默认 Agent 与模型」中修改。'
                     : 'Defaults apply to new nodes of the same type. You can also change them in Default Agent & models.'}
@@ -992,7 +992,7 @@ export function ModelProvidersSection() {
                               {typeLabel}
                             </Button>
                           ) : <span className="otv-sc-pill">{typeLabel}</span>}
-                          {isDefault ? (
+                          {m.providerKind === 'runway' ? null : isDefault ? (
                             <span className="otv-sc-default-btn" data-default="true">
                               <RiCheckLine size={12} aria-hidden="true" />
                               {isZh ? '默认' : 'Default'}

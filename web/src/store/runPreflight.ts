@@ -1,3 +1,5 @@
+import { getTranslations } from '../i18n';
+import { usesRunway } from '@shared/runway';
 import type { StoreApi } from 'zustand';
 import type { RunConfirmation } from '@shared/run-review';
 import type { CanvasDocument, CanvasNode } from '@shared/types';
@@ -164,7 +166,7 @@ export async function reviewBeforeRun(
     store.getState().models === initial.models;
   try {
     const review = await reviewRun(doc.projectId, doc.id, scope, revision);
-    if (!current() || !review.rows.some(row => row.state === 'blocked')) {
+    if (!current() || !review.rows.some(row => row.state === 'blocked' || row.state === 'confirm')) {
       initial.pushToast(zh ? '画布或模型已变化，请重新检查。' : 'Canvas or models changed. Check again.', 'warning');
       return;
     }
@@ -202,6 +204,11 @@ export async function reviewBeforeRun(
     }
     initial.pushToast(zh ? '画布或模型已变化，请重新检查。' : 'Canvas or models changed. Check again.', 'warning');
   } catch (err) {
+    if (err instanceof ApiError && (err.body as { reason?: string })?.reason === 'upscale_invalid_spec' &&
+        doc.nodes.some(n => usesRunway(n.data) && ('all' in scope || scope.nodeIds.includes(n.id)))) {
+      initial.pushToast(getTranslations(initial.locale).upscale.limits, 'error');
+      return;
+    }
     initial.pushToast(err instanceof Error ? err.message : zh ? '请重新检查画布。' : 'Check the canvas again.', 'error');
   }
 }

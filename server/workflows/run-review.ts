@@ -1,8 +1,10 @@
+import { runwayInput, runwayOrder, runwayProvider } from '../providers/runway.ts';
+import type { UpscaleReview } from '../../shared/runway.ts';
 import { localizeTemplateInputs } from './template-inputs.ts';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { isWorkflowSource, collectConsumedNodeMediaRefs, NodeValidationError, applyNodeOverrides, validateCanvasWorkflowInputs } from '../../shared/node-validation.ts';
-import type { AssetRef, CanvasDocument, CanvasNode, ModelDescriptor, ProjectMetadata } from '../../shared/types.ts';
+import type { AssetRef, CanvasDocument, CanvasNode, ModelDescriptor, ProjectMetadata, ProviderConfig } from '../../shared/types.ts';
 import { reviewModel, reviewRow, type RunChoice, type RunConfirmation, type RunReview } from '../../shared/run-review.ts';
 import type { VideoSpec, WorkflowScope } from '../../shared/workflow-scope.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
@@ -68,7 +70,7 @@ export async function takeFingerprints(store: ProjectStore, projectId: string, i
 }
 
 export async function reviewRun(store: ProjectStore, projectId: string, canvasId: string, scope: WorkflowScope,
-  revision: string, models: readonly ModelDescriptor[], canAccessProject: ProjectAccess): Promise<RunReview> {
+  revision: string, models: readonly ModelDescriptor[], canAccessProject: ProjectAccess, providers: ProviderConfig[] = []): Promise<RunReview> {
   const project = await store.getProject(projectId);
   const canvas = await store.getCanvas(projectId, canvasId);
   if (!revision || revision !== canvas.revision) throw new CanvasRevisionConflictError(revision, canvas.revision ?? '');
@@ -117,6 +119,18 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
   const inputs = [];
   for (const [i, node] of nodes.entries()) {
     const model = reviewModel(node, models);
+    if (rows[i].state === 'confirm') {
+      const { model, providerId, outscale, batchCount, mode, resolution } = node.data;
+      const provider = runwayProvider(providers, model, providerId);
+      const refs = collectConsumedNodeMediaRefs(canvas, node, { plannedUpstreamNodeIds: planned });
+      if (refs.length !== 1 || mode !== 'upscale' || resolution !== undefined || (batchCount ?? 1) !== 1 ||
+          canvas.edges.some(edge => edge.target === node.id && planned.has(edge.source))) {
+        throw new NodeValidationError('Prepare one source image before upscaling.');
+      }
+      const file = await resolveInputAsset(store, refs[0].sourceProjectId || projectId, refs[0].relativePath, canAccessProject);
+      const { source, review } = await runwayInput(provider, [file], outscale);
+      rows[i].upscale = { ...review, order: runwayOrder([projectId, canvasId, node.id], source, review.scale) };
+    }
     const input = verified.get(node.id) ?? fingerprint(await captureRunInputs(store, project, canvas, node, canAccessProject, planned));
     const alternatives = rows[i].choices.flatMap(choice => choice.model
       ? models.filter(m => m.id === choice.model && m.providerId === model?.providerId)
@@ -133,19 +147,21 @@ export function confirmRun(review: RunReview, confirmation: RunConfirmation, can
   const invalid = () => new NodeValidationError('画布、输入或可用规格已变化，请重新检查。 Recheck the canvas, inputs and available settings.');
   if (!confirmation || review.signature !== confirmation.signature || !confirmation.selections ||
       typeof confirmation.selections !== 'object' || Array.isArray(confirmation.selections)) throw invalid();
+  const upscales = new Map<string, UpscaleReview>();
   const overrides = new Map<string, RunChoice>();
   const nodeIds: string[] = [];
   for (const row of review.rows) {
     if (row.state === 'reuse') continue;
     nodeIds.push(row.id);
+    if (row.upscale) upscales.set(row.id, row.upscale);
     if (row.state !== 'blocked') continue;
     const index = confirmation.selections[row.id];
     if (!Object.hasOwn(confirmation.selections, row.id) || !Number.isInteger(index) || !row.choices[index]) throw invalid();
     overrides.set(row.id, row.choices[index]);
   }
-  if (!nodeIds.length || !overrides.size || Object.keys(confirmation.selections).length !== overrides.size) throw invalid();
+  if (!nodeIds.length || (!upscales.size && !overrides.size) || Object.keys(confirmation.selections).length !== overrides.size) throw invalid();
   const snapshot = { ...canvas, nodes: canvas.nodes.map(n => applyNodeOverrides(n, { ...overrides.get(n.id) })) };
   const issue = validateCanvasWorkflowInputs(snapshot, nodeIds, 'zh-CN', project.entities, models);
   if (issue) throw new NodeValidationError(issue.message, issue.code);
-  return { nodeIds, overrides, snapshot };
+  return { nodeIds, overrides, snapshot, upscales };
 }
