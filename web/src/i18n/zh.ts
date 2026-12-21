@@ -12,6 +12,7 @@ import { openskydiveZh, voiceCompanionZh, voiceLauncherZh } from './openskydive.
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
   videoUpscale: {
+    checkOutput: '高清放大后的视频已保存。尺寸或时长与预期不符，请检查成片。',
     url: '源视频 HTTPS 链接', source: '源视频 1 段（含原声）',
     local: '使用一段本地 MP4，最长 30 秒，编码后不超过 5 MB，会发送给该渠道。不使用临时上传。',
     linkHint: '仅支持可公开访问的 MP4 链接。链接会保存在画布中，不会上传本地文件。',

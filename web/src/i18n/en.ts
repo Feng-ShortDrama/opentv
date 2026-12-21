@@ -12,6 +12,7 @@ import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
   videoUpscale: {
+    checkOutput: 'The upscaled video was saved. Check the result because its dimensions or duration differ from the expected settings.',
     url: 'Source video HTTPS URL', source: '1 source video including original audio',
     local: 'Use one local MP4, up to 30 seconds and 5 MB after encoding. It is sent to this channel. No temporary uploads.',
     linkHint: 'Use a public MP4 URL. The canvas saves the link. Local files stay on this device.',

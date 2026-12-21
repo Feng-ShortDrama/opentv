@@ -406,9 +406,10 @@ export async function recoverCompatibleVideo(
   const opts: VideoLookup = {
     baseUrl: provider.baseUrl, apiKey: provider.apiKey, model, signal: signal ?? new AbortController().signal,
     once: true,
-    update: async status => {
+    update: async (status, _cost, upscaleNeedsReview) => {
       if (status === 'failed') forgetFailedVideo(tasks, order.accountHash, taskId);
-      if (order.status !== status) await update(status);
+      if (upscaleNeedsReview) await update(status, undefined, true);
+      else if (order.status !== status) await update(status);
     },
   };
   if (compatible.protocol === 'openrouter-video-upscale' || compatible.protocol === 'runway-video-upscale') {

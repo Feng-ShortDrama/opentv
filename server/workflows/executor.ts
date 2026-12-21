@@ -2061,7 +2061,8 @@ export class WorkflowExecutor {
     const { canvasId, nodeId } = order;
     const projectId = project.id;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
-    const buffer = await this.providers.recoverVideo(order, async (status, cost) => {
+    const buffer = await this.providers.recoverVideo(order, async (status, cost, upscaleNeedsReview) => {
+      if (upscaleNeedsReview) order.take.upscaleNeedsReview = true;
       order.status = status;
       order.actualCostUsd = cost;
       order.take.costUsd = cost ?? order.take.costUsd;
@@ -2858,6 +2859,7 @@ export class WorkflowExecutor {
               const take = {
                 id: `take-${orderId}`, createdAt: startedAt, modelId, providerId: task.compatible?.providerId ?? 'opendesign-account',
                 prompt: combinedPrompt, aspectRatio, durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution,
+                upscaleNeedsReview: task.compatible?.upscaleNeedsReview,
                 mode: validationContext.mode, outscale: videoReview?.outscale, costUsd: actualCostUsd ?? estimatedCostUsd,
               };
               job = this.upsertJob({ ...job, videoDispatch: undefined, videoTask: { taskId, workspaceId, status, actualCostUsd } });
@@ -2915,10 +2917,7 @@ export class WorkflowExecutor {
           trace.batchCompleted(costUsd);
           trace.move('save');
           // Retain the gateway duration for asset indexing if probing fails, but never label it as measured.
-          const savedVideo = await this.saveVideoOutputs(
-            project.id,
-            canvas.id,
-            nodeId,
+          const savedVideo = await this.saveVideoOutputs(project.id, canvas.id, nodeId,
             { modelId: usedModel, prompt: combinedPrompt, durationSec: videoOrder?.take.durationSec },
             res.outputs,
           );
@@ -3183,6 +3182,7 @@ export class WorkflowExecutor {
       const extraTakes = ((updatePatch as Record<string, unknown>).__extraTakes as NodeTake[] | undefined) ?? [];
       delete (updatePatch as Record<string, unknown>).__extraTakes;
       const take: NodeTake = {
+        ...(videoOrder?.take.upscaleNeedsReview && { upscaleNeedsReview: true as const }),
         id: videoOrder?.take.id ?? `take-${randomUUID().slice(0, 6)}`,
         createdAt: new Date().toISOString(),
         modelId: usedModel,

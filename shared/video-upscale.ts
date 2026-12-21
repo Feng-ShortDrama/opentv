@@ -13,7 +13,8 @@ export type UpscaleProtocol = NonNullable<ReturnType<typeof videoUpscaleProtocol
 export interface VideoChannelReceipt {
   providerId: string;
   protocol: 'ark-video' | 'agnes-video' | 'openai-videos' | 'runway-video' | UpscaleProtocol;
-  source?: { width: number; height: number; durationSec: number };
+  source?: { width: number; height: number; durationSec: number; fps?: number };
+  upscaleNeedsReview?: true;
 }
 
 export function videoUpscaleBase(base: string, protocol: UpscaleProtocol) {
@@ -55,7 +56,8 @@ export function videoUpscaleSpec(data: { model?: string; resolution?: unknown; o
 export function videoSourceUrl(value: unknown) {
   if (typeof value !== 'string' || value.length > 8192 || !/^https:\/\//i.test(value) || /[\s#\\]/.test(value)) return;
   const url = URL.parse(value);
-  if (url && !url.username && !url.password && url.hostname.includes('.') && !url.hostname.endsWith('.local')) return url;
+  if (url && !url.username && !url.password && !url.port && url.hostname.includes('.') &&
+      !/^[0-9.]+$/.test(url.hostname) && !url.hostname.endsWith('.local')) return url;
 }
 
 export interface VideoUpscaleReview {

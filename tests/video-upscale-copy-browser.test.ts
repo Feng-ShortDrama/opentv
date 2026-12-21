@@ -64,7 +64,8 @@ for (const locale of locales) test('upscale dock only promises local files stay 
   const copy = getTranslations(locale).videoUpscale;
   for (const link of [false, true]) {
     const { node } = await store.addNode(project.id, canvas.id, { type: 'video', position: { x: link ? 500 : 0, y: 0 },
-      data: { mode: 'upscale', ...(link ? { model: fluxVideo, providerId: 'router', outscale: 2 }
+      data: { mode: 'upscale', takeHistory: [{ id: 'clip', createdAt: new Date().toISOString(),
+        prompt: '', ...(link ? {} : { upscaleNeedsReview: true }) }], ...(link ? { model: fluxVideo, providerId: 'router', outscale: 2 }
         : { model: runwayVideoModel.id, providerId: runwayVideoModel.providerId, resolution: '720p' }) } });
     const page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 860 });
@@ -72,6 +73,9 @@ for (const locale of locales) test('upscale dock only promises local files stay 
     const selector = '.react-flow__node[data-id="' + node.id + '"]';
     await page.waitForSelector(selector);
     await page.$eval(selector, el => (el as HTMLElement).click());
+    await page.waitForSelector('.otv-param-dock');
+    const dock = await page.$eval('.otv-param-dock', el => el.textContent ?? '');
+    assert.equal(dock.includes(copy.checkOutput), !link);
     await page.locator('[data-testid="dock-params-btn"]').click();
     await page.waitForSelector('.otv-spec-section');
     const text = await page.$eval('.otv-spec-panel', el => el.textContent ?? '');

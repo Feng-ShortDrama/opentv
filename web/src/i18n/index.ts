@@ -37,6 +37,7 @@ const koNavigation = {
 export const navigationOverrides = { 'ja-JP': jaNavigation, 'ko-KR': koNavigation };
 const ja = { ...en, fileTranscription: transcriptionJa,
   videoUpscale: {
+    checkOutput: '高画質化した動画を保存しました。サイズまたは長さが想定と異なるため、仕上がりを確認してください。',
     url: '元の動画の HTTPS URL', source: '元の動画 1 本（元の音声を含む）',
     local: 'ローカルの MP4 動画を 1 本選択してください。長さは 30 秒以内、エンコード後のサイズは 5 MB 以下です。動画はこのチャンネルに送信されます。一時アップロードは使用しません。',
     linkHint: '公開されている MP4 の URL のみ使用できます。URL はキャンバスに保存され、ローカルファイルはアップロードされません。',
@@ -78,6 +79,7 @@ const ja = { ...en, fileTranscription: transcriptionJa,
 } };
 const ko = { ...en, fileTranscription: transcriptionKo,
   videoUpscale: {
+    checkOutput: '업스케일링한 동영상을 저장했습니다. 크기 또는 길이가 예상과 다르므로 결과를 확인하세요.',
     url: '원본 동영상 HTTPS 링크', source: '원본 동영상 1개(원음 포함)',
     local: '길이가 최대 30초이고 인코딩 후 크기가 5 MB 이하인 로컬 MP4 파일 하나를 사용하세요. 파일은 이 채널로 전송됩니다. 임시 업로드는 사용하지 않습니다.',
     linkHint: '공개적으로 접근 가능한 MP4 링크만 사용할 수 있습니다. 링크는 캔버스에 저장되며 로컬 파일은 업로드하지 않습니다.',

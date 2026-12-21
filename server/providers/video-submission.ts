@@ -25,10 +25,10 @@ export async function acceptedVideo(
 ) {
   const { providerId, baseUrl, apiKey, model } = opts;
   const accountHash = videoChannelHash(providerId ?? '', protocol, baseUrl, apiKey);
-  const update: VideoOrderUpdate = async status => {
+  const update: VideoOrderUpdate = async (status, _cost, upscaleNeedsReview) => {
     if (status === 'failed') forgetFailedVideo(tasks, accountHash, taskId);
     if (providerId) await opts.onReceipt?.({
-      taskId, status, modelId: model, estimatedCostUsd: 0, compatible: { providerId, protocol },
+      taskId, status, modelId: model, estimatedCostUsd: 0, compatible: { providerId, protocol, ...(upscaleNeedsReview && { upscaleNeedsReview }) },
       accountHash,
     });
   };

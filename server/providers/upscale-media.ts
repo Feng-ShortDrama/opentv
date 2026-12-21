@@ -4,8 +4,9 @@ import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { isIP, BlockList } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { lookup } from 'node:dns';
-import { Agent, Dispatcher1Wrapper } from 'undici';
+import dns from 'node:dns';
+import { Agent, Dispatcher1Wrapper, EnvHttpProxyAgent } from 'undici';
+import { proxyOptions } from './compatible-proxy.ts';
 import { compatibleFetch } from './compatible.ts';
 import { videoSourceUrl, videoUpscaleBase, videoUpscaleProtocol, type VideoUpscaleReview } from '../../shared/video-upscale.ts';
 import { validUpscaleSpec } from '../../shared/model-presets.ts';
@@ -25,21 +26,42 @@ for (const [ip, bits] of [
   ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3],
 ] as const) blocked.addSubnet(ip, bits);
 
-// Validate the address used by the socket itself so a second DNS answer cannot change the destination.
-const publicMedia = new Dispatcher1Wrapper(new Agent({ connect: { family: 4, lookup(host, _options, callback) {
-  lookup(host, { family: 4, all: true }, (error, addresses) => {
-    if (error || !addresses.length || addresses.some(a => blocked.check(a.address))) {
-      callback(new Error('Expected a public media address.'), '', 4);
-    } else callback(null, addresses[0].address, 4);
+function publicAddress(host: string, signal?: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal?.reason);
+    signal?.addEventListener('abort', abort, { once: true });
+    dns.lookup(host, { family: 4, all: true }, (error, addresses) => {
+      signal?.removeEventListener('abort', abort);
+      if (error || !addresses.length || addresses.some(a => blocked.check(a.address))) {
+        reject(new Error('Expected a public media address.'));
+      } else resolve(addresses[0].address);
+    });
   });
-} } }));
+}
+
+// DIRECT and NO_PROXY must validate the address actually used by the socket.
+const connect: import('undici').buildConnector.BuildOptions = {
+  family: 4,
+  lookup(host, _options, callback) {
+    void publicAddress(host).then(ip => callback(null, ip, 4), error => callback(error, '', 4));
+  },
+};
+const publicMedia = new Dispatcher1Wrapper(new Agent({ connect }));
 
 export async function externalVideo(value: unknown, signal: AbortSignal) {
   const url = videoSourceUrl(value);
   if (!url || isIP(url.hostname) || url.port) throw new Error('Use a public HTTPS video URL.');
+  let routed: Dispatcher1Wrapper | undefined;
   try {
-    const init = { dispatcher: publicMedia, redirect: 'error' as const,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]) };
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+    deadline.throwIfAborted();
+    if (proxyOptions) {
+      // CONNECT delegates resolution to the proxy. Reject private targets before opening the tunnel.
+      await publicAddress(url.hostname, deadline);
+      deadline.throwIfAborted();
+      if (proxyOptions) routed = new Dispatcher1Wrapper(new EnvHttpProxyAgent({ ...proxyOptions, connect }));
+    }
+    const init = { dispatcher: routed ?? publicMedia, redirect: 'error' as const, signal: deadline };
     const response = await compatibleFetch(url, init);
     if (response.status !== 200) {
       await response.body?.cancel();
@@ -49,6 +71,8 @@ export async function externalVideo(value: unknown, signal: AbortSignal) {
   } catch {
     signal.throwIfAborted();
     throw new Error('Cannot download the public video. Check the URL and file size.');
+  } finally {
+    void routed?.close().catch(() => console.warn('Media proxy close failed.'));
   }
 }
 
@@ -61,11 +85,13 @@ export async function inspectVideo(bytes: Buffer, signal: AbortSignal) {
     if (bytes.toString('ascii', 4, 8) !== 'ftyp') throw new Error();
     await writeFile(file, bytes, { signal });
     const meta = await probeMedia(file, signal, 'mov');
-    const { width, height } = meta;
+    const rotated = Math.abs(meta.rotation ?? 0) % 180 === 90;
+    const width = rotated ? meta.height : meta.width;
+    const height = rotated ? meta.width : meta.height;
     const durationSec = meta.videoDurationSec ?? meta.durationSec;
     if (!width || !height || !durationSec || !meta.hasVideo || !meta.fps) throw new Error();
     await validateMp4Buffer(bytes, ffmpeg, signal);
-    return { width, height, durationSec };
+    return { width, height, durationSec, fps: meta.fps };
   } catch {
     signal.throwIfAborted();
     throw new Error('Expected a decodable MP4 video.');
@@ -77,6 +103,7 @@ export async function inspectVideo(bytes: Buffer, signal: AbortSignal) {
 type Settings = Pick<CanvasNodeData, 'model' | 'providerId' | 'resolution' | 'outscale' | 'mode' | 'batchCount'>;
 export async function reviewVideoUpscale(provider: ProviderConfig | undefined, descriptor: ModelDescriptor | undefined,
   data: Settings, source?: string | Buffer, signal = new AbortController().signal) {
+  signal.throwIfAborted();
   const protocol = videoUpscaleProtocol(data.model);
   const base = protocol && videoUpscaleBase(provider?.baseUrl ?? '', protocol);
   if (!protocol || !base || !provider?.enabled || !provider.apiKey?.trim() || provider.id !== data.providerId ||
@@ -92,14 +119,20 @@ export async function reviewVideoUpscale(provider: ProviderConfig | undefined, d
   let bytes: Buffer | undefined;
   if (protocol === 'runway-video-upscale') {
     if (!path.isAbsolute(source)) throw new NodeValidationError('Choose one local source video.');
-    const file = await open(source, 'r');
     try {
-      const stat = await file.stat();
-      if (!stat.isFile() || stat.size > maxLocal) throw new NodeValidationError('Runway requires a video of at most 5 MB after encoding.', 'upscale_invalid_spec');
-      bytes = await file.readFile({ signal });
-      if (bytes.length !== stat.size) throw new NodeValidationError('Source video changed.');
-    } finally {
-      await file.close();
+      const file = await open(source, 'r');
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.size > maxLocal) throw new NodeValidationError('Runway requires a video of at most 5 MB after encoding.', 'upscale_invalid_spec');
+        bytes = await file.readFile({ signal });
+        if (bytes.length !== stat.size) throw new NodeValidationError('Source video changed.');
+      } finally {
+        await file.close();
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof NodeValidationError) throw error;
+      throw new NodeValidationError('Check the source file before running.', 'media_input_missing');
     }
   } else if (!url || isIP(url.hostname) || url.port) throw new NodeValidationError('Enter a public HTTPS video URL.');
   const binding = createHash('sha256').update(JSON.stringify([

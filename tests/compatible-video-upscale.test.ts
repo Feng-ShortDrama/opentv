@@ -12,7 +12,8 @@ import { reviewRun, confirmRun } from '../server/workflows/run-review.ts';
 import { videoOrderInputsChanged } from '../shared/video-order-inputs.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import { videoUpscaleBase } from '../shared/video-upscale.ts';
-import { externalVideo } from '../server/providers/upscale-media.ts';
+import { matchesUpscaleOutput } from '../server/providers/video-upscale.ts';
+import { externalVideo, inspectVideo } from '../server/providers/upscale-media.ts';
 import type { ModelDescriptor } from '../shared/types.ts';
 import { compatibleCatalog, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
 import { validUpscaleSpec } from '../shared/model-presets.ts';
@@ -123,19 +124,32 @@ test('Runway reviews the local bytes, sends one video, and recovers a bad downlo
   assert.deepEqual(calls, [base + '/video_upscale', base + '/tasks/' + id, output]);
   assert.deepEqual(f.payloads, [{ model: magnific, resolution: '720p', videoUri: 'data:video/mp4;base64,' + original.toString('base64') }]);
   assert.deepEqual(f.headers.map(row => row.slice(1)), [
-    ['Bearer fixture', '2024-11-06', 'error'], ['Bearer fixture', '2024-11-06', 'error'], [null, null, 'error'],
+    ['Bearer fixture', '2024-11-06', 'error'], ['Bearer fixture', '2024-11-06', 'manual'], [null, null, 'error'],
   ]);
   const order = await f.order();
   assert.equal(order.compatible?.protocol, runway);
   assert.equal(order.take.durationSec, 1);
   assert.equal(order.status, 'succeeded');
-  const resume = () => new ProviderService(f.service.configPath).recoverVideo(order, async () => {});
+  const warnings: string[] = [];
+  const resume = () => new ProviderService(f.service.configPath).recoverVideo(order, async (status, _cost, review) => {
+    if (review) warnings.push(status);
+  });
+  const long = clip('1280x720', 2);
+  const expected = clip('1280x720');
   responses.push(success(), new Response(original));
-  await assert.rejects(resume(), /size or duration/);
-  responses.push(success(), new Response(clip('1280x720', 2)));
-  await assert.rejects(resume(), /size or duration/);
-  responses.push(success(), new Response(clip('1280x720')));
-  assert.ok(await resume());
+  assert.deepEqual(await resume(), original);
+  assert.deepEqual(warnings, ['succeeded']);
+  responses.push(success(), new Response(long));
+  assert.deepEqual(await resume(), long);
+  assert.deepEqual(warnings, ['succeeded', 'succeeded']);
+  responses.push(success(), new Response(expected));
+  assert.deepEqual(await resume(), expected);
+  assert.equal(warnings.length, 2);
+  responses.push(success(), new Response(long));
+  await new WorkflowExecutor(store, createWorkflowProviderAdapter(f.service)).recoverVideoOrder(project.id, order.id);
+  const recovered = (await store.getCanvas(project.id, f.current.id)).nodes[0].data.takeHistory?.at(-1);
+  assert.ok(recovered?.outputAssets?.length);
+  assert.equal(recovered.upscaleNeedsReview, true);
   await f.service.upsertProvider({ id: channel.providerId, baseUrl: 'https://other.example/v1', apiKey: 'other' });
   await assert.rejects(resume());
   assert.equal(f.payloads.length, 1);
@@ -243,4 +257,60 @@ test('OpenRouter completes a confirmed upscale and stores source duration instea
   assert.equal(data.takeHistory?.at(-1)?.outscale, 2);
   assert.equal(data.takeHistory?.at(-1)?.durationSec, 1);
   assert.equal(data.resolution, undefined);
+});
+
+test('explicit submission refusals release the same key without leaking provider response text', async t => {
+  const f = await fixture(t, false);
+  const video = await f.store.resolveAssetAbsolutePath(f.project.id, f.asset.relativePath);
+  const videoReview = (await f.checked()).get(f.node.id);
+  assert.ok(videoReview && 'kind' in videoReview);
+  let rejected = 0;
+  const run = () => f.service.generateVideo({ ...f.node.data, video, videoReview, prompt: '', idempotencyKey: 'retry',
+    onDispatchRejected: () => { rejected++; } });
+  for (const status of [400, 401, 402, 403, 413, 415, 422, 429]) {
+    f.responses.push(new Response('private-provider-body', { status }));
+    await assert.rejects(run(), { status, message: `Video submission rejected (HTTP ${status}).` });
+  }
+  assert.equal(rejected, 8);
+  assert.equal(f.payloads.length, 8);
+});
+
+test('a transient poll retries the accepted ID and saves a playable off-spec result with a warning', async t => {
+  const f = await fixture(t, false);
+  const id = 'accepted';
+  f.responses.push(Response.json({ id }), new Response(null, { status: 503 }),
+    Response.json({ id, status: 'SUCCEEDED', output: [output] }), new Response(original));
+  await f.run(await f.checked());
+  const order = await f.order();
+  assert.equal(order.status, 'saved');
+  assert.equal(f.payloads.length, 1);
+  assert.deepEqual(f.calls.slice(1), [f.base + '/tasks/' + id, f.base + '/tasks/' + id, output]);
+  const take = (await f.store.getCanvas(f.project.id, f.current.id)).nodes[0].data.takeHistory?.at(-1);
+  assert.ok(take?.outputAssets?.length);
+  assert.equal(take?.upscaleNeedsReview, true);
+});
+
+test('upscale checks display rotation, K tiers, encoder alignment and frame padding', async () => {
+  // A quarter-turn in the MP4 track header changes the display dimensions without re-encoding the clip.
+  const bytes = Buffer.from(original);
+  const track = bytes.indexOf('tkhd');
+  assert.ok(track > 0);
+  const matrix = track + (bytes[track + 4] === 0 ? 44 : 56);
+  assert.equal(bytes.readInt32BE(matrix), 65536);
+  for (const [i, value] of [0, 65536, 0, -65536, 0, 0, 0, 0, 1073741824].entries()) {
+    bytes.writeInt32BE(value, matrix + i * 4);
+  }
+  const source = await inspectVideo(bytes, new AbortController().signal);
+  assert.deepEqual([source.width, source.height], [36, 64]);
+  const check = (width: number, height: number, resolution: string, durationSec = 1) =>
+    matchesUpscaleOutput(source, { width, height, durationSec }, { resolution });
+  assert.ok(check(720, 1296, '720p', 1.4));
+  assert.ok(check(576, 1024, '1k'));
+  assert.ok(check(1152, 2048, '2k'));
+  assert.ok(check(2160, 3840, '4k'));
+  assert.ok(check(2304, 4096, '4k'));
+  assert.equal(check(1280, 720, '720p'), false);
+  assert.equal(check(720, 1280, '4k'), false);
+  assert.equal(check(720, 1280, '720p', 3), false);
+  assert.ok(matchesUpscaleOutput(source, { width: 72, height: 128, durationSec: 1 }, { outscale: 2 }));
 });

@@ -1,3 +1,4 @@
+import { readBoundedResponse } from '../projects/prism-templates.ts';
 import { readSpeechResponse, validateSpeechInput } from './compatible-speech.ts';
 import { speechVoiceState } from '../../shared/speech-voices.ts';
 import { acceptedVideo, type VideoLookup, isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
@@ -64,6 +65,7 @@ function requestCompatibleApi(
 }
 
 type CatalogRequest = {
+  videoCatalog?: boolean;
   providerId?: string;
   baseUrl: string;
   apiKey?: string;
@@ -82,7 +84,7 @@ const failures = new Map<string, { count: number; retryAt: number }>();
 
 function catalogKey(opts: CatalogRequest) {
   const hash = createHash('sha256').update(JSON.stringify([cleanBaseUrl(opts.baseUrl), opts.apiKey])).digest('hex');
-  return (opts.providerId ?? '') + ':' + hash;
+  return (opts.providerId ?? '') + (opts.videoCatalog ? ':video-' : ':') + hash;
 }
 
 function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefined {
@@ -104,8 +106,12 @@ function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefin
   let success = false;
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
-  const request = requestCompatibleApi({ ...opts, signal }, '/models').then(async res => {
-    const json = res.ok ? await res.json().catch(() => null) : null;
+  const endpoint = opts.videoCatalog ? '/videos/models' : '/models';
+  const request = requestCompatibleApi({ ...opts, signal }, endpoint).then(async res => {
+    if (opts.videoCatalog && !res.ok) await res.body?.cancel();
+    const json = !res.ok ? null : opts.videoCatalog
+      ? JSON.parse((await readBoundedResponse(res, 4 * 1024 * 1024)).toString())
+      : await res.json().catch(() => null);
     const data = Array.isArray(json?.data) ? json.data : undefined;
     controller.signal.throwIfAborted();
     success = !!data;
@@ -197,6 +203,16 @@ export function resetCompatibleFailures(providerId: string): void {
 }
 
 export function clearCompatibleModelsCache(providerId?: string): void {
+  const video = (key: string) => {
+    const split = key.lastIndexOf(':');
+    return key.startsWith(':video-', split) && (!providerId || key.slice(0, split) === providerId);
+  };
+  for (const key of failures.keys()) if (video(key)) failures.delete(key);
+  for (const [key, flight] of pending) {
+    if (!video(key)) continue;
+    pending.delete(key);
+    flight.controller.abort();
+  }
   if (!providerId) {
     compatibleModelsCache.clear();
     return;
@@ -246,35 +262,42 @@ export async function listCompatibleModels(opts: CatalogRequest & {
     opts.signal?.throwIfAborted();
     return resolve(new Map());
   }
-  const discover = async (rows: ReturnType<typeof readCompatibleCatalog>) => {
-    const { discoverUpscaler } = await import('./video-upscale-catalog.ts');
-    return resolve(await discoverUpscaler(opts, rows));
-  };
+  const rows = await cachedCatalog(opts, readCompatibleCatalog, opts.onCatalogFailure);
+  const { discoverUpscaler, readVideoCatalog } = await import('./video-upscale-catalog.ts');
+  return resolve(await discoverUpscaler(opts, rows, baseUrl =>
+    cachedCatalog({ ...opts, baseUrl, videoCatalog: true }, readVideoCatalog)));
+}
+
+async function cachedCatalog(opts: CatalogRequest,
+  parse: (data: NonNullable<CatalogResponse['data']>) => ReturnType<typeof readCompatibleCatalog>,
+  onFailure?: (error?: unknown, retryAt?: () => number) => void) {
   const key = catalogKey(opts);
   // A probe can restore discovery before an aggregate cache entry expires.
   const retryAt = () => failures.get(key)?.retryAt ?? 0;
   const now = Date.now();
-  const useCache = !opts.preview && !opts.forceRefresh && !opts.signal;
+  if (opts.videoCatalog) opts.signal?.throwIfAborted();
+  const useCache = !opts.preview && !opts.forceRefresh && (opts.videoCatalog || !opts.signal);
   // Cache only provider metadata. Each caller applies its own current declarations,
   // including callers sharing a single in-flight request.
   const cached = compatibleModelsCache.get(key);
   if (useCache && cached && !failures.has(key) && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
-    return discover(cached.rows);
+    return cached.rows;
   }
   let data: CatalogResponse['data'];
   try {
     ({ data } = await catalogResponse(opts));
   } catch (error) {
-    opts.onCatalogFailure?.(error, retryAt);
-    return discover(new Map());
+    if (opts.videoCatalog) opts.signal?.throwIfAborted();
+    onFailure?.(error, retryAt);
+    return new Map();
   }
   if (!data) {
-    opts.onCatalogFailure?.(undefined, retryAt);
-    return discover(new Map());
+    onFailure?.(undefined, retryAt);
+    return new Map();
   }
-  const rows = readCompatibleCatalog(data);
+  const rows = parse(data);
   if (!opts.preview) compatibleModelsCache.set(key, { fetchedAt: Date.now(), rows });
-  return discover(rows);
+  return rows;
 }
 
 export interface CompatibleTextOptions {
