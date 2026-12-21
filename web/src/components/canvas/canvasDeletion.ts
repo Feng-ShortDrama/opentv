@@ -1,11 +1,11 @@
 import type { AppState } from '@/store/useAppStore';
-import { isShortcutOverlayVisible, shortcutOverlaySelector } from '@/utils/projectShortcuts';
+import { isShortcutOverlayVisible, shortcutModalSelector, shortcutPopoverSelector } from '@/utils/projectShortcuts';
 
-const overlays = shortcutOverlaySelector + ', .otv-dock-expanded-backdrop';
+const popovers = shortcutPopoverSelector + ', .otv-dock-expanded-backdrop';
 const controls = [
   'button', 'a[href]', 'input', 'select', 'textarea', 'video', 'audio',
   '[role="button"]', '[role="menuitem"]', '[role="option"]', '[role="textbox"]',
-  '[role="combobox"]', '[role="slider"]', '[role="tab"]', overlays,
+  '[role="combobox"]', '[role="slider"]', '[role="tab"]', shortcutModalSelector, popovers,
 ].join(', ');
 
 function isCanvasControl(target: EventTarget | null, root: HTMLElement) {
@@ -28,7 +28,9 @@ export function canDeleteCanvasSelection(
   if (active !== doc.body && active !== doc.documentElement && !stage.contains(active.closest('.react-flow'))) {
     return false;
   }
-  return !Array.from(root.querySelectorAll(overlays)).some(isShortcutOverlayVisible);
+  // Shell dialogs cover the whole document, but the shell can keep its own menus open.
+  return !Array.from(doc.querySelectorAll(shortcutModalSelector)).some(isShortcutOverlayVisible) &&
+    !Array.from(root.querySelectorAll(popovers)).some(isShortcutOverlayVisible);
 }
 
 export function guardCanvasDeletion(stage: HTMLElement | null, getState: () => AppState, productRoot?: HTMLElement | null) {
@@ -37,9 +39,11 @@ export function guardCanvasDeletion(stage: HTMLElement | null, getState: () => A
   const doc = stage.ownerDocument;
   const root = productRoot ?? doc.body;
   const onKeyDown = (event: KeyboardEvent) => {
-    const imeDelete = (event.code === 'Delete' || event.code === 'Backspace') &&
-      (event.key === 'Process' || event.key === 'Unidentified' || event.isComposing);
-    if (!imeDelete && event.key !== 'Delete' && event.key !== 'Backspace') return;
+    const deleteCode = event.code === 'Delete' || event.code === 'Backspace';
+    if (event.key !== 'Delete' && event.key !== 'Backspace' && !deleteCode) return;
+    // Virtual keyboards can omit code, and WebKit may only report the legacy IME keyCode.
+    const imeDelete = event.isComposing || event.keyCode === 229 ||
+      event.key === 'Process' || event.key === 'Unidentified';
     const state = getState();
     if (!state.selectedNodeIds.length && !state.selectedEdgeIds.length &&
         !stage.querySelector('.react-flow__nodesselection-rect')) return;

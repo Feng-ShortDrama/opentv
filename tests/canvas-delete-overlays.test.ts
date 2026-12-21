@@ -385,6 +385,25 @@ test('IME deletion codes never delete a selected canvas node', async t => {
   await page.waitForSelector(first, { hidden: true });
 });
 
+for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+  test(`IME deletion without a physical code respects ${Object.keys(ime)[0]}`, async t => {
+    const fixture = await openCanvas(t, 'editor');
+    if (!fixture) return;
+    const { page, first, expectPreserved } = fixture;
+    await page.focus(first);
+    for (const key of ['Delete', 'Backspace'] as const) {
+      const allowed = await page.evaluate((key, ime) => document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key, ...ime, bubbles: true, cancelable: true }),
+      ), key, ime);
+      await page.keyboard.up(key);
+      await expectPreserved();
+      assert.ok(allowed, key + ' must keep its default behavior');
+    }
+    await page.keyboard.press('Delete');
+    await page.waitForSelector(first, { hidden: true });
+  });
+}
+
 test('hidden overlays allow deletion without checkVisibility', async t => {
   const fixture = await openCanvas(t, 'editor');
   if (!fixture) return;

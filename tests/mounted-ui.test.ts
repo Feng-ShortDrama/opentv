@@ -140,7 +140,7 @@ test('mounted UI isolates slots, portals, animations and stage loading', {
       'document:Backspace', 'window:Backspace',
     ]);
   });
-  await t.test('a product portal blocks deletion while a shell listbox does not', async () => {
+  await t.test('shell dialogs and product portals block deletion while a shell listbox does not', async () => {
     const menu = await page.evaluateHandle(() => {
       const list = document.createElement('div');
       list.setAttribute('role', 'listbox');
@@ -154,6 +154,24 @@ test('mounted UI isolates slots, portals, animations and stage loading', {
     await page.keyboard.press('Delete');
     assert.deepEqual(await page.evaluate('window.deleted'), []);
     await menu.evaluate(el => el.remove());
+    for (const kind of ['dialog', 'alertdialog', 'aria-modal', 'native']) {
+      const modal = await page.evaluateHandle((name): HTMLElement => {
+        const el = document.createElement(name === 'native' ? 'dialog' : 'div');
+        if (el instanceof HTMLDialogElement) el.open = true;
+        else if (name === 'aria-modal') el.setAttribute('aria-modal', 'true');
+        else el.setAttribute('role', name);
+        document.body.append(el);
+        return el;
+      }, kind);
+      await page.$eval(selected, el => (el as HTMLElement).blur());
+      assert.ok(await page.evaluate(() => document.activeElement === document.body));
+      await page.keyboard.press('Delete');
+      await page.focus(selected);
+      assert.ok(await page.$eval(selected, el => el === document.activeElement));
+      await page.keyboard.press('Backspace');
+      assert.deepEqual(await page.evaluate('window.deleted'), [], kind);
+      await modal.evaluate(el => { el.hidden = true; });
+    }
     await page.keyboard.press('Delete');
     await page.waitForFunction('window.deleted.length > 0');
     assert.deepEqual(await page.evaluate('window.deleted'), ['first']);

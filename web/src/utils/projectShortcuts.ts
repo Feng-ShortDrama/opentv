@@ -2,11 +2,16 @@ type ShortcutKey = Pick<KeyboardEvent,
   'key' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey' | 'repeat' | 'isComposing' | 'defaultPrevented'
 >;
 
-export const shortcutOverlaySelector = [
+export const shortcutModalSelector = [
   'dialog[open]', '[aria-modal="true"]', '[role="dialog"]', '[role="alertdialog"]',
+].join(', ');
+
+export const shortcutPopoverSelector = [
   '[role="menu"]', '[role="listbox"]', '.otv-od-positioner', '.otv-picker-popover', '.otv-dock-popover',
   '.otv-mention-popover', '.otv-spawn-picker',
 ].join(', ');
+
+const shortcutOverlaySelector = [shortcutModalSelector, shortcutPopoverSelector].join(', ');
 
 export function isShortcutOverlayVisible(el: Pick<Element, 'checkVisibility'>) {
   const visible = el.checkVisibility?.({ visibilityProperty: true });
