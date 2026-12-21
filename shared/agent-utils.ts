@@ -1447,9 +1447,9 @@ function humanizeRawAgentError(raw: string, isZh: boolean): string | undefined {
   if (/\btier_limit_exceeded\b/i.test(trimmed)) {
     return mediaLimitMessage('tier_limit_exceeded', isZh);
   }
-  if (/\binsufficient_balance\b|\bHTTP\s*402\b/i.test(trimmed) || requiredCreditsLabel.test(trimmed)) {
+  if (trimmed === mediaLimitMessage('insufficient_balance', false) ||
+      /\binsufficient_balance\b|\bHTTP\s*402\b/i.test(trimmed) || requiredCreditsLabel.test(trimmed))
     return mediaLimitMessage('insufficient_balance', isZh);
-  }
   if (/\bCANVAS_REVISION_CONFLICT\b/i.test(trimmed)) {
     return mediaLimitMessage('CANVAS_REVISION_CONFLICT', isZh);
   }

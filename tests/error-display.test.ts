@@ -360,6 +360,13 @@ it('only unambiguous AMR rejections carry a required credit count, never into ag
   assert.doesNotMatch(formatUserError('HTTP 402 Required credits: 395.', 'zh-CN', { context: 'agent' }), /395/);
 });
 
+it('keeps the Agent balance summary localized when tool feedback omits the amount', () => {
+  const summary = new OpenDesignMediaError('image', 402, '').message;
+  const event = { tool: 'run_workflow', summary };
+  assert.equal(formatAgentToolSummary(event, true), '当前工作区额度不足，本次未扣费。');
+  assert.equal(formatAgentToolSummary(event, false), 'Insufficient workspace credits. No charge.');
+});
+
 it('suppresses media amounts in Agent recovery summaries, hover text and tool results', () => {
   for (const raw of [
     'Insufficient workspace credits. No charge. (Required credits: 395)',
