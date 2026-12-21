@@ -59,6 +59,8 @@ export function compatibleFailure(input: {
   const missingKey = needsKey && !hasKey;
   if (!provider.enabled && !missingKey) return { code: 'disabled' };
   if (!baseUrl.trim()) return { code: 'missing_endpoint' };
+  if (info?.declared?.available === false) return { code: 'disabled' };
+  if (model && info && (info.protocol === 'unsupported' || !model.supportedModes?.length)) return { code: 'missing_endpoint' };
   if (missingKey) return { code: 'missing_key' };
   // Retained models can still explain a block more precisely than a discovery failure.
   let catalogFailure: CompatibleFailure | undefined;
@@ -69,8 +71,6 @@ export function compatibleFailure(input: {
         !nativeVideo(provider, bareId(id, data.model), model)) catalogFailure = { code: 'stale_catalog' };
   }
   if (!model) return catalogFailure;
-  if (info?.declared?.available === false) return { code: 'disabled' };
-  if (info && (info.protocol === 'unsupported' || !model.supportedModes?.length)) return { code: 'missing_endpoint' };
   if (model.available === false && !(hasKey && isCompatibleKeyDisable(model.disabledReason))) return { code: 'disabled' };
   const mode = canonicalizeImageMode(data.mode);
   if (modality === 'image' && mode !== 'upscale' && (images || mode === 'image-to-image') &&
@@ -81,7 +81,7 @@ export function compatibleFailure(input: {
     const requested = modality === 'video' ? canonicalizeVideoMode(data.mode)
       : canonicalizeAudioRequest(data.mode, data.audioTrackKind);
     if (info && requested && !model.supportedModes?.includes(requested)) return { code: 'missing_endpoint' };
-    const limit = info?.declared?.maxInputImages;
+    const limit = info?.declared?.maxInputImages ?? model.capabilities?.maxInputImages;
     if (requested === 'reference-to-video' && images && limit && images > limit) return { code: 'image_limit', limit };
     return catalogFailure;
   }
@@ -92,11 +92,11 @@ export function compatibleFailure(input: {
   // Ignore only the stale credential flag. The sender still checks mode, image count and size.
   const entry = model.available === false ? { ...model, available: true } : model;
   const { error, inputError } = compatibleImageSpec(id, baseUrl, entry, data, images);
-  if (!error && inputError) return { code: 'missing_source' };
   const scales = model.capabilities?.outscales;
   if (mode === 'upscale' && data.outscale !== undefined && scales?.length && !scales.includes(data.outscale)) {
     return { code: 'unsupported_scale', scale: data.outscale };
   }
+  if (!error && inputError) return { code: 'missing_source' };
   if (!error) return catalogFailure;
   const limit = mode === 'upscale' ? 1 : ark ? features?.capabilities.maxInputImages
     : Math.min(16, model.capabilities?.maxInputImages ?? 16);

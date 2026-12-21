@@ -367,3 +367,78 @@ test('only a supported upscale endpoint can report a one-image limit', async () 
     }
   }
 });
+
+for (const [mode, disabledRow, unsupportedRow] of [
+  ['text-to-video', { id: 'movie', modality: 'video', enabled: false },
+    { id: 'ark-clip', modality: 'video', capabilities: { protocol: 'ark-video' } }],
+  ['text-to-music', { id: 'music_v1', task: 'music', protocol: 'elevenlabs-music', enabled: false },
+    { id: 'music_v2', task: 'speech', protocol: 'elevenlabs-music' }],
+  ['text-to-sfx', { id: 'eleven_text_to_sound_v2', enabled: false },
+    { id: 'eleven_text_to_sound_v1', task: 'speech', protocol: 'elevenlabs-sfx' }],
+] as const) {
+  test(mode + ' on a keyless relay reports model restrictions before credentials', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'compatible-keyless-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const service = new ProviderService(join(root, 'config.json'));
+    await service.upsertProvider({ id: account.id, enabled: false });
+    await service.upsertProvider({ id: relay.id, name: relay.name, baseUrl: relay.baseUrl, enabled: true });
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [disabledRow, unsupportedRow] }));
+    const { models } = await service.listModelsWithWarnings({ providerId: relay.id, refresh: true });
+    const providers = (await service.listProviders()).filter(p => p.id === relay.id);
+    assert.ok(providers[0].enabled && !providers[0].hasApiKey);
+    for (const [id, code] of [[disabledRow.id, 'disabled'], [unsupportedRow.id, 'missing_endpoint']] as const) {
+      const entry = models.find(m => m.id === id);
+      assert.ok(entry && entry.available === false);
+      if (code === 'disabled') assert.equal(entry.compatible?.declared.available, false);
+      else assert.equal(entry.compatible?.protocol, 'unsupported');
+      const params = { ...request(entry, mode, 0), providers, models, accountStatus: signedOut };
+      const { node, canvas } = params;
+      const graph = await loadGraphModels(service, [{ ...node.data, type: node.type }]);
+      const issue = graph?.report([node], canvas).blockedNodes?.[0];
+      assert.equal(issue?.failure?.code, code);
+      if (code === 'disabled') checkReason(params, /disabled/, /已停用/);
+      else checkReason(params, /endpoint/, /接口/);
+    }
+  });
+}
+
+test('an unwired Seedream upscale checks the custom scale list before asking for a source', async () => {
+  const [entry] = compatibleCatalog({ providerId: ark.id, baseUrl: ark.baseUrl, customModels: [{
+    id: seedream.id, name: seedream.name, displayName: seedream.displayName, modality: 'image',
+    providerId: ark.id, providerKind: ark.kind, costTier: 'standard', categories: ['IMAGE-UPSCALE'],
+    capabilities: { outscales: [2, 4] },
+  }] }, new Map());
+  assert.ok(entry.supportedModes?.includes('upscale'));
+  const params = request(entry, 'upscale', 0);
+  params.providers = [ark];
+  Object.assign(params.node.data, { resolution: '2K', outscale: 8 });
+  assert.deepEqual((await report(params))?.failure, { code: 'unsupported_scale', scale: 8 });
+  params.node.data.outscale = 4;
+  assert.equal(await report(params), undefined);
+  assert.equal(compatibleFailure({
+    provider: ark, model: entry, modality: 'image', data: params.node.data, images: 0, warnings: [],
+  })?.code, 'missing_source');
+});
+
+test('OpenAI video references use the resolved one-image limit when discovery omits a maximum', async () => {
+  const [entry] = compatibleCatalog({ providerId: relay.id, baseUrl: relay.baseUrl! }, readCompatibleCatalog([
+    { id: 'clip', modality: 'video', capabilities: { reference_images: true } },
+  ]));
+  assert.equal(entry.compatible?.protocol, 'openai-videos');
+  assert.equal(entry.compatible.declared.maxInputImages, undefined);
+  assert.equal(entry.capabilities?.maxInputImages, 1);
+  const params = request(entry, 'reference-to-video', 2);
+  assert.deepEqual((await report(params))?.failure, { code: 'image_limit', limit: 1 });
+  params.node.data.inputAssets?.pop();
+  assert.equal(await report(params), undefined);
+});
+
+test('a keyless video needs credentials only after a conflicting protocol is ruled out', async () => {
+  const params = request(video, 'text-to-video', 0);
+  params.providers = [{ ...relay, hasApiKey: false }];
+  assert.equal(video.compatible?.protocol, 'unsupported');
+  checkReason(params, /endpoint/, /接口/);
+  assert.equal((await report(params))?.failure?.code, 'missing_endpoint');
+  params.models = [];
+  assert.equal((await report(params))?.failure?.code, 'missing_key');
+});
