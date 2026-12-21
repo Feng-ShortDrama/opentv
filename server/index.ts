@@ -10,7 +10,6 @@ import { waitForProxyOrAbort } from '../shared/desktop-startup.ts';
 import { deferDesktopNetwork, installDesktopNetwork } from './desktop-proxy.ts';
 import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
 import { ChildProcessRegistry, withJobSignal } from './child-processes.ts';
-import { ArchiveTooLarge, receiveArchive } from './projects/archive-upload.ts';
 import { fileValidator } from './file-cache.ts';
 import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
 import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
@@ -773,6 +772,7 @@ export async function createServer(
   });
 
   api.post('/projects/import', async (c) => {
+    const { ArchiveTooLarge, receiveArchive } = await import('./projects/archive-upload.ts');
     let upload;
     try {
       const incoming = (c.env as { incoming?: Readable } | undefined)?.incoming;
