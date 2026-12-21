@@ -3013,11 +3013,6 @@
       "count": 5
     }
   },
-  "web/src/components/chrome/LoginNotice.tsx": {
-    "od/no-cjk-literal": {
-      "count": 19
-    }
-  },
   "web/src/components/chrome/ProjectActions.tsx": {
     "od/no-cjk-literal": {
       "count": 2
@@ -3364,10 +3359,10 @@
   },
   "web/src/components/modals/ProviderSetupModal.tsx": {
     "od/no-cjk-literal": {
-      "count": 36
+      "count": 35
     },
     "od/no-locale-branch": {
-      "count": 35
+      "count": 34
     }
   },
   "web/src/components/modals/ScultaStudioModal.tsx": {

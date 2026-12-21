@@ -1,8 +1,12 @@
 import { runwayModel, runwayProviderId, runwayUrl, usesRunway, type UpscaleReview } from '../../shared/runway.ts';
-import type { NodeModelValidationContext, ProviderGatewayLike } from '../workflows/executor.ts';
+import type { ProviderGatewayLike } from '../workflows/executor.ts';
+import type { VideoGenerationRequest } from './video-request.ts';
+export type { VideoGenerationRequest } from './video-request.ts';
+import type { NodeModelValidationContext, VideoEditInputs } from '../workflows/execution-provider.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
 import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
 import { currentGeneration } from '../generation-tracking.ts';
+import { CatalogCache, catalogFresh, type ModelCatalog } from './catalog-cache.ts';
 import type { CatalogQuery } from './catalog-query.ts';
 import { telemetryConsent } from '../../shared/telemetry-consent.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
@@ -21,7 +25,6 @@ import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey, sameCompatibleGateway } from '../../shared/compatible-provider.ts';
 import { isMusicTrack, supportsCompatibleMusic } from './compatible-music.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
-import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -111,11 +114,10 @@ import type { FrameReviewRequest } from '../remake/keyframe-review.ts';
 import { READER } from '../remake/episode-video.ts';
 import type { TakeReviewer } from '../remake/take-observer.ts';
 import { estimateTextToMediaUsd } from './media-estimate.ts';
-import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
+import { matchMedia, mediaRequest, missingMediaModel, usesCompatibleVideo, videoBindingError, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
-import type { VideoReceipt, VideoOrderUpdate } from './media-recovery.ts';
-import { assertCompatibleFrameMode, generateCompatibleVideo, recoverCompatibleVideo } from './compatible-video.ts';
+import type { VideoOrderUpdate } from './media-recovery.ts';
 import { canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, endpointChanged, isConfigured, localFallback, pinnedCompatibleVideo, sanitizeProviderForClient, withDefaultKey } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
 import { unavailableLocalImage } from './local-image.ts';
@@ -129,7 +131,6 @@ import {
   clearOpenDesignCaches, withWorkflowAccount, hasWorkflowAccount,
   generateOpenDesignAudio, generateOpenDesignImage, generateOpenDesignText, generateOpenDesignVideo,
   validateOpenDesignSpeechVoice, recoverOpenDesignVideo,
-  type BeforeVideoDispatch, type VideoQueueStateEvent,
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
   getAgentLinkProfile as getOpenDesignAgentLinkProfile,
@@ -212,42 +213,6 @@ export interface ImageGenerationRequest {
   signal?: AbortSignal;
 }
 
-export interface VideoGenerationRequest {
-  useModelResolution?: boolean;
-  useModelDuration?: boolean;
-  beforeDispatch?: BeforeVideoDispatch;
-  onDispatchRejected?: () => void;
-  onTerminalError?: (error: unknown) => void;
-  onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
-  requiredProviderId?: string;
-  onReceipt?: (receipt: VideoReceipt) => Promise<void>;
-  model?: string;
-  mode?: string;
-  nodeMode?: string;
-  providerId?: string;
-  prompt: string;
-  image?: string | Buffer;
-  frameIssue?: ReturnType<typeof explicitFrameIssue>;
-  lastImage?: string | Buffer;
-  referenceImages?: Array<string | Buffer>;
-  video?: string | Buffer;
-  audio?: string | Buffer;
-  duration?: number;
-  resolution?: string;
-  aspectRatio?: string;
-  generateAudio?: boolean;
-  extraParams?: Record<string, unknown>;
-  saveToPath?: string;
-  idempotencyKey?: string;
-  queueTicket?: number;
-  queueMaxConcurrency?: number;
-  queueAbortSignal?: AbortSignal;
-  onQueueEntered?: () => void;
-  onProgress?: (status: string) => void | Promise<void>;
-  onProgressUpdate?: (progress: number, message?: string) => void;
-  signal?: AbortSignal;
-}
-
 export interface AudioGenerationRequest {
   beforeDispatch?: () => Promise<void>;
   requiredProviderId?: string;
@@ -266,6 +231,7 @@ export interface AudioGenerationRequest {
 }
 
 export interface ResolveModelContext extends NodeModelValidationContext {
+  nodeMode?: string;
   requireTextModel?: boolean;
   inferAudioMode?: boolean;
 }
@@ -720,8 +686,6 @@ async function saveOutputIfRequested(
   return saved;
 }
 
-const MODEL_CATALOG_CACHE_TTL_MS = 30_000;
-
 function sanitizeWorkspaceByUserMap(raw: unknown): Record<string, string> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const cleaned: Record<string, string> = {};
@@ -735,16 +699,11 @@ function sanitizeWorkspaceByUserMap(raw: unknown): Record<string, string> {
   return cleaned;
 }
 
-type ModelCatalog = { models: ModelDescriptor[]; warnings: ModelCatalogWarning[] };
-
 export class ProviderService {
   readonly configPath: string;
   private readonly compatibleVideoTasks: import('./video-submission.ts').VideoSubmissions = new Map();
   private writeQueue: Promise<void> = Promise.resolve();
-  private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; retries: Array<() => number>; request: number }>();
-  private readonly modelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
-  private modelCatalogEpoch = 0;
-  private catalogRequest = 0;
+  private readonly modelCatalogCache = new CatalogCache();
   private lastAccountCacheKey: string | null = null;
   private lastOpenDesignCacheEpoch = getOpenDesignCacheEpoch();
 
@@ -757,9 +716,7 @@ export class ProviderService {
   }
 
   clearModelCatalogCache(): void {
-    this.modelCatalogEpoch += 1;
     this.modelCatalogCache.clear();
-    this.modelCatalogInFlight.clear();
     clearCompatibleModelsCache();
   }
 
@@ -1421,6 +1378,15 @@ export class ProviderService {
     return estimateTextToMediaUsd(body, scope, await this.getOpenDesignScopeOptions());
   }
 
+  // Suggestions must never trigger discovery, reuse another workflow's account or revive stale rows.
+  alternativeCatalog(): ModelCatalog | undefined {
+    if (this.lastOpenDesignCacheEpoch !== getOpenDesignCacheEpoch()) return;
+    const snapshot = this.modelCatalogCache.get('||');
+    if (!snapshot || !catalogFresh(snapshot, Date.now())) return;
+    if (!hasWorkflowAccount()) return snapshot.result;
+    return { ...snapshot.result, models: snapshot.result.models.filter(model => model.providerKind !== 'opendesign-account') };
+  }
+
   async listModelsWithWarnings(opts: CatalogQuery = {}): Promise<ModelCatalog> {
     if (hasWorkflowAccount()) {
       const providers = await this.loadInternalProviders();
@@ -1431,41 +1397,13 @@ export class ProviderService {
       this.clearModelCatalogCache();
       this.lastOpenDesignCacheEpoch = odEpoch;
     }
-    const cacheKey = `${opts.modality ?? ''}|${opts.providerId ?? ''}|${opts.query?.trim().toLowerCase() ?? ''}`;
-    const flightKey = (opts.retry === 'background' ? 'hidden:' : 'active:') + cacheKey;
-    const now = Date.now();
-    const cached = this.modelCatalogCache.get(cacheKey);
-    if (!opts.refresh && !opts.signal) {
-      if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS &&
-        (opts.retry === 'background' || cached.retries.every(deadline => now < deadline()))) {
-        return cached.result;
-      }
-      const inFlight = this.modelCatalogInFlight.get(flightKey);
-      if (inFlight) return inFlight;
-    }
-
-    const epoch = this.modelCatalogEpoch;
-    const request = ++this.catalogRequest;
-    const promise = (async () => {
+    return this.modelCatalogCache.load(opts, async retries => {
       const providers = (await this.loadInternalProviders(true)).filter(p => !opts.providerId || p.id === opts.providerId);
-      const retries: Array<() => number> = [];
       const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts,
         deadline => { if (deadline) retries.push(deadline); });
       result.warnings.push(...credentialWarnings(providers));
-      // A slower partial lookup must not overwrite a recovered catalog.
-      if ((this.modelCatalogCache.get(cacheKey)?.request ?? 0) > request) return result;
-      if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE' || w.code === 'API_KEY_UNREADABLE')) {
-        this.modelCatalogCache.set(cacheKey, { request, fetchedAt: Date.now(), result, retries });
-      }
       return result;
-    })();
-
-    if (!opts.refresh && !opts.signal) this.modelCatalogInFlight.set(flightKey, promise);
-    try {
-      return await promise;
-    } finally {
-      if (this.modelCatalogInFlight.get(flightKey) === promise) this.modelCatalogInFlight.delete(flightKey);
-    }
+    });
   }
 
   async listModels(opts: CatalogQuery = {}): Promise<ModelDescriptor[]> {
@@ -1489,7 +1427,7 @@ export class ProviderService {
     const cacheKey = '||';
     const cached = this.modelCatalogCache.get(cacheKey);
     if (cached) {
-      if (cached.retries.some(deadline => Date.now() >= deadline()) || Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
+      if (!catalogFresh(cached, Date.now())) {
         void this.listModelsWithWarnings({}).catch(() => {});
       }
       return cached.result.models;
@@ -1519,7 +1457,7 @@ export class ProviderService {
       enabledProviders.map(async (p): Promise<ModelDescriptor[]> => {
         const reportFailure = (_error?: unknown, retryAt?: () => number) => {
           onCatalogFailure?.(retryAt, p.id);
-          if (opts.refresh) warnings.push({
+          warnings.push({
             providerId: p.id, code: 'provider_catalog_failed', message: 'Failed to fetch the provider catalog.',
           });
         };
@@ -1758,7 +1696,14 @@ export class ProviderService {
         throw new MissingProviderCredentialsError([getProviderMissingCredentialReason(provider), reason].filter(Boolean).join('. '));
       }
       if (conflict || !model || !provider) throw new ModelUnavailableError(rawId, reason);
-      if (!isModelAvailable(model)) throw buildUnavailableModelError(model);
+      if (!isModelAvailable(model)) {
+        const error = buildUnavailableModelError(model);
+        if (provider.kind === 'openai-compatible' && fallbackModality === 'video' &&
+            (context?.videoEditInputs || canonicalizeVideoMode(context?.nodeMode ?? context?.mode) === 'video-to-video')) {
+          throw new NodeValidationError(error.message);
+        }
+        throw error;
+      }
       assertCompatibleAudioBinding(model, rawId, context);
       if (requireProvider) checkProviderSupport(provider, fallbackModality, model.id);
       if (provider.kind !== 'opendesign-account') return { model, provider };
@@ -2966,6 +2911,7 @@ export class ProviderService {
       const provider = providers.find(p => p.id === order.compatible?.providerId);
       if (provider?.credentialError === 'KEYCHAIN_UNAVAILABLE') throw new KeychainUnavailableError();
       checkSavedKey(providers, order.compatible.providerId);
+      const { recoverCompatibleVideo } = await import('./compatible-video.ts');
       return recoverCompatibleVideo(order, provider, this.compatibleVideoTasks, update, signal);
     }
     return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
@@ -2985,6 +2931,9 @@ export class ProviderService {
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'video', model.id);
+    const compatibleVideo = provider.kind === 'openai-compatible' ? await import('./compatible-video.ts') : undefined;
+    const edit = compatibleVideo?.compatibleEditRequest(model, req);
+    if (edit) req = edit;
     checkCompatibleLimits(model, req);
     const videoMode = normalizeVideoMode(req.mode, model.id);
     if (req.audio && videoMode === 'lipsync') assertLipsyncAudioSupport(model, provider);
@@ -2999,15 +2948,17 @@ export class ProviderService {
     }
     const image = referenceOnly && singleInput ? req.referenceImages?.[0] ?? (engine ? req.image : undefined) : req.image;
 
-    if (req.image) await validateProviderMediaInput(req.image, 'image', { signal: req.signal });
-    if (req.lastImage) await validateProviderMediaInput(req.lastImage, 'image', { signal: req.signal });
-    for (const ref of req.referenceImages ?? []) await validateProviderMediaInput(ref, 'image', { signal: req.signal });
-    if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
-    if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
+    if (!edit) {
+      if (req.image) await validateProviderMediaInput(req.image, 'image', { signal: req.signal });
+      if (req.lastImage) await validateProviderMediaInput(req.lastImage, 'image', { signal: req.signal });
+      for (const ref of req.referenceImages ?? []) await validateProviderMediaInput(ref, 'image', { signal: req.signal });
+      if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
+      if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
+    }
 
     if (provider.kind === 'imagineart') await validateImagineArtVideo(provider, model, req, image);
-    if (provider.kind === 'openai-compatible' && provider.baseUrl) {
-      const result = await generateCompatibleVideo({
+    if (compatibleVideo && provider.baseUrl) {
+      const result = await compatibleVideo.generateCompatibleVideo({
         ...req, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
       }, this.compatibleVideoTasks);
       const outputs = await saveOutputIfRequested(result.outputs, req.saveToPath);
@@ -3377,6 +3328,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
   };
   return {
     checksDispatch: true,
+    usesCompatibleVideo: (node: CanvasNode) => usesCompatibleVideo(service, node),
     withWorkflowAccount: <T>(run: () => Promise<T>) => service.withWorkflowAccount(undefined, run),
     listModels: service.listModels.bind(service),
     async preflightAdaptationMedia(nodes: CanvasNode[], signal?: AbortSignal) {
@@ -3427,6 +3379,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         return accountRouted;
       };
       const checked = new Set<string>();
+      const videoBindings = new Map<string, ModelDescriptor>();
       const imageBindings = new Map<string, { model: ModelDescriptor; provider: ProviderConfig }>();
       const compatibleProviders = providers.filter(provider => provider.kind === 'openai-compatible' && provider.enabled);
       for (const { id, type, data } of nodes) {
@@ -3472,7 +3425,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         }
         // Resolve aliases and provider defaults before probing the actual route.
         const resolveBinding = async () => {
-          const binding = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+          const binding = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal,
+            type === 'video' ? { ...context, nodeMode: data.mode ?? '' } : context);
           if (type === 'image' && context.hasReferenceImages) {
             assertImageReferenceSupport(binding.model, binding.provider, context.mode);
           }
@@ -3498,10 +3452,10 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
             checked.add(probe);
           } else if (binding.provider.kind === 'openai-compatible') {
             if (context.missingImageInput) throw new ModelUnavailableError(binding.model.id, 'Missing source image. 请检查原图文件或先生成上游图片。');
-            checkCompatibleLimits(binding.model, { referenceImages: paths });
-            const { error, edit } = compatibleImageSpec(binding.provider.id, binding.provider.baseUrl ?? '', binding.model,
-              { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio }, paths?.length);
-            if (error) throw new ModelUnavailableError(binding.model.id, error);
+            const params = { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio };
+            const { assertCompatibleImage } = await import('./model-availability.ts');
+            const edit = assertCompatibleImage(binding.model, binding.provider, params, paths,
+              providers, service.alternativeCatalog?.(), context.imagePaths?.length ?? (paths ? 0 : undefined));
             const existing = paths?.filter(path => !path.startsWith('__planned_image__:')) ?? [];
             if (edit) await (await import('./compatible-image.ts')).editInputs(existing, edit === 'json', signal, context.resolvedMask?.path);
             else for (const path of existing) await arkImageInput(path, true);
@@ -3512,11 +3466,24 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         const inputs = context.videoInputs;
         if (type === 'video' && ((rawModel && checkVideoSpecs) || (checkCompatible &&
             (rawModel || data.providerId || inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
-          const { model, provider } = await resolveBinding();
-          if (provider.kind === 'openai-compatible') assertCompatibleFrameMode(model, {
-            mode: context.mode, aspectRatio: data.aspectRatio ?? context.aspectRatio,
-            frameIssue: context.frameIssue ?? (inputs ? undefined : explicitFrameIssue(data.inputAssets?.filter(a => a.kind === 'image') ?? [])),
-          });
+          const { model, provider } = await resolveBinding().catch(error => videoBindingError(error, data, compatibleProviders));
+          if (provider.kind === 'openai-compatible') {
+            const { assertCompatibleFrameMode, compatibleEditRequest, validateCompatibleEdit } = await import('./compatible-video.ts');
+            const edit = compatibleEditRequest(model, {
+              ...inputs, mode: context.mode, nodeMode: data.mode ?? '', videoEditInputs: context.videoEditInputs, prompt: data.prompt ?? '',
+              extraParams: { seed: data.seed, negative_prompt: data.negativePrompt || undefined },
+            });
+            if (edit) {
+              checkCompatibleLimits(model, edit);
+              await validateCompatibleEdit(edit, signal);
+              videoBindings.set(id, model);
+              continue;
+            }
+            assertCompatibleFrameMode(model, {
+              mode: context.mode, aspectRatio: data.aspectRatio ?? context.aspectRatio,
+              frameIssue: context.frameIssue ?? (inputs ? undefined : explicitFrameIssue(data.inputAssets?.filter(a => a.kind === 'image') ?? [])),
+            });
+          }
           if (inputs) checkCompatibleLimits(model, inputs);
           // Account requests validate the confirmed settings against the final gateway payload.
           if (checkVideoSpecs && (rawModel || provider.kind === 'openai-compatible') &&
@@ -3560,6 +3527,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           }
         }
       }
+      return videoBindings;
     },
     resolveNodeModelBinding(input: NodeModelBindingInput) {
       return service.resolveNodeModelBinding(input);
@@ -3682,6 +3650,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       firstFramePath?: string;
       lastFramePath?: string;
       referenceImagePaths?: string[];
+      videoEditInputs?: VideoEditInputs;
       videoPath?: string;
       audioPath?: string;
       mode?: string;
@@ -3730,6 +3699,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         image: input.firstFramePath,
         lastImage: input.lastFramePath,
         referenceImages: input.referenceImagePaths,
+        videoEditInputs: input.videoEditInputs,
         video: input.videoPath,
         audio: input.audioPath,
         duration: input.durationSec,

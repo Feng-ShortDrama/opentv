@@ -5,12 +5,12 @@ export { explicitFrameIssue, resolveFirstLastFrameEntries } from './video-frames
 import { BRAND } from './brand.ts';
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
 import { hasAnySelectedPreset } from './node-presets.ts';
-import { getFrameReferenceConflictModel, isModelAvailable, matchOpenDesignModel, modelMatchesMediaMode } from './model-capabilities.ts';
 import { editCopy, editFailure } from './compatible-edit.ts';
+import { canonicalizeVideoMode, getFrameReferenceConflictModel, isModelAvailable, matchOpenDesignModel, modelMatchesMediaMode } from './model-capabilities.ts';
 import { isSeedanceModel } from './compatible-provider.ts';
 import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscaleSpec } from './model-presets.ts';
 import {
-  collectCanvasMediaRefs, isWorkflowSource,
+  collectCanvasMediaRefs, getOrderedIncomingEntries, isWorkflowSource,
   isLocalRelativeMediaPath,
   mediaBaseName,
   mediaHealthKey,
@@ -23,7 +23,7 @@ import {
 import type { AssetRef, AssetRole, CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, NodeType, StoryEntity } from './types.ts';
 
 export {
-  collectCanvasMediaRefs, isWorkflowSource,
+  collectCanvasMediaRefs, getOrderedIncomingEntries, isWorkflowSource,
   isLocalRelativeMediaPath,
   mediaHealthKey,
   type ConsumedMediaRef,
@@ -905,28 +905,6 @@ function hasConsistencyPrompt(
   });
 }
 
-export function getOrderedIncomingEntries(
-  canvas: CanvasDocument | undefined,
-  nodeId: string,
-): Array<{ edge: CanvasDocument['edges'][number]; source: CanvasNode }> {
-  if (!canvas) return [];
-  const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
-  return canvas.edges
-    .filter((edge) => edge.target === nodeId)
-    .map((edge) => ({ edge, source: byId.get(edge.source) }))
-    .filter(
-      (entry): entry is { edge: CanvasDocument['edges'][number]; source: CanvasNode } =>
-        Boolean(entry.source),
-    )
-    .sort((a, b) => {
-      const dy = a.source.position.y - b.source.position.y;
-      if (Math.abs(dy) > 20) return dy;
-      const dx = a.source.position.x - b.source.position.x;
-      if (dx !== 0) return dx;
-      return a.edge.id.localeCompare(b.edge.id);
-    });
-}
-
 export function upstreamTextParts(
   entries: readonly { source: CanvasNode }[],
   planned?: ReadonlySet<string>,
@@ -975,6 +953,10 @@ export function connectedImageAssets(source: CanvasNode, targetType: NodeType, h
   if (camera?.lastCapturePath) {
     return [{ id: camera.id, kind: 'image', name: camera.label, relativePath: camera.lastCapturePath, createdAt: '' }];
   }
+}
+
+export function isCompatibleVideoEdit(data: CanvasNodeData, model?: ModelDescriptor) {
+  return canonicalizeVideoMode(data.mode) === 'video-to-video' && model?.compatible?.protocol === 'openai-videos';
 }
 
 export function resolveCanvasVideoMode(canvas: CanvasDocument | undefined, node: CanvasNode, hasImage = false) {
@@ -1035,10 +1017,12 @@ export function collectConsumedNodeMediaRefs(
     plannedUpstreamNodeIds?: ReadonlySet<string>;
     entities?: readonly StoryEntity[];
     editImagesOnly?: boolean;
+    model?: ModelDescriptor;
   } = {},
 ): ConsumedMediaRef[] {
   const effectiveNode = applyNodeOverrides(node, options.overrides);
   if (!['image', 'video', 'editor'].includes(effectiveNode.type)) return [];
+
   const incomingEntries = getOrderedIncomingEntries(canvas, effectiveNode.id);
   if (canvas && effectiveNode.type === 'image' && options.editImagesOnly) {
     incomingEntries.sort((a, b) => canvas.nodes.indexOf(a.source) - canvas.nodes.indexOf(b.source));
@@ -1227,7 +1211,7 @@ export function collectConsumedNodeMediaRefs(
     if (videoMode === 'first-last-frame' && lastFrame && !lastFrame.planned) {
       push('image', lastFrame.key, lastFrame.label, lastFrame.sourceProjectId);
     }
-    if (videoMode !== 'first-last-frame') {
+    if (videoMode !== 'first-last-frame' && !isCompatibleVideoEdit(effectiveNode.data, options.model)) {
       for (const img of consistencyImageEntries) push('image', img.key, img.label, img.sourceProjectId);
     }
     for (const img of imageEntries) {
@@ -1249,16 +1233,19 @@ export function collectConsumedNodeMediaRefs(
   return consumed;
 }
 
+interface NodeValidationOptions {
+  overrides?: Record<string, unknown>;
+  locale?: NodeValidationLocale;
+  plannedUpstreamNodeIds?: ReadonlySet<string>;
+  entities?: readonly StoryEntity[];
+  models?: readonly ModelDescriptor[];
+  mediaHealth?: MediaHealthMap;
+}
+
 export function validateCanvasNodeMediaHealth(
   canvas: CanvasDocument | undefined,
   node: CanvasNode,
-  options: {
-    overrides?: Record<string, unknown>;
-    locale?: NodeValidationLocale;
-    plannedUpstreamNodeIds?: ReadonlySet<string>;
-    entities?: readonly StoryEntity[];
-    mediaHealth?: MediaHealthMap;
-  } = {},
+  options: NodeValidationOptions = {},
 ): NodeValidationIssue | null {
   const health = options.mediaHealth;
   if (!health) return null;
@@ -1266,6 +1253,7 @@ export function validateCanvasNodeMediaHealth(
   const consumed = collectConsumedNodeMediaRefs(canvas, effectiveNode, {
     plannedUpstreamNodeIds: options.plannedUpstreamNodeIds,
     entities: options.entities,
+    model: compatibleVideoModel(options.models, effectiveNode.data.model, effectiveNode.data.providerId),
   });
   if (consumed.length === 0) return null;
 
@@ -1291,28 +1279,11 @@ export function validateCanvasNodeMediaHealth(
   };
 }
 
-export function validateCanvasNodeInputs(
-  canvas: CanvasDocument | undefined,
-  node: CanvasNode,
-  options: {
-    overrides?: Record<string, unknown>;
-    locale?: NodeValidationLocale;
-    plannedUpstreamNodeIds?: ReadonlySet<string>;
-    entities?: readonly StoryEntity[];
-    models?: readonly ModelDescriptor[];
-    mediaHealth?: MediaHealthMap;
-  } = {},
-): NodeValidationIssue | null {
-  const effectiveNode = applyNodeOverrides(node, options.overrides);
-  const conflict = lipsyncInputConflict(canvas, effectiveNode, options.locale, options.plannedUpstreamNodeIds);
-  if (conflict) return conflict;
-
-  const incomingEntries = getOrderedIncomingEntries(canvas, effectiveNode.id);
-  const planned = options.plannedUpstreamNodeIds;
-
-  const promptParts = upstreamTextParts(incomingEntries, planned);
-  if (effectiveNode.data.prompt?.trim()) promptParts.unshift(effectiveNode.data.prompt.trim());
-
+export function canvasMediaInputs(
+  effectiveNode: CanvasNode,
+  incomingEntries: ReturnType<typeof getOrderedIncomingEntries>,
+  planned?: ReadonlySet<string>,
+) {
   const imageEntries: Array<{ key: string; role?: AssetRole; targetHandle?: string }> = [];
   const seenVideoKeys = new Set<string>();
   const seenAudioKeys = new Set<string>();
@@ -1392,6 +1363,26 @@ export function validateCanvasNodeInputs(
     }
   }
 
+  return { imageEntries, directVideoCount, directAudioCount };
+}
+
+export function validateCanvasNodeInputs(
+  canvas: CanvasDocument | undefined,
+  node: CanvasNode,
+  options: NodeValidationOptions = {},
+): NodeValidationIssue | null {
+  const effectiveNode = applyNodeOverrides(node, options.overrides);
+  const conflict = lipsyncInputConflict(canvas, effectiveNode, options.locale, options.plannedUpstreamNodeIds);
+  if (conflict) return conflict;
+
+  const incomingEntries = getOrderedIncomingEntries(canvas, effectiveNode.id);
+  const planned = options.plannedUpstreamNodeIds;
+
+  const promptParts = upstreamTextParts(incomingEntries, planned);
+  if (effectiveNode.data.prompt?.trim()) promptParts.unshift(effectiveNode.data.prompt.trim());
+
+  const { imageEntries, directVideoCount, directAudioCount } = canvasMediaInputs(effectiveNode, incomingEntries, planned);
+
   if (effectiveNode.type !== 'audio' && hasAnyVisualPreset(effectiveNode)) {
     promptParts.push('__preset__');
   }
@@ -1428,12 +1419,7 @@ export function validateCanvasNodeInputs(
   );
   if (resolvedIssue) return resolvedIssue;
 
-  return validateCanvasNodeMediaHealth(canvas, effectiveNode, {
-    locale: options.locale,
-    plannedUpstreamNodeIds: options.plannedUpstreamNodeIds,
-    entities: options.entities,
-    mediaHealth: options.mediaHealth,
-  });
+  return validateCanvasNodeMediaHealth(canvas, effectiveNode, { ...options, overrides: undefined });
 }
 
 export function formatWorkflowValidationIssue(

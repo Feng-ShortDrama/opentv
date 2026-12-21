@@ -6,7 +6,7 @@ import { thumbnailServer } from './fixtures/thumbnail-server.ts';
 import { answerAppConfirmation } from './helpers/app-confirmation.ts';
 import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
 
-async function openCanvas(t: TestContext, scene: 'stage3d' | 'preview' | 'pair' | 'editor' | 'confirmation') {
+async function openCanvas(t: TestContext, scene: 'image' | 'stage3d' | 'preview' | 'pair' | 'editor' | 'confirmation') {
   const executablePath = resolveChromeBinary();
   if (!executablePath || !existsSync('web/dist/index.html')) {
     t.skip('Requires Chrome and npm run build');
@@ -20,7 +20,7 @@ async function openCanvas(t: TestContext, scene: 'stage3d' | 'preview' | 'pair' 
     filename: 'preview.mp4', buffer: VALID_MP4_BUFFER, category: 'final', kind: 'video',
   }) : undefined;
   await store.addNode(project.id, canvas.id, {
-    id: 'first', type: scene === 'stage3d' ? 'stage3d' : 'editor', position: { x: 100, y: 160 },
+    id: 'first', type: scene === 'stage3d' || scene === 'image' ? scene : 'editor', position: { x: 100, y: 160 },
     data: { label: 'First', ...(output && {
       outputAssets: [output], status: 'completed', editorTimeline: {
         aspectRatio: '16:9', fps: 24, resolution: '720p', subtitles: [], burnSubtitles: false,
@@ -147,6 +147,10 @@ test('video editor deletion keys preserve the canvas selection rectangle', async
   const selection = '.react-flow__nodesselection-rect';
   await page.waitForSelector(selection);
   await expectPreserved();
+  await page.$eval(selection, el => el.dispatchEvent(new MouseEvent('dblclick', {
+    bubbles: true, clientX: 500, clientY: 350,
+  })));
+  assert.equal(await page.$('.otv-spawn-picker'), null, 'Double-clicking a selection is not a pane double-click');
   // Enter on the node would end React Flow's box selection before the editor opens.
   await page.$eval(first + ' [data-testid="open-video-editor-btn"]', el => (el as HTMLButtonElement).click());
   const workbench = '[data-testid="video-editor-workbench"]';
@@ -268,6 +272,150 @@ test('only visible dialogs block deletion when focus is on the canvas', async t 
     await expectPreserved();
     await overlay.evaluate(el => { el.style.visibility = 'hidden'; });
   }
+  await page.keyboard.press('Delete');
+  await page.waitForSelector(first, { hidden: true });
+});
+
+for (const [scene, trigger, overlay] of [
+  ['editor', '[data-testid="agent-context-btn"]', '.otv-mention-popover:not(.otv-slash-popover)'],
+  ['editor', '[data-testid="agent-commands-btn"]', '.otv-slash-popover'],
+  ['editor', '.react-flow__pane', '.otv-spawn-picker'],
+  ['image', '[data-testid="dock-expand-prompt-btn"]', '.otv-dock-expanded-backdrop'],
+  ['stage3d', '[data-testid="dock-expand-prompt-btn"]', '.otv-dock-expanded-backdrop'],
+  ['image', '[data-testid="dock-params-btn"]', '.otv-dock-popover'],
+  ['image', '.otv-node-eyebrow-title', '.otv-ctx-menu[role="menu"]'],
+  ['image', '.otv-handle-right', '[data-testid="quick-connect-menu"][role="menu"]'],
+] as const) {
+  test(`${scene} preserves the selected node behind ${overlay} with focus on body`, async t => {
+    const fixture = await openCanvas(t, scene);
+    if (!fixture) return;
+    const { page, expectPreserved } = fixture;
+    if (trigger === '.otv-node-eyebrow-title') await page.click(trigger, { button: 'right' });
+    else if (trigger === '.react-flow__pane') {
+      // Open the picker without a preceding pane click clearing the selection.
+      await page.$eval(trigger, el => el.dispatchEvent(new MouseEvent('dblclick', {
+        bubbles: true, clientX: 500, clientY: 350,
+      })));
+      await page.waitForSelector('[data-testid="canvas-spawn-search"]:focus');
+    } else await page.locator(trigger).click();
+    await page.waitForSelector(overlay, { visible: true });
+    // Quick Connect retries focus on the next frame. Simulate focus loss after that retry.
+    await page.evaluate(() => new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const expanded = overlay === '.otv-dock-expanded-backdrop';
+    const editorFocused = expanded && await page.$eval(overlay, el =>
+      document.activeElement === el.querySelector('.otv-dock-prompt-input, textarea'));
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    assert.ok(await page.evaluate(() => document.activeElement === document.body));
+    await expectPreserved();
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('Backspace');
+    await expectPreserved();
+    assert.ok(await page.$(overlay));
+    if (expanded) {
+      assert.ok(editorFocused, 'Expansion should focus the prompt editor');
+      assert.ok(await page.$(overlay + '[role="dialog"][aria-modal="true"]'));
+    }
+  });
+}
+
+test('a contenteditable=false host allows explicit canvas deletion', async t => {
+  const fixture = await openCanvas(t, 'editor');
+  if (!fixture) return;
+  const { page, first } = fixture;
+  await page.$eval('.otv-flow-wrap', el => el.setAttribute('contenteditable', 'false'));
+  await page.focus(first);
+  assert.ok(await page.$eval(first, el => el === document.activeElement));
+  await page.keyboard.press('Delete');
+  await page.waitForSelector(first, { hidden: true });
+});
+
+test('a visible listbox protects the canvas', async t => {
+  const fixture = await openCanvas(t, 'editor');
+  if (!fixture) return;
+  const { page, expectPreserved } = fixture;
+  await page.evaluate(() => {
+    const el = document.createElement('div');
+    el.setAttribute('role', 'listbox');
+    document.body.append(el);
+  });
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Backspace');
+  await expectPreserved();
+});
+
+test('a dialog protects the canvas even without checkVisibility', async t => {
+  const fixture = await openCanvas(t, 'editor');
+  if (!fixture) return;
+  const { page, expectPreserved } = fixture;
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  await page.evaluate(() => {
+    const el = document.createElement('div');
+    el.setAttribute('role', 'dialog');
+    Object.defineProperty(el, 'checkVisibility', { value: undefined });
+    document.body.append(el);
+    (document.activeElement as HTMLElement).blur();
+  });
+  const allowed = await page.evaluate(() => document.body.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Delete', code: 'Delete', bubbles: true, cancelable: true }),
+  ));
+  await page.keyboard.up('Delete');
+  await expectPreserved();
+  assert.equal(allowed, true);
+  assert.deepEqual(errors, []);
+});
+
+test('IME deletion codes never delete a selected canvas node', async t => {
+  const fixture = await openCanvas(t, 'editor');
+  if (!fixture) return;
+  const { page, first, expectPreserved } = fixture;
+  await page.focus(first);
+  for (const key of ['Process', 'Unidentified', 'a']) {
+    for (const code of ['Delete', 'Backspace']) {
+      const allowed = await page.evaluate((key, code) => document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key, code, isComposing: key === 'a', bubbles: true, cancelable: true }),
+      ), key, code);
+      await page.keyboard.up(code as 'Delete' | 'Backspace');
+      await expectPreserved();
+      assert.ok(allowed, key + ' must keep its default behavior');
+    }
+  }
+  await page.keyboard.press('Delete');
+  await page.waitForSelector(first, { hidden: true });
+});
+
+for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+  test(`IME deletion without a physical code respects ${Object.keys(ime)[0]}`, async t => {
+    const fixture = await openCanvas(t, 'editor');
+    if (!fixture) return;
+    const { page, first, expectPreserved } = fixture;
+    await page.focus(first);
+    for (const key of ['Delete', 'Backspace'] as const) {
+      const allowed = await page.evaluate((key, ime) => document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key, ...ime, bubbles: true, cancelable: true }),
+      ), key, ime);
+      await page.keyboard.up(key);
+      await expectPreserved();
+      assert.ok(allowed, key + ' must keep its default behavior');
+    }
+    await page.keyboard.press('Delete');
+    await page.waitForSelector(first, { hidden: true });
+  });
+}
+
+test('hidden overlays allow deletion without checkVisibility', async t => {
+  const fixture = await openCanvas(t, 'editor');
+  if (!fixture) return;
+  const { page, first } = fixture;
+  await page.evaluate(() => {
+    Object.defineProperty(Element.prototype, 'checkVisibility', { value: undefined });
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = '<div style="display:none"><div role="menu"></div></div>' +
+      '<div role="listbox" style="visibility:hidden"></div>';
+    document.body.append(wrapper);
+  });
+  await page.focus(first);
   await page.keyboard.press('Delete');
   await page.waitForSelector(first, { hidden: true });
 });

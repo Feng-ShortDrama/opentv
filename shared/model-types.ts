@@ -26,6 +26,8 @@ export interface CompatibleModelDeclaration {
   supportsFirstFrame?: boolean;
   supportsFirstLastFrame?: boolean;
   supportsReferenceImages?: boolean;
+  supportsVideoEdits?: boolean;
+  supportsVideoEditImages?: boolean;
   supportsAudioOutput?: boolean;
   /** Only toggle declares a generate_audio boolean on the wire. */
   audioControl?: VideoAudioCapability;

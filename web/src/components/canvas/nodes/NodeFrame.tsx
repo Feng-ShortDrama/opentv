@@ -1,3 +1,4 @@
+import { LoginButton } from '../../common/LoginButton';
 import { mediaLimitMessage, sanitizeUserErrorMessage } from '@shared/media-limit';
 import { displayNodeLabel } from '@/utils/nodeVisuals';
 import { animateSpinner } from '@/utils/animateSpinner';
@@ -164,15 +165,16 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     () => ({ id, type: nodeType, position: { x: 0, y: 0 }, data }),
     [id, nodeType, data],
   );
+  const models = useAppStore(s => s.models);
   const modelAvailability = useNodeRunAvailability(nodeSnapshot);
   const mediaIssue = useMemo(
     () =>
       validateCanvasNodeMediaHealth(activeCanvas, nodeSnapshot, {
         locale,
         entities: activeEntities,
-        mediaHealth: canvasMediaHealth,
+        models, mediaHealth: canvasMediaHealth,
       }),
-    [activeCanvas, nodeSnapshot, locale, activeEntities, canvasMediaHealth],
+    [activeCanvas, nodeSnapshot, locale, activeEntities, models, canvasMediaHealth],
   );
   const runDisabledReason = !modelAvailability.ready
     ? modelAvailability.reason
@@ -559,7 +561,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                   </AttributedOutboundLink>
                 )}
                 {data.errorCode === 'auth_expired' && (
-                  <Button
+                  <LoginButton
                     type="button"
                     variant="primary"
                     size="sm"
@@ -569,7 +571,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     onClick={() => void loginOpenDesign({ hookId: 'session_expired_401', entryId: errorEntryId })}
                   >
                     <span>{isZh ? '重新登录' : 'Sign in again'}</span>
-                  </Button>
+                  </LoginButton>
                 )}
                 {data.errorCode !== 'auth_expired' && (
                   <Button

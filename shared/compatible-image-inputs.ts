@@ -21,7 +21,7 @@ export function compatibleImageCount(
     if (!source) continue;
     const assets = connectedImageAssets(source, node.type, edge.targetHandle?.trim());
     if (!assets) continue;
-    if (planned?.has(source.id) || (source.type === 'image' && !source.data.outputAssets?.length)) sources.add(source.id);
+    if (planned?.has(source.id) ?? (source.type === 'image' && !source.data.outputAssets?.length)) sources.add(source.id);
     else assets.forEach(add);
   }
   const lock = canvas.consistencyLock;

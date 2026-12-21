@@ -1,5 +1,6 @@
 import {
   accountCandidates,
+  catalogBlocksFallback,
   accountModality,
   matchAccountPreset,
   missingAccountModelMessage,
@@ -9,6 +10,7 @@ import {
   templateReferenceCount,
 } from '../../shared/account-models.ts';
 import { isArkProvider, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
+import type { ModelAlternative } from '../../shared/model-alternatives.ts';
 import type { CompatibleFailure } from '../../shared/compatible-failure.ts';
 import {
   canonicalizeAudioRequest,
@@ -33,6 +35,7 @@ export interface BlockedNode {
   modality: ModelModality;
   reason: string;
   failure?: CompatibleFailure;
+  alternatives?: ModelAlternative[];
 }
 
 async function loadMedia(service: ProviderService, providers: ProviderConfig[], inputs: Partial<CanvasNodeData>[], account?: ModelDescriptor[]) {
@@ -86,21 +89,16 @@ export async function loadGraphModels(
     : loadAccountCatalog
       ? await service.listModelsWithWarnings({ providerId: 'opendesign-account' })
       : { models: [], warnings: [] };
-  const hasCatalogFailureForModality = (modality: ModelModality) =>
-    warnings.some(
-      w =>
-        (w.code === 'provider_catalog_failed' ||
-          (modality === 'text' ? w.code === 'text_catalog_failed' : w.code === 'media_catalog_failed')) &&
-        (!w.modality || w.modality === modality),
-    );
   // Load report-only checks with the graph snapshot to keep report() synchronous during mutations.
-  const [select, { compatibleBlock }] = await Promise.all([
+  const [select, { compatibleBlock, pendingMediaNodes }] = await Promise.all([
     loadMedia(service, providers, inputs, loadAccountCatalog ? models : undefined),
     import('./compatible-report.ts'),
   ]);
   const defaults = account ? (await service.getUserSettings()).defaultModels : undefined;
 
   function bind(type: NodeType, data: Partial<CanvasNodeData>, allowAlternative = true, allowUnsupportedExternal = false) {
+    if (allowUnsupportedExternal && (type === 'image' || type === 'video' || type === 'audio') &&
+        catalogBlocksFallback(type, data, providers, warnings)) return;
     if (type === 'audio' && data.providerId) {
       const provider = providers.find(item => item.id === data.providerId);
       if (provider?.kind === 'openai-compatible' || isArkProvider(data.providerId, '')) {
@@ -118,8 +116,7 @@ export async function loadGraphModels(
       if (
         allowUnsupportedExternal &&
         allowAlternative &&
-        (type === 'image' || type === 'video') &&
-        !hasCatalogFailureForModality(type)
+        (type === 'image' || type === 'video')
       ) {
         const fallback = resolveUnsupportedMediaFallback(type, data, {
           models,
@@ -151,7 +148,7 @@ export async function loadGraphModels(
       : matchAccountPreset(requested, modality, candidates, data.mode);
     // Only substitute a different family for new Atlas presets (or unsupported template models when allowed),
     // and never substitute from an incomplete/stale catalog when a provider/media catalog warning is active.
-    if (!match && (!allowAlternative || requiresSpecializedModel(data) || hasCatalogFailureForModality(modality))) return;
+    if (!match && (!allowAlternative || requiresSpecializedModel(data) || catalogBlocksFallback(modality, data, providers, warnings))) return;
     if (!match && requested && (modality === 'audio' || (!allowUnsupportedExternal && data.providerId !== 'atlascloud' && !findCuratedModel(requested)))) return;
     const target =
       match ??
@@ -182,9 +179,8 @@ export async function loadGraphModels(
       if (type !== 'image' && type !== 'video' && type !== 'audio') continue;
       const referenceCount = templateReferenceCount(canvas, node);
       if (type === 'audio' || referenceCount > 1) {
-        if (hasCatalogFailureForModality(type)) continue;
         const patch = resolveUnsupportedMediaFallback(type, data, {
-          models, providers, signedIn, referenceCount, allowAtlasCloudProvider: true,
+          models, providers, signedIn, referenceCount, warnings, allowAtlasCloudProvider: true,
         });
         if (patch) {
           Object.assign(data, patch);
@@ -201,6 +197,8 @@ export async function loadGraphModels(
 
   function report(nodes: CanvasNode[], canvas?: Pick<CanvasDocument, 'nodes' | 'edges' | 'consistencyLock'>,
     project?: Pick<ProjectMetadata, 'aspectRatio' | 'entities'>) {
+    const planned = pendingMediaNodes(canvas);
+    const snapshot = service.alternativeCatalog?.();
     const blockedNodes: BlockedNode[] = [];
     function checkVoice(nodeId: string, data: CanvasNodeData, model: ModelDescriptor) {
       if (model.modality !== 'audio' || !model.categories.includes('TEXT-TO-SPEECH')) return;
@@ -222,7 +220,12 @@ export async function loadGraphModels(
         // An unavailable namesake on a relay must leave bare image/video nodes to the account catalog.
         const useAccountReport = account && type !== 'audio' && !request.providerId && !request.prefix && !isModelAvailable(media.entry);
         if (!useAccountReport && !isArkAudio && targetProvider?.kind === 'openai-compatible') {
-          const issue = compatibleBlock(node, canvas, targetProvider, media.entry, warnings, media.catalogError, project);
+          const issue = compatibleBlock(node, canvas, targetProvider, media.entry, {
+            models: snapshot?.models ?? models, providers, warnings: snapshot?.warnings ?? warnings,
+            signedIn: signedIn || Boolean(snapshot?.models.some(item => item.providerKind === 'opendesign-account')),
+            incomplete: !canvas || Boolean(canvas.consistencyLock?.locked && !project?.entities) || (!snapshot && !opts.allowFallbackOnly),
+            preferredModelId: defaults?.[type as ModelModality],
+          }, media.catalogError, planned, project);
           if (issue) {
             blockedNodes.push(issue);
             continue;

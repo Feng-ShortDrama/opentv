@@ -1,0 +1,40 @@
+import type { explicitFrameIssue } from '../../shared/node-validation.ts';
+import type { VideoEditInputs } from '../workflows/execution-provider.ts';
+import type { BeforeVideoDispatch, VideoQueueStateEvent, VideoReceipt } from './opendesign.ts';
+
+export interface VideoGenerationRequest {
+  useModelResolution?: boolean;
+  useModelDuration?: boolean;
+  beforeDispatch?: BeforeVideoDispatch;
+  onDispatchRejected?: () => void;
+  onTerminalError?: (error: unknown) => void;
+  onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
+  requiredProviderId?: string;
+  onReceipt?: (receipt: VideoReceipt) => Promise<void>;
+  model?: string;
+  mode?: string;
+  nodeMode?: string;
+  videoEditInputs?: VideoEditInputs;
+  providerId?: string;
+  prompt: string;
+  image?: string | Buffer;
+  frameIssue?: ReturnType<typeof explicitFrameIssue>;
+  lastImage?: string | Buffer;
+  referenceImages?: Array<string | Buffer>;
+  video?: string | Buffer;
+  audio?: string | Buffer;
+  duration?: number;
+  resolution?: string;
+  aspectRatio?: string;
+  generateAudio?: boolean;
+  extraParams?: Record<string, unknown>;
+  saveToPath?: string;
+  idempotencyKey?: string;
+  queueTicket?: number;
+  queueMaxConcurrency?: number;
+  queueAbortSignal?: AbortSignal;
+  onQueueEntered?: () => void;
+  onProgress?: (status: string) => void | Promise<void>;
+  onProgressUpdate?: (progress: number, message?: string) => void;
+  signal?: AbortSignal;
+}

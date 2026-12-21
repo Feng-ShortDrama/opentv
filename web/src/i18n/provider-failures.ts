@@ -1,5 +1,7 @@
 import { isArkProvider } from '../../../shared/compatible-provider.ts';
 import { compatibleFailure, compatibleFailureMessage, isCompatibleKeyDisable } from '../../../shared/compatible-failure.ts';
+import type { ModelAdvice } from '../../../shared/model-alternatives.ts';
+import { formatModelAdvice } from '../../../shared/model-advice-copy.ts';
 import { getTranslations } from './index.ts';
 import type { ProviderConfig } from '../../../shared/types.ts';
 
@@ -36,4 +38,10 @@ export function compatibleBlockReason(input: Parameters<typeof compatibleFailure
   if (!failure) return;
   const messages = getTranslations(isZh ? 'zh-CN' : 'en-US').compatibleFailure;
   return compatibleFailureMessage(failure, messages, resolveProviderDisplayName(provider.id, provider, isZh));
+}
+
+export function describeCompatibleFailure(advice: ModelAdvice, provider: ProviderConfig, isZh: boolean) {
+  const messages = getTranslations(isZh ? 'zh-CN' : 'en-US');
+  const reason = compatibleFailureMessage(advice.failure, messages.compatibleFailure, resolveProviderDisplayName(provider.id, provider, isZh));
+  return formatModelAdvice(messages.modelAdvice, advice, provider.id, reason);
 }
