@@ -21,5 +21,7 @@ export function compatibleBlock(
   const name = provider.name?.trim() || provider.id;
   const reason = (['en-US', 'zh-CN'] as const)
     .map(locale => compatibleFailureMessage(failure, compatibleFailureCopy[locale], name)).join(' ');
-  return { nodeId: id, label: data.label, modality: type, failure, reason };
+  const size = failure.code === 'unsupported_spec' && settings.aspectRatio && settings.resolution
+    ? `${settings.aspectRatio} ${settings.resolution} ` : '';
+  return { nodeId: id, label: data.label, modality: type, failure, reason: size + reason };
 }

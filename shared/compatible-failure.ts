@@ -93,7 +93,8 @@ export function compatibleFailure(input: {
   const entry = model.available === false ? { ...model, available: true } : model;
   const { error, inputError } = compatibleImageSpec(id, baseUrl, entry, data, images);
   const scales = model.capabilities?.outscales;
-  if (mode === 'upscale' && data.outscale !== undefined && scales?.length && !scales.includes(data.outscale)) {
+  // A resolution-only endpoint can reject a fixed factor even if the saved model lists it.
+  if (mode === 'upscale' && data.outscale !== undefined && (error || (scales?.length && !scales.includes(data.outscale)))) {
     return { code: 'unsupported_scale', scale: data.outscale };
   }
   if (!error && inputError) return { code: 'missing_source' };
@@ -101,7 +102,9 @@ export function compatibleFailure(input: {
   const limit = mode === 'upscale' ? 1 : ark ? features?.capabilities.maxInputImages
     : Math.min(16, model.capabilities?.maxInputImages ?? 16);
   if (images && limit && images > limit) return { code: 'image_limit', limit };
-  if (!ark && mode !== 'upscale' && (images || mode === 'image-to-image')) return editFailure(model);
+  if (!ark && (images || mode === 'image-to-image') && !model.supportedModes?.includes('image-to-image')) {
+    return editFailure(model);
+  }
   const required = mode === 'upscale' ? mode : images || mode === 'image-to-image' ? 'image-to-image' : 'text-to-image';
   if (info && !model.supportedModes?.includes(required)) return { code: 'missing_endpoint' };
   return { code: 'unsupported_spec' };

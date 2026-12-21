@@ -220,10 +220,13 @@ const ark = { ...relay, id: 'volcengine-ark', baseUrl: 'https://ark.cn-beijing.v
 const [seedream, textOnly] = compatibleCatalog({ providerId: ark.id, baseUrl: ark.baseUrl },
   readCompatibleCatalog([{ id: 'doubao-seedream-5-0-pro-260915' }, { id: 'doubao-seedream-3-0-t2i-250415' }]));
 
-test('Seedream upscale uses output dimensions unless explicit scales are declared', async () => {
+test('Seedream upscale rejects a fixed factor and validates output dimensions separately', async () => {
   const params = request(seedream, 'upscale');
   params.providers = [ark];
   Object.assign(params.node.data, { outscale: 2, resolution: '2K' });
+  assert.deepEqual((await report(params))?.failure, { code: 'unsupported_scale', scale: 2 });
+  checkReason(params, /2×/, /2 倍/);
+  delete params.node.data.outscale;
   assert.equal(await report(params), undefined);
   params.node.data.resolution = '4K';
   assert.equal((await report(params))?.failure?.code, 'unsupported_spec');
@@ -413,7 +416,11 @@ test('an unwired Seedream upscale checks the custom scale list before asking for
   params.providers = [ark];
   Object.assign(params.node.data, { resolution: '2K', outscale: 8 });
   assert.deepEqual((await report(params))?.failure, { code: 'unsupported_scale', scale: 8 });
+  checkReason(params, /8×/, /8 倍/);
+  // Seedream's sender accepts output dimensions only, even when a saved model lists a factor.
   params.node.data.outscale = 4;
+  assert.deepEqual((await report(params))?.failure, { code: 'unsupported_scale', scale: 4 });
+  delete params.node.data.outscale;
   assert.equal(await report(params), undefined);
   assert.equal(compatibleFailure({
     provider: ark, model: entry, modality: 'image', data: params.node.data, images: 0, warnings: [],
