@@ -16,7 +16,7 @@ import {
 } from '../../shared/ui-preferences.ts';
 import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
-import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
+import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isBailianBaseUrl, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
 import { editInputs } from './compatible-image.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -111,7 +111,7 @@ import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
-import { generateCompatibleVideo } from './compatible-video.ts';
+import { generateOpenAICompatibleVideo } from './video-dispatch.ts';
 import { canResolveCompatibleVideo, checkProviderSupport, localFallback, pinnedCompatibleVideo } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
 import { localFailure } from './local-diagnostics.ts';
@@ -2999,7 +2999,7 @@ export class ProviderService {
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'video', model.id);
-    const videoMode = normalizeVideoMode(req.mode, model.id);
+    const videoMode = normalizeVideoMode(req.mode, model.id, Boolean(req.image || req.lastImage), isBailianBaseUrl(provider.baseUrl ?? ''));
     if (req.audio && videoMode === 'lipsync') assertLipsyncAudioSupport(model, provider);
     const referenceOnly = videoMode === 'reference-to-video';
     const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
@@ -3023,9 +3023,7 @@ export class ProviderService {
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
-      const result = await generateCompatibleVideo({
-        ...req, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
-      }, this.compatibleVideoTasks);
+      const result = await generateOpenAICompatibleVideo(req, provider, model.id, model, this.compatibleVideoTasks);
       return {
         modelId: model.id,
         providerId: provider.id,

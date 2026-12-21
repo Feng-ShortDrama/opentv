@@ -25,7 +25,7 @@ async function fingerprint(payload: string | FormData) {
 export async function submitVideoOnce(
   tasks: VideoSubmissions,
   opts: { baseUrl: string; apiKey?: string; idempotencyKey?: string; signal?: AbortSignal; onDispatchRejected?: () => void },
-  protocol: 'ark-video' | 'agnes-video' | 'openai-videos',
+  protocol: 'ark-video' | 'agnes-video' | 'openai-videos' | 'bailian-video',
   payload: string | FormData,
   submit: (rejected: () => void) => Promise<string>,
 ): Promise<string> {

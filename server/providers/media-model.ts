@@ -1,5 +1,6 @@
 import { localH3Model } from './local-video-models.ts';
 import { isArkProvider } from '../../shared/compatible-provider.ts';
+import { BAILIAN_VIDEO_SPECS, bailianVideoSpec, isBailianBaseUrl } from '../../shared/bailian.ts';
 import { matchOpenDesignModel } from '../../shared/model-capabilities.ts';
 import { findCuratedModel } from '../../shared/model-presets.ts';
 import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
@@ -8,6 +9,8 @@ export interface MediaRequest {
   model: string;
   providerId?: string;
   prefix?: string;
+  /** Soft route: use this provider only when its loaded catalog has a matching usable model. */
+  preferredProviderId?: string;
 }
 
 export function mediaRequest(providers: ProviderConfig[], modality: string, model?: string, providerId?: string): MediaRequest | undefined {
@@ -20,15 +23,41 @@ export function mediaRequest(providers: ProviderConfig[], modality: string, mode
   const slash = raw.indexOf('/');
   const first = slash > 0 ? raw.slice(0, slash) : '';
   const prefix = first && compatible(first) ? first : undefined;
+  const readyBailianId = !providerId && !prefix && bailianVideoSpec(raw)
+    ? providers.find(p => p.enabled && !p.credentialError && p.kind === 'openai-compatible' &&
+      isBailianBaseUrl(p.baseUrl) && (p.hasApiKey || Boolean(p.apiKey?.trim())))?.id
+    : undefined;
+  // Documented models are always advertised by a ready Bailian provider, so claim
+  // those aliases outright. Variants that only exist when a catalog lists them
+  // (e.g. AtlasCloud's happywan-prime alias) are a soft preference checked against
+  // the loaded models, so a Bailian provider without a matching model cannot win.
+  const exactBailianProviderId = readyBailianId && BAILIAN_VIDEO_SPECS.some(spec => spec.id === raw)
+    ? readyBailianId : undefined;
+  const preferredProviderId = readyBailianId && !exactBailianProviderId ? readyBailianId : undefined;
   if (!providerId || !compatible(providerId)) {
     if (providerId && providerId !== 'atlascloud' && providerId !== 'opendesign-account' && !prefix) return;
-    if (findCuratedModel(raw)?.modality === modality || /^(local\/|opendesign:|fal:|wavespeed:)/.test(raw)) return;
+    if (findCuratedModel(raw)?.modality === modality || /^(local\/|opendesign:|fal:|wavespeed:)/.test(raw)) {
+      if (exactBailianProviderId) return { model: raw, providerId: exactBailianProviderId, prefix };
+      return preferredProviderId ? { model: raw, prefix, preferredProviderId } : undefined;
+    }
   }
-  return { model: raw, providerId, prefix };
+  return {
+    model: raw,
+    providerId: exactBailianProviderId ?? providerId,
+    prefix,
+    ...(preferredProviderId ? { preferredProviderId } : {}),
+  };
 }
 
 export function matchMedia(models: ModelDescriptor[], modality: string, request: MediaRequest, incomplete = false, account: ModelDescriptor[] = []) {
-  const { model, providerId, prefix } = request;
+  const { model, prefix } = request;
+  let { providerId } = request;
+  if (!providerId && request.preferredProviderId) {
+    const lower = model.toLowerCase();
+    const usable = models.some(entry => entry.providerId === request.preferredProviderId && entry.modality === modality &&
+      entry.available !== false && (entry.id === model || entry.aliases?.some(alias => alias.toLowerCase() === lower)));
+    if (usable) providerId = request.preferredProviderId;
+  }
   if (!providerId && incomplete) return { model, providerId, entry: undefined, conflict: false };
   const candidates = models.filter(entry => entry.modality === modality && (!providerId || entry.providerId === providerId));
   // A keyless compatible endpoint can serve text and images, but cannot own a video job.
