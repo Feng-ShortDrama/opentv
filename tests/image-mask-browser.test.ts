@@ -70,6 +70,23 @@ for (const locale of ['zh-CN', 'en-US'] as const) test('image mask upload, previ
   await writeFile(file, scene(true));
   await page.waitForFunction(sel => (document.querySelector(sel) as HTMLImageElement)?.naturalWidth === 200, {}, row + ' > img');
   const input = await upload!.toElement('input');
+  let rejectUpload = true;
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    if (rejectUpload && request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/assets')) {
+      rejectUpload = false;
+      return void request.respond({ status: 500, contentType: 'application/json', body: '{}' });
+    }
+    void request.continue();
+  });
+  await input.uploadFile(file);
+  await page.waitForSelector('.otv-toast button');
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, locale + '-upload-error.png') });
+  assert.equal(rejectUpload, false);
+  const uploadFailure = { 'en-US': 'Upload failed', 'zh-CN': '上传失败，请稍后重试' };
+  assert.equal(await page.$eval('.otv-toast', el => el.textContent), uploadFailure[locale]);
+  assert.equal(await page.$(row + ' button img'), null);
+  await page.click('.otv-toast button');
   const attached = saved(true);
   await input.uploadFile(file);
   const preview = row + ' button img';

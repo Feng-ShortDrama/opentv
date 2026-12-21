@@ -57,7 +57,13 @@ export function DockImageMask({ node, model, busy, setBusy }: {
     const state = useAppStore.getState();
     setBusy(true);
     try {
-      if (!await validMask(file, source.current)) return state.pushToast(t.invalid + ' ' + t.hint, 'error');
+      let valid: boolean;
+      try {
+        valid = await validMask(file, source.current);
+      } catch {
+        return state.pushToast(t.invalid, 'error');
+      }
+      if (!valid) return state.pushToast(t.invalid + ' ' + t.hint, 'error');
       const asset = await state.uploadAsset(projectId, file, { category: 'image' });
       const current = useAppStore.getState();
       if (current.activeProjectId !== projectId || current.activeCanvasId !== canvas.id ||
@@ -67,7 +73,7 @@ export function DockImageMask({ node, model, busy, setBusy }: {
         imageCount: images.length, route: destination.route,
       } }, true, true);
     } catch {
-      state.pushToast(t.invalid, 'error');
+      state.pushToast('Upload failed', 'error');
     } finally {
       setBusy(false);
     }
