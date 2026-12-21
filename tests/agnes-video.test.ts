@@ -232,6 +232,7 @@ test('Preview resolves omitted canvas resolution to 1080p before submission', as
     node, models: [], providers: await service.listProviders(),
     accountStatus: null, modelsLoaded: false, modelWarnings: [], forExecution: true, isZh: false,
   });
+  assert.ok(loading.ready);
   assert.deepEqual(loading.videoSpec, availability.videoSpec);
   await executor.runNode(project.id, canvas.id, node.id, {
     requiredProviderId: providerId, expectedVideoSpecs: { [node.id]: availability.videoSpec },
