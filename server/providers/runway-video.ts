@@ -66,6 +66,7 @@ async function task(response: Response, signal: AbortSignal, rejected?: () => vo
   }
   const job = await response.json().catch(error => {
     signal.throwIfAborted();
+    if (error instanceof DOMException && error.name === 'TimeoutError') throw error;
     if (error instanceof TypeError && error.cause) throw error;
     throw new Error('Invalid Runway task response.');
   });
@@ -80,11 +81,12 @@ export async function generateRunwayVideo(opts: Options, tasks: VideoSubmissions
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) throw new Error('Install FFmpeg before generating Runway videos.');
   const version = { 'X-Runway-Version': '2024-11-06' };
-  const base = opts.baseUrl.trim().replace(/\/+$/, '');
+  // Equivalent spellings of the same origin must share the uncertain-submission guard.
+  const base = new URL(opts.baseUrl).href.replace(/\/+$/, '');
   signal.throwIfAborted();
   await opts.beforeDispatch?.();
   signal.throwIfAborted();
-  const id = await submitVideoOnce(tasks, opts, 'runway-video', body, async rejected => {
+  const id = await submitVideoOnce(tasks, { ...opts, baseUrl: base }, 'runway-video', body, async rejected => {
     const response = await compatibleFetch(base + '/image_to_video', {
       method: 'POST', headers: compatHeaders(opts.apiKey, { ...version, 'Content-Type': 'application/json' }),
       body, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),

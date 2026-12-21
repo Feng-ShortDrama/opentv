@@ -125,11 +125,16 @@ async function download(url: string, apiKey: string | undefined, signal: AbortSi
   return readBoundedResponse(response, 256 * 1024 * 1024);
 }
 
-export function assertCompatibleFrameMode(model: ModelDescriptor, issue?: VideoGenerationRequest['frameIssue'], ratio?: string) {
+export function assertCompatibleFrameMode(model: ModelDescriptor,
+  { mode, frameIssue: issue, aspectRatio }: Pick<VideoGenerationRequest, 'mode' | 'frameIssue' | 'aspectRatio'>) {
+  if (canonicalizeVideoMode(mode) !== 'first-last-frame') {
+    if (model.compatible?.protocol !== 'runway-video') return;
+    throw new NodeValidationError(validationMessage('video_flf_mode_required', 'en-US'), 'video_flf_mode_required');
+  }
   if (!model.supportsFirstLastFrame || !model.supportedModes?.includes('first-last-frame')) {
     throw new Error('Compatible video model does not support first-last-frame.');
   }
-  if (unsupportedRunwayRatio(model, ratio)) throw new NodeValidationError('Unsupported Runway aspect ratio. Choose 16:9 or 9:16.');
+  if (unsupportedRunwayRatio(model, aspectRatio)) throw new NodeValidationError('Unsupported Runway aspect ratio. Choose 16:9 or 9:16.');
   if (model.compatible?.protocol === 'runway-video' && issue) {
     throw new NodeValidationError(validationMessage(issue, 'en-US'), issue);
   }
@@ -167,7 +172,7 @@ export async function generateCompatibleVideo(opts: Options & { providerId: stri
     return generateArkVideo(request, tasks);
   }
   if (protocol === 'runway-video') {
-    assertCompatibleFrameMode(model, opts.frameIssue);
+    assertCompatibleFrameMode(model, { ...opts, mode: opts.mode ?? 'first-last-frame' });
     const { generateRunwayVideo } = await import('./runway-video.ts');
     return generateRunwayVideo(request, tasks);
   }

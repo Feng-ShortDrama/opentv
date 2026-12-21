@@ -37,7 +37,9 @@ export function matchMedia(models: readonly ModelDescriptor[], modality: string,
 
 export function compatibleVideoModel(models: readonly ModelDescriptor[] | undefined, raw?: string, providerId?: string) {
   const model = raw?.trim();
-  if (!model || !models) return;
+  if (!models) return;
+  if (!model) return providerId ? models.find(m => m.providerId === providerId &&
+    m.modality === 'video' && m.compatible?.providerDefault) : undefined;
   const channels = models.filter(m => m.providerKind === 'openai-compatible' || m.providerKind === 'atlascloud');
   const first = model.includes('/') ? model.split('/')[0] : undefined;
   const prefix = first && channels.some(m => m.providerId === first && m.providerKind === 'openai-compatible')

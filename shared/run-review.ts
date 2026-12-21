@@ -17,6 +17,7 @@ export interface RunRow {
   state: 'reuse' | 'run' | 'blocked';
   reason?: 'spec' | 'reference';
   current?: string;
+  aspectRatios?: string[];
   choices: RunChoice[];
 }
 export interface RunReview {
@@ -31,11 +32,11 @@ export interface RunConfirmation {
 
 export function reviewModel(node: CanvasNode, models: readonly ModelDescriptor[]) {
   const id = node.data.model;
-  if (!id) return;
   if (node.type === 'video') {
     const video = compatibleVideoModel(models, id, node.data.providerId);
     if (video?.compatible?.protocol === 'runway-video') return video;
   }
+  if (!id) return;
   const preset = findCuratedModel(id);
   const matches = (m: ModelDescriptor) => m.modality === node.type &&
     (!node.data.providerId || node.data.providerId === m.providerId);
@@ -64,7 +65,7 @@ export function reviewRow(canvas: CanvasDocument, node: CanvasNode, models: read
   const model = reviewModel(node, models);
   const ratio = node.data.aspectRatio ?? projectRatio;
   if (unsupportedRunwayRatio(model, ratio)) {
-    return { ...row, state: 'blocked', reason: 'spec', current: ratio };
+    return { ...row, state: 'blocked', reason: 'spec', current: ratio, aspectRatios: model?.capabilities?.aspectRatios };
   }
   // A single account video already has a confirmation for its resolved gateway defaults.
   const singleAccountVideo = targets.size === 1 && model?.providerKind === 'opendesign-account';

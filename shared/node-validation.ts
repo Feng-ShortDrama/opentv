@@ -1,3 +1,4 @@
+import videoErrorCopy from './video-error-copy.json' with { type: 'json' };
 import { compatibleVideoModel } from './media-model.ts';
 import { explicitFrameIssue, resolveFirstLastFrameEntries } from './video-frames.ts';
 export { explicitFrameIssue, resolveFirstLastFrameEntries } from './video-frames.ts';
@@ -62,6 +63,7 @@ export type NodeValidationReasonCode =
   | 'video_t2v_missing_prompt'
   | 'video_i2v_missing_first_frame'
   | 'video_frame_reference_conflict'
+  | 'video_flf_mode_required'
   | 'video_flf_missing_frames'
   | 'video_flf_missing_first_frame'
   | 'video_flf_missing_last_frame'
@@ -163,6 +165,10 @@ const VALIDATION_MESSAGES: Record<
   video_frame_reference_conflict: {
     zh: '图生视频不支持首帧或尾帧与参考图混用。请移除多余参考图、关闭角色一致性参考，或切换到多参考图模式（如 Magi-2 的全能参考）。',
     en: 'cannot mix first or last frames with reference images. Remove extra images, disable character references, or use reference-to-video (e.g. Magi-2).',
+  },
+  video_flf_mode_required: {
+    zh: videoErrorCopy.firstLastModeRequired['zh-CN'],
+    en: videoErrorCopy.firstLastModeRequired['en-US'],
   },
   video_flf_missing_frames: {
     zh: '首尾帧模式需要提供首帧和尾帧图片，请连接上游图片节点或上传首尾帧。',
@@ -1397,9 +1403,9 @@ export function validateCanvasNodeInputs(
   const videoMode = effectiveNode.type === 'video'
     ? resolveCanvasVideoMode(canvas, effectiveNode, imageEntries.length > 0) : undefined;
 
-  if (videoMode === 'first-last-frame' &&
+  if (videoMode &&
       compatibleVideoModel(options.models, effectiveNode.data.model, effectiveNode.data.providerId)?.compatible?.protocol === 'runway-video') {
-    const code = explicitFrameIssue(imageEntries);
+    const code = videoMode === 'first-last-frame' ? explicitFrameIssue(imageEntries) : 'video_flf_mode_required';
     if (code) return { nodeId: effectiveNode.id, nodeType: effectiveNode.type, code, mode: videoMode,
       message: validationMessage(code, options.locale ?? 'zh-CN') };
   }

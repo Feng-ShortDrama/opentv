@@ -36,6 +36,7 @@ export interface CompatibleModelInfo {
   source: 'manual' | 'catalog' | 'known' | 'name' | 'fallback';
   protocol: CompatibleProtocol;
   declared: CompatibleModelDeclaration;
+  providerDefault?: boolean;
   audioControl?: VideoAudioCapability;
 }
 

@@ -282,3 +282,141 @@ test('Runway closes non-success submission, lookup and download response bodies'
   for (; failAt < 3; failAt++) await assert.rejects(generateCompatibleVideo(options, new Map()), /HTTP 403/);
   assert.deepEqual(cancelled, [0, 1, 2]);
 });
+
+test('manual Runway models coexist with unbound video, image and audio routes without probing /models', async t => {
+  const { service } = await frameCase(t);
+  await service.upsertProvider({ id: 'atlascloud', enabled: false });
+  const relay = 'https://relay.example/v1';
+  await service.upsertProvider({ id: 'relay', kind: 'openai-compatible', baseUrl: relay, apiKey: options.apiKey });
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    requests.push(url);
+    return url === relay + '/models' ? Response.json({ data: [
+      { id: 'sora-2', type: 'video' }, { id: 'gpt-image-1' }, { id: 'tts-1' },
+    ] }) : new Response(null, { status: 404 });
+  });
+  const { warnings } = await service.listModelsWithWarnings({ refresh: true });
+  assert.deepEqual(warnings.filter(w => w.code === 'provider_catalog_failed'), []);
+  for (const id of [model, channel.providerId + '/' + model]) {
+    assert.equal((await service.resolveModel(id, 'video')).provider.id, channel.providerId);
+  }
+  for (const [id, type] of [['sora-2', 'video'], ['gpt-image-1', 'image'], ['tts-1', 'audio']] as const) {
+    assert.equal((await service.resolveModel(id, type)).provider.id, 'relay');
+  }
+  assert.ok(requests.length && requests.every(url => url === relay + '/models'));
+});
+
+test('Runway normalizes HTTPS origin and port without accepting alternate hosts or URL components', () => {
+  for (const baseUrl of ['HTTPS://API.DEV.RUNWAYML.COM:443/v1/', 'https://api.dev.runwayml.com:443/v1']) {
+    const [entry] = compatibleCatalog({ ...channel, baseUrl }, readCompatibleCatalog([{ id: model }]));
+    assert.equal(entry.compatible?.protocol, 'runway-video');
+  }
+  for (const baseUrl of ['https://user@api.dev.runwayml.com/v1', 'https://api.dev.runwayml.com:8443/v1',
+    channel.baseUrl + '?test', channel.baseUrl + '#test', channel.baseUrl + 'other']) {
+    const [entry] = compatibleCatalog({ ...channel, baseUrl }, readCompatibleCatalog([{ id: model, type: 'video' }]));
+    assert.equal(entry.available, false);
+  }
+});
+
+test('Runway preserves a submission body timeout and never resubmits the uncertain task', async t => {
+  const timeout = new DOMException('Reading the response timed out', 'TimeoutError');
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    start(controller) { controller.error(timeout); },
+  })));
+  const tasks = new Map();
+  const run = (baseUrl = options.baseUrl) => generateCompatibleVideo({ ...options, baseUrl, idempotencyKey: 'timeout' }, tasks);
+  await assert.rejects(run(), error => error === timeout);
+  await assert.rejects(run('https://API.DEV.RUNWAYML.COM:443/v1/'), /outcome unknown/);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('an explicit first port and local end role can name the same loop frame in either order', () => {
+  const start = { key: 'loop.png', targetHandle: 'first_frame' };
+  const end = { key: start.key, role: 'end_frame' as const };
+  for (const entries of [[start, end], [end, start]]) {
+    assert.equal(explicitFrameIssue(entries), undefined);
+    assert.deepEqual(resolveFirstLastFrameEntries(entries), { firstFrame: start, lastFrame: end });
+  }
+  assert.equal(resolveFirstLastFrameEntries([start, { key: start.key, role: 'reference' }]).lastFrame, undefined);
+  const roleStart = { key: start.key, role: 'first_frame' as const };
+  assert.deepEqual(resolveFirstLastFrameEntries([end, roleStart]), { firstFrame: roleStart, lastFrame: end });
+});
+
+test('direct Runway dispatch reports the same invalid ratio as workflow preflight', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+  await assert.rejects(generateCompatibleVideo({ ...options, aspectRatio: 'auto' }, new Map()),
+    { name: 'NodeValidationError', message: /aspect ratio/ });
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('a pinned Runway default preserves frame roles and specs in canvas and binding checks', async t => {
+  const { service, adapter, node, canvas, executor, store, project, submitted } = await frameCase(t);
+  await service.upsertProvider({ id: channel.providerId, defaultVideoModel: model });
+  const models = await service.listModels({ providerId: channel.providerId });
+  const data = { ...node.data, model: undefined };
+  const inputs = data.inputAssets!.map(asset => ({ ...asset, role: 'reference' as const }));
+  assert.equal(validateCanvasNodeInputs(canvas, { ...node, data: { ...data, inputAssets: inputs } }, { models })?.code,
+    'video_flf_missing_frames');
+  assert.equal(reviewRow(canvas, { ...node, data }, models, new Set([node.id]), '1:1').state, 'blocked');
+  await assert.rejects(adapter.validateMediaBindings([{ ...node, data: { ...data, inputAssets: inputs } }]),
+    { code: 'video_flf_missing_frames' });
+  await assert.rejects(adapter.validateMediaBindings([{ ...node, data: { ...data, durationSec: 5 } }]),
+    { name: 'ModelUnavailableError' });
+  await assert.rejects(adapter.validateMediaBindings([{ ...node, data: { ...data, aspectRatio: '1:1' } }]),
+    { name: 'NodeValidationError', message: /aspect ratio/ });
+  await adapter.validateMediaBindings([{ ...node, data }]);
+  await store.updateNode(project.id, canvas.id, node.id, { data: { model: '' } });
+  await executor.runNode(project.id, canvas.id, node.id);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].duration, 4);
+});
+
+async function plannedFrameCase(t: TestContext) {
+  const fixture = await frameCase(t);
+  const { service, adapter, project, canvas, store } = fixture;
+  await service.upsertProvider({ id: channel.providerId, defaultVideoModel: model });
+  await service.upsertProvider({ id: 'stills', kind: 'openai-compatible', baseUrl: 'https://stills.example/v1',
+    apiKey: options.apiKey });
+  t.mock.method(globalThis, 'fetch', async (url: string) => url.startsWith(channel.baseUrl)
+    ? new Response(null, { status: 404 }) : Response.json({ data: [{ id: 'gpt-image-1' }] }));
+  const generate = t.mock.method(adapter, 'generateImage', async () => { throw new Error('Upstream image dispatched'); });
+  const ids = [project.id, canvas.id] as const;
+  const { node: source } = await store.addNode(...ids, { type: 'image', data: {
+    providerId: 'stills', model: 'gpt-image-1', prompt: 'Still', mode: 'text-to-image',
+  } });
+  return { ...fixture, ids, source, generate };
+}
+
+for (const explicit of [true, false]) {
+  test('Runway preflight rejects non-frame modes before a paid upstream image with ' +
+    (explicit ? 'an explicit model' : 'the channel default'), async t => {
+    const { service, adapter, node, canvas, store, executor, ids, source, generate } = await plannedFrameCase(t);
+    const data = { ...node.data, model: explicit ? model : '', mode: 'image-to-video', inputAssets: [] };
+    await store.updateNode(...ids, node.id, { data });
+    await store.connectNodes(...ids, { source: source.id, target: node.id, targetHandle: 'first_frame' });
+    await assert.rejects(executor.runWorkflow(...ids, { all: true, concurrency: 1 }),
+      { name: 'NodeValidationError', message: /first-last-frame/i });
+    assert.equal(generate.mock.callCount(), 0);
+    const models = await service.listModels({ providerId: channel.providerId });
+    for (const mode of ['text-to-video', 'reference-to-video', 'image-to-video']) {
+      assert.equal(validateCanvasNodeInputs(canvas, { ...node, data: { ...data, mode } }, { models })?.code,
+        'video_flf_mode_required');
+      await assert.rejects(adapter.validateMediaBindings([{ ...node, data: { ...data, mode } }]),
+        { name: 'NodeValidationError', message: /first-last-frame/i });
+    }
+  });
+}
+
+test('invalid default frame specs never start a planned upstream image', async t => {
+  const { node, store, executor, ids, source, generate } = await plannedFrameCase(t);
+  const end = node.data.inputAssets![1];
+  await store.updateNode(...ids, node.id, { data: { model: '', inputAssets: [end], durationSec: 5 } });
+  await store.connectNodes(...ids, { source: source.id, target: node.id, targetHandle: 'first_frame' });
+  const run = () => executor.runWorkflow(...ids, { all: true, concurrency: 1 });
+  await assert.rejects(run(), { name: 'ModelUnavailableError', modelId: model });
+  await store.updateNode(...ids, node.id, { data: { durationSec: 4, aspectRatio: '1:1' } });
+  await assert.rejects(run(), { name: 'NodeValidationError', message: /aspect ratio/ });
+  await store.updateNode(...ids, node.id, { data: { aspectRatio: '16:9', inputAssets: [{ ...end, role: 'reference' }] } });
+  await assert.rejects(run(), { code: 'video_flf_missing_last_frame' });
+  assert.equal(generate.mock.callCount(), 0);
+});

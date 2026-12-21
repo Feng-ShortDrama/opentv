@@ -26,8 +26,10 @@ export function requiresCompatibleKey(id: string, baseUrl = ''): boolean {
   return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl) || isAgnesEndpoint(baseUrl) || isRunwayEndpoint(baseUrl);
 }
 
-function isRunwayEndpoint(baseUrl: string) {
-  return baseUrl.trim().replace(/\/+$/, '') === 'https://api.dev.runwayml.com/v1';
+export function isRunwayEndpoint(baseUrl: string) {
+  const url = URL.parse(baseUrl);
+  return Boolean(url && url.origin === 'https://api.dev.runwayml.com' && !url.username && !url.password &&
+    !url.href.includes('?') && !url.href.includes('#') && url.pathname.replace(/\/+$/, '') === '/v1');
 }
 
 function isAgnesEndpoint(baseUrl: string): boolean {

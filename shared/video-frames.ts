@@ -38,7 +38,7 @@ export function resolveFirstLastFrameEntries<
   const uniqueLegacy = dedupeByKey(legacyEntries);
 
   const explicitRoleEnd = legacyEntries.find((entry) => entry.role === 'end_frame');
-  const explicitRoleFirst = uniqueLegacy.find((entry) => entry.role === 'first_frame');
+  const explicitRoleFirst = legacyEntries.find((entry) => entry.role === 'first_frame');
 
   const endBoundaryKey = (handleLast ?? explicitRoleEnd)?.key;
   const firstFrame =
@@ -50,7 +50,7 @@ export function resolveFirstLastFrameEntries<
     (entry) =>
       entry.role === 'end_frame' &&
       entry !== firstFrame &&
-      (entry.key !== firstFrame?.key || firstFrame?.role === 'first_frame'),
+      (entry.key !== firstFrame?.key || firstFrame?.role === 'first_frame' || firstFrame?.targetHandle === 'first_frame'),
   );
 
   const lastFrame =

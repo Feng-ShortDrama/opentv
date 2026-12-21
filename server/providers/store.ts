@@ -57,7 +57,7 @@ import {
   reconcileNodeParamsForModel,
   speechVoiceState,
 } from '../../shared/model-capabilities.ts';
-import { type explicitFrameIssue, imageReferenceModelError, NodeValidationError, normalizeVideoMode } from '../../shared/node-validation.ts';
+import { explicitFrameIssue, imageReferenceModelError, NodeValidationError, normalizeVideoMode } from '../../shared/node-validation.ts';
 import { buildProviderConnectionFailure, classifyProviderConnectionError } from '../../shared/provider-errors.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import type {
@@ -1547,7 +1547,7 @@ export class ProviderService {
             providerId: p.id,
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
-            customModels: p.customModels,
+            customModels: p.customModels, defaultVideoModel: p.defaultVideoModel,
             retry: opts.retry === 'manual' && opts.retryProvider && opts.retryProvider !== p.id ? 'automatic' : opts.retry,
             forceRefresh: opts.refresh,
             signal: opts.signal,
@@ -3501,12 +3501,15 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           }
           continue;
         }
-        const checkVideoSpecs = rawModel && modeLower !== 'upscale' && (data.durationSec !== undefined || data.resolution);
+        const checkVideoSpecs = modeLower !== 'upscale' && (data.durationSec !== undefined || data.resolution);
         const inputs = context.videoInputs;
-        if (type === 'video' && (checkVideoSpecs || (checkCompatible &&
-            (context.mode === 'first-last-frame' || inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
+        if (type === 'video' && ((rawModel && checkVideoSpecs) || (checkCompatible &&
+            (rawModel || data.providerId || inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
           const { model, provider } = await resolveBinding();
-          if (context.mode === 'first-last-frame' && provider.kind === 'openai-compatible') assertCompatibleFrameMode(model, context.frameIssue, data.aspectRatio ?? context.aspectRatio);
+          if (provider.kind === 'openai-compatible') assertCompatibleFrameMode(model, {
+            mode: context.mode, aspectRatio: data.aspectRatio ?? context.aspectRatio,
+            frameIssue: context.frameIssue ?? (inputs ? undefined : explicitFrameIssue(data.inputAssets?.filter(a => a.kind === 'image') ?? [])),
+          });
           if (inputs) checkCompatibleLimits(model, inputs);
           // Account requests validate the confirmed settings against the final gateway payload.
           if (checkVideoSpecs && provider.kind !== 'opendesign-account' && videoChoices(data, model).length) {

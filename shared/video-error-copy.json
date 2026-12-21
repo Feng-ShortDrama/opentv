@@ -1,4 +1,8 @@
 {
+  "firstLastModeRequired": {
+    "zh-CN": "请切换到首尾帧模式，并为当前模型提供首帧和尾帧图片。",
+    "en-US": "Select first-last-frame mode and provide both images for this model."
+  },
   "videoDownloadFailed": {
     "zh-CN": "视频已生成但下载失败，可恢复或重试",
     "en-US": "The video was generated, but downloading failed. Recover or retry."
