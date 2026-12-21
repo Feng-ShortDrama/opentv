@@ -1,3 +1,4 @@
+import { localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
 import { localImageMessage } from '../i18n/local-image.ts';
 import { extractRequiredCredits, localH3WeightMessage, requiredCreditsLabel } from '../../../shared/media-limit.ts';
 import type { TranslationDict } from '../i18n/index.ts';
@@ -200,7 +201,7 @@ export function formatUserError(
   opts?: FormatUserErrorOptions,
 ): string {
   const isZh = locale === 'zh-CN';
-  const raw = extractRawMessage(input);
+  const raw = localizeWorkflowSummary(extractRawMessage(input), locale);
   const weights = localImageMessage(raw, locale) ?? localH3WeightMessage(raw, isZh);
   if (weights) return weights;
   const context = opts?.context ?? 'general';

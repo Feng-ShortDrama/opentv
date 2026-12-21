@@ -275,9 +275,14 @@ test('a saved alias never silently switches to another server', async t => {
   await assert.rejects(service.resolveModel(model, 'image'), /Ambiguous/);
   await service.upsertProvider({ ...provider, id: 'retired', enabled: false });
   for (const id of ['retired', 'removed']) {
-    await assert.rejects(service.generateImage({ model, providerId: id, prompt: 'synthetic' }), /disabled|unavailable/);
-    await assert.rejects(service.resolveNodeModelBinding({ nodeType: 'image', model, providerId: id }), /disabled|unavailable/);
+    const expected = id === 'retired' ? { code: 'local_image_engine_not_ready' } : /disabled|unavailable/;
+    await assert.rejects(service.generateImage({ model, providerId: id, prompt: 'synthetic' }), expected);
+    await assert.rejects(service.resolveNodeModelBinding({ nodeType: 'image', model, providerId: id }), expected);
   }
+  await service.upsertProvider({ ...provider, id: 'retired', enabled: false,
+    customModels: [{ ...compatible.customModels[0], providerId: 'retired', providerKind: 'local-video' }] });
+  await assert.rejects(service.generateImage({ model, providerId: 'retired', prompt: 'synthetic' }),
+    { name: 'MissingProviderCredentialsError' });
   assert.deepEqual(requests, ['localhost:1234', 'localhost:1234']);
 });
 

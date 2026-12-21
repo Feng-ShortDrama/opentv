@@ -1105,7 +1105,7 @@ export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Pro
 
 export function preflightLocalImage(opts: Pick<LocalImageGenerationOptions, 'notes' | 'baseUrl' | 'apiKey'>, edit: boolean, signal?: AbortSignal) {
   const engine = detectLocalVideoEngine(opts);
-  const baseUrl = cleanHttpBaseUrl(opts.baseUrl || (engine === 'tela' ? DEFAULT_TELA_URL : undefined));
+  const baseUrl = cleanHttpBaseUrl(opts.baseUrl?.trim() || (engine === 'tela' ? DEFAULT_TELA_URL : undefined));
   return checkLocalImageEndpoint(engine, baseUrl, buildAuthHeaders(opts.apiKey), edit, signal);
 }
 

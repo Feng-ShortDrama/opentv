@@ -1698,10 +1698,10 @@ export class ProviderService {
       return { model: runwayModel, provider: (await import('./runway.ts')).runwayProvider(providers, rawId, explicitProviderId) };
     }
     if (!rawId && (fallbackModality === 'image' || fallbackModality === 'video')) {
-      const selected = providers.find(p => p.enabled && p.id === explicitProviderId);
-      if (selected?.kind === 'openai-compatible') {
-        const defaults = { image: selected.defaultImageModel, video: selected.defaultVideoModel };
-        rawId = defaults[fallbackModality]?.trim() ?? '';
+      const selected = providers.find(p => p.id === explicitProviderId);
+      if (selected?.kind === 'local-video' && fallbackModality === 'image') checkProviderSupport(selected, 'image');
+      if (selected?.enabled && selected.kind === 'openai-compatible') {
+        rawId = (fallbackModality === 'image' ? selected.defaultImageModel : selected.defaultVideoModel)?.trim() ?? '';
         if (!rawId) {
           if (missingArkKey(providers, fallbackModality, rawId, selected.id)) throw new MissingArkCredentialsError();
           throw new MissingProviderCredentialsError(missingMediaModel(selected.id, fallbackModality, rawId));
