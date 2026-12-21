@@ -1,11 +1,15 @@
+import type { ModelAdvice } from '../../shared/model-alternatives.ts';
+
 export class ModelUnavailableError extends Error {
   readonly modelId: string;
   readonly alternatives: string[];
-  constructor(modelId: string, message: string, alternatives: string[] = []) {
+  readonly advice?: ModelAdvice;
+  constructor(modelId: string, message: string, alternatives: string[] = [], advice?: ModelAdvice) {
     super(message);
     this.name = 'ModelUnavailableError';
     this.modelId = modelId;
     this.alternatives = alternatives;
+    this.advice = advice;
   }
 }
 

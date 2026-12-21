@@ -12,7 +12,7 @@ export function upscalePatch(existingNode: CanvasNode, dataPatch: Partial<Canvas
       dataPatch = existingNode.type === 'image'
         ? { ...dataPatch, resolution: undefined, outscale: dataPatch.outscale ?? 2 }
         : { ...dataPatch, resolution: '1080p' };
-    } else if (!upscaler && existingNode.data.outscale !== undefined) {
+    } else if (!upscaler && existingNode.data.outscale !== undefined && !Object.hasOwn(dataPatch, 'outscale')) {
       dataPatch = { ...dataPatch, outscale: undefined };
     }
   }

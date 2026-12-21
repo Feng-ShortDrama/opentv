@@ -641,3 +641,15 @@
   color: var(--otv-text-2);
   font-size: var(--od-text-step-10);
 }
+
+.otv-visual-dock:has(.otv-model-alternative) {
+  height: 258px;
+}
+
+.otv-model-alternative {
+  overflow-wrap: anywhere;
+}
+
+.otv-visual-dock:has(.otv-model-alternative) .otv-dock-composer-box {
+  min-height: 76px;
+}

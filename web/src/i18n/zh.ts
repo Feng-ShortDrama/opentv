@@ -1,4 +1,5 @@
 import { compatibleFailureCopy } from '../../../shared/compatible-failure.ts';
+import { modelAdviceCopy } from '../../../shared/model-advice-copy.ts';
 import { zhRemakeInput } from './remake-input.ts';
 import { mcpZh } from './mcp-session.ts';
 import { zhTelemetry } from './telemetry.ts';
@@ -47,6 +48,7 @@ export const zh = {
     retry: '重试',
     restart: '重新开始登录',
   },
+  modelAdvice: modelAdviceCopy['zh-CN'],
   invalidScultaOutput: (format: string) => `生成的 ${format} 文件格式无效，未保存。请检查建模工具版本后重试。`,
   emptyScultaOutput: (format: string) => `生成的 ${format} 文件为空，未保存。请检查模型后重试。`,
   modelDeclaration: {

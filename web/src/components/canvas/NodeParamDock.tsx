@@ -5,6 +5,7 @@ import { timelineStitchOptions } from '../workbenches/videoeditor/timelinePrefli
 import { connectedStitchHint, StitchNotice } from '../common/StitchNotice';
 import { DockImageMask } from './DockImageMask';
 import { LoginButton } from '../common/LoginButton';
+import { alternativeModelPatch } from '../../../../shared/model-alternatives.ts';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { PortalContainer } from '../../productRoot';
 import { isArkVideoModel } from '@shared/compatible-provider';
@@ -1146,6 +1147,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   ]);
 
   const nodeModelCheck = useNodeRunAvailability(node);
+  const alternative = !nodeModelCheck.ready && nodeModelCheck.alternatives?.[0];
   const catalogPending = !nodeModelCheck.ready && nodeModelCheck.kind === 'catalog_pending';
   const catalogLabel = nodeModelCheck.catalogState === 'loading'
     ? (isZh ? '正在检查模型' : 'Checking model')
@@ -3378,7 +3380,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         {!nodeModelCheck.ready && !catalogPending && (
           <div
             data-testid="dock-model-unavailable-banner"
-            className="otv-dock-status-banner"
+            className={cn('otv-dock-status-banner', alternative && 'otv-model-alternative')}
           >
             <div className="otv-muted">{nodeModelCheck.reason}</div>
             <div className="otv-dock-status-banner-actions">
@@ -3391,22 +3393,21 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 >
                   {isZh ? '登录 OpenDesign' : 'Sign in'}
                 </LoginButton>
+              ) : alternative ? (
+                <Button type="button" variant="primary" size="xs" data-testid="switch-alternative-model" onClick={() => {
+                  updateNode(node.id, alternativeModelPatch(alternative, node.data), true, true);
+                }}>
+                  {translations.modelAdvice.select}
+                </Button>
               ) : nodeModelCheck.suggestedModel ? (
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="xs"
-                  onClick={() => {
-                    const target = nodeModelCheck.suggestedModel!;
-                    // An automatic model suggestion never confirms a carried speech ID.
-                    const selection = { model: target.id, providerId: target.providerId };
-                    const reconciled = node.type === 'audio' ? {} : reconcileDockParams({ ...node.data, ...selection }, target);
-                    updateNode(node.id, { ...selection, ...reconciled });
-                  }}
-                >
-                  {isZh
-                    ? `切换为 ${nodeModelCheck.suggestedModel.displayName}`
-                    : `Switch to ${nodeModelCheck.suggestedModel.displayName}`}
+                <Button type="button" variant="primary" size="xs" onClick={() => {
+                  const target = nodeModelCheck.suggestedModel!;
+                  // An automatic model suggestion never confirms a carried speech ID.
+                  const selection = { model: target.id, providerId: target.providerId };
+                  const reconciled = node.type === 'audio' ? {} : reconcileDockParams({ ...node.data, ...selection }, target);
+                  updateNode(node.id, { ...selection, ...reconciled });
+                }}>
+                  {isZh ? `切换为 ${nodeModelCheck.suggestedModel.displayName}` : `Switch to ${nodeModelCheck.suggestedModel.displayName}`}
                 </Button>
               ) : (
                 <Button
@@ -3423,9 +3424,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               )}
               {nodeModelCheck.canSwitchWorkspace && (
                 <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
+                  type="button" variant="outline" size="xs"
                   data-testid="dock-switch-workspace-btn"
                   onClick={() => openSettings('account')}
                 >

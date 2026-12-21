@@ -95,6 +95,7 @@ export async function evaluateNodesForRun(
     node,
     availability: evaluateCanvasNodeAvailability({
       forExecution: true,
+      preferredModelId: node.type === 'image' || node.type === 'audio' || node.type === 'video' ? userSettings.defaultModels?.[node.type] : undefined,
       node,
       canvas,
       plannedNodeIds,
