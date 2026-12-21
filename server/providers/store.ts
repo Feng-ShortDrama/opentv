@@ -21,7 +21,6 @@ import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey, sameCompatibleGateway } from '../../shared/compatible-provider.ts';
 import { isMusicTrack, supportsCompatibleMusic } from './compatible-music.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
-import { editInputs } from './compatible-image.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -119,14 +118,12 @@ import type { VideoReceipt, VideoOrderUpdate } from './media-recovery.ts';
 import { assertCompatibleFrameMode, generateCompatibleVideo, recoverCompatibleVideo } from './compatible-video.ts';
 import { canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, endpointChanged, isConfigured, localFallback, pinnedCompatibleVideo, sanitizeProviderForClient, withDefaultKey } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
+import { unavailableLocalImage } from './local-image.ts';
 import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
 import {
-  DEFAULT_LOCAL_H3_URL,
-  detectLocalVideoEngine,
-  generateLocalImage, generateLocalVideo,
-  listLocalVideoModels,
-  testLocalVideoConnection,
+  DEFAULT_LOCAL_H3_URL, detectLocalVideoEngine, generateLocalImage, generateLocalVideo,
+  listLocalVideoModels, preflightLocalImage, testLocalVideoConnection,
 } from './local-video.ts';
 import {
   clearOpenDesignCaches, withWorkflowAccount, hasWorkflowAccount,
@@ -310,6 +307,7 @@ export interface MediaAssetBuffer {
 
 export interface MediaGenerationResult {
   imageEdited?: boolean;
+  imageSizeOmitted?: boolean;
   voiceId?: string;
   modelId: string;
   providerId: string;
@@ -1649,7 +1647,7 @@ export class ProviderService {
       if (type === 'audio' && audioMode && (channel?.kind === 'openai-compatible' || match.entry?.providerKind === 'openai-compatible')) {
         assertCompatibleMusicMode(match.entry, audioMode, request.model);
       }
-      return match;
+      return { ...match, catalogError: !match.entry && !!match.providerId && failed.has(match.providerId) };
     };
   }
 
@@ -1675,10 +1673,10 @@ export class ProviderService {
       return { model: runwayModel, provider: (await import('./runway.ts')).runwayProvider(providers, rawId, explicitProviderId) };
     }
     if (!rawId && (fallbackModality === 'image' || fallbackModality === 'video')) {
-      const selected = providers.find(p => p.enabled && p.id === explicitProviderId);
-      if (selected?.kind === 'openai-compatible') {
-        const defaults = { image: selected.defaultImageModel, video: selected.defaultVideoModel };
-        rawId = defaults[fallbackModality]?.trim() ?? '';
+      const selected = providers.find(p => p.id === explicitProviderId);
+      if (selected?.kind === 'local-video' && fallbackModality === 'image') checkProviderSupport(selected, 'image');
+      if (selected?.enabled && selected.kind === 'openai-compatible') {
+        rawId = (fallbackModality === 'image' ? selected.defaultImageModel : selected.defaultVideoModel)?.trim() ?? '';
         if (!rawId) {
           if (missingArkKey(providers, fallbackModality, rawId, selected.id)) throw new MissingArkCredentialsError();
           throw new MissingProviderCredentialsError(missingMediaModel(selected.id, fallbackModality, rawId));
@@ -1697,6 +1695,7 @@ export class ProviderService {
     const enabled = providers.filter(p => p.enabled && (!requireProvider || p.id === explicitProviderId)
       && (!localOnly || p.kind === 'local-video'));
     if (localOnly && !enabled.length) {
+      if (localModel?.id === 'local/minimax-h3-image' && fallbackModality === 'image') unavailableLocalImage();
       throw new MissingProviderCredentialsError('Local model requires an enabled local-video provider. No fallback is authorized.');
     }
     if (localOnly) {
@@ -1891,7 +1890,7 @@ export class ProviderService {
       throw new UnavailableSessionModelError(rawId);
     }
 
-    if (requireProvider && pinned?.kind === 'local-video') {
+    if (pinned?.kind === 'local-video' && (requireProvider || (!rawId && fallbackModality === 'image'))) {
       if (!rawId) {
         const preferred = fallbackModality === 'video' ? pinned.defaultVideoModel : pinned.defaultImageModel;
         const model = allModels.find(m => m.id === preferred && isModelAvailable(m)) ?? allModels.find(isModelAvailable);
@@ -2803,7 +2802,8 @@ export class ProviderService {
     // dispatch hook, so an unsupported request never consumes a receipt.
     if (provider.kind === 'imagineart') await validateImagineArtImage(provider, model, req);
     // OpenDesign validates the catalog and uploads references before submitting a task.
-    if (provider.kind !== 'opendesign-account' && provider.kind !== 'openai-compatible') await req.beforeDispatch?.();
+    // Local video runs the hook itself once its inputs are validated.
+    if (provider.kind !== 'opendesign-account' && provider.kind !== 'openai-compatible' && provider.kind !== 'local-video') await req.beforeDispatch?.();
 
     if (req.referenceImages?.length && provider.kind !== 'openai-compatible') {
       for (const ref of req.referenceImages) {
@@ -2890,10 +2890,10 @@ export class ProviderService {
       });
       const outputs = await saveOutputIfRequested(imgs, req.saveToPath);
       return {
-        imageEdited: Boolean(req.referenceImages?.length), modelId: model.id,
-        providerId: provider.id,
-        estimatedCostUsd: 0,
-        outputs,
+        imageEdited: Boolean(req.referenceImages?.length),
+        ...(model.capabilities?.omitSizeOnAuto && req.aspectRatio === 'auto' && { imageSizeOmitted: true }),
+        modelId: model.id, providerId: provider.id,
+        estimatedCostUsd: 0, outputs,
       };
     }
 
@@ -2947,15 +2947,10 @@ export class ProviderService {
 
     if (provider.kind === 'local-video') {
       const res = await generateLocalImage({
-        baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
-        apiKey: provider.apiKey,
-        notes: provider.notes,
-        model: model.id,
-        prompt: req.prompt,
-        aspectRatio: req.aspectRatio,
-        resolution: req.resolution, referenceImages: req.referenceImages,
-        signal: req.signal,
-        onProgress: req.onProgress,
+        baseUrl: provider.baseUrl, apiKey: provider.apiKey, notes: provider.notes,
+        model: model.id, prompt: req.prompt, aspectRatio: req.aspectRatio, resolution: req.resolution,
+        referenceImages: req.referenceImages, signal: req.signal,
+        beforeDispatch: req.beforeDispatch, onProgress: req.onProgress,
       });
       const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
       return {
@@ -3425,6 +3420,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       nodes: CanvasNode[],
       signal?: AbortSignal,
       contexts?: ReadonlyMap<string, ResolveModelContext>,
+      workflowPreflight = false,
     ) {
       const providers = await service.listProviders();
       const atlasHasKey = providers.some(p => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
@@ -3479,8 +3475,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           }
           continue;
         }
-        // Dynamic account models and aliases are only known after resolution.
-        // Reuse the binding, including planned upstream images, without loading the full catalog.
+        // Resolve aliases and provider defaults before probing the actual route.
         const resolveBinding = async () => {
           const binding = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
           if (type === 'image' && context.hasReferenceImages) {
@@ -3488,24 +3483,30 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           }
           return binding;
         };
-        // Resolve every image with direct inputs before any upstream dispatch, including
-        // AtlasCloud BYOK and bare media catalog IDs. Compatible routes also check sizes.
+        // Direct inputs must be checked before any upstream dispatch, even on bare catalog IDs.
         const checkCompatible = compatibleProviders.length && !rawModel.startsWith('opendesign:') &&
           (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
             compatibleProviders.some(provider => provider.id === data.providerId));
-        if (type === 'image' && (context.hasReferenceImages || context.consistencyImagePaths?.length || checkCompatible)) {
+        const localImage = workflowPreflight && (localH3Model(rawModel)?.modality === 'image' ||
+          (!rawModel && providers.some(p => p.id === data.providerId && p.kind === 'local-video')));
+        if (type === 'image' && (localImage || context.hasReferenceImages || context.consistencyImagePaths?.length || checkCompatible)) {
           const key = JSON.stringify([data.providerId, rawModel, context.mode, context.hasReferenceImages, context.requireProvider]);
           const binding = imageBindings.get(key) ?? await resolveBinding();
           imageBindings.set(key, binding);
-          if (binding.provider.kind === 'openai-compatible') {
-            const paths = withConsistencyImages(binding.model, binding.provider, context.imagePaths, context.consistencyImagePaths);
+          const paths = withConsistencyImages(binding.model, binding.provider, context.imagePaths, context.consistencyImagePaths);
+          if (workflowPreflight && binding.provider.kind === 'local-video' && binding.model.id === 'local/minimax-h3-image') {
+            const edit = Boolean(context.hasReferenceImages || paths?.length);
+            const probe = JSON.stringify(['local-image', binding.provider.id, edit]);
+            if (!checked.has(probe)) await preflightLocalImage(binding.provider, edit, signal);
+            checked.add(probe);
+          } else if (binding.provider.kind === 'openai-compatible') {
             if (context.missingImageInput) throw new ModelUnavailableError(binding.model.id, 'Missing source image. 请检查原图文件或先生成上游图片。');
             checkCompatibleLimits(binding.model, { referenceImages: paths });
             const { error, edit } = compatibleImageSpec(binding.provider.id, binding.provider.baseUrl ?? '', binding.model,
               { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio }, paths?.length);
             if (error) throw new ModelUnavailableError(binding.model.id, error);
             const existing = paths?.filter(path => !path.startsWith('__planned_image__:')) ?? [];
-            if (edit) await editInputs(existing, edit === 'json', signal);
+            if (edit) await (await import('./compatible-image.ts')).editInputs(existing, edit === 'json', signal);
             else for (const path of existing) await arkImageInput(path, true);
           }
           continue;
@@ -3647,13 +3648,12 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       });
       return {
         outputs: res.outputs.map((o) => ({
-          buffer: o.buffer,
-          mimeType: o.mimeType,
-          url: o.sourceUrl,
+          buffer: o.buffer, mimeType: o.mimeType, url: o.sourceUrl,
         })),
         model: res.modelId,
         providerId: res.providerId,
         imageEdited: res.imageEdited,
+        imageSizeOmitted: res.imageSizeOmitted,
         costUsd: res.estimatedCostUsd,
       };
     },

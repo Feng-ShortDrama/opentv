@@ -497,6 +497,7 @@ export async function runWorkflow(
       }
     }
   }
+  const clearedCanvas = get().canvases[targetKey];
   const rollbackClearedErrors = () => {
     if (clearedErrorSnapshots.size === 0 || !onTarget() || hasUnsavedChanges(targetKey)) return;
     set((state) => {
@@ -584,6 +585,9 @@ export async function runWorkflow(
       refreshRemoteCanvas(activeProjectId, activeCanvasId, true);
       get().pushToast(msg, 'warning');
       return;
+    }
+    if (typeof detail?.code === 'string' && detail.code.startsWith('local_image_') && get().canvases[targetKey] === clearedCanvas) {
+      rollbackClearedErrors();
     }
     if (detail?.code === 'node_validation_error') {
       rollbackClearedErrors();

@@ -9,8 +9,7 @@ import {
   templateReferenceCount,
 } from '../../shared/account-models.ts';
 import { isArkProvider, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
-import { compatibleImageCount } from '../../shared/compatible-image-inputs.ts';
-import { compatibleImageSpec } from '../../shared/ark-image.ts';
+import type { CompatibleFailure } from '../../shared/compatible-failure.ts';
 import {
   canonicalizeAudioRequest,
   getSpeechVoices,
@@ -24,7 +23,7 @@ import {
   speechVoiceState,
 } from '../../shared/model-capabilities.ts';
 import { CURATED_MODELS, findCuratedModel, resolveModelAlias } from '../../shared/model-presets.ts';
-import type { CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from '../../shared/types.ts';
+import type { CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProjectMetadata, ProviderConfig } from '../../shared/types.ts';
 import { mediaRequest, missingMediaModel, type MediaRequest } from '../providers/media-model.ts';
 import type { ProviderService } from '../providers/store.ts';
 
@@ -33,6 +32,7 @@ export interface BlockedNode {
   label: string;
   modality: ModelModality;
   reason: string;
+  failure?: CompatibleFailure;
 }
 
 async function loadMedia(service: ProviderService, providers: ProviderConfig[], inputs: Partial<CanvasNodeData>[], account?: ModelDescriptor[]) {
@@ -93,7 +93,11 @@ export async function loadGraphModels(
           (modality === 'text' ? w.code === 'text_catalog_failed' : w.code === 'media_catalog_failed')) &&
         (!w.modality || w.modality === modality),
     );
-  const select = await loadMedia(service, providers, inputs, loadAccountCatalog ? models : undefined);
+  // Load report-only checks with the graph snapshot to keep report() synchronous during mutations.
+  const [select, { compatibleBlock }] = await Promise.all([
+    loadMedia(service, providers, inputs, loadAccountCatalog ? models : undefined),
+    import('./compatible-report.ts'),
+  ]);
   const defaults = account ? (await service.getUserSettings()).defaultModels : undefined;
 
   function bind(type: NodeType, data: Partial<CanvasNodeData>, allowAlternative = true, allowUnsupportedExternal = false) {
@@ -195,7 +199,8 @@ export async function loadGraphModels(
     return changed;
   }
 
-  function report(nodes: CanvasNode[], canvas?: Pick<CanvasDocument, 'nodes' | 'edges'>) {
+  function report(nodes: CanvasNode[], canvas?: Pick<CanvasDocument, 'nodes' | 'edges' | 'consistencyLock'>,
+    project?: Pick<ProjectMetadata, 'aspectRatio' | 'entities'>) {
     const blockedNodes: BlockedNode[] = [];
     function checkVoice(nodeId: string, data: CanvasNodeData, model: ModelDescriptor) {
       if (model.modality !== 'audio' || !model.categories.includes('TEXT-TO-SPEECH')) return;
@@ -211,46 +216,36 @@ export async function loadGraphModels(
       const request = (type === 'image' || type === 'video' || type === 'audio') && mediaRequest(providers, type, data.model, data.providerId);
       if (request) {
         const media = select(type, request);
-        if (!isModelAvailable(media.entry)) {
-          // For signed-in OpenDesign accounts with a bare (provider-less) template image/video model,
-          // let unresolved preset/template models fall through to the OpenDesign catalog guidance below.
-          if (account && type !== 'audio' && !request.providerId && !request.prefix) {
-            // fall through to account catalog reporting
-          } else {
-          const targetProviderId = media.providerId ?? request.providerId;
-          const targetProvider = targetProviderId
-            ? providers.find(provider => provider.id === targetProviderId)
-            : undefined;
-          const isArkAudio = type === 'audio' && isArkProvider(targetProviderId ?? '', targetProvider?.baseUrl ?? '');
-          const compatNeedsKey =
-            !isArkAudio &&
-            targetProvider?.kind === 'openai-compatible' &&
-            requiresCompatibleKey(targetProvider.id, targetProvider.baseUrl ?? '');
-          const missingCompatKey = Boolean(compatNeedsKey && !targetProvider?.hasApiKey);
-          const disabledCompat = Boolean(!isArkAudio && targetProvider?.kind === 'openai-compatible' && !targetProvider.enabled && !missingCompatKey);
-          blockedNodes.push({
-            nodeId: id,
-            label: data.label,
-            modality: type as ModelModality,
-            reason: missingArkKey(providers, type, media.model, media.providerId)
-              ? '请在模型供应商设置中启用火山方舟（Volcengine Ark）并配置 API Key。'
-              : missingCompatKey && targetProvider
-                ? `${targetProvider.name} API key is missing. 请在模型供应商设置中启用 ${targetProvider.name} 并配置 API Key。`
-                : disabledCompat && targetProvider
-                  ? `${targetProvider.name} is disabled. 请在模型供应商设置中启用 ${targetProvider.name}。`
-                  : missingMediaModel(media.providerId, type, media.model),
-          });
-          continue;
+        const targetProviderId = media.providerId ?? request.providerId;
+        const targetProvider = providers.find(provider => provider.id === targetProviderId);
+        const isArkAudio = type === 'audio' && isArkProvider(targetProviderId ?? '', targetProvider?.baseUrl ?? '');
+        // An unavailable namesake on a relay must leave bare image/video nodes to the account catalog.
+        const useAccountReport = account && type !== 'audio' && !request.providerId && !request.prefix && !isModelAvailable(media.entry);
+        if (!useAccountReport && !isArkAudio && targetProvider?.kind === 'openai-compatible') {
+          const issue = compatibleBlock(node, canvas, targetProvider, media.entry, warnings, media.catalogError, project);
+          if (issue) {
+            blockedNodes.push(issue);
+            continue;
           }
-        } else if (type === 'audio' && media.entry) {
-          checkVoice(id, data, media.entry);
-          continue;
-        } else if (type === 'image' && media.entry?.providerKind === 'openai-compatible') {
-          const baseUrl = providers.find(provider => provider.id === media.providerId)?.baseUrl ?? '';
-          const { error } = compatibleImageSpec(media.entry.providerId, baseUrl, media.entry, data, compatibleImageCount(node, canvas));
-          if (error) blockedNodes.push({ nodeId: id, label: data.label, modality: type, reason: error });
-          continue;
-        } else {
+          // A retained key-only disable may have cleared since discovery.
+          if (media.entry) {
+            if (type === 'audio') checkVoice(id, data, media.entry);
+            continue;
+          }
+        }
+        if (!useAccountReport) {
+          if (!isModelAvailable(media.entry)) {
+            blockedNodes.push({
+              nodeId: id,
+              label: data.label,
+              modality: type as ModelModality,
+              reason: missingArkKey(providers, type, media.model, media.providerId)
+                ? '请在模型供应商设置中启用火山方舟（Volcengine Ark）并配置 API Key。'
+                : missingMediaModel(media.providerId, type, media.model),
+            });
+          } else if (type === 'audio' && media.entry) {
+            checkVoice(id, data, media.entry);
+          }
           continue;
         }
       }

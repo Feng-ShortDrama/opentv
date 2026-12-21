@@ -1,3 +1,4 @@
+import { compatibleBlockReason, resolveProviderDisplayName } from '../../i18n/provider-failures.ts';
 import { runwayDuration } from '../../../../shared/media-model.ts';
 import {
   accountModality,
@@ -5,6 +6,7 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../../../shared/account-models.ts';
+import { imageAspectRatio } from '../../../../shared/image-ratios.ts';
 import { compatibleImageCount } from '../../../../shared/compatible-image-inputs.ts';
 import { compatibleImageSpec } from '../../../../shared/ark-image.ts';
 import {
@@ -77,6 +79,7 @@ export type NodeModelAvailability =
 
 export interface EvaluateNodeModelAvailabilityInput {
   canvas?: CanvasDocument;
+  projectAspectRatio?: CanvasNode['data']['aspectRatio'];
   plannedNodeIds?: ReadonlySet<string>;
   entities?: readonly StoryEntity[];
   node: CanvasNode;
@@ -280,26 +283,6 @@ function isByokProviderConfigured(provider: ProviderConfig | undefined): boolean
   return Boolean(provider.hasApiKey || provider.apiKey?.trim());
 }
 
-function resolveProviderDisplayName(
-  providerId: string,
-  provider: ProviderConfig | undefined,
-  isZh: boolean,
-): string {
-  const rawName = provider?.name?.trim();
-  if (isArkProvider(providerId, provider?.baseUrl ?? '')) {
-    if (!rawName || rawName === 'Volcengine Ark') {
-      return isZh ? '火山方舟（Volcengine Ark）' : 'Volcengine Ark';
-    }
-    return rawName;
-  }
-  if (rawName) return rawName;
-  const names: Record<string, string> = {
-    atlascloud: 'AtlasCloud', fal: 'fal.ai', wavespeed: 'WaveSpeedAI', imagineart: 'ImagineArt',
-    openai: 'OpenAI', openrouter: 'OpenRouter', gemini: 'Gemini', deepseek: 'DeepSeek', 'new-api': 'New API',
-  };
-  return names[providerId] ?? providerId;
-}
-
 interface ExplicitByokTarget {
   providerId: string;
   provider?: ProviderConfig;
@@ -441,6 +424,11 @@ function formatExplicitByokReason(params: {
       : `This node is bound to ${providerName}, which has no API key configured, and your current OpenDesign workspace has no available ${nodeModality} models.`;
   }
 
+  if (provider?.kind === 'openai-compatible' && nodeModality !== 'text') {
+    const reason = compatibleBlockReason({ provider, modality: nodeModality, data: {}, warnings: [] }, isZh);
+    if (reason) return reason;
+  }
+
   if (needsKey && !hasKey) {
     if (modelLabel) {
       return isZh
@@ -565,10 +553,16 @@ export function evaluateNodeModelAvailability(
 
   const channel = providers.find((item) => item.id === node.data.providerId);
   if (node.type === 'image' && currentModel?.providerKind === 'openai-compatible' && isModelAvailable(currentModel)) {
-    const baseUrl = providers.find(item => item.id === currentModel.providerId)?.baseUrl ?? '';
-    const { error } = compatibleImageSpec(currentModel.providerId, baseUrl, currentModel, node.data,
-      compatibleImageCount(node, input.canvas, input.plannedNodeIds, currentModel.supportsReferenceImages ? input.entities : undefined));
-    if (error) return { ready: false, catalogState, kind: 'model_disabled', reason: error };
+    const provider = providers.find(item => item.id === currentModel.providerId);
+    const images = compatibleImageCount(node, input.canvas, input.plannedNodeIds, currentModel.supportsReferenceImages ? input.entities : undefined);
+    const data = { ...node.data, aspectRatio: imageAspectRatio(node.data.aspectRatio, input.projectAspectRatio) };
+    const { error } = compatibleImageSpec(currentModel.providerId, provider?.baseUrl ?? '', currentModel, data, images);
+    if (error) {
+      const reason = provider && compatibleBlockReason({
+        provider, model: currentModel, modality: 'image', data, images, warnings: [],
+      }, isZh);
+      return { ready: false, catalogState, kind: 'model_disabled', reason: reason ?? error };
+    }
   }
   if (node.type === 'audio' && isArkProvider(node.data.providerId ?? '', channel?.baseUrl ?? '')) {
     return {
@@ -834,14 +828,20 @@ export function evaluateNodeModelAvailability(
             /API key is missing/i.test(currentModelDisabledReason)))),
   );
   if (currentModel && !isModelAvailable(currentModel) && !isCredentialGatedByokModel) {
+    const reason = currentModelProvider?.kind === 'openai-compatible' && nodeModality !== 'text'
+      ? compatibleBlockReason({
+          provider: currentModelProvider, model: currentModel, modality: nodeModality, data: node.data,
+          warnings: [],
+        }, isZh)
+      : undefined;
     return {
       ready: false,
       catalogState,
       kind: 'model_disabled',
       suggestedModel: pickSuggestedModel({ includeByokFallback: true }),
-      reason: isZh
+      reason: reason ?? (isZh
         ? `当前模型「${currentModel.displayName}」暂不可用${currentModel.disabledReason ? `（${currentModel.disabledReason}）` : ''}，请切换为其他可用模型。`
-        : `Model "${currentModel.displayName}" is currently unavailable${currentModel.disabledReason ? ` (${currentModel.disabledReason})` : ''}. Switch to an available model.`,
+        : `Model "${currentModel.displayName}" is currently unavailable${currentModel.disabledReason ? ` (${currentModel.disabledReason})` : ''}. Switch to an available model.`),
     };
   }
 
@@ -986,24 +986,10 @@ export function confirmVideoSettings(nodes: CanvasNode[], specs: ExpectedVideoSp
   return confirm([message, ...changes].join('\n'));
 }
 
-export function evaluateCanvasNodeAvailability(params: {
-  canvas?: CanvasDocument;
-  plannedNodeIds?: ReadonlySet<string>;
-  entities?: readonly StoryEntity[];
+export function evaluateCanvasNodeAvailability(params: Omit<EvaluateNodeModelAvailabilityInput,
+  'nodeModality' | 'modelId' | 'currentModel' | 'mappedOpenDesignModel'> & {
   preferredVideoModelId?: string;
   forExecution?: boolean;
-  node: CanvasNode;
-  models: readonly ModelDescriptor[];
-  textModels?: readonly ModelDescriptor[];
-  selectedTextModelId?: string;
-  localAgents?: readonly LocalAgentInfo[];
-  providers: readonly ProviderConfig[];
-  accountStatus: AccountStatus | null | undefined;
-  standalone?: boolean;
-  modelsLoaded: boolean;
-  modelsStatus?: CatalogLoadStatus;
-  modelWarnings: readonly ModelCatalogWarning[];
-  isZh: boolean;
 }): NodeModelAvailability {
   const { node, models, textModels, selectedTextModelId, providers, accountStatus } = params;
   const nodeModality = getModalityForNode(node.type);

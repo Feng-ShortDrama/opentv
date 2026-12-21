@@ -1,5 +1,8 @@
 import { runwayModel, usesRunway } from '@shared/runway';
 import { FrameInput, FrameConflict, useRunInput } from './RunInput';
+import { connectedSources, timelineSources } from '@shared/stitch-sources';
+import { timelineStitchOptions } from '../workbenches/videoeditor/timelinePreflight';
+import { connectedStitchHint, StitchNotice } from '../common/StitchNotice';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
@@ -83,14 +86,11 @@ import {
   validateCanvasNodeInputs,
   validateCanvasNodeMediaHealth,
 } from '@shared/node-validation';
+import { dockSpecChoices, reconcileDockSelection } from './dockSpecChoices';
 import {
   canonicalizeVideoMode,
-  getAllowedAspectRatios,
-  getAllowedDurations,
-  getAllowedResolutions,
   isModelAvailable,
   modelMatchesMediaMode,
-  reconcileNodeParamsForModel,
   speechVoiceState,
   speechVoiceLabel,
 } from '@shared/model-capabilities';
@@ -888,6 +888,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const userPresets = useAppStore((s) => s.userPresets);
   const projectAssets = useAppStore((s) => s.projectAssets);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
+  const projectAspectRatio = useAppStore(s => s.getActiveProject()?.aspectRatio);
   const activeProjectEntities = useAppStore((s) => s.getActiveProject()?.entities);
   const canvasMediaHealth = useAppStore((s) =>
     activeProjectId && activeCanvasId
@@ -1119,17 +1120,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     : scaleOptions
     ? (isZh ? '当前规格不支持，请重新选择放大倍率。' : 'Unsupported setting. Select a new scale.')
     : (isZh ? '当前规格不支持，请重新选择输出分辨率。' : 'Unsupported setting. Select a new output resolution.');
-  const allowedAspectRatios = useMemo(
-    () => getAllowedAspectRatios(node.type, effectiveModel, node.data.mode),
-    [node.type, effectiveModel, node.data.mode],
-  );
-  const allowedResolutions = useMemo(
-    () => getAllowedResolutions(node.type, effectiveModel, node.data.aspectRatio, node.data.mode),
-    [node.type, effectiveModel, node.data.aspectRatio, node.data.mode],
-  );
-  const allowedDurations = useMemo(
-    () => getAllowedDurations(effectiveModel),
-    [effectiveModel],
+  const { specMode, autoSize, displayData, allowedAspectRatios, allowedResolutions, allowedDurations } = useMemo(
+    () => dockSpecChoices(node, effectiveModel, canvas, activeProjectEntities, projectAspectRatio),
+    [node, effectiveModel, canvas, activeProjectEntities, projectAspectRatio],
   );
 
   const [openedForPreflight] = useState(() => {
@@ -1138,13 +1131,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   });
 
   function reconcileDockParams(data: CanvasNode['data'], model?: ModelDescriptor) {
-    const patch = reconcileNodeParamsForModel(node.type, data, model);
-    // Keep saved settings visible until the user switches models, chooses replacements or confirms a run.
-    if (node.type === 'video' && model?.providerKind === 'opendesign-account' && model.id === effectiveModel?.id) {
-      if (data.durationSec !== undefined) delete patch.durationSec;
-      if (data.resolution !== undefined) delete patch.resolution;
-    }
-    return patch;
+    return reconcileDockSelection(node, model, effectiveModel, data, canvas, activeProjectEntities, projectAspectRatio);
   }
 
   useEffect(() => {
@@ -1165,6 +1152,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     node.id,
     node.type,
     modelId,
+    specMode,
     node.data.mode,
     node.data.aspectRatio,
     node.data.resolution,
@@ -1355,6 +1343,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const modePatch = (modeId: string) => resolveNodeModeSwitchPatch({
     nodeType: node.type, nodeData: node.data, modeId, models, providers, accountStatus, defaultModels,
+    nodeId: node.id, canvas, entities: activeProjectEntities, projectAspectRatio,
   });
   const referencePatch = conflict?.code === 'video_frame_reference_conflict' ? modePatch('reference-to-video') : undefined;
   const nextId = referencePatch?.model;
@@ -1437,7 +1426,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       {
         presets: nextPresets,
         prompt: nextPrompt,
-        ...(selected && preset.aspectHint ? { aspectRatio: preset.aspectHint } : {}),
+        ...(selected && preset.aspectHint ? {
+          aspectRatio: preset.aspectHint,
+          ...(node.type === 'image' && reconcileDockParams({ ...node.data, aspectRatio: preset.aspectHint }, effectiveModel)),
+        } : {}),
       },
       true,
       true,
@@ -1577,12 +1569,15 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     }
   };
 
+  const editorTimeline = node.type === 'editor' ? node.data.editorTimeline : undefined;
+  const editorPlan = node.type !== 'editor' ? undefined
+    : editorTimeline ? timelineSources(editorTimeline) : connectedSources(canvas, node.id);
   const handleRun = () => {
     setOpenPop(null);
-    if (isRunning || runInFlightRef.current) return;
-    if (mediaIssue) return pushToast(mediaIssue.message, 'warning');
+    if (isRunning || runInFlightRef.current || editorPlan?.blocked) return;
+    if (mediaIssue && !editorTimeline) return pushToast(mediaIssue.message, 'warning');
     if (!nodeModelCheck.ready) return pushToast(nodeModelCheck.reason, 'warning');
-    if (isRunBlocked) return;
+    if (isRunBlocked && !editorTimeline) return;
     const pid = useAppStore.getState().activeProjectId;
     trackUiClick('canvas_run', 'run_node', {
       option_value: node.type,
@@ -1603,7 +1598,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     }
     runInFlightRef.current = true;
     if (node.type === 'editor') setStitching(true);
-    const task = node.type === 'editor' ? stitchCanvas({ nodeId: node.id }) : runNode(node.id);
+    const task = node.type === 'editor' ? stitchCanvas(timelineStitchOptions(node.id, editorTimeline)) : runNode(node.id);
     void Promise.resolve(task).finally(() => {
       runInFlightRef.current = false;
       if (node.type === 'editor') setStitching(false);
@@ -1678,7 +1673,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     : followsFirstFrame
       ? { label: translations.workspace.matchFirstFrame, hint: translations.workspace.firstFrameRatioHint }
       : undefined;
-  const aspectLabel = aspectLock?.label ?? node.data.aspectRatio ?? '9:16';
+  const aspectLabel = aspectLock?.label ?? displayData.aspectRatio ?? '9:16';
   const assets = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
   const filteredRefAssets = useMemo(
     () =>
@@ -2158,12 +2153,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     if (!node.data.mode && preset.recommendedMode) {
       patch.mode = preset.recommendedMode;
     }
-    if (preset.recommendedAspectRatio && !aspectLock && allowedAspectRatios.includes(preset.recommendedAspectRatio)) {
+    const ratios = dockSpecChoices({ ...node, data: { ...node.data, ...patch } },
+      effectiveModel, canvas, activeProjectEntities, projectAspectRatio).allowedAspectRatios;
+    if (preset.recommendedAspectRatio && !aspectLock && ratios.includes(preset.recommendedAspectRatio)) {
       patch.aspectRatio = preset.recommendedAspectRatio;
-      Object.assign(
-        patch,
-        reconcileNodeParamsForModel(node.type, { ...node.data, ...patch }, effectiveModel),
-      );
+    }
+    if (patch.mode || patch.aspectRatio) {
+      Object.assign(patch, reconcileDockParams({ ...node.data, ...patch }, effectiveModel));
     }
     updateNode(node.id, patch);
     setOpenPop(null);
@@ -2406,26 +2402,15 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     );
   }
 
-  if (node.type === 'editor') {
-    const tl = node.data.editorTimeline;
-    const ar = tl?.aspectRatio ?? node.data.aspectRatio ?? '9:16';
-    const res = (tl?.resolution ?? node.data.resolution ?? '720p').toUpperCase();
-    const subCount = tl?.subtitles?.length ?? 0;
-    let clipCount = tl?.clips?.length ?? 0;
-    if (!tl && canvas) {
-      const upstreamIds = new Set(canvas.edges.filter((e) => e.target === node.id).map((e) => e.source));
-      for (const up of canvas.nodes) {
-        if (!upstreamIds.has(up.id)) continue;
-        if (up.type === 'video' || up.type === 'editor') {
-          const vids = (up.data.outputAssets ?? []).filter((a) => a.kind === 'video');
-          clipCount += vids.length || (up.data.outputAssets ?? []).filter((a) => a.kind === 'image').length;
-        } else if (up.type === 'image' || up.type === 'stage3d') {
-          clipCount += (up.data.outputAssets ?? []).filter((a) => a.kind === 'image').length;
-        } else if (up.type === 'audio') {
-          clipCount += (up.data.outputAssets ?? []).filter((a) => a.kind === 'audio').length;
-        }
-      }
-    }
+  if (editorPlan) {
+    const ar = editorTimeline?.aspectRatio ?? node.data.aspectRatio ?? '9:16';
+    const res = (editorTimeline?.resolution ?? node.data.resolution ?? '720p').toUpperCase();
+    const subCount = editorTimeline?.subtitles?.length ?? 0;
+    const clipCount = 'clips' in editorPlan ? editorPlan.clips.length : editorPlan.sources.length;
+    const missing = 'missingNodes' in editorPlan ? editorPlan.missingNodes
+      : editorPlan.blocked ? connectedSources(canvas, node.id).missingNodes : [];
+    const copy = translations.exportTask;
+    const hint = editorTimeline ? copy.timeline : connectedStitchHint(copy, clipCount, missing.length);
 
     return (
       <div
@@ -2459,7 +2444,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 variant="secondary"
                 size="xs"
                 data-testid="dock-run-btn"
-                title={mediaIssue?.message ?? (!nodeModelCheck.ready ? nodeModelCheck.reason : undefined)}
+                disabled={editorPlan.blocked || (!editorTimeline && isRunBlocked)}
+                title={editorPlan.blocked ? hint : editorTimeline ? undefined : mediaIssue?.message ?? (!nodeModelCheck.ready ? nodeModelCheck.reason : undefined)}
                 loading={isRunning || stitching}
                 icon={isRunning || stitching ? undefined : <RiMovie2Line size={12} aria-hidden="true" />}
                 onClick={handleRun}
@@ -2478,6 +2464,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               </Button>
             </div>
           </div>
+          {editorPlan.blocked && <StitchNotice nodes={missing} hint={hint} />}
         </div>
       </div>
     );
@@ -3428,12 +3415,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   onClick={() => {
                     const target = nodeModelCheck.suggestedModel!;
                     // An automatic model suggestion never confirms a carried speech ID.
-                    const reconciled = node.type === 'audio' ? {} : reconcileNodeParamsForModel(node.type, node.data, target);
-                    updateNode(node.id, {
-                      model: target.id,
-                      providerId: target.providerId,
-                      ...reconciled,
-                    });
+                    const selection = { model: target.id, providerId: target.providerId };
+                    const reconciled = node.type === 'audio' ? {} : reconcileDockParams({ ...node.data, ...selection }, target);
+                    updateNode(node.id, { ...selection, ...reconciled });
                   }}
                 >
                   {isZh
@@ -3724,13 +3708,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         ? `${voiceLabel} · ${audioTrackRoleLabel}`
                         : `${audioTrackRoleLabel}${node.data.durationSec ? ` · ${node.data.durationSec}s` : ''}`;
                     }
-                    const resText = (node.data.resolution ?? allowedResolutions[0] ?? (node.type === 'image' ? '2K' : '720p')).toUpperCase();
+                    const resText = (displayData.resolution ?? allowedResolutions[0] ?? (node.type === 'image' ? '2K' : '720p')).toUpperCase();
                     const arText = aspectLabel === 'auto' ? (isZh ? '自适应' : 'Auto') : aspectLabel;
                     if (node.type === 'video') {
                       const durText = `${node.data.durationSec ?? allowedDurations[0] ?? 5}s`;
                       return `${arText} · ${resText} · ${durText} · ${isZh ? `${countVal}个` : `${countVal}×`}`;
                     }
-                    return `${arText} · ${resText} · ${isZh ? `${countVal}张` : `${countVal}×`}`;
+                    return `${arText}${autoSize ? '' : ` · ${resText}`} · ${isZh ? `${countVal}张` : `${countVal}×`}`;
                   })()}
                 </span>
                 {node.type === 'video' && !upscaler && effectiveModelPresentation && effectiveModelPresentation.audioCapability !== 'unknown' && (
@@ -3778,7 +3762,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                           )}
                           <div className="otv-form-row">
                             <span>{isZh ? '下次生成' : 'Next run'}</span>
-                            <span>{requestSpecs(node.data, node.type === 'video') || (isZh ? '默认' : 'Default')}</span>
+                            <span>{requestSpecs(displayData, node.type === 'video') || (isZh ? '默认' : 'Default')}</span>
                           </div>
                         </>
                       ) : null;
@@ -3818,7 +3802,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       return (
                         <ImageSpecPopoverContent
                           isZh={isZh}
-                          node={node}
+                          node={{ ...node, data: displayData }}
                           effectiveModel={effectiveModel}
                           takes={takes}
                           currentTake={currentTake}

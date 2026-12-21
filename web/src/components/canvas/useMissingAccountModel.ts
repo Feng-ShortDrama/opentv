@@ -9,6 +9,7 @@ import {
 
 export function useNodeAvailabilityEvaluator(forExecution = false) {
   const canvas = useAppStore(s => forExecution ? s.getActiveCanvas() : undefined);
+  const projectAspectRatio = useAppStore(s => s.getActiveProject()?.aspectRatio);
   const entities = useAppStore(s => canvas?.consistencyLock?.locked ? s.getActiveProject()?.entities : undefined);
   const models = useAppStore(s => s.models);
   const providers = useAppStore(s => s.providers);
@@ -38,7 +39,7 @@ export function useNodeAvailabilityEvaluator(forExecution = false) {
       evaluateCanvasNodeAvailability({
         forExecution,
         canvas,
-        entities,
+        projectAspectRatio, entities,
         node,
         models,
         textModels: textSelection.textModels,
@@ -55,7 +56,7 @@ export function useNodeAvailabilityEvaluator(forExecution = false) {
   }, [
     forExecution,
     canvas,
-    entities,
+    projectAspectRatio, entities,
     models,
     providers,
     localAgents,

@@ -1,12 +1,14 @@
+import { canonicalizeVideoMode } from './model-capabilities.ts';
 import { connectedImageAssets, normalizeImageMode } from './node-validation.ts';
 import type { AssetRef, CanvasDocument, CanvasNode, StoryEntity } from './types.ts';
 
 // With no graph, an empty node may still have upstream inputs. In a new
 // graph, count one planned output for each connected, unrendered image.
 export function compatibleImageCount(
-  node: CanvasNode, canvas?: Pick<CanvasDocument, 'nodes' | 'edges' | 'consistencyLock'>,
+  node: Pick<CanvasNode, 'id' | 'type' | 'data'>, canvas?: Pick<CanvasDocument, 'nodes' | 'edges' | 'consistencyLock'>,
   planned?: ReadonlySet<string>, entities?: readonly StoryEntity[],
 ) {
+  if (node.type !== 'image' && !(node.type === 'video' && canonicalizeVideoMode(node.data.mode) === 'reference-to-video')) return;
   const sources = new Set<string>();
   function add(ref: AssetRef) {
     if (ref.kind === 'image') sources.add(JSON.stringify([ref.sourceProjectId, ref.relativePath || ref.id]));
@@ -17,7 +19,7 @@ export function compatibleImageCount(
     if (edge.target !== node.id) continue;
     const source = canvas.nodes.find(item => item.id === edge.source);
     if (!source) continue;
-    const assets = connectedImageAssets(source, 'image', edge.targetHandle?.trim());
+    const assets = connectedImageAssets(source, node.type, edge.targetHandle?.trim());
     if (!assets) continue;
     if (planned?.has(source.id) || (source.type === 'image' && !source.data.outputAssets?.length)) sources.add(source.id);
     else assets.forEach(add);

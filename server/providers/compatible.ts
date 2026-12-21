@@ -11,7 +11,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { appendTextPath } from './text-url.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
-import { editBody, editInputs, editResults } from './compatible-image.ts';
 import { readErrorBody } from './error-body.ts';
 import { compatibleVideoModel } from '../../shared/media-model.ts';
 import { arkVideoModes, isArkProvider, isRunwayEndpoint } from '../../shared/compatible-provider.ts';
@@ -21,7 +20,7 @@ import type { ModelDescriptor, ProviderTestResult } from '../../shared/types.ts'
 import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
-import { downloadMediaOutput, toAtlasMediaInput } from './atlascloud.ts';
+import { toAtlasMediaInput } from './atlascloud.ts';
 import { sendCompatibleMusic } from './compatible-music.ts';
 import { sendCompatibleSfx } from './compatible-sfx.ts';
 import type { AudioGenerationRequest, ImageGenerationRequest, VideoGenerationRequest } from './store.ts';
@@ -532,12 +531,11 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
   apiKey?: string;
   model: string;
   descriptor?: ModelDescriptor;
-  size?: string;
   n?: number;
 }): Promise<Array<{ buffer: Buffer; mimeType: string }>> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
   const refs = opts.referenceImages ?? [];
-  const { size = opts.size, error, inputError, edit } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
+  const { error, inputError, edit, ...output } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
   if (error || inputError) throw new Error(error ?? inputError);
   const prompt = refs.length && !opts.prompt.trim() ? 'Enhance details while preserving the original subject and composition.' : opts.prompt;
   if (edit) {
@@ -546,9 +544,10 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
         endpoint.search || endpoint.hash || (opts.descriptor && opts.descriptor.id !== opts.model)) {
       throw new Error('Invalid image edit endpoint or model.');
     }
+    const { editBody, editInputs, editResults } = await import('./compatible-image.ts');
     const json = edit === 'json';
     const images = await editInputs(refs, json, opts.signal);
-    const body = editBody(images, json, { model: opts.model, prompt, size, n: opts.n });
+    const body = editBody(images, json, { model: opts.model, prompt, ...output, n: opts.n });
     opts.signal?.throwIfAborted();
     await opts.beforeDispatch?.();
     const timeout = AbortSignal.timeout(180_000);
@@ -564,6 +563,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
     await validateProviderMediaInput(input, 'image', { signal: opts.signal });
   }
   const images = await Promise.all(refs.map(input => arkImageInput(input)));
+  const { generationResults } = await import('./compatible-image.ts');
   opts.signal?.throwIfAborted();
   await opts.beforeDispatch?.();
   opts.signal?.throwIfAborted();
@@ -575,7 +575,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
       model: opts.model,
       prompt,
       ...(images.length && { image: images.length === 1 ? images[0] : images }),
-      ...(size ? { size } : {}),
+      ...output,
       ...(opts.n ? { n: opts.n } : {}),
     }),
     signal: opts.signal ?? AbortSignal.timeout(180_000),
@@ -584,23 +584,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
     const body = res.headers.get('content-type')?.includes('json') ? await readErrorBody(res) : await res.text().catch(() => '');
     throw new Error(`Compatible image failed (HTTP ${res.status}): ${compatibleErrorDetail(body, opts.apiKey)}`);
   }
-  const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
-  const items = Array.isArray(json?.data) ? json.data : [];
-  if (!items.length) throw new Error('Compatible endpoint returned no images');
-
-  const out: Array<{ buffer: Buffer; mimeType: string }> = [];
-  for (const item of items.slice(0, 4)) {
-    const base64 = typeof item?.b64_json === 'string' ? item.b64_json.trim() : '';
-    if (base64) {
-      const buffer = Buffer.from(base64, 'base64');
-      out.push({ buffer, mimeType: buffer[0] === 0xff && buffer[1] === 0xd8 ? 'image/jpeg' : 'image/png' });
-    } else if (typeof item?.url === 'string' && item.url.trim()) {
-      const downloaded = await downloadMediaOutput(item.url.trim(), { signal: opts.signal });
-      out.push({ buffer: downloaded.buffer, mimeType: downloaded.mimeType });
-    }
-  }
-  if (!out.length) throw new Error('Compatible endpoint returned no images');
-  return out;
+  return generationResults(res, opts.signal);
 }
 
 interface ArkTask {
