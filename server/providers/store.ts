@@ -15,7 +15,7 @@ import {
 } from '../../shared/ui-preferences.ts';
 import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
-import { agnesVideoFeatures, compatibleMediaFallback, isArkMediaModel, isArkProvider, isCompatibleVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
+import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
 import { editInputs } from './compatible-image.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -205,6 +205,7 @@ export interface ImageGenerationRequest {
 }
 
 export interface VideoGenerationRequest {
+  useModelResolution?: boolean;
   beforeDispatch?: BeforeVideoDispatch;
   onDispatchRejected?: () => void;
   onTerminalError?: (error: unknown) => void;
@@ -764,7 +765,7 @@ type ModelCatalog = { models: ModelDescriptor[]; warnings: ModelCatalogWarning[]
 
 export class ProviderService {
   readonly configPath: string;
-  private readonly compatibleVideoTasks = new Map<string, Promise<string>>();
+  private readonly compatibleVideoTasks: import('./video-submission.ts').VideoSubmissions = new Map();
   private writeQueue: Promise<void> = Promise.resolve();
   private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; retries: Array<() => number>; request: number }>();
   private readonly modelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
@@ -2096,7 +2097,7 @@ export class ProviderService {
             if (!baseUrl) return false;
             if (fallbackModality === 'text') return true;
             if (fallbackModality === 'video') {
-              return Boolean(customProvider.apiKey?.trim()) && isCompatibleVideoModel(customProvider.id, baseUrl, resolvedId);
+              return Boolean(customProvider.apiKey?.trim()) && isArkVideoModel(customProvider.id, baseUrl, resolvedId);
             }
             const hasExplicitModalityDefault =
               fallbackModality === 'image'
@@ -3687,6 +3688,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
     },
     async generateVideo(input: {
       beforeDispatch?: BeforeVideoDispatch;
+      useModelResolution?: boolean;
       onDispatchRejected?: () => void;
       onTerminalError?: (error: unknown) => void;
       onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
@@ -3720,6 +3722,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       let vidDirectProgress = false;
       const vidStartedAt = Date.now();
       const res = await service.generateVideo({
+        useModelResolution: input.useModelResolution,
         beforeDispatch: input.beforeDispatch,
         onDispatchRejected: input.onDispatchRejected,
         onTerminalError: input.onTerminalError,

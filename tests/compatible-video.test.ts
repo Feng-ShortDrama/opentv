@@ -1,4 +1,5 @@
-import { estimateModelSeconds } from '../shared/model-presentation.ts';
+import { reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
+import { estimateModelSeconds, getVideoAudioCapability } from '../shared/model-presentation.ts';
 import { listCompatibleModels } from '../server/providers/compatible.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -198,4 +199,97 @@ test('saved manual video overrides work in the model picker with an ID-only cata
   assert.deepEqual(video.supportedModes, ['text-to-video']);
   assert.deepEqual(models.find(m => m.id === 'still')?.categories, ['IMAGE-TO-VIDEO']);
   assert.deepEqual(models.find(m => m.id === 'manual')?.supportedModes, ['reference-to-video']);
+});
+
+test('a lost submission response blocks reuse, and an accepted job resumes at GET', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'video-submission-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const service = new ProviderService(path.join(root, 'config.json'));
+  await service.upsertProvider({ id: providerId, kind: 'openai-compatible', baseUrl: options.baseUrl, apiKey: options.apiKey });
+  const calls: string[] = [];
+  let posts = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/models')) return Response.json({ data: [{ id: model, modality: 'video' }] });
+    calls.push((init.method ?? 'GET') + ' ' + url.slice(options.baseUrl.length));
+    if (init.method === 'POST') {
+      if (++posts === 1) throw new TypeError('socket closed');
+      if (posts === 2) return new Response(null, { status: 403 });
+      return Response.json({ id: 'one', status: 'queued' });
+    }
+    if (url.endsWith('/content')) return new Response(mp4);
+    if (calls.length === 4) throw new Error('poll interrupted');
+    return Response.json({ id: 'one', status: 'completed' });
+  });
+  const request = { model, providerId, prompt: 'Rain', idempotencyKey: 'lost' };
+  await assert.rejects(service.generateVideo(request), /socket closed/);
+  await assert.rejects(service.generateVideo(request), /outcome unknown/);
+  await assert.rejects(service.generateVideo({ ...request, prompt: 'Sun' }), /outcome unknown/);
+  assert.equal(posts, 1);
+  const accepted = { ...request, idempotencyKey: 'accepted' };
+  await assert.rejects(service.generateVideo(accepted), /HTTP 403/);
+  await assert.rejects(service.generateVideo(accepted), /poll interrupted/);
+  await assert.rejects(service.generateVideo({ ...accepted, prompt: 'Sun' }), /different request/);
+  assert.equal((await service.generateVideo(accepted)).predictionId, 'one');
+  assert.deepEqual(calls, ['POST videos', 'POST videos', 'POST videos', 'GET videos/one', 'GET videos/one', 'GET videos/one/content']);
+});
+
+test('image-only overrides cannot dispatch text jobs and a keyless duplicate cannot own the route', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'video-route-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const service = new ProviderService(path.join(root, 'config.json'));
+  await service.upsertProvider({ id: 'opendesign-account', enabled: false });
+  let posts = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    if (init.method === 'POST') posts++;
+    return Response.json({ data: [{ id: model, type: 'video' }, { id: 'chat', type: 'text' }] });
+  });
+  await service.upsertProvider({ id: 'keyless', kind: 'openai-compatible', baseUrl: 'https://keyless.example/v1' });
+  const [disabled, chat] = await service.listModels({ providerId: 'keyless' });
+  assert.equal(disabled.available, false);
+  assert.notEqual(chat.available, false);
+  const custom = { ...disabled, capabilities: undefined, compatible: undefined, available: true, supportedModes: ['image-to-video'], categories: ['IMAGE-TO-VIDEO'] };
+  await service.upsertProvider({ id: providerId, kind: 'openai-compatible', baseUrl: options.baseUrl, apiKey: options.apiKey, customModels: [custom] });
+  assert.equal((await service.resolveModel(model, 'video')).provider.id, providerId);
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'Coast' });
+  const { node } = await store.addNode(project.id, canvas.id, { type: 'video', data: {
+    providerId, model, mode: 'text-to-video', prompt: 'Ocean', durationSec: 5, aspectRatio: '16:9',
+  } });
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  await assert.rejects(executor.runNode(project.id, canvas.id, node.id), /does not support/);
+  assert.equal(posts, 0);
+});
+
+test('switching to a silent video model clears audio even when its name suggests a native toggle', async t => {
+  const baseUrl = await listen(t, (_req, res) => res.end(JSON.stringify({ data: [{ id: 'veo-3', type: 'video' }] })));
+  const [clip] = await listCompatibleModels({ baseUrl, providerId, apiKey: options.apiKey, preview: true });
+  assert.equal(getVideoAudioCapability(clip), 'unsupported');
+  const settings = { generateAudio: true, mode: 'text-to-video' };
+  assert.equal(reconcileNodeParamsForModel('video', settings, clip).generateAudio, false);
+  assert.equal(reconcileNodeParamsForModel('video', settings, { ...clip, supportsAudioOutput: true }).generateAudio, undefined);
+});
+
+test('conflicting protocols, disabled entries and unsupported end frames never submit', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'video-protocol-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const service = new ProviderService(path.join(root, 'config.json'));
+  const submitted: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') submitted.push(url);
+    return Response.json({ data: [
+      { id: model, type: 'video', protocol: 'agnes-video' }, { id: 'off', type: 'video', available: false },
+      { id: 'frame', type: 'image-to-video', capabilities: { first_last_frame: true } },
+      { id: 'declared', type: 'video', capabilities: { input_reference: false, supported_modes: ['image-to-video'] } },
+      { id: 'native', type: 'video', protocol: 'ark-video' },
+    ] });
+  });
+  await service.upsertProvider({ id: providerId, kind: 'openai-compatible', baseUrl: options.baseUrl, apiKey: options.apiKey });
+  const rows = await service.listModels({ providerId, refresh: true });
+  assert.deepEqual(rows.map(m => m.available !== false), [false, false, true, false, false]);
+  assert.deepEqual(rows[2].supportedModes, ['image-to-video']);
+  const request = { providerId, prompt: 'Ocean' };
+  for (const row of rows) await assert.rejects(service.generateVideo({ ...request, model: row.id }));
+  const frame = makeValidPng(1, 2, 3);
+  await assert.rejects(service.generateVideo({ ...request, model: 'frame', mode: 'first-last-frame', image: frame, lastImage: frame }));
+  assert.deepEqual(submitted, []);
 });

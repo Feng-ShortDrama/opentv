@@ -718,3 +718,11 @@ test('unrelated compatible endpoints do not receive Ark requests', async context
   await assert.rejects(service.generateVideo({ ...request, providerId: 'other' }), /does not support video/);
   assert.deepEqual(calls.map(call => call.url), ['https://example.org/v1/models']);
 });
+
+test('Ark never replays a POST after an ambiguous upstream response', async context => {
+  const { service, calls } = await setup(context, [new Response(null, { status: 502 })]);
+  const input = { ...request, idempotencyKey: 'uncertain-ark' };
+  await assert.rejects(service.generateVideo(input), /502/);
+  await assert.rejects(service.generateVideo(input), /outcome unknown/);
+  assert.deepEqual(calls.map(c => c.method), ['POST']);
+});

@@ -38,12 +38,19 @@ export function agnesVideoFeatures(baseUrl: string, model: string) {
       resolutions: preview ? ['1080p'] : flash ? ['720p'] : ['720p', '1080p', '2K'],
       durations: preview ? [5] : [4, 5, 6, 7, 8, 9, 10, 11, 12],
       defaultDuration: 5,
+      defaultResolution: preview ? '1080p' : '720p',
     },
   };
 }
 
-export function isCompatibleVideoModel(providerId: string, baseUrl: string, model: string): boolean {
-  return isArkVideoModel(providerId, baseUrl, model) || Boolean(agnesVideoFeatures(baseUrl, model));
+// Dedicated hosts never fall through to the generic Videos API.
+export function compatibleVideoProtocol(providerId: string, baseUrl: string, model: string) {
+  if (!baseUrl.trim()) return 'unsupported';
+  if (isArkProvider(providerId, baseUrl)) {
+    return isArkVideoModel(providerId, baseUrl, model) && !isAgnesEndpoint(baseUrl) ? 'ark-video' : 'unsupported';
+  }
+  if (isAgnesEndpoint(baseUrl)) return agnesVideoFeatures(baseUrl, model) ? 'agnes-video' : 'unsupported';
+  return 'openai-videos';
 }
 
 export function isArkMediaModel(type: string, model: string): boolean {

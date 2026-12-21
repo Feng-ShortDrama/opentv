@@ -469,3 +469,18 @@ test('a compatible video catalog only unlocks the selected model on its own keye
   assert.equal(blocked(model, { ...provider, id: 'other' }), true);
   assert.equal(needsProviderSetupForWorkflow([node], undefined, SIGNED_OUT, [{ ...provider, customModels: [model] }], true), false);
 });
+
+test('an Agnes manual override or loaded disabled entry blocks a pinned video even with another provider', () => {
+  const provider: ProviderConfig = { id: 'studio', name: 'Studio', kind: 'openai-compatible', enabled: true,
+    baseUrl: 'https://api.agnes-ai.cn/v1', hasApiKey: true };
+  const model: ModelDescriptor = { id: 'agnes-video-2.5', name: 'Agnes', displayName: 'Agnes', modality: 'video',
+    providerId: provider.id, providerKind: provider.kind, categories: ['TEXT-TO-VIDEO'], costTier: 'standard' };
+  const node = makeNode('video', 'video', { providerId: provider.id, model: model.id });
+  const blocked = (models?: ModelDescriptor[], customModels?: ModelDescriptor[]) => needsProviderSetupForNode(
+    node, SIGNED_IN, [{ ...provider, customModels }, { ...provider, id: 'second' }], true, models);
+  assert.equal(blocked([model]), false);
+  assert.equal(blocked([{ ...model, available: false }]), true);
+  assert.equal(blocked([{ ...model, modality: 'text' }]), true);
+  assert.equal(blocked([model], [{ ...model, modality: 'text' }]), true);
+  assert.equal(blocked(undefined, [{ ...model, available: false }]), true);
+});

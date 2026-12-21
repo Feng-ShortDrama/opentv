@@ -1,3 +1,4 @@
+import { isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import { dispatcher, initializeCompatibleProxy, proxyOptions } from './compatible-proxy.ts';
 export { configureCompatibleProxy } from './compatible-proxy.ts';
@@ -10,8 +11,9 @@ import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { editBody, editInputs, editResults } from './compatible-image.ts';
 import { readErrorBody } from './error-body.ts';
-import { agnesVideoFeatures, isArkProvider, isArkVideoModel } from '../../shared/compatible-provider.ts';
-import { arkImageFeatures, compatibleImageSpec } from '../../shared/ark-image.ts';
+import { arkVideoModes, isArkProvider } from '../../shared/compatible-provider.ts';
+import { compatibleCatalog, readCompatibleCatalog } from '../../shared/compatible-capabilities.ts';
+import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import type { ModelDescriptor, ProviderTestResult } from '../../shared/types.ts';
 import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
@@ -71,9 +73,7 @@ type CatalogRequest = {
 
 const retryDelays = [5000, 10_000, 20_000, 40_000, 80_000];
 
-type VideoInputs = { first_frame?: boolean; input_reference?: boolean; max_reference_images?: number };
-type CatalogRow = { id?: string; type?: string; modality?: string; capabilities?: VideoInputs };
-type CatalogResponse = { status: number; ok: boolean; data?: CatalogRow[] };
+type CatalogResponse = { status: number; ok: boolean; data?: Array<{ id?: string }> };
 type CatalogFlight = { waiters: number; request: Promise<CatalogResponse>; controller: AbortController; previewOnly: boolean; manual: boolean };
 const pending = new Map<string, CatalogFlight>();
 const failures = new Map<string, { count: number; retryAt: number }>();
@@ -199,79 +199,23 @@ export function clearCompatibleModelsCache(providerId?: string): void {
   }
 }
 
-function compatibleVideoFeatures(caps?: VideoInputs) {
-  const supportedModes = ['text-to-video'];
-  if (caps?.first_frame === true || caps?.input_reference === true) supportedModes.push('image-to-video');
-  const limit = caps?.max_reference_images;
-  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1) return { supportedModes };
-  supportedModes.push('reference-to-video');
-  return { supportedModes, supportsReferenceImages: true, capabilities: { maxInputImages: limit } };
-}
-
-function arkVideoModes(model: string): string[] {
-  if (/-t2v-/i.test(model)) return ['text-to-video'];
-  const modes = ['image-to-video'];
-  if (!/-i2v-/i.test(model)) modes.push('text-to-video');
-  if (!/-1-0-pro/i.test(model)) modes.push('first-last-frame');
-  if (!/-1-[05]-/.test(model) || /-1-0-lite-i2v-/i.test(model)) modes.push('reference-to-video');
-  return modes;
-}
-
-function arkVideoFeatures(model: string, custom?: ModelDescriptor) {
-  const modes = custom?.supportedModes?.length ? custom.supportedModes : arkVideoModes(model);
-  return {
-    supportedModes: modes,
-    supportsFirstLastFrame: custom?.supportsFirstLastFrame ?? modes.includes('first-last-frame'),
-    supportsReferenceImages: custom?.supportsReferenceImages ?? modes.includes('reference-to-video'),
-    supportsAudioOutput: custom?.supportsAudioOutput ?? !model.includes('-1-0-'),
-    capabilities: {
-      aspectRatios: ['adaptive', '16:9', '9:16', '1:1', '4:3', '3:4'],
-      ...(/-(flash|fast|mini)-/i.test(model) && { resolutions: ['480p', '720p'] }),
-      ...custom?.capabilities,
-    },
-  };
-}
-
-const standardVoices = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'];
-const miniVoices = [...standardVoices, 'ballad', 'verse', 'marin', 'cedar'];
-const nonSpeech = /whisper|transcrib|transcription|recognition|(?:^|[-_/])(?:asr|stt|realtime)(?:[-_/]|$)|seed-audio|gpt-(?:4o-)?audio/i;
-
-function speechFeatures(id: string, ark: boolean, custom?: ModelDescriptor): Partial<ModelDescriptor> {
-  const voices = /^tts-1(?:-hd)?$/.test(id) ? standardVoices
-    : /^gpt-4o-mini-tts(?:-2025-12-15)?$/.test(id) ? miniVoices : undefined;
-  const declared = custom?.categories.includes('TEXT-TO-SPEECH') || custom?.supportedModes?.includes('text-to-speech');
-  if (ark || nonSpeech.test(id) || (!voices && !declared)) {
-    const reason = 'No compatible TTS endpoint. 此模型不支持当前渠道的语音合成（TTS），请选择可用模型。';
-    return { available: false, categories: [], supportedModes: [], disabledReason: reason, unavailableReason: reason };
-  }
-  return {
-    categories: ['TEXT-TO-SPEECH'], supportedModes: ['text-to-speech'],
-    ...(voices && !custom?.capabilities?.voices?.length && !custom?.capabilities?.defaultVoice && {
-      capabilities: { ...custom?.capabilities, voices: [...voices], defaultVoice: 'alloy' },
-    }),
-  };
-}
-
-function manualVideoFeatures(providerId: string, baseUrl: string, custom: ModelDescriptor) {
-  const ark = isArkVideoModel(providerId, baseUrl, custom.id) ? arkVideoFeatures(custom.id, custom) : undefined;
-  const categories = Array.isArray(custom.categories) ? custom.categories : [];
-  const modes = Array.isArray(custom.supportedModes) ? custom.supportedModes : [];
-  const declared = categories.filter(category => /^(text-to-video|image-to-video|reference-to-video|first-last-frame)$/i.test(category));
-  const supportedModes = ark?.supportedModes ?? (modes.length ? modes
-    : declared.length ? declared.map(category => category.toLowerCase()) : ['text-to-video']);
-  return {
-    ...ark,
-    supportedModes,
-    categories: categories.length ? categories : supportedModes.map(mode => mode.toUpperCase()),
-  };
-}
-
 export async function listCompatibleModels(opts: CatalogRequest & {
   providerId: string;
   customModels?: ModelDescriptor[];
   onCatalogFailure?: (error?: unknown, retryAt?: () => number) => void;
 }): Promise<ModelDescriptor[]> {
-  const customSig = JSON.stringify(opts.customModels ?? []);
+  const resolveCatalog = (rows: ReturnType<typeof readCompatibleCatalog>) => {
+    const models = compatibleCatalog(opts, rows);
+    if (!opts.apiKey?.trim()) {
+      for (const model of models) {
+        if (model.modality !== 'video') continue;
+        model.available = false;
+        model.disabledReason ??= 'Compatible video API key is missing.';
+        model.unavailableReason ??= model.disabledReason;
+      }
+    }
+    return models;
+  };
   const key = catalogKey(opts);
   // A probe can restore discovery before an aggregate cache entry expires.
   const retryAt = () => failures.get(key)?.retryAt ?? 0;
@@ -281,74 +225,22 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   // including callers sharing a single in-flight request.
   const cached = compatibleModelsCache.get(key);
   if (useCache && cached && !failures.has(key) && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
-    return resolve(cached.rows);
+    return resolveCatalog(cached.rows);
   }
-  const results = new Map<string, ModelDescriptor>();
-  const ark = isArkProvider(opts.providerId, opts.baseUrl);
-  for (const custom of opts.customModels ?? []) {
-    const agnes = custom.modality === 'video' && agnesVideoFeatures(opts.baseUrl, custom.id);
-    results.set(custom.id, {
-      ...custom,
-      ...(ark && custom.modality === 'image' && arkImageFeatures(custom.id, custom)),
-      ...(custom.modality === 'audio' && speechFeatures(custom.id, ark, custom)),
-      ...(custom.modality === 'video' && manualVideoFeatures(opts.providerId, opts.baseUrl, custom)),
-      ...agnes,
-      ...(agnes && !Array.isArray(custom.categories) && {
-        categories: agnes.supportedModes.map(mode => mode.toUpperCase()),
-      }),
-      providerId: opts.providerId,
-      providerKind: 'openai-compatible',
-    });
-  }
-
+  let data: CatalogResponse['data'];
   try {
-    const { data } = await catalogResponse(opts);
-    if (!data) {
-      opts.onCatalogFailure?.(undefined, retryAt);
-      return [...results.values()];
-    }
-    for (const row of data) {
-      const id = typeof row?.id === 'string' ? row.id.trim() : '';
-      if (!id || results.has(id)) continue;
-      const lower = id.toLowerCase();
-      // Model names are ambiguous (e.g. video chat or image-to-video).
-      // Require an explicit media type, or a manually configured video model.
-      const video = isArkVideoModel(opts.providerId, opts.baseUrl, id) ? arkVideoFeatures(id)
-        : agnesVideoFeatures(opts.baseUrl, id) ?? (!ark && (row.modality ?? row.type) === 'video' ? compatibleVideoFeatures(row.capabilities) : undefined);
-      const modality = video ? 'video' : /tts|speech|audio/.test(lower) || nonSpeech.test(id)
-        ? 'audio'
-        : /dall-e|image|flux|sdxl|gpt-image|nano[-_]?banana|(?:^|\/)(?:doubao-)?seedream(?:[-.]|$)/.test(lower)
-          ? 'image'
-          : 'text';
-      results.set(id, {
-        id,
-        name: id,
-        displayName: id,
-        providerId: opts.providerId,
-        providerKind: 'openai-compatible',
-        modality,
-        categories: video?.supportedModes.map((mode) => mode.toUpperCase()) ??
-          [modality === 'image' ? 'TEXT-TO-IMAGE' : 'LLM'],
-        ...(modality === 'audio' && speechFeatures(id, ark)),
-        ...(ark && modality === 'image' && arkImageFeatures(id)),
-        ...video,
-        costTier: 'standard',
-      });
-    }
-    const list = [...results.values()];
-    if (!opts.preview) compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: list });
-    return list;
+    ({ data } = await catalogResponse(opts));
   } catch (error) {
     opts.onCatalogFailure?.(error, retryAt);
-    return resolve(new Map());
+    return resolveCatalog(new Map());
   }
   if (!data) {
     opts.onCatalogFailure?.(undefined, retryAt);
-    return resolve(new Map());
+    return resolveCatalog(new Map());
   }
   const rows = readCompatibleCatalog(data);
   if (!opts.preview) compatibleModelsCache.set(key, { fetchedAt: Date.now(), rows });
-  return resolve(rows);
+  return resolveCatalog(rows);
 }
 
 export interface CompatibleTextOptions {
@@ -722,21 +614,16 @@ async function arkVideoContent(opts: ArkVideoOptions) {
   ];
 }
 
-export function rememberCompatibleTask(accepted: Map<string, Promise<string>>, key: string, pending: Promise<string>) {
-  accepted.set(key, pending);
-  const forget = () => accepted.delete(key);
-  void pending.then(() => setTimeout(forget, 60 * 60_000).unref(), forget);
-}
-
-export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<string, Promise<string>>) {
+export async function generateArkVideo(opts: ArkVideoOptions, accepted: VideoSubmissions) {
   const tasks = '/contents/generations/tasks';
   const timeout = AbortSignal.timeout(20 * 60_000);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   signal.throwIfAborted();
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) throw new Error('Install FFmpeg before generating Ark videos.');
-  const taskRequest = async (endpoint: string, body?: Record<string, unknown>): Promise<ArkTask> => {
+  const taskRequest = async (endpoint: string, body?: Record<string, unknown>, rejected?: () => void): Promise<ArkTask> => {
     const response = await requestCompatibleApi({ ...opts, signal }, endpoint, body);
+    if (isSubmissionRejected(response.status)) rejected?.();
     const task = (response.ok ? await response.json().catch(() => {
       throw new Error('Ark returned invalid video task JSON.');
     }) : await readErrorBody(response)) as ArkTask | undefined;
@@ -756,17 +643,15 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<stri
     generate_audio: opts.model.includes('-1-0-') ? undefined : opts.generateAudio,
     seed: opts.extraParams?.seed,
   };
-  const submit = async () => {
-    const { id } = await taskRequest(tasks, payload);
+  const submit = async (rejected: () => void) => {
+    const { id } = await taskRequest(tasks, payload, rejected);
     if (typeof id !== 'string' || !id.trim()) throw new Error('Ark did not return a video task ID.');
     return id;
   };
-  const key = opts.idempotencyKey && createHash('sha256')
-    .update(JSON.stringify([opts.baseUrl, opts.apiKey, opts.idempotencyKey, payload])).digest('hex');
   signal.throwIfAborted();
   await opts.beforeDispatch?.();
-  if (key && !accepted.has(key)) rememberCompatibleTask(accepted, key, submit());
-  const id = await (key ? accepted.get(key)! : submit());
+  signal.throwIfAborted();
+  const id = await submitVideoOnce(accepted, opts, 'ark-video', JSON.stringify(payload), submit);
   for (;;) {
     const task = await taskRequest(`${tasks}/${encodeURIComponent(id)}`);
     if (task.status === 'succeeded') {

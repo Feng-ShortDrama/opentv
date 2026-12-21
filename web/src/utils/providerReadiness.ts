@@ -1,5 +1,5 @@
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
-import { agnesVideoFeatures, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
+import { compatibleVideoProtocol, isArkProvider, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
 import { isLocalCodingAgentModel } from '../../../shared/local-agent-models.ts';
 
 const LOCAL_ONLY_NODE_TYPES = new Set<CanvasNode['type']>([
@@ -59,37 +59,22 @@ function isCompatibleVideoReady(
   const baseUrl = provider.baseUrl?.trim();
   if (!baseUrl || (!provider.hasApiKey && !provider.apiKey?.trim())) return false;
   const nodeModel = node?.data.model?.trim();
-  if (!isArkProvider(provider.id, baseUrl)) {
-    if (node?.data.providerId && node.data.providerId !== provider.id) return false;
-    const matches = (model: ModelDescriptor) => model.modality === 'video' && model.available !== false &&
-      (!nodeModel || nodeModel === model.id || nodeModel === provider.id + '/' + model.id ||
-        model.aliases?.some(alias => alias.toLowerCase() === nodeModel.toLowerCase()));
-    return Boolean(provider.customModels?.some(matches) ||
-      models?.some(model => model.providerId === provider.id && matches(model)));
-  }
-  if (nodeModel && isArkVideoModel(provider.id, baseUrl, nodeModel)) return true;
-  const matchesAgnes = (id: string) => (!node?.data.providerId || node.data.providerId === provider.id) &&
-    (!nodeModel || nodeModel === id) && Boolean(agnesVideoFeatures(baseUrl, id));
-  if (nodeModel && matchesAgnes(nodeModel)) return true;
-  if (
-    provider.customModels?.some(
-      (model) => model.modality === 'video' && (isArkVideoModel(provider.id, baseUrl, model.id) || matchesAgnes(model.id)),
-    )
-  ) {
-    return true;
-  }
-  if (
-    models?.some(
-      (model) =>
-        model.providerId === provider.id &&
-        model.modality === 'video' &&
-        model.available !== false &&
-        (isArkVideoModel(provider.id, baseUrl, model.id) || matchesAgnes(model.id)),
-    )
-  ) {
-    return true;
-  }
-  return false;
+  if (node?.data.providerId && node.data.providerId !== provider.id) return false;
+  const matches = (model: ModelDescriptor) => !nodeModel || nodeModel === model.id ||
+    nodeModel === provider.id + '/' + model.id || model.aliases?.some(alias => alias.toLowerCase() === nodeModel.toLowerCase());
+  const available = (model: ModelDescriptor) => {
+    const protocol = compatibleVideoProtocol(provider.id, baseUrl, model.id);
+    return model.modality === 'video' && model.available !== false && protocol !== 'unsupported' &&
+      (!model.compatible || model.compatible.protocol === protocol);
+  };
+  const manual = provider.customModels?.filter(matches) ?? [];
+  if (nodeModel && manual.length && !manual.some(available)) return false;
+  const catalog = models?.filter(model => model.providerId === provider.id);
+  if (catalog?.length) return catalog.some(model => matches(model) && available(model));
+  if (manual.some(available)) return true;
+  if (!nodeModel) return false;
+  const protocol = compatibleVideoProtocol(provider.id, baseUrl, nodeModel);
+  return protocol === 'ark-video' || protocol === 'agnes-video';
 }
 
 function providerCoversNodeType(
@@ -137,6 +122,8 @@ function isCoveredByRemoteProviderForNode(
   providers: readonly ProviderConfig[],
   models?: readonly ModelDescriptor[],
 ): boolean {
+  const pinned = node.type === 'video' && providers.find(p => p.id === node.data.providerId);
+  if (pinned && pinned.kind === 'openai-compatible') return providerCoversNodeType(node.type, pinned, node, models);
   const signedIn = isOpenDesignAccountEnabled(accountStatus, providers);
   if (setupProvider(node, providers) === 'Volcengine Ark') {
     const { model, providerId } = node.data;

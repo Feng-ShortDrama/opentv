@@ -1,5 +1,5 @@
 import type { ProviderConfig, ModelDescriptor, ModelModality } from '../../shared/types.ts';
-import { isArkProvider, isArkVideoModel } from '../../shared/compatible-provider.ts';
+import { compatibleVideoProtocol } from '../../shared/compatible-provider.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { detectLocalVideoEngine } from './local-video.ts';
@@ -9,10 +9,8 @@ import { localFailure } from './local-diagnostics.ts';
 // This is a preflight check only. Non-Ark models still need an exact video
 // catalog or custom model match before dispatch.
 export function canResolveCompatibleVideo(provider: ProviderConfig, model: string) {
-  const base = provider.baseUrl ?? '';
-  return isArkProvider(provider.id, base)
-    ? isArkVideoModel(provider.id, base, model)
-    : Boolean(provider.apiKey?.trim());
+  const protocol = compatibleVideoProtocol(provider.id, provider.baseUrl ?? '', model);
+  return protocol !== 'unsupported' && (protocol !== 'openai-videos' || Boolean(provider.apiKey?.trim()));
 }
 
 // Known incompatibilities are preflight failures. Marking a request as dispatched

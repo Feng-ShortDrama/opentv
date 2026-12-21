@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { isArkProvider } from '../../shared/compatible-provider.ts';
+import { isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
+import { compatibleVideoProtocol } from '../../shared/compatible-provider.ts';
 import type { ModelDescriptor } from '../../shared/types.ts';
-import { modelMatchesMediaMode } from '../../shared/model-capabilities.ts';
-import { normalizeVideoMode } from '../../shared/node-validation.ts';
+import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { compatibleErrorDetail, compatibleFetch, compatHeaders, generateArkVideo, readCompatibleImage } from './compatible.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
@@ -26,16 +26,17 @@ function videoSize(ratio = '16:9', resolution = '720p') {
 
 function videoInputs(opts: Options) {
   const refs = opts.referenceImages ?? [];
-  const mode = opts.mode ? normalizeVideoMode(opts.mode)
+  const mode = opts.mode ? canonicalizeVideoMode(opts.mode)
     : opts.image ? 'image-to-video' : refs.length ? 'reference-to-video' : 'text-to-video';
   if (opts.lastImage || opts.audio || opts.video || opts.generateAudio) {
     throw new Error('Compatible text-to-video and image inputs cannot include end frames, video or audio controls.');
   }
-  if (mode === 'text-to-video' && !opts.image && !refs.length) return;
   const model = opts.descriptor;
-  if (!model || !modelMatchesMediaMode(model, 'video', mode)) {
+  if (!mode || (model && !model.supportedModes?.includes(mode))) {
     throw new Error(`Compatible video model does not support ${mode}.`);
   }
+  if (mode === 'text-to-video' && !opts.image && !refs.length) return;
+  if (!model) throw new Error('Missing compatible video model.');
   // The workflow includes the direct first frame in the merged reference list.
   if (mode === 'image-to-video' && opts.image && refs.every(ref => ref === opts.image)) {
     return { field: 'input_reference', images: [opts.image] };
@@ -84,12 +85,10 @@ async function videoPayload(opts: Options) {
   return form;
 }
 
-async function readJob(response: Response, opts: Options, submission = false): Promise<Job> {
+async function readJob(response: Response, opts: Options, rejected?: () => void): Promise<Job> {
   if (!response.ok) {
     const detail = compatibleErrorDetail(await readErrorBody(response), opts.apiKey);
-    if (submission && response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 409) {
-      opts.onDispatchRejected?.();
-    }
+    if (isSubmissionRejected(response.status)) rejected?.();
     throw new Error(`Compatible video failed (HTTP ${response.status}) ${detail}`);
   }
   const job = await response.json().catch(() => {
@@ -121,16 +120,34 @@ async function download(url: string, apiKey: string | undefined, signal: AbortSi
   return Buffer.concat(chunks, size);
 }
 
-export async function generateCompatibleVideo(opts: Options & { providerId: string }, arkTasks: Map<string, Promise<string>>) {
-  const ark = isArkProvider(opts.providerId, opts.baseUrl);
-  if (!opts.apiKey?.trim()) {
-    throw new MissingProviderCredentialsError(ark ? 'Volcengine Ark API key is missing.' : 'Compatible video API key is missing.');
+export async function generateCompatibleVideo(opts: Options & { providerId: string; descriptor: ModelDescriptor }, tasks: VideoSubmissions) {
+  const protocol = compatibleVideoProtocol(opts.providerId, opts.baseUrl, opts.model);
+  const model = opts.descriptor;
+  if (!opts.apiKey?.trim()) throw new MissingProviderCredentialsError('Compatible video API key is missing.');
+  if (model.available === false || model.modality !== 'video' || protocol === 'unsupported' || model.compatible?.protocol !== protocol) {
+    throw new Error('Unsupported compatible video protocol or model.');
   }
   await opts.onQueueState?.({ status: 'running', reason: 'direct' });
-  return ark ? generateArkVideo({ ...opts, apiKey: opts.apiKey }, arkTasks) : generateOpenAIVideo(opts);
+  const caps = model.capabilities;
+  const resolution = opts.useModelResolution ? caps?.defaultResolution ?? opts.resolution : opts.resolution;
+  const request = { ...opts, resolution, apiKey: opts.apiKey };
+  if (protocol === 'ark-video') {
+    const mode = opts.mode ? canonicalizeVideoMode(opts.mode) : opts.lastImage ? 'first-last-frame' :
+      opts.image ? 'image-to-video' : opts.referenceImages?.length ? 'reference-to-video' : 'text-to-video';
+    if (!mode || !model.supportedModes?.includes(mode) || (opts.generateAudio && !model.supportsAudioOutput) ||
+        (mode === 'reference-to-video' && (opts.referenceImages?.length ?? 0) > (caps?.maxInputImages ?? Infinity))) {
+      throw new Error('Ark model does not support these video inputs.');
+    }
+    return generateArkVideo(request, tasks);
+  }
+  if (protocol === 'agnes-video') {
+    const { generateAgnesVideo } = await import('./agnes-video.ts');
+    return generateAgnesVideo(request, tasks);
+  }
+  return generateOpenAIVideo(request, tasks);
 }
 
-export async function generateOpenAIVideo(opts: Options) {
+export async function generateOpenAIVideo(opts: Options, tasks: VideoSubmissions = new Map()) {
   const timeout = AbortSignal.timeout(90 * 60_000);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   signal.throwIfAborted();
@@ -142,19 +159,26 @@ export async function generateOpenAIVideo(opts: Options) {
   if (opts.idempotencyKey) headers['Idempotency-Key'] = createHash('sha256').update(opts.idempotencyKey).digest('hex');
   signal.throwIfAborted();
   await opts.beforeDispatch?.();
-  let job = await readJob(await compatibleFetch(url, {
-    method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
-  }), opts, true);
-  const id = job.id;
-  if (typeof id !== 'string' || !id.trim() || id === '.' || id === '..') throw new Error('Missing or invalid video job ID.');
+  signal.throwIfAborted();
+  let job: Job | undefined;
+  const id = await submitVideoOnce(tasks, opts, 'openai-videos', body, async rejected => {
+    job = await readJob(await compatibleFetch(url, {
+      method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+    }), opts, rejected);
+    const id = job.id;
+    if (typeof id !== 'string' || !id.trim() || id === '.' || id === '..') throw new Error('Missing or invalid video job ID.');
+    return id;
+  });
   const statusUrl = url + '/' + encodeURIComponent(id);
-  while (job.status !== 'completed') {
-    if (job.status !== 'queued' && job.status !== 'in_progress') throw new Error('Unknown compatible video job status.');
-    await opts.onProgress?.(job.status);
-    if (typeof job.progress === 'number' && Number.isFinite(job.progress)) {
-      opts.onProgressUpdate?.(Math.max(0, Math.min(99, job.progress)));
+  while (job?.status !== 'completed') {
+    if (job) {
+      if (job.status !== 'queued' && job.status !== 'in_progress') throw new Error('Unknown compatible video job status.');
+      await opts.onProgress?.(job.status);
+      if (typeof job.progress === 'number' && Number.isFinite(job.progress)) {
+        opts.onProgressUpdate?.(Math.max(0, Math.min(99, job.progress)));
+      }
+      await delay(3000, undefined, { signal });
     }
-    await delay(3000, undefined, { signal });
     const response = await compatibleFetch(statusUrl, {
       headers: compatHeaders(opts.apiKey), redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
     });

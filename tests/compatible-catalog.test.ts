@@ -27,13 +27,13 @@ test('output metadata takes precedence over names and inputs across all four mod
   ]));
   assert.deepEqual(models.map(m => m.modality), ['text', 'image', 'video', 'audio', 'text']);
   assert.ok(models.every(m => m.compatible?.source === 'catalog'));
-  assert.deepEqual(models.map(isModelAvailable), [true, true, false, false, true]);
+  assert.deepEqual(models.map(isModelAvailable), [true, true, true, false, true]);
   const clip = models[2];
   assert.equal(clip.compatible?.declared.protocol, 'openai-videos');
   assert.equal(clip.compatible?.declared.supportsFirstFrame, true);
   assert.equal(clip.compatible?.declared.maxInputImages, 3);
-  assert.equal(clip.compatible?.protocol, 'unsupported');
-  assert.equal(clip.capabilities?.maxInputImages, 0);
+  assert.equal(clip.compatible?.protocol, 'openai-videos');
+  assert.equal(clip.capabilities?.maxInputImages, 3);
   assert.equal(models[3].compatible?.declared.audioTask, 'music');
 });
 

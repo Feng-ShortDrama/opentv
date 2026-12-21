@@ -217,7 +217,7 @@ export function pickClosestDuration(allowed: number[], candidate?: number, defau
   return allowed[0];
 }
 
-type NodeModelParams = Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec'> & SpeechData;
+type NodeModelParams = Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec' | 'generateAudio'> & SpeechData;
 
 export function reconcileNodeParamsForModel(
   nodeType: NodeType,
@@ -285,14 +285,14 @@ export function reconcileNodeParamsForModel(
     return patch;
   }
 
-  // Video node
+  if (current.generateAudio && model?.providerKind === 'openai-compatible' && model.supportsAudioOutput === false) {
+    patch.generateAudio = false;
+  }
   if (caps?.resolutions?.length) {
     const allowedRes = getAllowedResolutions('video', model);
     const matchedRes = findResolutionMatch(allowedRes, current.resolution);
     if (matchedRes) {
-      if (current.resolution !== matchedRes) {
-        patch.resolution = matchedRes;
-      }
+      if (current.resolution !== matchedRes) patch.resolution = matchedRes;
     } else {
       const nextRes = findResolutionMatch(allowedRes, caps.defaultResolution) ?? allowedRes[0];
       if (nextRes && current.resolution !== nextRes) {

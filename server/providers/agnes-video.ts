@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto';
+import { isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { agnesVideoFeatures } from '../../shared/compatible-provider.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { readBoundedResponse } from '../projects/prism-templates.ts';
-import { compatHeaders, compatibleFetch, rememberCompatibleTask } from './compatible.ts';
+import { compatHeaders, compatibleFetch } from './compatible.ts';
 import type { VideoGenerationRequest } from './store.ts';
 
 type Options = VideoGenerationRequest & { baseUrl: string; apiKey: string; model: string };
@@ -98,32 +98,29 @@ async function poll(opts: Options, id: string, signal: AbortSignal) {
   }
 }
 
-export async function generateAgnesVideo(opts: Options, accepted: Map<string, Promise<string>>) {
+export async function generateAgnesVideo(opts: Options, accepted: VideoSubmissions) {
   const payload = videoPayload(opts);
   const signal = AbortSignal.any([AbortSignal.timeout(60 * 60_000), ...(opts.signal ? [opts.signal] : [])]);
   signal.throwIfAborted();
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) throw new Error('Install FFmpeg before generating Agnes videos.');
-  const submit = async () => {
+  const submit = async (rejected: () => void) => {
     const response = await compatibleFetch(new URL('/v1/videos', opts.baseUrl).href, {
       method: 'POST', redirect: 'error', headers: compatHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload), signal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]),
     });
     if (!response.ok) {
-      if (response.status >= 400 && response.status < 500 && ![408, 409].includes(response.status)) opts.onDispatchRejected?.();
+      if (isSubmissionRejected(response.status)) rejected();
       throw new Error(`Agnes video submission failed (HTTP ${response.status}).`);
     }
     const id = (await readJob(response, signal))?.video_id;
     if (typeof id !== 'string' || !id.trim()) throw new Error('Agnes did not return a video_id.');
     return id;
   };
-  const key = opts.idempotencyKey && createHash('sha256')
-    .update(JSON.stringify([opts.baseUrl, opts.apiKey, opts.idempotencyKey, payload])).digest('hex');
   signal.throwIfAborted();
-  await opts.beforeDispatch?.();
+  await opts.beforeDispatch?.(undefined, { durationSec: Number(payload.seconds), resolution: opts.resolution });
   signal.throwIfAborted();
-  if (key && !accepted.has(key)) rememberCompatibleTask(accepted, key, submit());
-  const id = await (key ? accepted.get(key)! : submit());
+  const id = await submitVideoOnce(accepted, opts, 'agnes-video', JSON.stringify(payload), submit);
   const url = URL.parse(await poll(opts, id, signal) ?? '');
   if (!url || url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid Agnes video URL.');
   // Keep the API key off the signed download URL.

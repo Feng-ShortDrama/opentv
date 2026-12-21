@@ -48,7 +48,8 @@ async function setup(t: TestContext, baseUrl = cn, responses: Response[] = []) {
 test('identifies only documented Agnes video IDs on the official catalog', async t => {
   const { service } = await setup(t);
   const rows = await service.listModels({ providerId });
-  assert.deepEqual(rows.map(m => m.modality), ['video', 'video', 'video', 'image', 'text', 'text', 'text']);
+  assert.deepEqual(rows.map(m => m.modality), ['video', 'video', 'video', 'image', 'text', 'text', 'video']);
+  assert.equal(rows.at(-1)?.available, false);
   assert.deepEqual(rows[1].capabilities?.resolutions, ['720p']);
   assert.deepEqual(rows[2].capabilities?.resolutions, ['1080p']);
   assert.deepEqual(rows[0].supportedModes, ['text-to-video']);
@@ -80,10 +81,10 @@ for (const endpoint of [cn, international]) {
   test(`canvas polls by video_id at ${endpoint} and saves the MP4 without forwarding the key`, t => checkCanvasRun(t, endpoint));
 }
 
-test('an identical model name on a relay stays text-only and cannot dispatch to Agnes', async t => {
+test('an identical model name on a relay cannot dispatch to Agnes', async t => {
   const { service, calls } = await setup(t, 'https://relay.example/v1');
-  assert.equal((await service.listModels({ providerId }))[0].modality, 'text');
-  await assert.rejects(service.generateVideo(request), /does not support video/);
+  assert.equal((await service.listModels({ providerId }))[0].available, false);
+  await assert.rejects(service.generateVideo(request), /does not support|unavailable|不可用/);
   assert.deepEqual(calls, []);
 });
 
@@ -201,4 +202,26 @@ test('rejects missing video IDs, mismatched jobs, unsafe URLs and invalid MP4 fi
   await assert.rejects(service.generateVideo(request), /Invalid Agnes video URL/);
   await assert.rejects(service.generateVideo(request), /invalid video/i);
   assert.equal(calls.filter(c => c.url === file).length, 1);
+});
+
+test('a missing Agnes submission receipt cannot create a second order with the same key', async t => {
+  const { service, calls } = await setup(t, cn, [new Response('{')]);
+  const input = { ...request, idempotencyKey: 'uncertain' };
+  await assert.rejects(service.generateVideo(input), /Invalid Agnes/);
+  await assert.rejects(service.generateVideo(input), /outcome unknown/);
+  assert.deepEqual(calls.map(c => c.method), ['POST']);
+});
+
+test('Preview resolves omitted canvas resolution to 1080p before submission', async t => {
+  const { service, root, calls } = await setup(t, cn, [queued(), done(), new Response(mp4)]);
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'Preview' });
+  const { node } = await store.addNode(project.id, canvas.id, { type: 'video', data: {
+    model: preview, providerId, prompt: 'Waves', mode: 'text-to-video', aspectRatio: '16:9', durationSec: 5,
+  } });
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  await executor.runNode(project.id, canvas.id, node.id, { requiredProviderId: providerId });
+  assert.equal((calls[0].body as { size: string }).size, '1080P');
+  const saved = (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === node.id)!;
+  assert.equal(saved.data.resolution, '1080p');
 });
