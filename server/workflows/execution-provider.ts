@@ -3,7 +3,9 @@ import type { ProviderGatewayLike } from './executor.ts';
 import { assertValidMediaInputs, type MediaInputCheckItem } from '../media/validate-media.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import type { NodeModelValidationContext as InputContext } from './image-inputs.ts';
-import type { CanvasNode } from '../../shared/types.ts';
+import type { BeforeVideoDispatch, VideoQueueStateEvent } from '../providers/opendesign.ts';
+import type { VideoReceipt } from '../providers/media-recovery.ts';
+import type { AspectRatio, CanvasNode } from '../../shared/types.ts';
 import type { ExecutionOptions } from './execution-guard.ts';
 
 // Use the same provider for preflight and generation without mutating the stored node.
@@ -49,7 +51,7 @@ export interface GeneratedMediaOutput {
 
 export interface NodeModelValidationContext extends InputContext {
   videoEditInputs?: VideoEditInputs;
-  lockChecks?: MediaInputCheckItem[];
+  providerChecks?: MediaInputCheckItem[];
 }
 
 export interface VideoEditInputs {
@@ -57,16 +59,57 @@ export interface VideoEditInputs {
   audio: boolean;
   styles: string[];
   missingStyle: boolean;
+  sources?: Map<string, Blob>;
 }
 
-// Lock-only files are optional on compatible edits. Defer their health checks until the normal binding is known.
+export interface WorkflowVideoInput {
+  beforeDispatch?: BeforeVideoDispatch;
+  useModelResolution?: boolean;
+  useModelDuration?: boolean;
+  onDispatchRejected?: () => void;
+  onTerminalError?: (error: unknown) => void;
+  onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
+  requiredProviderId?: string;
+  onReceipt?: (receipt: VideoReceipt) => Promise<void>;
+  onProgress?: (progress: number, message?: string) => void;
+  model?: string;
+  providerId?: string;
+  prompt: string;
+  negativePrompt?: string;
+  aspectRatio?: AspectRatio;
+  resolution?: string;
+  durationSec?: number;
+  generateAudio?: boolean;
+  frameIssue?: InputContext['frameIssue'];
+  firstFramePath?: string;
+  lastFramePath?: string;
+  referenceImagePaths?: string[];
+  videoEditInputs?: VideoEditInputs;
+  videoPath?: string;
+  audioPath?: string;
+  mode?: string;
+  nodeMode?: string;
+  seed?: number;
+  idempotencyKey?: string;
+  queueTicket?: number;
+  queueMaxConcurrency?: number;
+  queueAbortSignal?: AbortSignal;
+  onQueueEntered?: () => void;
+  signal?: AbortSignal;
+}
+
+// Compatible edits decode the MP4 themselves and omit lock-only images. Other
+// providers retain the usual checks. File-backed blobs live only for this run.
 export async function validateBindings(gateway: ProviderGatewayLike, nodes: CanvasNode[], signal: AbortSignal | undefined,
-  contexts: ReadonlyMap<string, NodeModelValidationContext>, workflowPreflight = false) {
+  contexts: ReadonlyMap<string, NodeModelValidationContext>, sources = new Map<string, Blob>(), workflowPreflight = false) {
+  for (const context of contexts.values()) {
+    if (context.videoEditInputs) context.videoEditInputs.sources = sources;
+  }
   const bindings = await gateway.validateMediaBindings?.(nodes, signal, contexts, workflowPreflight);
   for (const [id, context] of contexts) {
     const edit = bindings?.get(id);
-    if (context.lockChecks?.length && !edit) {
-      await assertValidMediaInputs(context.lockChecks, { signal });
+    if (context.providerChecks?.length && !edit) {
+      await assertValidMediaInputs(context.providerChecks, { signal });
     }
   }
   return bindings;

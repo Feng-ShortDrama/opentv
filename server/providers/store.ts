@@ -1719,7 +1719,11 @@ export class ProviderService {
         throw new MissingProviderCredentialsError([getProviderMissingCredentialReason(provider), reason].filter(Boolean).join('. '));
       }
       if (conflict || !model || !provider) throw new ModelUnavailableError(rawId, reason);
-      if (!isModelAvailable(model)) throw buildUnavailableModelError(model);
+      if (!isModelAvailable(model)) {
+        const error = buildUnavailableModelError(model);
+        if (provider.kind === 'openai-compatible' && context?.videoEditInputs) throw new NodeValidationError(error.message);
+        throw error;
+      }
       assertCompatibleAudioBinding(model, rawId, context);
       if (requireProvider) checkProviderSupport(provider, fallbackModality, model.id);
       if (provider.kind !== 'opendesign-account') return { model, provider };
@@ -2938,7 +2942,8 @@ export class ProviderService {
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'video', model.id);
     const compatibleVideo = provider.kind === 'openai-compatible' ? await import('./compatible-video.ts') : undefined;
-    if (compatibleVideo) req = compatibleVideo.compatibleEditRequest(model, req) ?? req;
+    const edit = compatibleVideo?.compatibleEditRequest(model, req);
+    if (edit) req = edit;
     checkCompatibleLimits(model, req);
     const videoMode = normalizeVideoMode(req.mode, model.id);
     if (req.audio && videoMode === 'lipsync') assertLipsyncAudioSupport(model, provider);
@@ -2953,11 +2958,13 @@ export class ProviderService {
     }
     const image = referenceOnly && singleInput ? req.referenceImages?.[0] ?? (engine ? req.image : undefined) : req.image;
 
-    if (req.image) await validateProviderMediaInput(req.image, 'image', { signal: req.signal });
-    if (req.lastImage) await validateProviderMediaInput(req.lastImage, 'image', { signal: req.signal });
-    for (const ref of req.referenceImages ?? []) await validateProviderMediaInput(ref, 'image', { signal: req.signal });
-    if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
-    if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
+    if (!edit) {
+      if (req.image) await validateProviderMediaInput(req.image, 'image', { signal: req.signal });
+      if (req.lastImage) await validateProviderMediaInput(req.lastImage, 'image', { signal: req.signal });
+      for (const ref of req.referenceImages ?? []) await validateProviderMediaInput(ref, 'image', { signal: req.signal });
+      if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
+      if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
+    }
 
     if (compatibleVideo && provider.baseUrl) {
       const result = await compatibleVideo.generateCompatibleVideo({
@@ -3468,13 +3475,14 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
             throw error;
           });
           if (provider.kind === 'openai-compatible') {
-            const { assertCompatibleFrameMode, compatibleEditRequest } = await import('./compatible-video.ts');
+            const { assertCompatibleFrameMode, compatibleEditRequest, validateCompatibleEdit } = await import('./compatible-video.ts');
             const edit = compatibleEditRequest(model, {
               ...inputs, mode: context.mode, nodeMode: data.mode ?? '', videoEditInputs: context.videoEditInputs, prompt: data.prompt ?? '',
               extraParams: { seed: data.seed, negative_prompt: data.negativePrompt || undefined },
             });
             if (edit) {
               checkCompatibleLimits(model, edit);
+              await validateCompatibleEdit(edit, signal);
               videoBindings.set(id, model);
               continue;
             }

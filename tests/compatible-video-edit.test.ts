@@ -22,6 +22,7 @@ const providerId = 'edit-studio';
 const baseUrl = 'https://edit.example.invalid/v1';
 const model = 'studio-v1';
 const request = { providerId, model, mode: 'video-to-video', prompt: 'Make it snow', video };
+const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
 const styles = [makeValidPng(1, 2, 3), makeValidPng(4, 5, 6)];
 const capabilities = { supported_modes: ['video-to-video'], edit_reference_images: true, max_input_images: 2 };
 const row = { id: model, type: 'video', capabilities };
@@ -36,6 +37,8 @@ async function setup(t: TestContext, uncertain = false) {
   const posts: FormData[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === baseUrl + '/models') return Response.json({ data: [
+      { id: 'image-generator', type: 'image' },
+      { ...row, id: 'many-styles', capabilities: { ...capabilities, max_input_images: 4 } },
       { ...row, id: 'studio/video-to-video' }, { ...row, id: 'disabled-edit', available: false },
       ...['toggle', 'always-on'].map(audio_control => ({ ...row, id: 'audio-' + audio_control, capabilities: { ...capabilities, audio_control } })),
       row, { ...row, id: 'studio/video-extend' }, { id: 'plain', type: 'video-to-video' }, { id: 'generate', type: 'video' },
@@ -502,17 +505,24 @@ for (const scope of ['node', 'workflow']) {
     const generation = t.mock.method(studio.tracker, 'trackGenerationFinished', () => {});
     const workflow = t.mock.method(studio.tracker, 'trackWorkflowRunFinished', () => {});
     const { store } = studio;
+    const { model: saved } = await studio.providers.resolveModel(model, 'video', providerId);
+    await studio.providers.upsertProvider({ id: providerId, customModels: [
+      { ...saved, id: 'disabled-edit', aliases: ['OfflineCut'], available: false },
+    ] });
     const { project, canvas } = await store.createProject({ name: 'Preflight' });
     const source = await store.saveAssetBuffer(project.id, { kind: 'video', buffer: video, filename: 'clip.mp4' });
     const style = await store.saveAssetBuffer(project.id, { kind: 'image', buffer: styles[0], filename: 'style.png' });
     const extraStyles = await Promise.all(['blue', 'gold'].map(filename =>
       store.saveAssetBuffer(project.id, { kind: 'image', buffer: styles[1], filename: filename + '.png' })));
     const sound = await store.saveAssetBuffer(project.id, { kind: 'audio', buffer: audio, filename: 'sound.wav' });
+    const unsupported = await store.saveAssetBuffer(project.id, { kind: 'image', buffer: gif, filename: 'style.gif' });
     const base = '/api/projects/' + project.id + '/canvases/' + canvas.id;
     for (const patch of [
       { model: 'no-styles', inputAssets: [source, style] }, { model: 'generate' },
       { inputAssets: [source, { ...source, id: 'other' }] }, { inputAssets: [source, sound] },
       { model: 'disabled-edit' }, { inputAssets: [source, style, ...extraStyles] },
+      { model: 'disabled-edit', providerId: undefined }, { model: 'oFfLiNeCuT', providerId: undefined },
+      { inputAssets: [source, unsupported] },
       { seed: 3 }, { negativePrompt: 'rain' }, { model: 'studio/video-to-video', mode: 'image-to-video' },
     ]) {
       const { node } = await store.addNode(project.id, canvas.id, { type: 'video', data: {
@@ -528,3 +538,129 @@ for (const scope of ['node', 'workflow']) {
     }
   });
 }
+
+function monitorDecodes(t: TestContext, file: string) {
+  const spawn = t.mock.method(childProcess, 'spawn');
+  syncBuiltinESMExports();
+  t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
+  return () => spawn.mock.calls.filter(call => {
+    const args = call.arguments[1] as string[];
+    return args.includes(file) && args.includes('-xerror');
+  }).length;
+}
+
+for (const scope of ['service', 'workflow']) {
+  test(scope + ' decodes the local edit source only once', async t => {
+    const { root, service, posts } = await setup(t);
+    const store = new ProjectStore(root);
+    const { project, canvas } = await store.createProject({ name: 'Decode' });
+    const source = await store.saveAssetBuffer(project.id, { kind: 'video', buffer: video, filename: 'clip.mp4' });
+    const file = path.join(project.rootDir, source.relativePath);
+    const decodes = monitorDecodes(t, file);
+    if (scope === 'service') await service.generateVideo({ ...request, video: file });
+    else {
+      await store.addNode(project.id, canvas.id, { type: 'video', data: {
+        model, providerId, mode: request.mode, inputAssets: [source], prompt: request.prompt,
+      } });
+      await new WorkflowExecutor(store, createWorkflowProviderAdapter(service)).runWorkflow(project.id, canvas.id, { all: true });
+    }
+    assert.equal(posts.length, 1);
+    assert.equal(decodes(), 1);
+  });
+}
+
+test('an oversized source is rejected before any source decode', async t => {
+  const { root, service, calls } = await setup(t);
+  const file = path.join(root, 'large.mp4');
+  await writeFile(file, video);
+  await fs.promises.truncate(file, 256 * 1024 * 1024 + 1);
+  const decodes = monitorDecodes(t, file);
+  await assert.rejects(service.generateVideo({ ...request, video: file }), NodeValidationError);
+  assert.equal(decodes(), 0);
+  assert.deepEqual(calls, []);
+});
+
+test('a source changed between decoding and hashing is a sanitized validation error', async t => {
+  const { root, service, calls } = await setup(t);
+  const file = path.join(root, 'private.mp4');
+  await writeFile(file, video);
+  const stream = Blob.prototype.stream;
+  const read = t.mock.method(Blob.prototype, 'stream', function(this: Blob) {
+    if (this.size === video.length) fs.appendFileSync(file, 'changed');
+    return stream.call(this);
+  });
+  await assert.rejects(service.generateVideo({ ...request, video: file }),
+    { name: 'NodeValidationError', message: 'Cannot read source video.' });
+  assert.ok(read.mock.callCount() > 0);
+  assert.deepEqual(calls, []);
+});
+
+test('the edit sender rejects bad style data, formats and unreadable files as validation errors', async t => {
+  const { root, service, calls } = await setup(t);
+  const { model: descriptor } = await service.resolveModel(model, 'video', providerId);
+  for (const style of [gif, Buffer.from('broken'), path.join(root, 'private.png')]) {
+    await assert.rejects(generateOpenAIVideo({ ...request, descriptor, baseUrl, referenceImages: [style] }),
+      error => error instanceof NodeValidationError && !error.message.includes(root));
+  }
+  assert.deepEqual(calls, []);
+});
+
+const mov = Buffer.from(video);
+mov.write('qt  ', 8, 'latin1');
+// A one-frame, 16x16 VP8 clip.
+const webm = Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHLTbuMU6uEElTDZ1OsggEY7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmpSrXsYMPQkBNgIxMYXZmNjMuMS4xMDJXQYxMYXZmNjMuMS4xMDIWVK5ryK4BAAAAAAAAP9eBAXPFiHk55kM7DaAPnIEAIrWcg3VuZIiBAIaFVl9WUDiDgQEj44OEO5rKAOCQsIEQuoEQmoECVbCEVbmBARJUw2fWc3OfY8CAZ8iZRaOHRU5DT0RFUkSHjExhdmY2My4xLjEwMnNzsWPAi2PFiHk55kM7DaAPZ8igRaOHRU5DT0RFUkSHk0xhdmM2My4xLjEwMiBsaWJ2cHgfQ7Z1wueBAKO9gQAAgPACAJ0BKhAAEAAARwiFhYiZhIgCAgJ1qgP4A/oCDU3uAP79bvP/5G/j50b/yOP//Eqe44nj//xGgA==', 'base64');
+
+for (const [name, bytes] of [['clip.webm', webm], ['clip.mov', mov], ['large.mp4', video], ['style.gif', gif]] as const) {
+  test('preflight rejects ' + name + ' before a paid upstream generation', async t => {
+    const { service, root, calls } = await setup(t);
+    const store = new ProjectStore(root);
+    const { project, canvas } = await store.createProject({ name });
+    const ids = [project.id, canvas.id] as const;
+    const style = name === 'style.gif';
+    const asset = await store.saveAssetBuffer(project.id, { kind: style ? 'image' : 'video', buffer: bytes, filename: name });
+    const file = path.join(project.rootDir, asset.relativePath);
+    if (name === 'large.mp4') await fs.promises.truncate(file, 256 * 1024 * 1024 + 1);
+    const { node: upstream } = await store.addNode(...ids, { type: style ? 'video' : 'image', data: {
+      providerId, model: style ? 'generate' : 'image-generator', mode: style ? 'text-to-video' : 'text-to-image', prompt: 'Ocean',
+    } });
+    const { node: edit } = await store.addNode(...ids, { type: 'video', data: {
+      model, providerId, mode: request.mode, prompt: request.prompt, inputAssets: [asset],
+    } });
+    await store.connectNodes(...ids, { source: upstream.id, target: edit.id });
+    const adapter = createWorkflowProviderAdapter(service);
+    const paid = t.mock.fn(async () => { throw new Error('Paid upstream ran'); });
+    const executor = new WorkflowExecutor(store, { ...adapter, generateVideo: paid, generateImage: paid });
+    const decodes = monitorDecodes(t, file);
+    await assert.rejects(executor.runWorkflow(...ids, { all: true, concurrency: 1 }),
+      error => error instanceof NodeValidationError && (style ? /JPEG/ : /MP4/).test(error.message));
+    assert.equal(paid.mock.callCount(), 0);
+    if (!style) assert.equal(decodes(), 0);
+    assert.deepEqual(calls, []);
+  });
+}
+
+test('edit preflight rejects remote sources and enforces individual and combined style sizes', async t => {
+  const { root, service, calls } = await setup(t);
+  const adapter = createWorkflowProviderAdapter(service);
+  const source = path.join(root, 'clip.mp4');
+  await writeFile(source, video);
+  const files = await Promise.all([31, 22, 22, 22].map(async (size, i) => {
+    const file = path.join(root, i + '.png');
+    await writeFile(file, styles[0]);
+    await fs.promises.truncate(file, size * 1024 * 1024);
+    return file;
+  }));
+  const node = { id: 'edit', type: 'video' as const, position: { x: 0, y: 0 }, data: {
+    nodeType: 'video' as const, status: 'idle' as const, label: 'Edit', providerId, mode: request.mode,
+    model: 'many-styles', prompt: request.prompt,
+  } };
+  const check = (input: string, images: string[]) => adapter.validateMediaBindings([node], undefined, new Map([[node.id, {
+    mode: request.mode, videoInputs: { video: input, referenceImages: images },
+    videoEditInputs: { styles: images, videos: 1, missingStyle: false, audio: false },
+  }]]));
+  await check('__planned_video__:source', ['__planned_image__:style']);
+  await assert.rejects(check(source, files.slice(0, 1)), { name: 'NodeValidationError', message: /30 MB/ });
+  await assert.rejects(check(source, files.slice(1)), { name: 'NodeValidationError', message: /64 MiB/ });
+  await assert.rejects(check('https://example.invalid/clip.mp4', []), { name: 'NodeValidationError', message: /local MP4/ });
+  assert.deepEqual(calls, []);
+});

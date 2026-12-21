@@ -18,7 +18,7 @@ import { compatibleCatalog, readCompatibleCatalog } from '../../shared/compatibl
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import type { ModelDescriptor, ProviderTestResult } from '../../shared/types.ts';
 import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
-import { normalizeVideoMode } from '../../shared/node-validation.ts';
+import { NodeValidationError, normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
 import { toAtlasMediaInput } from './atlascloud.ts';
 import { sendCompatibleMusic } from './compatible-music.ts';
@@ -495,21 +495,35 @@ export async function arkImageInput(input: string | Buffer, validateOnly = false
   return validateOnly ? source.format : toAtlasMediaInput(source.bytes, `image/${source.format}`);
 }
 
-export async function readCompatibleImage(input: string | Buffer, validateOnly = false) {
+const unreadableImage = 'Cannot read source image. 请检查原图文件。';
+
+export async function readCompatibleImage(input: string | Buffer, validateOnly = false, videoEdit = false) {
+  if (!videoEdit) return imageSource(input, validateOnly, Error);
+  try {
+    return await imageSource(input, validateOnly, NodeValidationError);
+  } catch (error) {
+    if (error instanceof NodeValidationError) throw error;
+    throw new NodeValidationError(unreadableImage);
+  }
+}
+
+async function imageSource(input: string | Buffer, validateOnly: boolean, InputError: new (message: string) => Error) {
   let bytes: Buffer;
+  let fileSize: number | undefined;
   if (typeof input === 'string') {
     const value = input.trim();
     if (/^https?:\/\//i.test(value) && URL.canParse(value)) return value;
     if (/^data:/i.test(value)) {
       if (!/^data:image\/(?:png|jpeg|webp|gif|bmp|tiff|heic|heif);base64,[a-z0-9+/]+=*$/i.test(value)) {
-        throw new Error('Invalid source image data URL.');
+        throw new InputError('Invalid source image data URL.');
       }
       bytes = Buffer.from(value.slice(value.indexOf(',') + 1), 'base64');
     } else {
-      const file = await open(value, 'r').catch(() => { throw new Error('Cannot read source image. 请检查原图文件。'); });
+      const file = await open(value, 'r').catch(() => { throw new InputError(unreadableImage); });
       try {
         const info = await file.stat();
-        if (!info.isFile() || info.size > maxImageBytes) throw new Error('Invalid source image. 请选择不超过 30 MB 的图片。');
+        if (!info.isFile() || info.size > maxImageBytes) throw new InputError('Invalid source image. 请选择不超过 30 MB 的图片。');
+        if (validateOnly) fileSize = info.size;
         bytes = validateOnly ? (await file.read(Buffer.alloc(Math.min(info.size, 12)))).buffer : await file.readFile();
       } finally {
         await file.close();
@@ -523,8 +537,8 @@ export async function readCompatibleImage(input: string | Buffer, validateOnly =
     : header.startsWith('RIFF') && header.endsWith('WEBP') ? 'webp' : header.startsWith('GIF8') ? 'gif'
     : header.startsWith('BM') ? 'bmp' : /^(II\x2a\x00|MM\x00\x2a)/.test(header) ? 'tiff'
     : /ftyp(heic|heix)/.test(header) ? 'heic' : /ftyp(mif1|heif)/.test(header) ? 'heif' : undefined;
-  if (!format || bytes.length > maxImageBytes) throw new Error('Invalid or oversized source image. 请选择不超过 30 MB 的有效图片。');
-  return { bytes, format };
+  if (!format || bytes.length > maxImageBytes) throw new InputError('Invalid or oversized source image. 请选择不超过 30 MB 的有效图片。');
+  return { bytes, format, size: fileSize ?? bytes.length };
 }
 
 export async function generateCompatibleImage(opts: ImageGenerationRequest & {

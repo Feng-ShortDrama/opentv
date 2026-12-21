@@ -3,6 +3,7 @@ import { openAsBlob } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { readBoundedResponse } from '../projects/prism-templates.ts';
 import { lookupVideoJob } from './video-lookup.ts';
 import { acceptedVideo, forgetFailedVideo, videoChannelHash, type VideoLookup, isSubmissionRejected, submitVideoOnce, videoForm, type VideoSubmissions } from './video-submission.ts';
@@ -78,14 +79,16 @@ function checkVideoParameters(opts: VideoGenerationRequest, ValidationError: new
   }
 }
 
+const maxSourceBytes = 256 * 1024 * 1024;
+
 function checkSourceHeader(bytes: Buffer, size: number) {
-  if (size > 256 * 1024 * 1024 || bytes.toString('latin1', 4, 8) !== 'ftyp' ||
+  if (size > maxSourceBytes || bytes.toString('latin1', 4, 8) !== 'ftyp' ||
       !/^(iso.|mp4.|avc1|M4V |dash)$/.test(bytes.toString('latin1', 8, 12))) {
     throw new NodeValidationError('Select a source MP4 up to 256 MiB.');
   }
 }
 
-async function sourceVideo(input: string | Buffer, ffmpeg: string, signal: AbortSignal) {
+async function sourceVideo(input: string | Buffer, ffmpeg: string, signal: AbortSignal, sources?: Map<string, Blob>) {
   if (typeof input !== 'string') {
     checkSourceHeader(input, input.length);
     await validateMp4Buffer(input, ffmpeg, signal, true);
@@ -94,18 +97,22 @@ async function sourceVideo(input: string | Buffer, ffmpeg: string, signal: Abort
   if (/^(?:https?:|data:)/i.test(input.trim())) throw new NodeValidationError('Video editing requires a local MP4.');
   const file = resolve(input);
   const info = await stat(file).catch(() => { throw new NodeValidationError('Cannot read source video.'); });
-  if (!info.isFile()) throw new NodeValidationError('Select a source MP4 up to 256 MiB.');
+  if (!info.isFile() || info.size > maxSourceBytes) throw new NodeValidationError('Select a source MP4 up to 256 MiB.');
   // A file-backed Blob checks for changes on each read, including during multipart upload.
+  const checked = sources?.get(file);
   let blob: Blob;
   let header: Buffer;
   try {
-    blob = await openAsBlob(file, { type: 'video/mp4' });
+    blob = checked ?? await openAsBlob(file, { type: 'video/mp4' });
     header = Buffer.from(await blob.slice(0, 12).arrayBuffer());
   } catch {
     throw new NodeValidationError('Cannot read source video.');
   }
   checkSourceHeader(header, blob.size);
-  await validateMp4File(file, ffmpeg, signal, true);
+  if (!checked) {
+    await validateMp4File(file, ffmpeg, signal, true);
+    sources?.set(file, blob);
+  }
   return blob;
 }
 
@@ -136,6 +143,39 @@ function videoInputs(opts: Options) {
   throw new Error('Check video inputs. Supply one first frame or a separate set of reference images.');
 }
 
+// Header-only preflight and multipart construction enforce the same image contract.
+async function videoImages(images: (string | Buffer)[], signal: AbortSignal, edit: boolean,
+  form?: ReturnType<typeof videoForm>, field = 'reference_images') {
+  const InputError = edit ? NodeValidationError : Error;
+  let total = 0;
+  for (const [index, input] of images.entries()) {
+    signal.throwIfAborted();
+    if (!form && typeof input === 'string' && input.startsWith('__planned_image__:')) continue;
+    const source = await readCompatibleImage(input, !form, edit);
+    if (typeof source === 'string') {
+      const url = new URL(source);
+      if (url.protocol !== 'https:' || url.username || url.password) throw new InputError('Use an HTTPS image URL without credentials.');
+      form?.append(field, source);
+      continue;
+    }
+    const { bytes, format, size } = source;
+    if (!['jpeg', 'png', 'webp'].includes(format)) throw new InputError('Use JPEG, PNG or WebP video inputs.');
+    total += size;
+    if (total > 64 * 1024 * 1024) throw new InputError('Compatible video inputs exceed 64 MiB.');
+    if (edit && form) await validateProviderMediaInput(input, 'image', { signal });
+    form?.append(field, bytes, `input-${index + 1}.${format}`, `image/${format}`);
+  }
+}
+
+export async function validateCompatibleEdit(edit: NonNullable<ReturnType<typeof compatibleEditRequest>>,
+  signal = new AbortController().signal) {
+  await videoImages(edit.referenceImages, signal, true);
+  if (typeof edit.video === 'string' && edit.video.startsWith('__planned_video__:')) return;
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg) throw new NodeValidationError('Install FFmpeg before generating compatible videos.');
+  await sourceVideo(edit.video, ffmpeg, signal, edit.videoEditInputs?.sources);
+}
+
 async function videoPayload(opts: Options, ffmpeg: string, signal: AbortSignal) {
   const inputs = videoInputs(opts);
   if (!inputs?.video) checkVideoParameters(opts);
@@ -156,26 +196,18 @@ async function videoPayload(opts: Options, ffmpeg: string, signal: AbortSignal) 
   const form = videoForm();
   for (const [name, value] of Object.entries(fields)) if (value !== undefined) form.append(name, String(value));
   if (inputs.video) {
-    const source = await sourceVideo(inputs.video, ffmpeg, signal);
+    const source = await sourceVideo(inputs.video, ffmpeg, signal, opts.videoEditInputs?.sources);
     if (Buffer.isBuffer(source)) form.append('video', source, 'source.mp4', 'video/mp4');
-    else await form.appendFile('video', source, 'source.mp4', signal);
-  }
-  let total = 0;
-  for (const [index, input] of inputs.images.entries()) {
-    signal.throwIfAborted();
-    const source = await readCompatibleImage(input);
-    if (typeof source === 'string') {
-      const url = new URL(source);
-      if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Use an HTTPS image URL without credentials.');
-      form.append(inputs.field, source);
-      continue;
+    else {
+      try {
+        await form.appendFile('video', source, 'source.mp4', signal);
+      } catch {
+        signal.throwIfAborted();
+        throw new NodeValidationError('Cannot read source video.');
+      }
     }
-    const { bytes, format } = source;
-    if (!['jpeg', 'png', 'webp'].includes(format)) throw new Error('Use JPEG, PNG or WebP video inputs.');
-    total += bytes.length;
-    if (total > 64 * 1024 * 1024) throw new Error('Compatible video inputs exceed 64 MiB.');
-    form.append(inputs.field, bytes, `input-${index + 1}.${format}`, `image/${format}`);
   }
+  await videoImages(inputs.images, signal, !!inputs.video, form, inputs.field);
   return form.payload();
 }
 
