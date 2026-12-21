@@ -38,7 +38,9 @@ function flag(...values: unknown[]): boolean | undefined {
 }
 
 function audioControl(...values: unknown[]): VideoAudioCapability | undefined {
-  const modes = new Set(values.filter(value => value !== undefined).map(token));
+  const modes = new Set(values
+    .filter(value => value != null && (typeof value !== 'string' || value.trim() !== ''))
+    .map(token));
   if (!modes.size) return;
   if (modes.has('unsupported')) return 'unsupported';
   if (modes.size === 1 && modes.has('toggle')) return 'toggle';
@@ -165,7 +167,9 @@ function mergeDeclaration(manual?: ModelDescriptor, row?: CompatibleModelDeclara
     supportsFirstFrame: flag(caps?.supportsFirstFrame, declared?.supportsFirstFrame, row?.supportsFirstFrame),
     supportsFirstLastFrame: flag(manual?.supportsFirstLastFrame, declared?.supportsFirstLastFrame, row?.supportsFirstLastFrame),
     supportsReferenceImages: flag(manual?.supportsReferenceImages, declared?.supportsReferenceImages, row?.supportsReferenceImages),
-    supportsAudioOutput: flag(manual?.supportsAudioOutput, declared?.supportsAudioOutput, row?.supportsAudioOutput),
+    // Resolved descriptors also use false for unknown audio. Only raw manual entries declare it at the top level.
+    supportsAudioOutput: flag(manual?.compatible ? undefined : manual?.supportsAudioOutput,
+      declared?.supportsAudioOutput, row?.supportsAudioOutput),
     audioControl: audioControl(declared?.audioControl, row?.audioControl),
     maxInputImages: row?.maxInputImages === 0 ? 0 : images ?? row?.maxInputImages,
     maxInputVideos: row?.maxInputVideos === 0 ? 0 : videos ?? row?.maxInputVideos,

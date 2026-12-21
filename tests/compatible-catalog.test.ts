@@ -139,3 +139,47 @@ test('a generic image limit alone never opts a video model into ordered referenc
   assert.deepEqual(rows[1].supportedModes, ['text-to-video', 'image-to-video']);
   assert.deepEqual(rows[3].supportedModes, ['reference-to-video']);
 });
+
+test('saving resolved video descriptors preserves unknown audio on Videos and Agnes', () => {
+  const agnes = { providerId: 'agnes', baseUrl: 'https://api.agnes-ai.cn/v1' };
+  for (const [channel, id] of [[relay, 'clip'], [agnes, 'agnes-video-2.5']] as const) {
+    const rows = readCompatibleCatalog([{ id, type: 'video' }]);
+    const [resolved] = compatibleCatalog(channel, rows);
+    assert.equal(resolved.compatible?.audioControl, 'unknown');
+    assert.equal(resolved.supportsAudioOutput, false);
+    const [saved] = compatibleCatalog({ ...channel, customModels: [{ ...resolved }] }, rows);
+    assert.equal(saved.compatible?.audioControl, 'unknown');
+    assert.equal(saved.compatible?.declared.supportsAudioOutput, undefined);
+  }
+});
+
+test('manual and catalog audio declarations override a derived false but respect explicit denials', () => {
+  const id = 'clip';
+  const [resolved] = compatibleCatalog(relay, readCompatibleCatalog([{ id, type: 'video' }]));
+  const legacy = { ...resolved, compatible: { ...resolved.compatible!, audioControl: undefined } };
+  const toggle = { ...legacy, compatible: { ...legacy.compatible, declared: { audioControl: 'toggle' as const } } };
+  const rows = readCompatibleCatalog([{ id, type: 'video', capabilities: { audio_control: 'toggle' } }]);
+  const [manualToggle] = compatibleCatalog({ ...relay, customModels: [toggle] }, new Map());
+  const [catalogToggle] = compatibleCatalog({ ...relay, customModels: [legacy] }, rows);
+  for (const model of [manualToggle, catalogToggle]) {
+    assert.equal(model.compatible?.audioControl, 'toggle');
+    assert.equal(model.supportsAudioOutput, true);
+  }
+  for (const disabled of [
+    manual(id, 'video', { supportsAudioOutput: false }),
+    { ...resolved, compatible: { ...resolved.compatible!, declared: { supportsAudioOutput: false } } },
+  ]) {
+    const [saved] = compatibleCatalog({ ...relay, customModels: [disabled] }, rows);
+    assert.equal(saved.compatible?.audioControl, 'unsupported');
+  }
+});
+
+test('blank audio metadata preserves Ark family controls while unknown declarations stay unknown', () => {
+  for (const id of ['doubao-seedance-1-5-pro-251215', 'seedance-2.0', video]) {
+    for (const value of [null, '', '   ', undefined, 'unrecognized']) {
+      const rows = readCompatibleCatalog([{ id, capabilities: { audio_control: value } }]);
+      const [model] = compatibleCatalog(ark, rows);
+      assert.equal(model.compatible?.audioControl, value === 'unrecognized' ? 'unknown' : 'toggle');
+    }
+  }
+});
