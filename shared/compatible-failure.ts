@@ -28,6 +28,12 @@ export function isCompatibleKeyDisable(reason?: string) {
   return /API key is missing|requires? an API key/i.test(reason ?? '');
 }
 
+// A retained catalog row can still reflect the credentials from before a key was saved.
+export function compatibleModelForChecks(model: ModelDescriptor, provider: ProviderConfig) {
+  return model.available === false && (provider.hasApiKey || provider.apiKey?.trim()) && isCompatibleKeyDisable(model.disabledReason)
+    ? { ...model, available: true } : model;
+}
+
 function bareId(providerId: string, modelId: string) {
   const raw = modelId.trim();
   return raw.startsWith(providerId + '/') ? raw.slice(providerId.length + 1).trim() : raw;
@@ -71,7 +77,8 @@ export function compatibleFailure(input: {
         !nativeVideo(provider, bareId(id, data.model), model)) catalogFailure = { code: 'stale_catalog' };
   }
   if (!model) return catalogFailure;
-  if (model.available === false && !(hasKey && isCompatibleKeyDisable(model.disabledReason))) return { code: 'disabled' };
+  const entry = compatibleModelForChecks(model, provider);
+  if (entry.available === false) return { code: 'disabled' };
   const mode = canonicalizeImageMode(data.mode);
   if (modality === 'image' && mode !== 'upscale' && (images || mode === 'image-to-image') &&
       info && !model.supportedModes?.includes('image-to-image')) return editFailure(model);
@@ -89,8 +96,6 @@ export function compatibleFailure(input: {
   const features = ark ? arkImageFeatures(model.id, model) : undefined;
   if (mode === 'upscale' && !features?.supportedModes.includes('upscale')) return { code: 'missing_endpoint' };
 
-  // Ignore only the stale credential flag. The sender still checks mode, image count and size.
-  const entry = model.available === false ? { ...model, available: true } : model;
   const { error, inputError } = compatibleImageSpec(id, baseUrl, entry, data, images);
   const scales = model.capabilities?.outscales;
   // A resolution-only endpoint can reject a fixed factor even if the saved model lists it.

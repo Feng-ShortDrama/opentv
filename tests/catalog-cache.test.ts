@@ -49,3 +49,33 @@ for (const [label, query] of [
     assert.notEqual(await stale, await cache.load(query, async () => catalog()));
   });
 }
+
+for (const outcome of ['success', 'abort'] as const) {
+  test('a second refresh finishing first keeps the same provider guarded after ' + outcome, async () => {
+    const cache = new CatalogCache();
+    const delayed = Promise.withResolvers<ModelCatalog>();
+    const first = cache.load(refresh, () => delayed.promise);
+    const controller = new AbortController();
+    const second = cache.load({ ...refresh, modality: 'video', signal: controller.signal }, async () => {
+      await Promise.resolve();
+      controller.signal.throwIfAborted();
+      return catalog();
+    });
+    if (outcome === 'abort') {
+      controller.abort();
+      await assert.rejects(second, { name: 'AbortError' });
+    } else {
+      await second;
+    }
+
+    const query = { providerId: refresh.providerId, query: 'clip' };
+    const aggregate = await cache.load({}, async () => catalog());
+    const filtered = await cache.load(query, async () => catalog());
+    delayed.resolve(catalog());
+    await first;
+    const fresh = await cache.load({}, async () => catalog());
+    assert.notEqual(fresh, aggregate);
+    assert.notEqual(await cache.load(query, async () => catalog()), filtered);
+    assert.equal(await cache.load({}, async () => catalog()), fresh);
+  });
+}

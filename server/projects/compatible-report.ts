@@ -2,6 +2,7 @@ import { alternativeInputs, alternativeSettings } from '../../shared/alternative
 export { pendingMediaNodes } from '../../shared/alternative-inputs.ts';
 import { compatibleModelAdvice, type AlternativeCatalog } from '../../shared/model-alternatives.ts';
 import { bilingualModelAdvice } from '../../shared/model-advice-copy.ts';
+import { compatibleModelForChecks } from '../../shared/compatible-failure.ts';
 import { acceptsConsistencyImages } from '../../shared/consistency-images.ts';
 import type { CanvasDocument, CanvasNode, ModelDescriptor, ProjectMetadata, ProviderConfig } from '../../shared/types.ts';
 import type { BlockedNode } from './account-models.ts';
@@ -15,7 +16,8 @@ export function compatibleBlock(
   const { id, type, data } = node;
   if (type !== 'image' && type !== 'video' && type !== 'audio') return;
   const settings = alternativeSettings(node, project?.aspectRatio);
-  const includeLocks = type === 'image' && canvas?.consistencyLock?.locked && model && acceptsConsistencyImages(model, provider);
+  const includeLocks = Boolean(type === 'image' && canvas?.consistencyLock?.locked && model &&
+    acceptsConsistencyImages(compatibleModelForChecks(model, provider), provider));
   const advice = compatibleModelAdvice(model, provider, {
     modality: type, data: settings, ...alternativeInputs(node, canvas, planned, project?.entities, includeLocks),
   }, catalog, catalogError);

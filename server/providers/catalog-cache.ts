@@ -22,7 +22,7 @@ type CatalogEntry = {
 
 export class CatalogCache {
   private readonly entries = new Map<string, CatalogEntry>();
-  private readonly refreshing = new Map<string, CatalogEntry>();
+  private readonly refreshing = new Map<string, Set<CatalogEntry>>();
   private request = 0;
 
   clear() {
@@ -58,7 +58,11 @@ export class CatalogCache {
     }
 
     this.entries.set(key, entry);
-    if (refreshingProvider) this.refreshing.set(refreshingProvider, entry);
+    if (refreshingProvider) {
+      const active = this.refreshing.get(refreshingProvider) ?? new Set<CatalogEntry>();
+      active.add(entry);
+      this.refreshing.set(refreshingProvider, active);
+    }
     const request = ++this.request;
     const retries: Array<() => number> = [];
     entry.pending++;
@@ -73,7 +77,10 @@ export class CatalogCache {
       }
       return result;
     } finally {
-      if (refreshingProvider && this.refreshing.get(refreshingProvider) === entry) this.refreshing.delete(refreshingProvider);
+      if (refreshingProvider) {
+        const active = this.refreshing.get(refreshingProvider);
+        if (active?.delete(entry) && !active.size) this.refreshing.delete(refreshingProvider);
+      }
       if (entry[flight] === pending) delete entry[flight];
       entry.pending--;
       if (!entry.pending && !entry.snapshot && this.entries.get(key) === entry) this.entries.delete(key);

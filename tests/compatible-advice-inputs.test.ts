@@ -5,6 +5,7 @@ import { createWorkflowProviderAdapter, ModelUnavailableError, type ProviderServ
 import { compatibleCatalog, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
 import { maskDestination } from '../shared/image-mask.ts';
 import type { AspectRatio, CanvasDocument, CanvasNode, ModelCatalogWarning, ModelDescriptor, ProviderConfig } from '../shared/types.ts';
+import { compatibleCanvasBlock } from '../web/src/components/canvas/compatibleModelAdvice.ts';
 import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nodeModelAvailability.ts';
 
 const relay = { id: 'studio', name: 'Studio', kind: 'openai-compatible' as const, enabled: true,
@@ -169,4 +170,47 @@ test('a media failure from a different provider cannot hide a pinned account ima
   const warning = { ...unrelated, code: 'media_catalog_failed' as const };
   assert.equal(await accountReport(node, [{ ...warning, providerId: account.id }]), undefined);
   assert.ok(await accountReport(node, [warning]));
+});
+
+const openai = { ...relay, id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1' };
+const retained = { ...gpt, providerId: openai.id, available: false, disabledReason: 'OpenAI API key is missing.' };
+
+function lockedInput(model: ModelDescriptor, direct: number, providers: ProviderConfig[]) {
+  const node = shot(model, direct ? 'image-to-image' : 'text-to-image');
+  node.data.inputAssets = refs.slice(0, direct);
+  const entities = characters.slice(direct);
+  const canvas: CanvasDocument = { id: 'c', name: 'Test', projectId: 'p', createdAt: '', updatedAt: '', nodes: [node], edges: [],
+    consistencyLock: { locked: true, characterIds: entities.map(c => c.id) } };
+  return { node, nodeModality: 'image', entities, canvas, providers, models: [model], modelsLoaded: true,
+    accountStatus: null, modelWarnings: [], isZh: false } as const;
+}
+
+for (const direct of [0, 1]) {
+  const counts = direct + ' direct and ' + (2 - direct) + ' locked images';
+  test('canvas advice checks ' + counts + ' after saving a key before discovery catches up', () => {
+    const input = lockedInput(retained, direct, [openai]);
+    const block = compatibleCanvasBlock(input, retained, openai);
+    assert.ok(block && 'failure' in block);
+    assert.deepEqual(block.failure, { code: 'image_limit', limit: 1 });
+    assert.equal(retained.available, false);
+  });
+
+  test('project report checks ' + counts + ' on a retained missing-key row', async () => {
+    const { node, canvas, entities, providers, models } = lockedInput(retained, direct, [openai]);
+    const graph = await loadGraphModels({
+      listProviders: async () => providers,
+      listModelsWithWarnings: async () => ({ models, warnings: [] }),
+      mediaCatalog: async () => () => ({ model: retained.id, entry: retained, providerId: openai.id }),
+    } as unknown as ProviderService, [], { allowFallbackOnly: true });
+    const issue = graph?.report([node], canvas, { aspectRatio: '16:9', entities }).blockedNodes?.[0];
+    assert.deepEqual(issue?.failure, { code: 'image_limit', limit: 1 });
+  });
+}
+
+test('an absent provider does not opt a direct image into optional locked references', () => {
+  const input = lockedInput(gpt, 1, []);
+  assert.equal(compatibleCanvasBlock(input, gpt), undefined);
+  const block = compatibleCanvasBlock(input, gpt, relay);
+  assert.ok(block && 'failure' in block);
+  assert.deepEqual(block.failure, { code: 'image_limit', limit: 1 });
 });
