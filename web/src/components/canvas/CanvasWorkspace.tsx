@@ -236,7 +236,6 @@ const CanvasInner: React.FC = () => {
   const bootstrapped = useAppStore((s) => s.bootstrapped);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const checkingDraft = useAppStore(isCanvasDraftChecking);
-  const videoEditorOpen = useAppStore((s) => s.modal?.kind === 'video-editor');
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
@@ -2103,7 +2102,9 @@ const CanvasInner: React.FC = () => {
           }}
           connectOnClick={false}
           connectionDragThreshold={5}
-          deleteKeyCode={checkingDraft || videoEditorOpen ? null : ['Backspace', 'Delete']}
+          deleteKeyCode={checkingDraft ? null : ['Backspace', 'Delete']}
+          // Keep listening for keyup when Enter opens the editor so the next canvas shortcut works.
+          onBeforeDelete={async () => useAppStore.getState().modal?.kind !== 'video-editor'}
           onPaneClick={(e) => {
             dismissCanvasMenus();
             selectNode(null);

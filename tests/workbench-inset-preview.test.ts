@@ -290,6 +290,11 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       await page.keyboard.press('Backspace');
       assert.ok(await page.$(editorCard + '.selected'), control);
     }
+    await page.focus(openEditor);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector(workbench, { visible: true });
+    await page.keyboard.press('Escape');
+    await page.waitForSelector(workbench, { hidden: true });
     const saved = () => page.waitForResponse(response =>
       response.request().method() === 'PUT' && response.url().endsWith('/canvases/' + canvas.id) && response.ok(),
     );
