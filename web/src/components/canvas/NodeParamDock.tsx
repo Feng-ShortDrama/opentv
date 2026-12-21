@@ -4,6 +4,7 @@ import { connectedSources, timelineSources } from '@shared/stitch-sources';
 import { timelineStitchOptions } from '../workbenches/videoeditor/timelinePreflight';
 import { connectedStitchHint, StitchNotice } from '../common/StitchNotice';
 import { DockImageMask } from './DockImageMask';
+import { LoginButton } from '../common/LoginButton';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { PortalContainer } from '../../productRoot';
 import { isArkVideoModel } from '@shared/compatible-provider';
@@ -3382,15 +3383,14 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             <div className="otv-muted">{nodeModelCheck.reason}</div>
             <div className="otv-dock-status-banner-actions">
               {nodeModelCheck.requiresSignIn && canLogin ? (
-                <Button
-                  type="button"
+                <LoginButton type="button"
                   variant="primary"
                   size="xs"
                   icon={<RiLoginBoxLine size={11} aria-hidden="true" />}
                   onClick={() => void loginOpenDesign({ hookId: 'model_manager_signin' })}
                 >
                   {isZh ? '登录 OpenDesign' : 'Sign in'}
-                </Button>
+                </LoginButton>
               ) : nodeModelCheck.suggestedModel ? (
                 <Button
                   type="button"

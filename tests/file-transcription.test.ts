@@ -159,7 +159,13 @@ test('selected channels keep their exact prefix, file and model and dispatch onc
     ['https://api.openai.com/v1/', 'https://api.openai.com/v1', 'gpt-4o-mini-transcribe'],
     ['https://api.groq.com/openai/v1', 'https://api.groq.com/openai/v1', 'whisper-large-v3-turbo'],
     ['https://openrouter.ai/api/v1', 'https://openrouter.ai/api/v1', 'vendor/opaque'],
-    ['https://studio.example/relay', baseUrl, alias.id],
+    ['https://studio.example/relay', 'https://studio.example/relay', alias.id],
+    ['https://studio.example/openai/', 'https://studio.example/openai', model],
+    ['https://studio.example/v2', 'https://studio.example/v2', model],
+    ['https://studio.example/v1beta/openai', 'https://studio.example/v1beta/openai', model],
+    ['https://studio.example', 'https://studio.example/v1', model],
+    ['https://api.groq.com', 'https://api.groq.com/openai/v1', 'whisper-large-v3-turbo'],
+    ['https://openrouter.ai', 'https://openrouter.ai/api/v1', 'vendor/opaque'],
   ]) {
     await service.upsertProvider({ ...saved, baseUrl: base });
     await service.upsertProvider({ id: providerId, customModels: [alias] });

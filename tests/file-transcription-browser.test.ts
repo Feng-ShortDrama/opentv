@@ -4,6 +4,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import type { Page } from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import { browserTestConfig } from './helpers/browser.ts';
 import { makeValidWav } from './fixtures/media.ts';
@@ -11,10 +12,23 @@ import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
 const tid = (id: string) => `[data-testid="${id}"]`;
 
+function fixtureEnvironment(root: string): NodeJS.ProcessEnv {
+  return {
+    HOME: root, USERPROFILE: root, TEMP: root, TMP: root, TMPDIR: root,
+    PATH: browserTestConfig.path, OPENTV_TELEMETRY: '0',
+  };
+}
+
+test('the transcription fixture isolates Windows and Unix home and temporary paths', () => {
+  const root = path.join(os.tmpdir(), 'transcription-fixture');
+  const env = fixtureEnvironment(root);
+  for (const key of ['HOME', 'USERPROFILE', 'TEMP', 'TMP', 'TMPDIR']) assert.equal(env[key], root, key);
+});
+
 async function startStudio(t: TestContext, executablePath: string) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'otv-transcribe-'));
   const fixture = manageOpenDesignFixture(t, root);
-  fixture.setEnvironment({ HOME: root, PATH: browserTestConfig.path, TMPDIR: root, OPENTV_TELEMETRY: '0' });
+  fixture.setEnvironment(fixtureEnvironment(root));
   const studio = await createServer({
     projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
     templatesPath: path.join(root, 'templates.json'), enableWatcher: false, tracking: { spmA: null },
@@ -96,6 +110,37 @@ test('home file transcription previews one destination and appends once without 
   }
 });
 
+// Hold only the provider list. A concurrent catalog request can finish first.
+async function holdProviders(page: Page) {
+  const release = await page.evaluateHandle(() => {
+    let resume: (fail: boolean) => void;
+    const original = window.fetch;
+    const state = document.body.dataset;
+    window.fetch = async (url, init) => {
+      if (String(url).includes('/file-transcription/models')) state.catalog = state.refresh ?? 'missing';
+      if (!String(url).endsWith('/providers')) return original(url, init);
+      state.refresh = 'pending';
+      const failed = await new Promise<boolean>((resolve, reject) => {
+        resume = resolve;
+        init?.signal?.addEventListener('abort', () => {
+          state.refresh = 'aborted';
+          reject(init.signal?.reason);
+        }, { once: true });
+      });
+      if (failed) return new Response(null, { status: 503 });
+      const response = await original(url, init);
+      state.refresh = 'complete';
+      return response;
+    };
+    return (fail: boolean) => resume(fail);
+  });
+  return async (fail = false) => {
+    await page.waitForFunction(() => document.body.dataset.refresh || document.body.dataset.catalog);
+    assert.equal(await page.evaluate(() => document.body.dataset.refresh), 'pending');
+    await release.evaluate((resume, fail) => resume(fail), fail);
+  };
+}
+
 for (const reason of ['unavailable', 'stale'] as const) {
   test('single-channel discovery retries in place when ' + reason + ' without sending the file', async t => {
     const { executablePath, screenshots } = browserTestConfig;
@@ -132,18 +177,94 @@ for (const reason of ['unavailable', 'stale'] as const) {
         assert.deepEqual(requests, ['GET']);
         assert.ok(await page.$(tid('transcription-retry')));
         catalog.fail = false;
+        if (reason === 'unavailable') await studio.providers.upsertProvider({ id: 'studio', name: 'Updated Studio' });
+        const release = await holdProviders(page);
         await click('transcription-retry');
+        await release();
         await page.waitForSelector(model + ':enabled');
+        assert.equal(await page.evaluate(() => document.body.dataset.catalog), 'complete');
         assert.ok(await page.$eval(confirm, el => el.matches(':disabled')));
         await click('transcription-model');
         await click('transcription-model-option-whisper-1');
         await page.waitForSelector(confirm + ':enabled');
         const dialog = await page.$eval(tid('file-transcription'), el => el.textContent);
         assert.match(dialog ?? '', /interview\.wav/);
-        if (reason === 'stale') assert.match(dialog ?? '', /Updated Studio.*speech\.example.*whisper-1/);
+        assert.match(dialog ?? '', /Updated Studio.*speech\.example.*whisper-1/);
         assert.deepEqual(requests, ['GET', 'GET']);
         assert.deepEqual(posts, []);
       });
     }
   });
 }
+
+test('a rejected confirmation refreshes channels before reselection without a second upload', async t => {
+  const { executablePath } = browserTestConfig;
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
+  const { studio, url, browser, audio, posts } = await startStudio(t, executablePath);
+  const page = await browser.newPage();
+  const click = (id: string) => page.locator(tid(id)).click();
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await click('home-import-menu');
+  await click('home-transcribe');
+  const input = await page.waitForSelector(tid('transcription-file'));
+  assert.ok(input);
+  await (await input.toElement('input')).uploadFile(audio);
+  await click('transcription-channel');
+  await click('transcription-channel-option-studio');
+  await click('transcription-model');
+  await click('transcription-model-option-whisper-1');
+  await studio.providers.upsertProvider({ id: 'studio', name: 'Renamed' });
+  const release = await holdProviders(page);
+  const rejected = page.waitForResponse(r => r.url().endsWith('/file-transcription') && r.status() === 400);
+  await click('transcription-confirm');
+  await rejected;
+  await page.waitForSelector(tid('file-transcription') + ' [role="alert"]');
+  assert.equal(await page.evaluate(() => document.body.dataset.refresh), 'pending');
+  await release();
+  await click('transcription-channel');
+  await click('transcription-channel-option-studio');
+  await page.waitForSelector(tid('transcription-model') + ':enabled');
+  assert.match(await page.$eval(tid('transcription-channel'), el => el.textContent ?? ''), /Renamed/);
+  assert.equal(await page.$(tid('transcription-retry')), null);
+  assert.deepEqual(posts, []);
+});
+
+test('failed refresh stops discovery and switching or closing cancels a pending retry', async t => {
+  const { executablePath } = browserTestConfig;
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
+  const { studio, url, browser, catalog, posts } = await startStudio(t, executablePath);
+  await studio.providers.upsertProvider({
+    id: 'second', name: 'Second', kind: 'openai-compatible', baseUrl: 'https://second.example', apiKey: 'fixture',
+  });
+  const page = await browser.newPage();
+  const click = (id: string) => page.locator(tid(id)).click();
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await click('home-import-menu');
+  await click('home-transcribe');
+  await click('transcription-channel');
+  catalog.fail = true;
+  await click('transcription-channel-option-studio');
+  await page.waitForSelector(tid('transcription-retry'));
+  catalog.fail = false;
+  const release = await holdProviders(page);
+  await click('transcription-retry');
+  await release(true);
+  await page.waitForSelector(tid('transcription-retry'));
+  assert.equal(await page.evaluate(() => document.body.dataset.catalog), undefined);
+  await click('transcription-retry');
+  await click('transcription-channel');
+  await click('transcription-channel-option-second');
+  await page.waitForSelector(tid('transcription-model') + ':enabled');
+  assert.equal(await page.evaluate(() => document.body.dataset.catalog), 'aborted');
+  catalog.fail = true;
+  await click('transcription-channel');
+  await click('transcription-channel-option-studio');
+  await page.waitForSelector(tid('transcription-retry'));
+  await page.evaluate(() => { delete document.body.dataset.catalog; });
+  await click('transcription-retry');
+  await page.waitForFunction(() => document.body.dataset.refresh === 'pending');
+  await page.locator(tid('file-transcription') + ' .otv-modal-footer button:first-child').click();
+  await page.waitForFunction(() => document.body.dataset.refresh === 'aborted');
+  assert.equal(await page.evaluate(() => document.body.dataset.catalog), undefined);
+  assert.deepEqual(posts, []);
+});

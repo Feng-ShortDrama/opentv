@@ -1,3 +1,4 @@
+import { LoginButton } from '../../common/LoginButton';
 import { mediaLimitMessage, sanitizeUserErrorMessage } from '@shared/media-limit';
 import { displayNodeLabel } from '@/utils/nodeVisuals';
 import { animateSpinner } from '@/utils/animateSpinner';
@@ -559,7 +560,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                   </AttributedOutboundLink>
                 )}
                 {data.errorCode === 'auth_expired' && (
-                  <Button
+                  <LoginButton
                     type="button"
                     variant="primary"
                     size="sm"
@@ -569,7 +570,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     onClick={() => void loginOpenDesign({ hookId: 'session_expired_401', entryId: errorEntryId })}
                   >
                     <span>{isZh ? '重新登录' : 'Sign in again'}</span>
-                  </Button>
+                  </LoginButton>
                 )}
                 {data.errorCode !== 'auth_expired' && (
                   <Button

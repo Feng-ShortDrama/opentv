@@ -273,7 +273,7 @@ let appliedStatusRequest = 0;
 let pendingLogin: PendingLoginState | null = null;
 // Polls can arrive after the child has been released. Keep the bounded reason
 // separate from account errors, which would break unrelated BYOK operations.
-let lastLoginError: LoginError | undefined;
+let lastLoginError: PendingLoginState['error'];
 
 // Only paired catalog 401s from the same account can disprove the local fallback.
 // Keep this evidence in memory, scoped to the credentials that were rejected.
@@ -1253,7 +1253,7 @@ export async function getAccountStatus(
     connectorInstalled,
     ...(reauthRequired ? { reauthRequired: true } : {}),
     ...(!signedIn && pendingLogin ? loginFields(pendingLogin) : {}),
-    ...(!signedIn && !pendingLogin && lastLoginError ? { loginError: lastLoginError } : {}),
+    ...(!signedIn && !pendingLogin ? lastLoginError : undefined),
     ...(connectorVersion ? { connectorVersion } : {}),
     checkedAt,
   };
@@ -1397,7 +1397,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
       reauth = { tokenHash, runtimeHash: hashToken(nonEmptyString(profile?.runtimeKey)), controlRejected: false };
     }
   }
-  const { loginError: _previous, ...current } = await refresh();
+  const { loginError: _previous, loginCreateFailed: _createFailed, ...current } = await refresh();
   if (current.signedIn) return current;
   if (generation !== loginGeneration) {
     finishOnce('cancelled', 'cancelled', 'cancel');
@@ -1411,9 +1411,9 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     return current;
   }
   if (!command) {
-    lastLoginError = 'vela_binary_missing';
-    finishOnce('failure', lastLoginError);
-    return { ...current, loginError: lastLoginError, error: lastLoginError };
+    lastLoginError = { loginError: 'vela_binary_missing' };
+    finishOnce('failure', lastLoginError.loginError);
+    return { ...current, ...lastLoginError, error: lastLoginError.loginError };
   }
 
   const handoff = await desktopAccount?.handoff();
@@ -1451,9 +1451,9 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     cleanup: cleanup.promise,
     stop(reason, source) {
       if (pendingLogin !== state) return;
-      state.error = reason;
+      state.error = progress.terminalError(reason, source);
       release();
-      lastLoginError = reason;
+      lastLoginError = state.error;
       terminateLoginTree(child);
       const outcome = reason === 'cancelled' || reason === 'timeout' ? reason : 'failure';
       finishOnce(outcome, reason === 'timeout' && progress.browserFailed ? 'browser_open_error' : reason, source);
@@ -1540,7 +1540,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   if (pendingLogin === state && state.exited) await state.settled;
   if (options?.requireAuthUrl && !state.authUrl) state.stop('timeout', 'url_deadline');
   if (pendingLogin === state) return { ...current, ...loginFields(state) };
-  if (state.error) return { ...current, error: state.error, loginError: state.error };
+  if (state.error) return { ...current, error: state.error.loginError, ...state.error };
   return getAccountStatus(true, options?.accountScope);
 }
 

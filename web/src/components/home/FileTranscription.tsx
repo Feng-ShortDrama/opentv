@@ -21,7 +21,6 @@ export default function FileTranscription({ onClose, onInsert }: { onClose: () =
   const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
   const [providerId, setProviderId] = useState('');
-  const [attempt, setAttempt] = useState(0);
   const [target, setTarget] = useState<TranscriptionTarget | null>();
   const [model, setModel] = useState('');
   const [error, setError] = useState('');
@@ -29,17 +28,11 @@ export default function FileTranscription({ onClose, onInsert }: { onClose: () =
   const [text, setText] = useState('');
   const [copied, setCopied] = useState(false);
   const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), []);
-  useEffect(() => {
-    if (!providerId) return;
-    const controller = new AbortController();
-    fileTranscriptionApi.transcriptionTarget(providerId, controller.signal).then(next => {
-      if (!controller.signal.aborted) setTarget(next.providerId === providerId ? next : null);
-    }).catch(() => {
-      if (!controller.signal.aborted) setTarget(null);
-    });
-    return () => controller.abort();
-  }, [providerId, attempt]);
+  const discovery = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    discovery.current?.abort();
+    pending.current?.abort();
+  }, []);
 
   const choice = target?.models.find(item => item.id === model);
   const loading = !!providerId && target === undefined;
@@ -47,11 +40,31 @@ export default function FileTranscription({ onClose, onInsert }: { onClose: () =
   const stale = target && (!selected || target.name !== selected.name || target.host !== transcriptionBase(selected)?.host);
   const models = stale ? undefined : target?.models;
   const ready = file && target && choice && !stale;
-  function retryDiscovery() {
-    if (stale) void useAppStore.getState().refreshProviders();
+
+  async function discover(id: string, refresh = false) {
+    discovery.current?.abort();
+    const controller = new AbortController();
+    discovery.current = controller;
+    const { signal } = controller;
+    setProviderId(id);
     setTarget(undefined);
     setModel('');
-    setAttempt(previous => previous + 1);
+    if (file) setError('');
+    try {
+      if (refresh) {
+        const refreshed = await useAppStore.getState().refreshProviders(signal);
+        if (signal.aborted) return;
+        const channel = useAppStore.getState().providers.find(p => p.id === id);
+        if (!refreshed || !channel || !transcriptionBase(channel)) {
+          setTarget(null);
+          return;
+        }
+      }
+      const next = await fileTranscriptionApi.transcriptionTarget(id, signal);
+      if (!signal.aborted) setTarget(next.providerId === id ? next : null);
+    } catch {
+      if (!signal.aborted) setTarget(null);
+    }
   }
 
   async function submit() {
@@ -72,6 +85,7 @@ export default function FileTranscription({ onClose, onInsert }: { onClose: () =
       setProviderId('');
       setModel('');
       setTarget(undefined);
+      if (err instanceof ApiError && err.status === 400) await useAppStore.getState().refreshProviders(controller.signal);
     } finally {
       pending.current = null;
       setBusy(false);
@@ -116,12 +130,7 @@ export default function FileTranscription({ onClose, onInsert }: { onClose: () =
         <div className="otv-form-stack">
           {t.channel}
           <SelectDropdown value={providerId} options={channels} placeholder={t.selectChannel} disabled={busy || !channels.length}
-            testId="transcription-channel" ariaLabel={t.channel} onValueChange={id => {
-              setTarget(undefined);
-              setModel('');
-              setProviderId(id);
-              if (file) setError('');
-            }} />
+            testId="transcription-channel" ariaLabel={t.channel} onValueChange={id => void discover(id)} />
           {!channels.length && <span className="otv-muted">{t.setup}</span>}
         </div>
         <div className="otv-form-stack">
@@ -132,7 +141,8 @@ export default function FileTranscription({ onClose, onInsert }: { onClose: () =
           {(target === null || stale) && <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
             <span role="alert">{t.unavailable}</span>
             <Button type="button" variant="secondary" size="sm" data-testid="transcription-retry"
-              disabled={busy || !channels.some(channel => channel.value === providerId)} onClick={retryDiscovery}>{t.retry}</Button>
+              disabled={busy || !channels.some(channel => channel.value === providerId)}
+              onClick={() => void discover(providerId, true)}>{t.retry}</Button>
           </div>}
           {models?.length === 0 && <span role="status">{t.empty}</span>}
         </div>
