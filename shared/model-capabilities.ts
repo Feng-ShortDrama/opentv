@@ -286,9 +286,9 @@ export function reconcileNodeParamsForModel(
     return patch;
   }
 
-  if (current.generateAudio && model?.providerKind === 'openai-compatible' && model.supportsAudioOutput === false) {
-    patch.generateAudio = false;
-  }
+  const compatible = model?.providerKind === 'openai-compatible';
+  if (compatible && current.generateAudio && model.supportsAudioOutput === false) patch.generateAudio = false;
+  if (compatible && !current.generateAudio && model.compatible?.audioControl === 'always-on') patch.generateAudio = true;
   if (caps?.resolutions?.length) {
     const allowedRes = getAllowedResolutions('video', model, effectiveRatio);
     const matchedRes = findResolutionMatch(allowedRes, current.resolution);

@@ -264,7 +264,7 @@ test('image-only overrides cannot dispatch text jobs and a keyless duplicate can
 });
 
 test('switching to a silent video model clears audio even when its name suggests a native toggle', async t => {
-  const baseUrl = await listen(t, (_req, res) => res.end(JSON.stringify({ data: [{ id: 'veo-3', type: 'video' }] })));
+  const baseUrl = await listen(t, (_req, res) => res.end(JSON.stringify({ data: [{ id: 'veo-3', type: 'video', capabilities: { audio_output: false } }] })));
   const [clip] = await listCompatibleModels({ baseUrl, providerId, apiKey: options.apiKey, preview: true });
   assert.equal(getVideoAudioCapability(clip), 'unsupported');
   const settings = { generateAudio: true, mode: 'text-to-video' };
@@ -428,4 +428,46 @@ test('a full submission history blocks new orders without evicting uncertain or 
   await assert.rejects(run('lost'), /outcome unknown/);
   assert.equal(await run('saved'), 'paid');
   assert.equal(posts, 2);
+});
+
+test('compatible video sends only declared audio switches and rejects malformed requests before ordering', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'compatible-audio-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const service = new ProviderService(path.join(dir, 'config.json'));
+  const bodies: Array<Record<string, unknown>> = [];
+  const catalog = [
+    { id: 'switch', capabilities: { audio_control: 'toggle', first_frame: true } },
+    { id: 'fixed', capabilities: { audioControl: 'always-on' } },
+    { id: 'silent', capabilities: { audio_control: 'toggle' } },
+    { id: 'silent', capabilities: { audio_output: false } },
+    { id: 'veo-3', capabilities: { audio_output: true } },
+    { id: 'magi-2', capabilities: {} },
+    { id: 'conflict', capabilities: { audio_control: 'always-on', audioControl: 'toggle' } },
+  ].map(row => ({ ...row, type: 'video' }));
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/models')) return Response.json({ data: catalog });
+    if (url.endsWith('/content')) return new Response(mp4);
+    assert.equal(url, options.baseUrl + 'videos');
+    bodies.push(init.body instanceof FormData ? Object.fromEntries(init.body.entries()) : JSON.parse(String(init.body)));
+    return Response.json({ id: 'movie', status: 'completed' });
+  });
+  await service.upsertProvider({ id: providerId, kind: 'openai-compatible', baseUrl: options.baseUrl, apiKey: options.apiKey });
+  const models = await service.listModels({ providerId });
+  assert.deepEqual(models.map(getVideoAudioCapability), ['toggle', 'always-on', 'unsupported', 'unknown', 'unknown', 'unknown']);
+  assert.deepEqual(models.map(m => m.supportsAudioOutput), [true, true, false, false, false, false]);
+  assert.equal(reconcileNodeParamsForModel('video', { generateAudio: false }, models[1]).generateAudio, true);
+  let dispatched = 0;
+  const request = { providerId, prompt: 'Wave', beforeDispatch: async () => { dispatched++; } };
+  for (const [id, generateAudio] of [['switch', true], ['switch', false], ['fixed', false], ['fixed', true],
+    ['silent', false], ['silent', true], ['veo-3', false], ['veo-3', true], ['magi-2', undefined], ['conflict', true]] as const) {
+    await service.generateVideo({ ...request, model: id, generateAudio });
+    const body = bodies.at(-1)!;
+    assert.equal(Object.hasOwn(body, 'generate_audio'), id === 'switch');
+    if (id === 'switch') assert.equal(body.generate_audio, generateAudio);
+  }
+  await service.generateVideo({ ...request, model: 'switch', image: makeValidPng(1, 2, 3), generateAudio: false });
+  assert.equal(bodies.at(-1)!.generate_audio, 'false');
+  await assert.rejects(service.generateVideo({ ...request, model: 'switch', generateAudio: 'false' as never }), /boolean/);
+  assert.equal(dispatched, 11);
+  assert.equal(bodies.length, 11);
 });

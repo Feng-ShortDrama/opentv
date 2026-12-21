@@ -70,6 +70,8 @@ export const zh = {
     undoFailed: '未能恢复节点，请刷新画布后重试。',
   },
   app: {
+    nativeAudioAlwaysOn: '该模型始终生成原生音频',
+    nativeAudioSilent: '该模型仅生成无声视频',
     mediaPreview: { original: '查看原文件', insertHint: '拖到画布或点击 + 添加', add: '添加到画布', saved: '已保存', failed: '文件保存失败，请重试。' },
     name: BRAND.displayName,
     ...voiceLauncherZh,

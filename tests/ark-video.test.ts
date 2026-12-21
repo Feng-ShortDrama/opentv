@@ -747,3 +747,30 @@ test('a saved Seedance 1.0 canvas with stale generateAudio still runs without an
   assert.equal(Object.hasOwn(calls[0].body as object, 'generate_audio'), false);
   assert.equal((await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === node.id)?.data.status, 'completed');
 });
+
+test('Ark limits generate_audio to toggle models and respects catalog restrictions', async context => {
+  const { service, calls } = await setup(context);
+  const rows = [
+    { id: model },
+    { id: 'seedance-1-0-pro-t2v-1', capabilities: { audio_control: 'toggle' } },
+    { id: 'seedance-other' },
+    { id: 'seedance-1-5-pro', capabilities: { audio_output: false } },
+    { id: 'seedance-2-0', capabilities: { audio_control: 'always-on' } },
+  ];
+  context.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === baseUrl + '/models') return Response.json({ data: rows });
+    assert.equal(url, tasks);
+    calls.push({ url, method: init.method!, auth: null, body: JSON.parse(String(init.body)) });
+    return Response.json({}, { status: 400 });
+  });
+  for (const [index, row] of rows.entries()) {
+    for (const generateAudio of [false, true]) {
+      const before = calls.length;
+      await assert.rejects(service.generateVideo({ ...request, model: row.id, generateAudio }), /400/);
+      assert.equal(calls.length, before + 1);
+      const body = calls.at(-1)!.body as Record<string, unknown>;
+      assert.equal(Object.hasOwn(body, 'generate_audio'), index === 0);
+      if (index === 0) assert.equal(body.generate_audio, generateAudio);
+    }
+  }
+});

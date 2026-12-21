@@ -585,7 +585,7 @@ interface ArkTask {
   error?: { code?: string; message?: string };
 }
 
-type ArkVideoOptions = VideoGenerationRequest & { baseUrl: string; apiKey: string; model: string };
+type ArkVideoOptions = VideoGenerationRequest & { baseUrl: string; apiKey: string; model: string; descriptor: ModelDescriptor };
 
 async function arkVideoContent(opts: ArkVideoOptions) {
   const mode = opts.mode ? normalizeVideoMode(opts.mode)
@@ -643,7 +643,7 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: VideoSub
     duration: opts.duration,
     resolution: opts.resolution,
     ratio: opts.image || opts.aspectRatio === 'auto' ? 'adaptive' : opts.aspectRatio,
-    generate_audio: opts.model.includes('-1-0-') ? undefined : opts.generateAudio,
+    generate_audio: opts.descriptor.compatible?.audioControl === 'toggle' ? opts.generateAudio : undefined,
     seed: opts.extraParams?.seed,
   };
   const submit = async (rejected: () => void) => {

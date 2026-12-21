@@ -3734,8 +3734,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     return `${arText} · ${resText} · ${isZh ? `${countVal}张` : `${countVal}×`}`;
                   })()}
                 </span>
-                {node.type === 'video' && !upscaler && (
-                  effectiveModelPresentation?.audioCapability === 'always-on' ||
+                {node.type === 'video' && !upscaler && effectiveModelPresentation && effectiveModelPresentation.audioCapability !== 'unknown' && (
+                  effectiveModelPresentation.audioCapability === 'always-on' ||
                   (effectiveModelPresentation?.audioCapability !== 'unsupported' && node.data.generateAudio) ? (
                     <RiVolumeUpLine size={12} aria-hidden="true" className="otv-subtle" />
                   ) : (

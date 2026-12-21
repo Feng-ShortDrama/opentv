@@ -653,7 +653,7 @@ export interface ModelParamSpec {
 }
 
 import type { CompatibleModelInfo, ModelCapabilities } from './model-types.ts';
-export type { CompatibleModelDeclaration, CompatibleModelInfo, CompatibleProtocol, ModelCapabilities, ModelOutputProfile } from './model-types.ts';
+export type { CompatibleModelDeclaration, CompatibleModelInfo, CompatibleProtocol, ModelCapabilities, ModelOutputProfile, VideoAudioCapability } from './model-types.ts';
 
 export interface ModelDescriptor {
   /** Compatible catalog provenance. Only the resolved top-level modes and capabilities are executable. */

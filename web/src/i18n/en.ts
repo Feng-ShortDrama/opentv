@@ -71,6 +71,8 @@ export const en = {
     undoFailed: 'Could not restore the node. Refresh the canvas and try again.',
   },
   app: {
+    nativeAudioAlwaysOn: 'This model always generates native audio',
+    nativeAudioSilent: 'This model generates silent video only',
     mediaPreview: { original: 'Preview original', insertHint: 'Drag to the canvas or click + to add', add: 'Add to canvas', saved: 'Saved', failed: 'Could not save the file. Please try again.' },
     name: BRAND.displayName,
     ...voiceLauncherEn,

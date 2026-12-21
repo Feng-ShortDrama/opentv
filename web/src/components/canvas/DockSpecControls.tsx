@@ -5,6 +5,7 @@ import { cn } from 'open-design-ui/cn';
 import { Slider } from 'open-design-ui/slider';
 import { getModelPresentation } from '@shared/model-presentation';
 import type { AspectRatio, CanvasNode, ModelDescriptor, NodeTake } from '@shared/types';
+import { useI18n } from '../../store/useI18n';
 import { RatioGlyph } from './RatioGlyph';
 
 const IMAGE_RATIO_ORDER: ReadonlyArray<string> = [
@@ -114,7 +115,9 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
     allowedDurations.every((val, idx) => idx === 0 || val === allowedDurations[idx - 1]! + 1);
   const ticks = useMemo(() => durationTicks(allowedDurations), [allowedDurations]);
 
-  const audioCap = effectiveModel ? getModelPresentation(effectiveModel).audioCapability : 'toggle';
+  const { app } = useI18n();
+  const audioCap = effectiveModel ? getModelPresentation(effectiveModel).audioCapability : 'unknown';
+  const fixedAudio = effectiveModel?.providerKind === 'openai-compatible' && audioCap !== 'toggle';
   const effectiveAudioOn = audioCap === 'always-on' ? true : audioCap === 'unsupported' ? false : Boolean(node.data.generateAudio);
   const batchCount = Math.max(1, Math.min(4, Math.round(node.data.batchCount ?? 1)));
 
@@ -270,57 +273,63 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
             )}
           </div>
 
-          <div className="otv-spec-section">
-            <div className="otv-spec-label-row">
-              <span className="otv-spec-label otv-spec-label-with-info">
-                <span>{isZh ? '生成音频' : 'Generate Audio'}</span>
-                <span
-                  className="otv-spec-info-icon"
-                  title={
-                    audioCap === 'always-on'
-                      ? isZh
-                        ? '当前模型默认生成内置同步音频'
-                        : 'This model always generates synchronized native audio'
-                      : audioCap === 'unsupported'
+          {audioCap === 'unknown' ? null : fixedAudio ? (
+            <div className="otv-spec-label">
+              {audioCap === 'always-on' ? app.nativeAudioAlwaysOn : app.nativeAudioSilent}
+            </div>
+          ) : (
+            <div className="otv-spec-section">
+              <div className="otv-spec-label-row">
+                <span className="otv-spec-label otv-spec-label-with-info">
+                  <span>{isZh ? '生成音频' : 'Generate Audio'}</span>
+                  <span
+                    className="otv-spec-info-icon"
+                    title={
+                      audioCap === 'always-on'
                         ? isZh
-                          ? '当前模型暂不支持原生音频生成'
-                          : 'This model does not support native audio output'
-                        : isZh
-                          ? '开启后将同步生成与画面匹配的环境声效或对白'
-                          : 'Generate synchronized ambient audio & speech with video'
-                  }
-                >
-                  <RiInformationLine size={12} aria-hidden="true" />
+                          ? '当前模型默认生成内置同步音频'
+                          : 'This model always generates synchronized native audio'
+                        : audioCap === 'unsupported'
+                          ? isZh
+                            ? '当前模型暂不支持原生音频生成'
+                            : 'This model does not support native audio output'
+                          : isZh
+                            ? '开启后将同步生成与画面匹配的环境声效或对白'
+                            : 'Generate synchronized ambient audio & speech with video'
+                    }
+                  >
+                    <RiInformationLine size={12} aria-hidden="true" />
+                  </span>
                 </span>
-              </span>
+              </div>
+              <div className="otv-seg-row">
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="otv-seg-btn"
+                  disabled={audioCap === 'unsupported'}
+                  data-active={effectiveAudioOn ? 'true' : undefined}
+                  onClick={() => {
+                    if (audioCap === 'toggle') onUpdateNode({ generateAudio: true });
+                  }}
+                >
+                  {isZh ? '开启' : 'On'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="otv-seg-btn"
+                  disabled={audioCap === 'always-on'}
+                  data-active={!effectiveAudioOn ? 'true' : undefined}
+                  onClick={() => {
+                    if (audioCap !== 'always-on') onUpdateNode({ generateAudio: false });
+                  }}
+                >
+                  {isZh ? '关闭' : 'Off'}
+                </Button>
+              </div>
             </div>
-            <div className="otv-seg-row">
-              <Button
-                type="button"
-                variant="plain"
-                className="otv-seg-btn"
-                disabled={audioCap === 'unsupported'}
-                data-active={effectiveAudioOn ? 'true' : undefined}
-                onClick={() => {
-                  if (audioCap === 'toggle') onUpdateNode({ generateAudio: true });
-                }}
-              >
-                {isZh ? '开启' : 'On'}
-              </Button>
-              <Button
-                type="button"
-                variant="plain"
-                className="otv-seg-btn"
-                disabled={audioCap === 'always-on'}
-                data-active={!effectiveAudioOn ? 'true' : undefined}
-                onClick={() => {
-                  if (audioCap !== 'always-on') onUpdateNode({ generateAudio: false });
-                }}
-              >
-                {isZh ? '关闭' : 'Off'}
-              </Button>
-            </div>
-          </div>
+          )}
 
           <div className="otv-spec-section">
             <div className="otv-spec-label">{isZh ? '生成数量' : 'Batch Count'}</div>

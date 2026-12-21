@@ -1,5 +1,5 @@
 import h3Copy from './local-h3-copy.json' with { type: 'json' };
-import type { ModelDescriptor } from './types.ts';
+import type { ModelDescriptor, VideoAudioCapability } from './types.ts';
 import { isLocalCodingAgentModel } from './local-agent-models.ts';
 
 export type ModelTagTone = 'new' | 'hot' | 'value' | 'fast' | 'audio' | 'alpha';
@@ -11,7 +11,7 @@ export interface ModelTagBadge {
   tone: ModelTagTone;
 }
 
-export type VideoAudioCapability = 'toggle' | 'always-on' | 'unsupported';
+export type { VideoAudioCapability } from './types.ts';
 
 export interface ModelPresentationMeta {
   tags: ModelTagBadge[];
@@ -55,8 +55,11 @@ export function supportsModelTransparentBackground(model?: Pick<ModelDescriptor,
   );
 }
 
-export function getVideoAudioCapability(model?: Pick<ModelDescriptor, 'id' | 'name' | 'displayName' | 'modality' | 'supportsAudioOutput' | 'providerKind'> | null): VideoAudioCapability {
-  if (!model || model.modality !== 'video' || (model.providerKind === 'openai-compatible' && model.supportsAudioOutput === false)) return 'unsupported';
+export function getVideoAudioCapability(model?: Pick<ModelDescriptor, 'id' | 'name' | 'displayName' | 'modality' | 'supportsAudioOutput' | 'providerKind' | 'compatible' | 'available'> | null): VideoAudioCapability {
+  if (!model || model.modality !== 'video') return 'unsupported';
+  if (model.providerKind === 'openai-compatible') {
+    return model.available === false ? 'unknown' : model.compatible?.audioControl ?? 'unknown';
+  }
   const slug = bareSlug(model.id);
   const token = normalizeToken(model);
   if (ALWAYS_ON_AUDIO_SLUGS.has(slug) || /\bmagi-2\b|\bwan[- ]2\.7\b/.test(token)) {
@@ -297,7 +300,7 @@ export function getModelPresentation(model: ModelDescriptor): ModelPresentationM
   }
 
   const audioCapability = getVideoAudioCapability(model);
-  if (model.modality === 'video' && audioCapability !== 'unsupported') {
+  if (audioCapability === 'toggle' || audioCapability === 'always-on') {
     pushTag({ id: 'audio', labelZh: '原生音频', labelEn: 'Audio', tone: 'audio' });
   }
 

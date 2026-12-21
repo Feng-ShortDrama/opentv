@@ -2,7 +2,7 @@ import { arkImageFeatures, standardImageFeatures } from './ark-image.ts';
 import { agnesVideoFeatures, arkVideoModes, compatibleVideoProtocol, isArkProvider, permitsOpenAIVideo } from './compatible-provider.ts';
 import { canonicalizeImageMode, canonicalizeVideoMode } from './model-capabilities.ts';
 import { compatibleProtocols } from './model-types.ts';
-import type { CompatibleModelDeclaration, CompatibleModelInfo, ModelDescriptor, ModelModality } from './types.ts';
+import type { CompatibleModelDeclaration, CompatibleModelInfo, ModelDescriptor, ModelModality, VideoAudioCapability } from './types.ts';
 
 type Fields = Record<string, unknown>;
 
@@ -35,6 +35,27 @@ function audioTask(value: unknown): CompatibleModelDeclaration['audioTask'] {
 
 function flag(...values: unknown[]): boolean | undefined {
   return values.includes(false) ? false : values.includes(true) ? true : undefined;
+}
+
+function audioControl(...values: unknown[]): VideoAudioCapability | undefined {
+  const modes = new Set(values.filter(value => value !== undefined).map(token));
+  if (!modes.size) return;
+  if (modes.has('unsupported')) return 'unsupported';
+  if (modes.size === 1 && modes.has('toggle')) return 'toggle';
+  if (modes.size === 1 && modes.has('always-on')) return 'always-on';
+  return 'unknown';
+}
+
+function resolveAudioControl(id: string, { protocol, declared }: CompatibleModelInfo): VideoAudioCapability {
+  if (declared.supportsAudioOutput === false) return 'unsupported';
+  if (protocol === 'ark-video') {
+    if (/^(?:doubao-)?seedance[-.]1[-.]0(?:-|$)/i.test(id)) return 'unsupported';
+    if (declared.audioControl) return declared.audioControl;
+    if (/^(?:doubao-)?seedance[-.](?:1[-.]5|2[-.][05])(?:-|$)/i.test(id)) return 'toggle';
+  }
+  // Output metadata alone says nothing about accepting a generate_audio parameter.
+  if (protocol === 'openai-videos') return declared.audioControl ?? 'unknown';
+  return 'unknown';
 }
 
 function limit(value: unknown): number | undefined {
@@ -70,6 +91,7 @@ export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclar
     supportsReferenceImages: flag(caps.reference_images, caps.supportsReferenceImages,
       references === undefined ? undefined : references > 0),
     supportsAudioOutput: flag(caps.audio_output, caps.supportsAudioOutput),
+    audioControl: audioControl(caps.audio_control, caps.audioControl),
     maxInputImages: references ? Math.min(images ?? references, references) : images,
     maxInputVideos: limit(caps.max_input_videos ?? caps.maxInputVideos),
   };
@@ -88,7 +110,11 @@ export function readCompatibleCatalog(data: readonly unknown[]) {
     const declaration = readCompatibleDeclaration(value);
     const prior = rows.get(key);
     if (!prior) rows.set(key, declaration);
-    else if (declaration.available === false) prior.available = false;
+    else {
+      if (declaration.available === false) prior.available = false;
+      if (declaration.supportsAudioOutput === false) prior.supportsAudioOutput = false;
+      if (declaration.audioControl) prior.audioControl = audioControl(prior.audioControl, declaration.audioControl);
+    }
   }
   return rows;
 }
@@ -140,6 +166,7 @@ function mergeDeclaration(manual?: ModelDescriptor, row?: CompatibleModelDeclara
     supportsFirstLastFrame: flag(manual?.supportsFirstLastFrame, declared?.supportsFirstLastFrame, row?.supportsFirstLastFrame),
     supportsReferenceImages: flag(manual?.supportsReferenceImages, declared?.supportsReferenceImages, row?.supportsReferenceImages),
     supportsAudioOutput: flag(manual?.supportsAudioOutput, declared?.supportsAudioOutput, row?.supportsAudioOutput),
+    audioControl: audioControl(declared?.audioControl, row?.audioControl),
     maxInputImages: row?.maxInputImages === 0 ? 0 : images ?? row?.maxInputImages,
     maxInputVideos: row?.maxInputVideos === 0 ? 0 : videos ?? row?.maxInputVideos,
     audioTask: declared?.audioTask ?? row?.audioTask,
@@ -205,7 +232,6 @@ function resolveModel(
     });
     model.supportsFirstLastFrame = model.supportedModes.includes('first-last-frame');
     model.supportsReferenceImages = model.supportedModes.includes('reference-to-video');
-    model.supportsAudioOutput = !id.includes('-1-0-') && declared.supportsAudioOutput !== false;
     model.capabilities = {
       aspectRatios: ['adaptive', '16:9', '9:16', '1:1', '4:3', '3:4'], ...model.capabilities,
       ...(/-(flash|fast|mini)-/i.test(id) && { resolutions: ['480p', '720p'] }),
@@ -272,6 +298,10 @@ function resolveModel(
     }
   }
   if (modality !== 'text') model.categories = model.supportedModes.map(mode => mode.toUpperCase());
+  if (modality === 'video') {
+    info.audioControl = resolveAudioControl(id, info);
+    model.supportsAudioOutput = info.audioControl === 'toggle' || info.audioControl === 'always-on';
+  }
   if (modality === 'video' && manual?.categories) {
     model.categories.push(...manual.categories.filter(category => !canonicalizeVideoMode(category)));
   }
