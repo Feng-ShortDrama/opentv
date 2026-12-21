@@ -1674,7 +1674,7 @@ export class ProviderService {
       if (type === 'audio' && audioMode && (channel?.kind === 'openai-compatible' || match.entry?.providerKind === 'openai-compatible')) {
         assertCompatibleMusicMode(match.entry, audioMode, request.model);
       }
-      return match;
+      return { ...match, catalogError: !match.entry && !!match.providerId && failed.has(match.providerId) };
     };
   }
 

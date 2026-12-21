@@ -1,3 +1,4 @@
+import compatibleFailure from '../../../shared/compatible-failure.json' with { type: 'json' };
 import { enRemakeInput } from './remake-input.ts';
 import { mcpEn } from './mcp-session.ts';
 import { enTelemetry } from './telemetry.ts';
@@ -10,6 +11,7 @@ import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
   upscale: { resume: 'Check the existing Runway task and retrieve its result. No new image will be sent.', replace: 'Send the original again as a new task. Runway may charge again.', retry: 'I checked Runway. The previous submission is unconfirmed. Submit again even if I may be charged twice.', reused: 'All results reused', limits: 'Runway accepts one image up to 5 MiB after encoding, 300–8000 px per side. Compress the image or choose a scale that keeps output under 25.3 MP.', confirm: 'Review the image and destination before sending. Runway may charge for this task.', image: '1 original image', output: 'Estimated output', setup: 'Enable Runway with a separate API key in Settings to upscale images.' },
+  compatibleFailure: compatibleFailure['en-US'],
   invalidScultaOutput: (format: string) => `The modeling tool produced an invalid ${format} file. Nothing was saved. Check the tool version and try again.`,
   emptyScultaOutput: (format: string) => `The generated ${format} file is empty. Nothing was saved. Check the model and try again.`,
   modelDeclaration: {

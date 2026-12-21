@@ -1,3 +1,4 @@
+import { compatibleBlockReason, resolveProviderDisplayName } from '../../i18n/provider-failures.ts';
 import { runwayDuration } from '../../../../shared/media-model.ts';
 import {
   accountModality,
@@ -282,30 +283,6 @@ function isByokProviderConfigured(provider: ProviderConfig | undefined): boolean
   return Boolean(provider.hasApiKey || provider.apiKey?.trim());
 }
 
-function resolveProviderDisplayName(
-  providerId: string,
-  provider: ProviderConfig | undefined,
-  isZh: boolean,
-): string {
-  const rawName = provider?.name?.trim();
-  if (isArkProvider(providerId, provider?.baseUrl ?? '')) {
-    if (!rawName || rawName === 'Volcengine Ark') {
-      return isZh ? '火山方舟（Volcengine Ark）' : 'Volcengine Ark';
-    }
-    return rawName;
-  }
-  if (rawName) return rawName;
-  if (providerId === 'atlascloud') return 'AtlasCloud';
-  if (providerId === 'fal') return 'fal.ai';
-  if (providerId === 'wavespeed') return 'WaveSpeedAI';
-  if (providerId === 'openai') return 'OpenAI';
-  if (providerId === 'openrouter') return 'OpenRouter';
-  if (providerId === 'gemini') return 'Gemini';
-  if (providerId === 'deepseek') return 'DeepSeek';
-  if (providerId === 'new-api') return 'New API';
-  return providerId;
-}
-
 interface ExplicitByokTarget {
   providerId: string;
   provider?: ProviderConfig;
@@ -449,6 +426,11 @@ function formatExplicitByokReason(params: {
       : `This node is bound to ${providerName}, which has no API key configured, and your current OpenDesign workspace has no available ${nodeModality} models.`;
   }
 
+  if (provider?.kind === 'openai-compatible' && nodeModality !== 'text') {
+    const reason = compatibleBlockReason({ provider, modality: nodeModality, data: {}, warnings: [] }, isZh);
+    if (reason) return reason;
+  }
+
   if (needsKey && !hasKey) {
     if (modelLabel) {
       return isZh
@@ -573,11 +555,17 @@ export function evaluateNodeModelAvailability(
 
   const channel = providers.find((item) => item.id === node.data.providerId);
   if (node.type === 'image' && currentModel?.providerKind === 'openai-compatible' && isModelAvailable(currentModel)) {
-    const baseUrl = providers.find(item => item.id === currentModel.providerId)?.baseUrl ?? '';
-    const { error } = compatibleImageSpec(currentModel.providerId, baseUrl, currentModel,
-      { ...node.data, aspectRatio: imageAspectRatio(node.data.aspectRatio, input.projectAspectRatio) },
-      compatibleImageCount(node, input.canvas, input.plannedNodeIds, currentModel.supportsReferenceImages ? input.entities : undefined));
-    if (error) return { ready: false, catalogState, kind: 'model_disabled', reason: error };
+    const provider = providers.find(item => item.id === currentModel.providerId);
+    const images = compatibleImageCount(node, input.canvas, input.plannedNodeIds, currentModel.supportsReferenceImages ? input.entities : undefined);
+    const data = { ...node.data, aspectRatio: imageAspectRatio(node.data.aspectRatio, input.projectAspectRatio) };
+    const { error } = compatibleImageSpec(currentModel.providerId, provider?.baseUrl ?? '', currentModel, data, images);
+    if (error) {
+      const reason = provider && compatibleBlockReason({
+        provider, model: currentModel, modality: 'image', data, images,
+        warnings: modelWarnings, catalogError: modelsStatus === 'error',
+      }, isZh);
+      return { ready: false, catalogState, kind: 'model_disabled', reason: reason ?? error };
+    }
   }
   if (node.type === 'audio' && isArkProvider(node.data.providerId ?? '', channel?.baseUrl ?? '')) {
     return {
@@ -843,14 +831,20 @@ export function evaluateNodeModelAvailability(
             /API key is missing/i.test(currentModelDisabledReason)))),
   );
   if (currentModel && !isModelAvailable(currentModel) && !isCredentialGatedByokModel) {
+    const reason = currentModelProvider?.kind === 'openai-compatible' && nodeModality !== 'text'
+      ? compatibleBlockReason({
+          provider: currentModelProvider, model: currentModel, modality: nodeModality, data: node.data,
+          warnings: modelWarnings, catalogError: modelsStatus === 'error',
+        }, isZh)
+      : undefined;
     return {
       ready: false,
       catalogState,
       kind: 'model_disabled',
       suggestedModel: pickSuggestedModel({ includeByokFallback: true }),
-      reason: isZh
+      reason: reason ?? (isZh
         ? `当前模型「${currentModel.displayName}」暂不可用${currentModel.disabledReason ? `（${currentModel.disabledReason}）` : ''}，请切换为其他可用模型。`
-        : `Model "${currentModel.displayName}" is currently unavailable${currentModel.disabledReason ? ` (${currentModel.disabledReason})` : ''}. Switch to an available model.`,
+        : `Model "${currentModel.displayName}" is currently unavailable${currentModel.disabledReason ? ` (${currentModel.disabledReason})` : ''}. Switch to an available model.`),
     };
   }
 

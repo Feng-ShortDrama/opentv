@@ -6,6 +6,7 @@ import { BRAND } from './brand.ts';
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
 import { hasAnySelectedPreset } from './node-presets.ts';
 import { getFrameReferenceConflictModel, isModelAvailable, matchOpenDesignModel, modelMatchesMediaMode } from './model-capabilities.ts';
+import { compatibleFailureCopy, compatibleFailureMessage, editFailure } from './compatible-failure.ts';
 import { isSeedanceModel } from './compatible-provider.ts';
 import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscaleSpec } from './model-presets.ts';
 import {
@@ -401,11 +402,10 @@ export function imageReferenceModelError(
   mode?: string,
   locale: NodeValidationLocale = 'zh-CN',
 ): string | undefined {
-  if (model.modality === 'image' && normalizeImageMode(mode, model.id) !== 'upscale' &&
-      ((model.compatible && model.capabilities?.supportsImageEdits === false) || (model.supportedModes?.length === 1 &&
-        model.supportedModes[0] === 'text-to-image' && !model.supportsReferenceImages))) {
-    return validationMessage('image_reference_model_conflict', locale);
-  }
+  if (model.modality !== 'image' || normalizeImageMode(mode, model.id) === 'upscale') return;
+  const textOnly = model.supportedModes?.length === 1 && model.supportedModes[0] === 'text-to-image' && !model.supportsReferenceImages;
+  if (model.compatible && (textOnly || model.capabilities?.supportsImageEdits === false)) return compatibleFailureMessage(editFailure(model), compatibleFailureCopy[locale]);
+  if (textOnly) return validationMessage('image_reference_model_conflict', locale);
 }
 
 export function videoFrameReferenceError(
@@ -736,9 +736,9 @@ export function validateResolvedNodeInputs(
               input.models.filter(m => m.providerKind === 'opendesign-account'), { mode: imageMode })
           : undefined;
         const model = mapped ?? current ?? findCuratedModel(resolved);
-        if (model && (mapped || !node.data.providerId || model.providerId === node.data.providerId) &&
-            imageReferenceModelError(model, imageMode, locale)) {
-          return makeIssue('image_reference_model_conflict', imageMode);
+        if (model && (mapped || !node.data.providerId || model.providerId === node.data.providerId)) {
+          const message = imageReferenceModelError(model, imageMode, locale);
+          if (message) return { ...makeIssue('image_reference_model_conflict', imageMode), message };
         }
       }
       if (imageMode === 'text-to-image') {
