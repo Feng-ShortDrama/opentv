@@ -274,18 +274,20 @@ test('OPEND-7633: standalone callers share one login result, including failure, 
   assert.equal(hooks.length, 3);
 });
 
-for (const restart of [false, true]) {
-  test(`OPEND-7633: cancelLogin(${restart}) survives a refresh that clears the login ID`, async t => {
+for (const restart of [false, true]) for (const stillPending of [false, true]) {
+  const scenario = stillPending ? 'returns the same pending login ID' : 'clears the login ID';
+  test(`OPEND-7633: cancelLogin(${restart}) survives a refresh that ${scenario}`, async t => {
     const { store, apiUrl } = await storeFixture(t);
     const state = store.useAppStore.getState;
     const cancel = Promise.withResolvers<Response>();
+    const refreshed = stillPending ? { ...signedOut, loginPending: true, loginId: '1' } : signedOut;
     let logins = 0;
     t.mock.method(globalThis, 'fetch', async (url: string) => {
       if (url === apiUrl('/account/login')) {
         return Response.json({ account: { ...signedOut, loginPending: true, loginId: String(++logins) } });
       }
       if (url === apiUrl('/account/login/cancel')) return cancel.promise;
-      if (url.startsWith(apiUrl('/account/status'))) return Response.json({ account: signedOut });
+      if (url.startsWith(apiUrl('/account/status'))) return Response.json({ account: refreshed });
       if (url.startsWith(apiUrl('/models'))) return Response.json({ models: [] });
       throw new Error('Unexpected request');
     });
@@ -293,12 +295,15 @@ for (const restart of [false, true]) {
     assert.equal(state().accountStatus.loginId, '1');
     const cancelling = state().cancelLogin(restart);
     assert.equal(state().loginNotice, 'starting');
+    assert.equal(state().loginPolling, false);
     await state().refreshAccount(true, { skipModels: true });
-    assert.equal(state().accountStatus.loginId, undefined);
+    assert.equal(state().accountStatus.loginId, stillPending ? '1' : undefined);
+    assert.equal(state().loginPolling, stillPending);
     cancel.resolve(Response.json({}));
     await cancelling;
     if (!restart) {
       assert.equal(state().loginNotice, 'cancelled');
+      assert.equal(state().loginPolling, false);
       assert.equal(loginInProgress(state()), false);
       assert.equal(logins, 1);
       assert.equal(await state().retryLogin(), true);

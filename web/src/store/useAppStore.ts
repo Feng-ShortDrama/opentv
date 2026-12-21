@@ -3882,10 +3882,10 @@ function createAppStore(
     if (attempt !== loginAttempt) return;
     const current = get().accountStatus;
     if (current?.loginId === id) {
+      stopLoginPoll?.(); // A refresh may have restarted this poll during cancellation.
       set({ accountStatus: { ...current, loginPending: false, loginId: undefined, authUrl: undefined },
         loginNotice: 'cancelled', loginIncomplete: true });
     } else if (get().loginNotice === 'starting') {
-      // A refresh may already have cleared the cancelled ID. Keep its account snapshot.
       set({ loginNotice: current?.signedIn ? undefined : 'cancelled', loginIncomplete: !current?.signedIn });
     }
     if (restart && !current?.signedIn) await get().loginOpenDesign({ hookId: lastLoginHook });
