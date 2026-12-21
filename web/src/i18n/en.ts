@@ -11,6 +11,15 @@ import { BRAND } from '../../../shared/brand.ts';
 export const en = {
   invalidScultaOutput: (format: string) => `The modeling tool produced an invalid ${format} file. Nothing was saved. Check the tool version and try again.`,
   emptyScultaOutput: (format: string) => `The generated ${format} file is empty. Nothing was saved. Check the model and try again.`,
+  modelDeclaration: {
+    all: 'All', filter: 'Model modality filter', search: 'Search models...',
+    title: 'Model capabilities', id: 'Model ID or gateway alias', placeholder: 'Select a model or enter its exact ID',
+    type: 'Model type', protocol: 'Protocol', auto: 'Automatic', remove: 'Remove override',
+    types: { text: 'Text', image: 'Image', video: 'Video', audio: 'Audio' },
+    images: 'Max input images', videos: 'Max input videos', invalid: 'Enter a whole number of 0 or more.',
+    hint: 'For an unknown image alias, select the edit protocol supported by your gateway. Limits can only restrict supported inputs. Zero disables that input.',
+    saveFirst: 'Save the provider settings first.', changeUrl: 'Saving a new address removes the model overrides for this provider.',
+  },
   localMediaLabel: 'Local',
   review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
   exportTask: enExportTask, editorSave: enEditorSave, stageActors: enStageActors,

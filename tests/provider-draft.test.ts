@@ -416,3 +416,35 @@ test('AtlasCloud failure still blocks unqualified media routing across providers
   assert.equal(select('image', { ...request, providerId: 'media' }).entry?.providerId, 'media');
   assert.equal(select('image', request).entry, undefined);
 });
+
+test('compatible model declarations survive same-address saves and stay off replacement gateways', async t => {
+  const api = await fixture(t);
+  const customModels = [
+    { id: 'legacy', aliases: ['nickname'], modality: 'text' },
+    { id: 'studio', modality: 'image', compatible: { source: 'manual', protocol: 'openai-images-edit',
+      declared: { modality: 'image', protocol: 'openai-images-edit', maxInputImages: 4 } } },
+  ];
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    return Response.json({ data: [{ id: 'studio' }] });
+  });
+  assert.equal((await api.save({ id: 'relay', customModels })).status, 200);
+  assert.equal((await api.save({ id: 'relay', baseUrl: ' https://saved.invalid ' })).status, 200);
+  const reopen = async () => (await api.providers.listProviders()).find(p => p.id === 'relay');
+  assert.deepEqual((await reopen())?.customModels, customModels);
+  const catalog = async () => (await api.providers.listModels({ providerId: 'relay' })).find(m => m.id === 'studio');
+  assert.equal((await catalog())?.compatible?.declared.maxInputImages, 4);
+  assert.equal((await catalog())?.modality, 'image');
+  const replacement = { baseUrl: 'https://replacement.invalid/v1', apiKey: 'fixture' };
+  const preview = await api.providers.testProvider('relay', { ...replacement, catalogOnly: true });
+  assert.deepEqual(preview.models?.map(m => [m.id, m.modality]), [['studio', 'text']]);
+  assert.deepEqual((await reopen())?.customModels, customModels);
+  assert.equal((await api.save({ id: 'relay', ...replacement })).status, 200);
+  assert.equal((await reopen())?.customModels, undefined);
+  assert.equal((await catalog())?.modality, 'text');
+  assert.equal((await api.save({ id: 'relay', expectedKind: 'openai-compatible',
+    expectedBaseUrl: 'https://saved.invalid', customModels })).status, 400);
+  assert.equal((await reopen())?.customModels, undefined);
+  assert.ok(calls.length && calls.every(url => url.endsWith('/models')));
+});

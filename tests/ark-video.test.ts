@@ -794,3 +794,16 @@ test('Ark limits generate_audio to toggle models and respects catalog restrictio
     }
   }
 });
+
+test('a manually declared speech alias sends the alias to the compatible speech route', async context => {
+  const { service, calls } = await setup(context, [new Response(new Uint8Array(VALID_MP3_BUFFER))]);
+  await service.upsertProvider({ id: 'voice', baseUrl: 'https://voice.example', customModels: [{
+    id: 'narrator', name: 'Narrator', displayName: 'Narrator', providerId: 'voice', providerKind: 'openai-compatible',
+    modality: 'audio', categories: [], costTier: 'standard', compatible: {
+      source: 'manual', protocol: 'openai-speech', declared: { protocol: 'openai-speech', audioTask: 'speech' },
+    },
+  }] });
+  await service.generateAudio({ providerId: 'voice', model: 'narrator', prompt: 'Rain', mode: 'text-to-speech' });
+  assert.deepEqual(calls.map(call => call.url), ['https://voice.example/audio/speech']);
+  assert.equal((calls[0].body as { model: string }).model, 'narrator');
+});

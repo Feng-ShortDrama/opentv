@@ -9,6 +9,7 @@ import { after, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from './fixtures/server.ts';
+import { compatibleCatalog } from '../shared/compatible-capabilities.ts';
 import type { ProviderTestResult } from '../shared/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -285,6 +286,7 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
         configPath,
         JSON.stringify({
           providers: [
+            { id: 'empty-url', name: 'Empty URL', kind: 'openai-compatible', enabled: false },
             {
               id: 'local-minimax-h3',
               kind: 'local-video',
@@ -349,6 +351,11 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
 
       await page.goto(`${url}/settings/providers?theme=${theme}`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('[data-testid="settings-providers-panel"] .otv-sc-list-item', { timeout: 15_000 });
+
+      await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('.otv-sc-list-item')]
+        .find(el => el.textContent?.includes('Empty URL'))!.click());
+      await page.waitForSelector('[data-testid="declare-model"]');
+      const needsUrl = await page.$eval('[data-testid="declare-model"]', el => (el as HTMLButtonElement).disabled);
 
       // 1. OPEND-7357: Click "测试连接" on stopped local-video provider
       await page.evaluate(() => {
@@ -607,6 +614,115 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
       await page.waitForSelector('.otv-sc-detail-inner .otv-go-success');
       const gateway = async () => (await handle.providers.listProviders()).find(p => p.name === `Slow Gateway ${theme}`);
       assert.equal((await gateway())?.enabled, false);
+      // A disabled gateway can be configured without probing or enabling it.
+      const click = async (id: string) => {
+        const button = await page.waitForSelector(`[data-testid="${id}"]`, { visible: true });
+        await button!.click();
+      };
+      const editor = '[data-testid="model-declaration"]';
+      const alias = editor + ' input[list]';
+      const limit = editor + ' input[inputmode="numeric"]';
+      await click('declare-model');
+      await page.type(alias, 'slow-model-2');
+      await click('declaration-type');
+      await click('declaration-type-option-image');
+      await click('declaration-protocol');
+      await click('declaration-protocol-option-openai-images-edit');
+      await page.type(limit, '-1');
+      assert.ok(await page.$('[data-testid="save-declaration"]:disabled'));
+      await page.keyboard.press('Backspace');
+      await page.keyboard.press('Backspace');
+      await page.keyboard.type('4');
+      assert.ok(await page.$('[data-testid="save-declaration"]:enabled'));
+      await click('save-declaration');
+      await page.waitForSelector(editor, { hidden: true, timeout: 5000 });
+      const saved = (await gateway())?.customModels?.[0];
+      assert.equal(saved?.id, 'slow-model-2');
+      assert.equal(saved?.modality, 'image');
+      assert.equal(saved?.compatible?.declared.protocol, 'openai-images-edit');
+      assert.equal(saved?.compatible?.declared.maxInputImages, 4);
+      await click('declare-model');
+      await page.type(alias, 'slow-model-2');
+      assert.equal(await page.$eval(limit, el => (el as HTMLInputElement).value), '4');
+      await click('remove-declaration');
+      await page.waitForSelector(editor, { hidden: true, timeout: 5000 });
+      assert.deepEqual((await gateway())?.customModels, []);
+      assert.equal((await gateway())?.enabled, false);
+
+      // Reopen legacy rows with stale modes and limits that the editor does not display.
+      const provider = (await gateway())!;
+      const stale = { supportsAudioOutput: false, supportsReferenceImages: false, supportsFirstLastFrame: false };
+      const legacySpeech = { ...saved!, modality: 'audio' as const, categories: ['TEXT-TO-SPEECH'],
+        supportedModes: ['text-to-speech'], compatible: undefined, capabilities: { maxInputImages: -1, maxInputVideos: 0 } };
+      await handle.providers.upsertProvider({ id: provider.id, customModels: [
+        { ...saved!, ...stale, id: 'still', supportedModes: ['text-to-image'],
+          capabilities: { maxInputImages: 8, maxInputVideos: -1, supportsFirstFrame: false },
+          compatible: { source: 'manual', protocol: 'images', declared: { ...stale, protocol: 'images', maxInputImages: 2,
+            supportsFirstFrame: false, supportedModes: ['text-to-image'] } } },
+        { ...legacySpeech, ...stale, id: 'sound', compatible: { source: 'manual', protocol: 'speech',
+          declared: { ...stale, protocol: 'speech', audioTask: 'speech' } } },
+        { ...legacySpeech, id: 'narrator' },
+        { ...saved!, id: 'snapshot', disabledReason: 'Old mode unavailable', unavailableReason: 'Old gateway restriction',
+          supportedModes: ['text-to-image'], supportsReferenceImages: false, available: false,
+          capabilities: { supportsImageEdits: false, maxInputImages: 0 }, compatible: { source: 'catalog', protocol: 'images',
+            declared: { protocol: 'openai-images-edit', supportedModes: ['text-to-image'], supportsImageEdits: false } } },
+        { ...saved!, id: 'clip', modality: 'video', capabilities: { maxInputImages: -1, maxInputVideos: 0 },
+          compatible: { source: 'manual', protocol: 'openai-videos', declared: {
+            protocol: 'openai-videos', maxInputImages: 3, maxInputVideos: 4 } } },
+      ] });
+      await page.click('.otv-sc-detail-header button:last-child');
+      await page.waitForSelector('.otv-sc-detail-inner .otv-go-success');
+      // Saving an untouched automatic selection must retain legacy TTS metadata.
+      await click('declare-model');
+      await page.type(alias, 'narrator');
+      await click('save-declaration');
+      await page.waitForSelector(editor, { hidden: true, timeout: 5000 });
+      const unchanged = (await gateway())!.customModels!;
+      const [voice] = compatibleCatalog({ providerId: provider.id, baseUrl: provider.baseUrl!,
+        customModels: unchanged.filter(row => row.id === 'narrator') }, new Map());
+      assert.equal(voice.compatible?.protocol, 'openai-speech');
+      assert.deepEqual(voice.supportedModes, ['text-to-speech']);
+      for (const [id, protocol] of [['still', 'openai-images-edit-json'], ['sound', 'elevenlabs-sfx'],
+        ['narrator', 'openai-speech'], ['clip', 'agnes-video'], ['snapshot', '']]) {
+        await click('declare-model');
+        await page.type(alias, id);
+        const limits = await page.$$eval(limit, fields => fields.map(field => (field as HTMLInputElement).value));
+        assert.deepEqual(limits, id === 'still' ? ['2'] : id === 'clip' ? ['3', '0'] : id === 'snapshot' ? [''] : []);
+        if (protocol) {
+          await click('declaration-protocol');
+          await click('declaration-protocol-option-' + protocol);
+        }
+        assert.ok(await page.$('[data-testid="save-declaration"]:enabled'));
+        await click('save-declaration');
+        await page.waitForSelector(editor, { hidden: true, timeout: 5000 });
+      }
+      const customModels = (await gateway())!.customModels!;
+      const catalog = compatibleCatalog({ providerId: provider.id, baseUrl: provider.baseUrl!, customModels }, new Map());
+      const snapshot = catalog.find(row => row.id === 'snapshot')!;
+      const promoted = customModels.find(row => row.id === 'snapshot')!;
+      assert.deepEqual([promoted.disabledReason, promoted.unavailableReason], [undefined, undefined]);
+      assert.deepEqual({ needsUrl, editable: snapshot.capabilities?.supportsImageEdits, available: snapshot.available !== false },
+        { needsUrl: true, editable: true, available: true });
+      for (const row of customModels) {
+        assert.equal(row.supportedModes, undefined);
+        assert.equal(row.compatible?.declared.supportedModes, undefined);
+        assert.equal(row.compatible?.declared.maxInputVideos, row.id === 'clip' ? 0 : undefined);
+        assert.equal(row.compatible?.declared.maxInputImages, row.id === 'still' ? 2 : row.id === 'clip' ? 3 : undefined);
+        for (const flag of Object.keys(stale) as Array<keyof typeof stale>) {
+          assert.equal(row[flag], undefined);
+          assert.equal(row.compatible?.declared[flag], undefined);
+        }
+        assert.equal(row.capabilities?.supportsFirstFrame, undefined);
+        assert.equal(row.compatible?.declared.supportsFirstFrame, undefined);
+        assert.deepEqual(row.categories, []);
+      }
+      const [still, sound, narrator] = catalog;
+      assert.deepEqual(still.compatible?.declared.supportedModes, ['text-to-image', 'image-to-image']);
+      assert.equal(still.capabilities?.supportsImageEdits, true);
+      assert.equal(sound.compatible?.protocol, 'elevenlabs-sfx');
+      assert.deepEqual(narrator.categories, ['TEXT-TO-SPEECH']);
+      assert.deepEqual(narrator.supportedModes, ['text-to-speech']);
+
       const remove = '[data-testid="settings-provider-delete"]';
       await page.click(remove);
       await page.waitForSelector('[data-testid="delete-provider-dialog-cancel"]:focus', { timeout: 3000 });

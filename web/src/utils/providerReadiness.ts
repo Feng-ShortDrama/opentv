@@ -64,9 +64,12 @@ function isCompatibleVideoReady(
     nodeModel === provider.id + '/' + model.id || model.aliases?.some(alias => alias.toLowerCase() === nodeModel.toLowerCase());
   const available = (model: ModelDescriptor) => {
     const protocol = compatibleVideoProtocol(provider.id, baseUrl, model.id);
-    if (protocol === 'openai-videos' && !permitsOpenAIVideo(model.id, model.compatible?.declared.protocol)) return false;
+    const info = model.compatible;
+    // Older automatic overrides stored 'unsupported' before the catalog was resolved.
+    const expected = info?.source === 'manual' ? info.declared?.protocol : info?.protocol;
+    if (protocol === 'openai-videos' && !permitsOpenAIVideo(model.id, info?.declared?.protocol)) return false;
     return model.modality === 'video' && model.available !== false && protocol !== 'unsupported' &&
-      (!model.compatible || model.compatible.protocol === protocol);
+      info?.declared?.available !== false && (!expected || expected === protocol);
   };
   const manual = provider.customModels?.filter(matches) ?? [];
   if (nodeModel && manual.length && !manual.some(available)) return false;

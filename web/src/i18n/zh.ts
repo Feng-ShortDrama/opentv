@@ -11,6 +11,15 @@ import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
   invalidScultaOutput: (format: string) => `生成的 ${format} 文件格式无效，未保存。请检查建模工具版本后重试。`,
   emptyScultaOutput: (format: string) => `生成的 ${format} 文件为空，未保存。请检查模型后重试。`,
+  modelDeclaration: {
+    all: '全部', filter: '模型模态筛选', search: '搜索模型...',
+    title: '模型能力', id: '模型 ID 或渠道别名', placeholder: '选择模型或输入完整 ID',
+    type: '模型类型', protocol: '协议', auto: '自动识别', remove: '撤销声明',
+    types: { text: '文本', image: '图片', video: '视频', audio: '音频' },
+    images: '最多输入图片数', videos: '最多输入视频数', invalid: '请输入大于或等于 0 的整数。',
+    hint: '未识别的图片别名需选择渠道支持的编辑协议。上限只能收紧已有能力，填 0 表示禁用该输入。',
+    saveFirst: '请先保存供应商配置。', changeUrl: '保存新地址后，将清除此供应商的模型声明。',
+  },
   localMediaLabel: '本地',
   review: { captions: '字幕', version: '版本', download: '下载' },
   exportTask: zhExportTask, editorSave: zhEditorSave, stageActors: zhStageActors,

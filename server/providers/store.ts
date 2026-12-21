@@ -1089,18 +1089,17 @@ export class ProviderService {
                   : 'openai-compatible');
 
       const nextBaseUrl = (input.baseUrl ?? prev?.baseUrl)?.trim() || undefined;
-      if ((prev?.apiKey?.trim() || hasEncryptedKey(stored)) && prev && input.apiKey === undefined &&
-        (kind !== prev.kind || nextBaseUrl !== (prev.baseUrl?.trim() || undefined))) {
+      const rebound = prev && (kind !== prev.kind || nextBaseUrl !== (prev.baseUrl?.trim() || undefined));
+      if (rebound && (prev?.apiKey?.trim() || hasEncryptedKey(stored)) && input.apiKey === undefined) {
         throw new MissingProviderCredentialsError(
           'Re-enter the API Key for the new Base URL or provider type. 更改地址或供应商类型后，请重新填写 API Key。',
         );
       }
-
       const nextApiKey = input.apiKey !== undefined ? input.apiKey.trim() : stored?.apiKey;
-
+      const customModels = rebound && (prev.kind === 'openai-compatible' || kind === 'openai-compatible')
+        ? undefined : input.customModels ?? prev?.customModels;
       const next: ProviderConfig = {
-        id,
-        kind,
+        id, kind,
         name: input.name?.trim() || prev?.name || id,
         enabled: input.enabled ?? prev?.enabled ?? true,
         ...(nextBaseUrl ? { baseUrl: nextBaseUrl } : {}),
@@ -1109,11 +1108,10 @@ export class ProviderService {
         ...(input.defaultImageModel !== undefined ? { defaultImageModel: input.defaultImageModel } : prev?.defaultImageModel ? { defaultImageModel: prev.defaultImageModel } : {}),
         ...(input.defaultVideoModel !== undefined ? { defaultVideoModel: input.defaultVideoModel } : prev?.defaultVideoModel ? { defaultVideoModel: prev.defaultVideoModel } : {}),
         ...(input.defaultAudioModel !== undefined ? { defaultAudioModel: input.defaultAudioModel } : prev?.defaultAudioModel ? { defaultAudioModel: prev.defaultAudioModel } : {}),
-        ...(input.customModels !== undefined ? { customModels: input.customModels } : prev?.customModels ? { customModels: prev.customModels } : {}),
+        ...(customModels && { customModels }),
         ...(input.notes !== undefined ? { notes: input.notes } : prev?.notes ? { notes: prev.notes } : {}),
         updatedAt: new Date().toISOString(),
       };
-
       if (hasEncryptedKey(stored) && input.apiKey === undefined) {
         existingList[idx] = { ...stored, ...next };
       } else if (idx >= 0) existingList[idx] = next;
@@ -1342,7 +1340,7 @@ export class ProviderService {
         if (!input.catalogOnly) return testCompatibleConnection({ providerId: id, baseUrl, apiKey });
         let failed = false;
         models = await listCompatibleModels({
-          providerId: id, baseUrl, apiKey, customModels: provider.customModels, preview: true,
+          providerId: id, baseUrl, apiKey, customModels: changed ? undefined : provider.customModels, preview: true,
           onCatalogFailure: (error) => {
             failed = true;
             if (error !== undefined) catalogError = error;

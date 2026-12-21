@@ -194,3 +194,83 @@ test('blank audio metadata preserves Ark family controls while unknown declarati
     }
   }
 });
+
+test('a manual declaration cannot raise gateway limits or enable a disabled edit route', () => {
+  const customModels = [manual('studio', 'video', { compatible: {
+    source: 'manual', protocol: 'openai-videos',
+    declared: { protocol: 'openai-videos', maxInputImages: 7, maxInputVideos: 0 },
+  } })];
+  const [model] = compatibleCatalog({ ...relay, customModels }, readCompatibleCatalog([
+    { id: 'studio', capabilities: { max_input_images: 2, max_input_videos: 3 } },
+  ]));
+  assert.equal(model.compatible?.declared.maxInputImages, 2);
+  assert.equal(model.compatible?.declared.maxInputVideos, 0);
+  const custom = manual('studio', 'image', { compatible: {
+    source: 'manual', protocol: 'openai-images-edit',
+    declared: { protocol: 'openai-images-edit', supportsImageEdits: true, maxInputImages: 1 },
+  } });
+  const [image] = compatibleCatalog({ ...relay, customModels: [custom] }, readCompatibleCatalog([
+    { id: 'studio', capabilities: { max_input_images: 4, image_edits: false } },
+  ]));
+  assert.equal(image.compatible?.declared.maxInputImages, 1);
+  assert.equal(image.compatible?.declared.supportsImageEdits, false);
+  assert.equal(modelMatchesMediaMode(image, 'image', 'edit'), false);
+});
+
+test('explicit edit protocols declare alias modes without granting unsupported senders or ignoring gateway modes', () => {
+  for (const protocol of ['openai-images-edit', 'openai-images-edit-json'] as const) {
+    const customModels = [manual('studio', 'image', { compatible: {
+      source: 'manual', protocol, declared: { protocol, maxInputImages: 1 },
+    } })];
+    const [alias] = compatibleCatalog({ ...relay, customModels }, readCompatibleCatalog([{ id: 'studio' }]));
+    assert.deepEqual(alias.compatible?.declared.supportedModes, ['text-to-image', 'image-to-image']);
+    assert.equal(alias.compatible?.protocol, protocol);
+    assert.equal(modelMatchesMediaMode(alias, 'image', 'edit'), true);
+    const snapshot = manual('studio', 'image', { compatible: { source: 'catalog', protocol, declared: { protocol } } });
+    const [unconfirmed] = compatibleCatalog({ ...relay, customModels: [snapshot] }, new Map());
+    assert.equal(unconfirmed.compatible?.declared.supportedModes, undefined);
+    assert.equal(modelMatchesMediaMode(unconfirmed, 'image', 'edit'), false);
+    assert.equal(unconfirmed.capabilities?.maxInputImages, 0);
+    const [limited] = compatibleCatalog({ ...relay, customModels },
+      readCompatibleCatalog([{ id: 'studio', supported_modes: ['text-to-image'] }]));
+    assert.deepEqual(limited.supportedModes, ['text-to-image']);
+  }
+});
+
+test('saved speech protocols activate aliases only through a manual declaration', () => {
+  for (const protocol of ['speech', 'openai-speech'] as const) {
+    const rows = readCompatibleCatalog([{ id: 'studio', type: 'audio' }]);
+    const implicit = manual('studio', 'audio');
+    const explicit = manual('studio', 'audio', { compatible: { source: 'manual', protocol, declared: { protocol } } });
+    const snapshot = manual('studio', 'audio', { compatible: { source: 'catalog', protocol, declared: { protocol } } });
+    for (const customModels of [[], [implicit], [snapshot]]) {
+      const [entry] = compatibleCatalog({ ...relay, customModels }, rows);
+      assert.equal(isModelAvailable(entry), false);
+    }
+    const [voice] = compatibleCatalog({ ...relay, customModels: [explicit] }, new Map());
+    assert.deepEqual(voice.supportedModes, ['text-to-speech']);
+    assert.equal(isModelAvailable(voice), true);
+    const [disabled] = compatibleCatalog({ ...relay, customModels: [explicit] },
+      readCompatibleCatalog([{ id: 'studio', type: 'audio', capabilities: { audio_output: false } }]));
+    assert.equal(isModelAvailable(disabled), false);
+  }
+});
+
+test('a saved speech catalog snapshot loses its derived modes when the gateway withdraws the protocol', () => {
+  const live = readCompatibleCatalog([{ id: 'narrator', type: 'audio', protocol: 'openai-speech' }]);
+  const [snapshot] = compatibleCatalog(relay, live);
+  assert.equal(snapshot.compatible?.source, 'catalog');
+  assert.deepEqual(snapshot.categories, ['TEXT-TO-SPEECH']);
+  assert.deepEqual(snapshot.supportedModes, ['text-to-speech']);
+  const channel = { ...relay, customModels: [snapshot] };
+  assert.equal(isModelAvailable(compatibleCatalog(channel, live)[0]), true);
+  const withdrawn = readCompatibleCatalog([{ id: 'narrator', type: 'audio' }]);
+  const [inactive] = compatibleCatalog(channel, withdrawn);
+  assert.equal(isModelAvailable(inactive), false);
+  assert.equal(inactive.compatible?.protocol, 'unsupported');
+  assert.deepEqual(inactive.supportedModes, []);
+  for (const extra of [{ categories: ['TEXT-TO-SPEECH'] }, { supportedModes: ['text-to-speech'] }]) {
+    const [legacy] = compatibleCatalog({ ...relay, customModels: [manual('narrator', 'audio', extra)] }, withdrawn);
+    assert.equal(legacy.compatible?.protocol, 'openai-speech');
+  }
+});
