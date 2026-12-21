@@ -1,5 +1,6 @@
 import { runwayUrl } from '../../shared/runway.ts';
 import { readBoundedResponse } from '../projects/prism-templates.ts';
+import { syncModelRows, syncModels } from './sync-catalog.ts';
 import { readSpeechResponse, validateSpeechInput } from './compatible-speech.ts';
 import { speechVoiceState } from '../../shared/speech-voices.ts';
 import { acceptedVideo, type VideoLookup, isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
@@ -67,6 +68,7 @@ function requestCompatibleApi(
 
 type CatalogRequest = {
   videoCatalog?: boolean;
+  customModels?: ModelDescriptor[];
   providerId?: string;
   baseUrl: string;
   apiKey?: string;
@@ -75,7 +77,6 @@ type CatalogRequest = {
   forceRefresh?: boolean;
   preview?: boolean;
 };
-
 const retryDelays = [5000, 10_000, 20_000, 40_000, 80_000];
 
 type CatalogResponse = { status: number; ok: boolean; data?: Array<{ id?: string }> };
@@ -107,13 +108,14 @@ function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefin
   let success = false;
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
-  const endpoint = opts.videoCatalog ? '/videos/models' : '/models';
-  const request = requestCompatibleApi({ ...opts, signal }, endpoint).then(async res => {
+  const direct = URL.parse(opts.baseUrl)?.hostname === 'api.sync.so';
+  const request = (direct ? syncModels(opts, signal, compatibleFetch) :
+    requestCompatibleApi({ ...opts, signal }, opts.videoCatalog ? '/videos/models' : '/models')).then(async res => {
     if (opts.videoCatalog && !res.ok) await res.body?.cancel();
     const json = !res.ok ? null : opts.videoCatalog
       ? JSON.parse((await readBoundedResponse(res, 4 * 1024 * 1024)).toString())
       : await res.json().catch(() => null);
-    const data = Array.isArray(json?.data) ? json.data : undefined;
+    const data = direct && Array.isArray(json) ? syncModelRows(json) : Array.isArray(json?.data) ? json.data : undefined;
     controller.signal.throwIfAborted();
     success = !!data;
     return { status: res.status, ok: res.ok, data };
@@ -225,7 +227,6 @@ export function clearCompatibleModelsCache(providerId?: string): void {
 
 export async function listCompatibleModels(opts: CatalogRequest & {
   providerId: string;
-  customModels?: ModelDescriptor[];
   defaultVideoModel?: string;
   onCatalogFailure?: (error?: unknown, retryAt?: () => number) => void;
 }): Promise<ModelDescriptor[]> {

@@ -51,7 +51,7 @@ function audioControl(...values: unknown[]): VideoAudioCapability | undefined {
 }
 
 function resolveAudioControl(id: string, { protocol, declared }: CompatibleModelInfo): VideoAudioCapability {
-  if (protocol === 'runway-video' || declared.supportsAudioOutput === false) return 'unsupported';
+  if (protocol === 'runway-video' || protocol === 'sync-lipsync' || declared.supportsAudioOutput === false) return 'unsupported';
   if (protocol === 'ark-video') {
     if (/^(?:doubao-)?seedance[-.]1[-.]0(?:-|$)/i.test(id)) return 'unsupported';
     if (declared.audioControl) return declared.audioControl;
@@ -136,6 +136,7 @@ export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclar
     audioControl: audioControl(caps.audio_control, caps.audioControl),
     maxInputImages: references ? Math.min(images ?? references, references) : images,
     maxInputVideos: compatibleInputLimit(limit(caps.max_input_videos ?? caps.maxInputVideos), limit(row.max_input_videos ?? row.maxInputVideos)),
+    maxInputAudios: limit(caps.max_input_audios ?? caps.maxInputAudios),
   };
 }
 
@@ -157,11 +158,17 @@ export function readCompatibleCatalog(data: readonly unknown[]) {
           (declaration.modality && declaration.modality !== 'video') ||
           (declaration.supportedModes && !declaration.supportedModes.includes('upscale')))) prior.available = false;
       if (declaration.available === false) prior.available = false;
+      if ([prior.protocol, declaration.protocol].includes('sync-lipsync') &&
+          [prior, declaration].some(d => (d.protocol && d.protocol !== 'sync-lipsync') ||
+            (d.modality && d.modality !== 'video') || d.supportedModes?.every(mode => canonicalizeVideoMode(mode) !== 'lipsync'))) {
+        prior.available = false;
+      }
       if (declaration.supportsVideoEdits === false) prior.supportsVideoEdits = false;
       if (declaration.supportsVideoEditImages === false) prior.supportsVideoEditImages = false;
       if (declaration.supportsReferenceImages === false) prior.supportsReferenceImages = false;
       prior.maxInputImages = compatibleInputLimit(prior.maxInputImages, declaration.maxInputImages);
       prior.maxInputVideos = compatibleInputLimit(prior.maxInputVideos, declaration.maxInputVideos);
+      prior.maxInputAudios = compatibleInputLimit(prior.maxInputAudios, declaration.maxInputAudios);
       if (declaration.supportsAudioOutput === false) prior.supportsAudioOutput = false;
       if (declaration.audioControl) prior.audioControl = audioControl(prior.audioControl, declaration.audioControl);
     }
@@ -245,6 +252,7 @@ function mergeDeclaration(manual?: ModelDescriptor, row?: CompatibleModelDeclara
     audioControl: audioControl(declared?.audioControl, row?.audioControl),
     maxInputImages: compatibleInputLimit(images, row?.maxInputImages),
     maxInputVideos: compatibleInputLimit(videos, row?.maxInputVideos),
+    maxInputAudios: compatibleInputLimit(declared?.maxInputAudios, row?.maxInputAudios),
     audioTask: declared?.audioTask ?? row?.audioTask,
   };
 }
@@ -253,8 +261,8 @@ function resolveModel(
   { providerId, baseUrl }: Channel, ark: boolean, id: string, saved?: ModelDescriptor, row?: CompatibleModelDeclaration,
 ): ModelDescriptor {
   const manual = saved && isManualCompatibleModel(saved) ? saved : undefined;
-  const video = compatibleVideoProtocol(providerId, baseUrl, id);
-  const [inferred, source] = classify(id, !!videoUpscaleProtocol(id) || video === 'ark-video' || video === 'agnes-video' || video === 'runway-video', manual, row);
+  const video = compatibleVideoProtocol(providerId, baseUrl, id, manualProtocol(manual) ?? row?.protocol);
+  const [inferred, source] = classify(id, !!videoUpscaleProtocol(id) || (video !== 'unsupported' && video !== 'openai-videos'), manual, row);
   // Keep an opaque ID in its last known section when discovery is unavailable.
   // This hint must never upgrade the source to a manual or live protocol claim.
   const modality = source === 'fallback' && saved?.modality ? saved.modality : inferred;
@@ -279,6 +287,9 @@ function resolveModel(
       model.supportedModes = ['upscale'];
       model.capabilities = capabilities;
     } else model.available = false;
+  } else if (modality !== 'video' && (URL.parse(baseUrl)?.hostname === 'api.sync.so' ||
+      declared.protocol === 'sync-lipsync' || row?.protocol === 'sync-lipsync')) {
+    declared.available = false;
   } else if (modality === 'text') {
     info.protocol = 'chat-completions';
     model.categories = ['LLM'];
@@ -334,7 +345,13 @@ function resolveModel(
     const categories = manual?.categories?.map(canonicalizeVideoMode).filter(Boolean);
     const modes = requested?.map(canonicalizeVideoMode) ?? (categories?.length ? categories : undefined);
     const permits = (mode: string) => !modes || modes.some(value => value === mode);
-    if (video === 'runway-video' && permits('first-last-frame') &&
+    if (video === 'sync-lipsync' && permits('lipsync') && declared.maxInputVideos !== 0 && declared.maxInputAudios !== 0 &&
+        [manual?.compatible?.declared, row].every(d => (!d?.modality || d.modality === 'video') &&
+          !d?.audioTask && (!d?.supportedModes || d.supportedModes.some(mode => canonicalizeVideoMode(mode) === 'lipsync')))) {
+      info.protocol = video;
+      model.supportedModes = ['lipsync'];
+      model.capabilities = { maxInputVideos: 1, maxInputImages: 0 };
+    } else if (video === 'runway-video' && permits('first-last-frame') &&
         declared.supportsFirstFrame !== false && declared.supportsFirstLastFrame !== false &&
         (declared.maxInputImages ?? 2) >= 2 && (row?.maxInputImages ?? 2) >= 2 &&
         (!row?.supportedModes || row.supportedModes.some(mode => canonicalizeVideoMode(mode) === 'first-last-frame'))) {

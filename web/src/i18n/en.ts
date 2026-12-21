@@ -20,6 +20,13 @@ export const en = {
   },
   upscale: { resume: 'Check the existing Runway task and retrieve its result. No new image will be sent.', replace: 'Send the original again as a new task. Runway may charge again.', retry: 'I checked Runway. The previous submission is unconfirmed. Submit again even if I may be charged twice.', reused: 'All results reused', limits: 'Runway accepts one image up to 5 MiB after encoding, 300–8000 px per side. Compress the image or choose a scale that keeps output under 25.3 MP.', confirm: 'Review the image and destination before sending. Runway may charge for this task.', image: '1 original image', output: 'Estimated output', setup: 'Enable Runway with a separate API key in Settings to upscale images.' },
   compatibleFailure: compatibleFailureCopy['en-US'],
+  lipSync: {
+    service: 'Lip-Sync service',
+    storage: 'Sync will save 1 video (including its original audio) and 1 voice track in your organization’s asset library.',
+    trim: 'If the durations differ, the longer clip will be trimmed to match the shorter one.',
+    confirm: 'The service may charge for this task. Send both files for Lip-Sync?',
+    unavailable: 'Choose a configured Lip-Sync service and model that accept video and voice input.',
+  },
   imageMask: {
     first: 'First image', confirm: 'Send these inputs to the selected channel for masked editing?',
     upload: 'PNG mask',
@@ -66,7 +73,9 @@ export const en = {
     images: 'Max input images', videos: 'Max input videos', invalid: 'Enter a whole number of 0 or more.',
     hint: 'For an unknown image alias, select the edit protocol supported by your gateway. Limits can only restrict supported inputs. Zero disables that input.',
     reviewUrl: 'Saving keeps your model overrides. Review them for the new path or port.',
+    syncHint: 'For direct Sync access, add a separate provider with https://api.sync.so/v2 and its own API key. Enter a model such as sync-3.',
     protocols: {
+      'sync-lipsync': 'Lip-Sync with Sync',
       'chat-completions': 'Text chat', images: 'Generate images',
       'openai-images-edit': 'Edit images (multipart upload)', 'openai-images-edit-json': 'Edit images (JSON)',
       'runway-video-upscale': 'Upscale video to a target resolution', 'openrouter-video-upscale': 'Upscale video by a scale factor',

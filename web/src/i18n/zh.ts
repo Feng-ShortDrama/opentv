@@ -20,6 +20,13 @@ export const zh = {
   },
   upscale: { resume: '查询原任务并取回结果，不重新发送图片。', replace: '重新发送原图并新建任务，Runway 可能再次收费。', retry: '上次提交结果不明。我已在 Runway 核对，确认重新提交，可能重复计费。', reused: '已复用全部成品', limits: 'Runway 直传单张原图编码后上限为 5 MiB，每边须为 300–8000 像素。请先压缩图片或降低倍率，输出最多 2530 万像素。', confirm: '发送前请核对原图和接收渠道。Runway 可能会收取费用。', image: '原图 1 张', output: '预计输出', setup: '请在设置中单独配置 Runway 密钥并启用渠道，再放大图片。' },
   compatibleFailure: compatibleFailureCopy['zh-CN'],
+  lipSync: {
+    service: '唇形同步服务',
+    storage: 'Sync 会将 1 段视频（含原声）和 1 段配音保存到你的 Sync 组织素材库。',
+    trim: '时长不一致时，将按较短的一段裁剪。',
+    confirm: '服务可能收费。确认发送这两份素材进行唇形同步？',
+    unavailable: '请选择已配置且支持视频和配音输入的唇形同步服务与模型。',
+  },
   imageMask: {
     first: '首图', confirm: '将以下素材发送到所选渠道进行局部重绘？',
     upload: 'PNG 蒙版',
@@ -66,7 +73,9 @@ export const zh = {
     images: '最多输入图片数', videos: '最多输入视频数', invalid: '请输入大于或等于 0 的整数。',
     hint: '未识别的图片别名需选择渠道支持的编辑协议。上限只能收紧已有能力，填 0 表示禁用该输入。',
     reviewUrl: '保存后将保留模型声明。请核对声明是否适用于新的路径或端口。',
+    syncHint: '直连 Sync 请单独添加渠道，地址填 https://api.sync.so/v2，使用专用密钥。型号可填 sync-3。',
     protocols: {
+      'sync-lipsync': '用 Sync 唇形同步',
       'chat-completions': '文本对话', images: '生成图片',
       'openai-images-edit': '编辑图片（表单上传）', 'openai-images-edit-json': '编辑图片（JSON）',
       'runway-video-upscale': '按目标分辨率放大视频', 'openrouter-video-upscale': '按倍率放大视频',

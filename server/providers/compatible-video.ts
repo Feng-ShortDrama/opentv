@@ -268,7 +268,7 @@ export function assertCompatibleFrameMode(model: ModelDescriptor,
 }
 
 export async function generateCompatibleVideo(opts: Options & { providerId: string; descriptor: ModelDescriptor }, tasks: VideoSubmissions) {
-  const protocol = compatibleVideoProtocol(opts.providerId, opts.baseUrl, opts.model);
+  const protocol = compatibleVideoProtocol(opts.providerId, opts.baseUrl, opts.model, opts.descriptor.compatible?.declared?.protocol);
   const model = opts.descriptor;
   if (!opts.apiKey?.trim()) throw new MissingProviderCredentialsError('Compatible video API key is missing.');
   if (model.available === false || model.modality !== 'video' || protocol === 'unsupported' || model.compatible?.protocol !== protocol) {
@@ -287,6 +287,10 @@ export async function generateCompatibleVideo(opts: Options & { providerId: stri
     return (await import('./video-upscale.ts')).upscaleVideo({ ...opts, apiKey: opts.apiKey }, tasks);
   }
   if (opts.videoReview || opts.mode === 'upscale') throw new NodeValidationError(validationMessage('video_upscale_unsupported', 'en-US'), 'video_upscale_unsupported');
+  if (protocol === 'sync-lipsync') {
+    const { generateSyncVideo } = await import('./lipsync.ts');
+    return generateSyncVideo({ ...opts, apiKey: opts.apiKey }, tasks);
+  }
   const caps = model.capabilities;
   const resolution = opts.useModelResolution ? compatibleVideoResolution(model) ?? opts.resolution : opts.resolution;
   const duration = protocol === 'runway-video' && (opts.useModelDuration || opts.duration === undefined)
@@ -395,7 +399,7 @@ export async function recoverCompatibleVideo(
   const direct = provider?.kind === 'runway' && provider.id === runwayProviderId && provider.baseUrl === runwayUrl &&
     compatible?.protocol === 'runway-video-upscale';
   if (!compatible || !provider?.enabled || provider.id !== compatible.providerId || (!direct && provider.kind !== 'openai-compatible') || !provider.baseUrl || !provider.apiKey?.trim() ||
-      !model || provider.id !== take.providerId || compatibleVideoProtocol(provider.id, provider.baseUrl, model) !== compatible.protocol ||
+      !model || provider.id !== take.providerId || compatibleVideoProtocol(provider.id, provider.baseUrl, model, compatible.protocol) !== compatible.protocol ||
       videoChannelHash(provider.id, compatible.protocol, provider.baseUrl, provider.apiKey) !== order.accountHash ||
       typeof taskId !== 'string' || !taskId.trim() || taskId === '.' || taskId === '..') {
     throw new VideoRecoveryAccessError(403);
@@ -406,14 +410,18 @@ export async function recoverCompatibleVideo(
   const opts: VideoLookup = {
     baseUrl: provider.baseUrl, apiKey: provider.apiKey, model, signal: signal ?? new AbortController().signal,
     once: true,
-    update: async (status, _cost, upscaleNeedsReview) => {
+    update: async (status, cost, upscaleNeedsReview, failureMessage) => {
       if (status === 'failed') forgetFailedVideo(tasks, order.accountHash, taskId);
       if (upscaleNeedsReview) await update(status, undefined, true);
-      else if (order.status !== status) await update(status);
+      else if (order.status !== status) await update(status, cost, undefined, failureMessage);
     },
   };
   if (compatible.protocol === 'openrouter-video-upscale' || compatible.protocol === 'runway-video-upscale') {
     return (await import('./video-upscale.ts')).lookupUpscale(opts, taskId, take, compatible.source);
+  }
+  if (compatible.protocol === 'sync-lipsync') {
+    const { lookupSyncVideo } = await import('./lipsync.ts');
+    return lookupSyncVideo(opts, taskId, ffmpeg, take.durationSec);
   }
   if (compatible.protocol === 'ark-video') return lookupArkVideo(opts, taskId, ffmpeg);
   if (compatible.protocol === 'runway-video') {

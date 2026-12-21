@@ -2061,22 +2061,22 @@ export class WorkflowExecutor {
     const { canvasId, nodeId, take: { durationSec, resolution } } = order;
     const projectId = project.id;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
-    const buffer = await this.providers.recoverVideo(order, async (status, cost, upscaleNeedsReview) => {
+    let failureMessage: string | undefined;
+    const buffer = await this.providers.recoverVideo(order, async (status, cost, upscaleNeedsReview, message) => {
       if (upscaleNeedsReview) order.take.upscaleNeedsReview = true;
+      failureMessage = message;
       order.status = status;
       order.actualCostUsd = cost;
       order.take.costUsd = cost ?? order.take.costUsd;
       await this.recordVideoOrder(projectId, order);
     }, signal);
-    if (!buffer) {
-      if (order.status === 'failed') {
-        const canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'error', {
-          errorMessage: `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
-        }, order.jobId ?? order.id, revision);
-        return { status: order.status, canvas };
-      }
-      return { status: order.status, waitTimedOut: order.waitTimedOut };
+    if (!buffer && order.status === 'failed') {
+      const canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'error', {
+        errorMessage: failureMessage ?? `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
+      }, order.jobId ?? order.id, revision);
+      return { status: order.status, canvas };
     }
+    if (!buffer) return { status: order.status, waitTimedOut: order.waitTimedOut };
     signal?.throwIfAborted();
     const current = await this.store.getCanvas(projectId, canvasId);
     const node = current.nodes.find(item => item.id === nodeId && item.type === 'video');
@@ -2758,8 +2758,7 @@ export class WorkflowExecutor {
               if (!spec) {
                 return beforeDispatch(submission);
               }
-              // The catalog can change between confirmation and the actual gateway request.
-              if (!videoReview && options.expectedVideoSpecs) {
+              if (!videoReview && options.expectedVideoSpecs && !spec.syncBinding) {
                 const expected = options.expectedVideoSpecs[nodeId];
                 if (!expected || expected.durationSec !== spec.durationSec ||
                     typeof expected.resolution !== 'string' ||
@@ -2880,6 +2879,7 @@ export class WorkflowExecutor {
             firstFramePath: validationContext.videoInputs?.image,
             lastFramePath: validationContext.videoInputs?.lastImage,
             referenceImagePaths: validationContext.videoInputs?.referenceImages,
+            syncBinding: batchCount === 1 ? options.expectedVideoSpecs?.[nodeId]?.syncBinding : undefined,
             videoEditInputs: validationContext.videoEditInputs,
             videoReview, outscale: videoReview ? effectiveNode.data.outscale : undefined,
             videoPath: videoReview?.sourceHost ? effectiveNode.data.videoUpscaleUrl : validationContext.videoInputs?.video,

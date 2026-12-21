@@ -9,7 +9,7 @@ import { SelectDropdown } from '../common/SelectDropdown';
 const protocols = {
   text: ['chat-completions'],
   image: ['images', 'openai-images-edit', 'openai-images-edit-json'],
-  video: ['openai-videos', 'agnes-video', 'runway-video-upscale', 'openrouter-video-upscale'],
+  video: ['openai-videos', 'agnes-video', 'runway-video-upscale', 'openrouter-video-upscale', 'sync-lipsync'],
   audio: ['openai-speech', 'elevenlabs-music', 'elevenlabs-sfx', 'openai-transcription'],
 } as const satisfies Record<ModelModality, readonly CompatibleProtocol[]>;
 
@@ -61,7 +61,7 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
   const [type, setType] = useState<ModelModality>(
     old?.modality ?? models.find(m => m.id === id)?.modality ?? entry?.modality ?? 'text');
   const [protocol, setProtocol] = useState<CompatibleProtocol | undefined>(prior.protocol);
-  const showImages = type === 'image' || type === 'video';
+  const showImages = type === 'image' || (type === 'video' && protocol !== 'sync-lipsync');
   const showVideos = type === 'video';
   const initialLimit = (key: 'maxInputImages' | 'maxInputVideos') =>
     String(compatibleInputLimit(old?.capabilities?.[key], prior[key]) ?? '');
@@ -150,7 +150,7 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
         {showImages && limit(t.images, images, setImages)}
         {showVideos && limit(t.videos, videos, setVideos)}
       </div>
-      <div className="otv-sc-connection">{invalid ? t.invalid : t.hint}</div>
+      <div className="otv-sc-connection">{invalid ? t.invalid : protocol === 'sync-lipsync' ? t.syncHint : t.hint}</div>
       <div className="otv-sc-row-actions" style={{ justifyContent: 'flex-end' }}>
         {entry && <Button type="button" variant="secondary" size="sm" disabled={busy}
           data-testid="remove-declaration" onClick={() => onSave(others)}>{t.remove}</Button>}

@@ -6,6 +6,7 @@ import type { VideoReceipt } from './media-recovery.ts';
 export interface VideoGenerationRequest {
   videoReview?: import('../../shared/video-upscale.ts').VideoUpscaleReview;
   outscale?: number;
+  syncBinding?: string;
   useModelResolution?: boolean;
   useModelDuration?: boolean;
   beforeDispatch?: BeforeVideoDispatch;

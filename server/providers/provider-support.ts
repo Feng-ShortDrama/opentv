@@ -1,3 +1,7 @@
+import { NodeValidationError } from '../../shared/node-validation.ts';
+import type { VideoGenerationRequest } from './store.ts';
+import { syncDestination } from '../../shared/sync-lipsync.ts';
+import { modelMatchesMediaMode } from '../../shared/model-capabilities.ts';
 import type { ProviderConfig, ModelDescriptor, ModelModality } from '../../shared/types.ts';
 import { compatibleCatalog } from '../../shared/compatible-capabilities.ts';
 import { compatibleVideoProtocol } from '../../shared/compatible-provider.ts';
@@ -11,8 +15,9 @@ import { localFailure } from './local-diagnostics.ts';
 // This is a preflight check only. Non-Ark models still need an exact video
 // catalog or custom model match before dispatch.
 export function canResolveCompatibleVideo(provider: ProviderConfig, model: string) {
-  const protocol = compatibleVideoProtocol(provider.id, provider.baseUrl ?? '', model);
-  if (protocol === 'runway-video-upscale' || protocol === 'openrouter-video-upscale') return Boolean(provider.apiKey?.trim());
+  const declared = provider.customModels?.find(m => m.id === model)?.compatible?.declared?.protocol;
+  const protocol = compatibleVideoProtocol(provider.id, provider.baseUrl ?? '', model, declared);
+  if (protocol === 'runway-video-upscale' || protocol === 'openrouter-video-upscale' || protocol === 'sync-lipsync') return Boolean(provider.apiKey?.trim());
   return protocol !== 'unsupported' && (protocol !== 'openai-videos' || Boolean(provider.apiKey?.trim()));
 }
 
@@ -52,6 +57,32 @@ export function checkProviderSupport(provider: ProviderConfig, modality: ModelMo
   }
   if (provider.kind === 'openai-compatible' && !provider.baseUrl) {
     throw new MissingProviderCredentialsError(`Provider "${provider.id}" is missing baseUrl.`);
+  }
+}
+
+export function confirmedSyncRequest(req: VideoGenerationRequest, model: ModelDescriptor, provider: ProviderConfig,
+  refresh: () => Promise<ProviderConfig[]>): VideoGenerationRequest['beforeDispatch'] {
+  if (req.syncBinding === undefined && model.compatible?.protocol !== 'sync-lipsync') return req.beforeDispatch;
+  const check = (current?: ProviderConfig) => {
+    if (!req.syncBinding || req.providerId !== current?.id || req.model !== model.id ||
+        req.syncBinding !== syncDestination(current, model)?.binding) {
+      throw new NodeValidationError('Confirm the current Sync destination before sending both files.');
+    }
+  };
+  check(provider);
+  return async (submission, spec) => {
+    check((await refresh()).find(p => p.id === provider.id));
+    await req.beforeDispatch?.(submission, spec);
+  };
+}
+
+export function assertLipsyncAudioSupport(model: ModelDescriptor, provider: ProviderConfig) {
+  if (syncDestination(provider, model)) return;
+  if (provider.kind !== 'atlascloud') {
+    throw new ModelUnavailableError(model.id, 'Choose a lip-sync service that accepts video and voice input.');
+  }
+  if (!modelMatchesMediaMode(model, 'video', 'lipsync')) {
+    throw new ModelUnavailableError(model.id, 'Choose a model that supports lip-sync.');
   }
 }
 

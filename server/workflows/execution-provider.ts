@@ -1,4 +1,6 @@
 import { videoUpscaleProtocol } from '../../shared/video-upscale.ts';
+import { syncBindingProvider } from '../../shared/sync-lipsync.ts';
+import type { ExpectedVideoSpecs } from '../../shared/workflow-scope.ts';
 import { usesRunway } from '../../shared/runway.ts';
 import type { ProviderGatewayLike } from './executor.ts';
 import { assertValidMediaInputs, type MediaInputCheckItem } from '../media/validate-media.ts';
@@ -16,12 +18,22 @@ function hasPriorAtlasCloudTake(node: CanvasNode): boolean {
   return Boolean(node.data.takeHistory?.some((take) => take.providerId === 'atlascloud'));
 }
 
-export function bindExecutionProvider(node: CanvasNode, options: ExecutionOptions) {
+export function bindExecutionProvider(node: CanvasNode, options: ExecutionOptions & { expectedVideoSpecs?: ExpectedVideoSpecs }) {
   const type = node.type;
   const isMedia = type === 'image' || type === 'video' || type === 'audio';
   let required = isMedia
     ? options.requiredProviderIds?.[type] ?? options.requiredProviderId
     : undefined;
+  // Pin an imported node to the service shown at confirmation. The provider
+  // rechecks the complete binding against live configuration before dispatch.
+  const binding = type === 'video' && !node.data.providerId && options.expectedVideoSpecs?.[node.id]?.syncBinding;
+  if (required === undefined && binding) {
+    try {
+      required = syncBindingProvider(binding, node.data.model);
+    } catch {
+      throw new NodeValidationError('Confirm the current Sync destination before sending both files.');
+    }
+  }
   // Preserve explicit AtlasCloud BYOK billing boundary when a node already ran on AtlasCloud
   // so clearing the BYOK key blocks instead of silently switching to platform OpenDesign credits.
   if (!required && isMedia && hasPriorAtlasCloudTake(node)) {
@@ -70,6 +82,7 @@ export interface VideoEditInputs {
 export interface WorkflowVideoInput {
   videoReview?: import('../../shared/video-upscale.ts').VideoUpscaleReview;
   outscale?: number;
+  syncBinding?: string;
   beforeDispatch?: BeforeVideoDispatch;
   useModelResolution?: boolean;
   useModelDuration?: boolean;

@@ -1,4 +1,5 @@
 import { videoUpscaleProtocol } from '@shared/video-upscale';
+import { LipsyncService, lipsyncServicePatch } from './LipsyncService';
 import { runwayModel, usesRunway } from '@shared/runway';
 import { FrameInput, FrameConflict, useRunInput } from './RunInput';
 import { connectedSources, timelineSources } from '@shared/stitch-sources';
@@ -1069,6 +1070,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     }
     return findDockSelection(models, nodeModality, modelId, node.data.providerId);
   }, [models, allLocalAgentTextModels, modelId, nodeModality, node.data.providerId, providers, accountStatus]);
+  const sync = currentModel?.compatible?.protocol === 'sync-lipsync';
   const atlasHasApiKey = providers.some(p => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   const odModelsForModality = useMemo(
     () =>
@@ -1218,20 +1220,16 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     () => (node.type === 'video' ? countNodeMediaInputs(canvas, node) : { imageCount: 0, videoCount: 0, audioCount: 0 }),
     [canvas, node],
   );
-  const activeVideoMode = useMemo(() => {
-    if (node.type !== 'video') return undefined;
-    const explicit = canonicalizeVideoMode(node.data.mode);
-    if (explicit) return explicit;
-    const provider = providers.find((p) => p.id === (node.data.providerId || currentModel?.providerId));
-    if (
-      provider?.kind === 'openai-compatible' &&
-      modelId &&
-      isArkVideoModel(provider.id, provider.baseUrl ?? '', currentModel?.id ?? modelId)
-    ) {
-      return resolveCanvasVideoMode(canvas, node);
-    }
-    return 'text-to-video';
-  }, [node, providers, currentModel?.providerId, currentModel?.id, modelId, canvas]);
+  const videoProvider = node.type === 'video'
+    ? providers.find((provider) => provider.id === (node.data.providerId || currentModel?.providerId))
+    : undefined;
+  const arkMode = videoProvider?.kind === 'openai-compatible' && modelId &&
+    isArkVideoModel(videoProvider.id, videoProvider.baseUrl ?? '', currentModel?.id ?? modelId)
+    ? resolveCanvasVideoMode(canvas, node)
+    : undefined;
+  const activeVideoMode = node.type === 'video'
+    ? arkMode ?? normalizeVideoMode(node.data.mode, modelId)
+    : undefined;
   const strictVideoMode =
     node.type === 'video' && isStrictVideoTaskMode(activeVideoMode)
       ? activeVideoMode
@@ -1642,14 +1640,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       new Set((canvas?.edges ?? []).filter((e) => e.target === node.id).map((e) => e.source)),
     [canvas?.edges, node.id],
   );
-  const videoProvider = node.type === 'video'
-    ? providers.find((provider) => provider.id === (node.data.providerId || currentModel?.providerId))
-    : undefined;
-  const arkMode = videoProvider?.kind === 'openai-compatible' && modelId &&
-    isArkVideoModel(videoProvider.id, videoProvider.baseUrl ?? '', currentModel?.id ?? modelId)
-    ? resolveCanvasVideoMode(canvas, node)
-    : undefined;
-  const selectedMode = arkMode ?? node.data.mode;
+  const selectedMode = activeVideoMode ?? node.data.mode;
   const displayedMode = modeOptions.find((mode) => mode.id === selectedMode) ?? modeOptions[0];
   const followsFirstFrame = arkMode === 'image-to-video' || arkMode === 'first-last-frame';
   const followsSourceVideo = node.type === 'video' && effectiveModel?.capabilities?.supportsOmniReferenceExtend &&
@@ -2469,7 +2460,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       onClick={(e) => e.stopPropagation()}
     >
       {embedded && <LazyStyle id="dock-semantics" css={dockSemanticsCss} />}
-      <div className={cn('otv-param-dock otv-param-dock-slim', isVisualNode && 'otv-visual-dock')} data-catalog-state={nodeModelCheck.catalogState}>
+      <div className={cn('otv-param-dock otv-param-dock-slim', isVisualNode && 'otv-visual-dock', sync && 'otv-sync-dock')} data-catalog-state={nodeModelCheck.catalogState}>
         <input
           ref={uploadRef}
           type="file"
@@ -2479,7 +2470,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           onChange={(e) => void handleUploadToNode(e.target.files)}
         />
 
-        {isVisualNode && (
+        {isVisualNode && !sync && (
           <div className="otv-dock-visual-strip" data-testid="dock-visual-quick-strip">
             {quickPresets.map(({ category, label, preset, value }) => {
               const expanded = openPop?.kind === 'presets' && openPop.tab === category;
@@ -2861,7 +2852,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               )}
             </div>
 
-            {node.type === 'video' && pinnedVideoTools.character && (
+            {node.type === 'video' && !sync && pinnedVideoTools.character && (
               <Button
                 type="button"
                 variant="plain"
@@ -2877,7 +2868,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               </Button>
             )}
 
-            {node.type === 'video' && pinnedVideoTools.camera && (
+            {node.type === 'video' && !sync && pinnedVideoTools.camera && (
               <Button
                 type="button"
                 variant="plain"
@@ -2890,7 +2881,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               </Button>
             )}
 
-            {node.type === 'video' && pinnedVideoTools.rhythm && (
+            {node.type === 'video' && !sync && pinnedVideoTools.rhythm && (
               <Button
                 type="button"
                 variant="plain"
@@ -2903,7 +2894,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               </Button>
             )}
 
-            {!isAudioNode && (
+            {!isAudioNode && !sync && (
               <div className="otv-popover-anchor">
                 <Button
                   ref={triggerRefHandlers.presets}
@@ -2971,7 +2962,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               </span>
             )}
 
-            {node.type === 'video' && (
+            {node.type === 'video' && !sync && (
               <div className="otv-popover-anchor">
                 <Button
                   ref={triggerRefHandlers['top-more']}
@@ -3043,7 +3034,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             )}
           </div>
 
-          <div className="otv-dock-mini-tools">
+          {!sync && <div className="otv-dock-mini-tools">
             <div className="otv-popover-anchor">
               <Button
                 ref={triggerRefHandlers['at-ref']}
@@ -3247,11 +3238,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             >
               {promptExpanded ? <RiCollapseDiagonalLine size={12} aria-hidden="true" /> : <RiExpandDiagonalLine size={12} aria-hidden="true" />}
             </Button>
-          </div>
+          </div>}
         </div>
 
-        {/* Inline Mention Prompt Area inside the composer box */}
-        <div
+        {!sync && <div
           data-run-input={input.active === 'prompt' ? 'prompt' : undefined}
           className={cn('otv-dock-prompt-area otv-dock-prompt-stage', promptExpanded && 'is-expanded')}
           style={{ position: 'relative' }}
@@ -3287,14 +3277,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     ? isZh
                       ? '输入故事创意或剧本大纲，自动拆解分镜工作流（输入 @ 引用素材）'
                       : 'Describe your story premise to auto-build a storyboard workflow (type @ to reference)'
-                    : node.type === 'image'
-                      ? isZh
-                        ? '描述你想要生成的画面，@ 引用素材'
-                        : 'Describe the image you want to generate, type @ to reference assets'
-                      : node.type === 'video'
-                        ? isZh
-                          ? '描述你想要生成的画面，@ 引用素材'
-                          : 'Describe the video scene and motion, type @ to reference assets'
+                    : node.type === 'image' || node.type === 'video'
+                      ? isZh ? '描述你想要生成的画面，@ 引用素材' : node.type === 'image'
+                        ? 'Describe the image you want to generate, type @ to reference assets'
+                        : 'Describe the video scene and motion, type @ to reference assets'
                         : isAudioNode
                           ? isZh
                             ? '描述你想要的音频效果，可用 @ 引用音频'
@@ -3317,9 +3303,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               {hasPromptLimit ? `${promptLength}/${maxTextLength}` : promptLength}
             </span>
           </div>
-        </div>
+        </div>}
 
-        {showNegative && (
+        {!sync && showNegative && (
           <input
             type="text"
             className="otv-input"
@@ -3331,6 +3317,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         )}
         </div>
 
+        {strictVideoMode === 'lipsync' && <LipsyncService node={node} currentModel={currentModel} providers={providers} models={models} disabled={isRunning}
+            onSelect={m => selectModel(m, lipsyncServicePatch(node, m))} />}
         {referencePatch ? (
           <FrameConflict action={input.action} active={input.active === 'reference'} nextLabel={nextLabel}
             onSwitch={() => handleSelectMode('reference-to-video')} />
@@ -3589,6 +3577,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       if (node.type === 'image' || node.type === 'video') {
                         Object.assign(nextPatch, reconcileDockParams({ ...node.data, ...nextPatch }, m));
                       }
+                      if (m.compatible?.protocol === 'sync-lipsync') Object.assign(nextPatch, { batchCount: 1, generateAudio: false });
                       selectModel(m, nextPatch);
                       if (crossModeToast) pushToast(crossModeToast, 'info');
                     }}
@@ -3660,7 +3649,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
 
             <span className="otv-dock-sep" aria-hidden="true" />
 
-            {/* Aspect / Resolution / Duration / Audio / Batch Popover */}
+            {!sync && (
             <div className="otv-popover-anchor">
               <Button
                 ref={triggerRefHandlers.params}
@@ -3909,7 +3898,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   })()}
                 </DockPopoverPortal>
               )}
-            </div>
+            </div>)}
 
             {node.type === 'image' && (
               <div className="otv-popover-anchor" style={{ flexShrink: 0 }}>
@@ -3962,7 +3951,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           </div>
 
           <div className="otv-dock-footer-actions">
-            {preOptimizePrompt !== null && (
+            {!sync && <>{preOptimizePrompt !== null && (
               <Button
                 type="button"
                 variant="plain"
@@ -4063,7 +4052,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   </div>
                 </DockPopoverPortal>
               )}
-            </div>
+            </div></>}
 
             <span
               className={cn(

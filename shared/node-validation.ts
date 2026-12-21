@@ -538,7 +538,7 @@ export function normalizeVideoMode(
     modelLower.includes('ref2va');
 
   // Unambiguous specialized models enforce their required mode even if node.data.mode holds a stale default.
-  if (modelLower.includes('lipsync')) return 'lipsync';
+  if (modelLower.includes('lipsync') || (!explicitMode && modelLower === 'sync-3')) return 'lipsync';
   if (modelLower.includes('video-upscaler') || modelLower.includes('upscal')) {
     return 'upscale';
   }

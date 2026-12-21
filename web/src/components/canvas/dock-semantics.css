@@ -653,3 +653,12 @@
 .otv-visual-dock:has(.otv-model-alternative) .otv-dock-composer-box {
   min-height: 76px;
 }
+
+.otv-visual-dock.otv-sync-dock {
+  height: auto;
+  grid-template-rows: auto 36px;
+}
+
+.otv-sync-dock .otv-dock-body .otv-dock-composer-box {
+  flex: none;
+}
