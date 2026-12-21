@@ -10,10 +10,13 @@ function visualAssets(refs: AssetRef[] | undefined, kind: 'image' | 'video') {
   return (refs ?? []).filter(a => a.kind === kind && visualPath(a.relativePath));
 }
 
+export function compareCanvasPosition(a: CanvasNode, b: CanvasNode) {
+  const dy = a.position.y - b.position.y;
+  return Math.abs(dy) > 20 ? dy : a.position.x - b.position.x;
+}
+
 export function canvasSources(nodes: CanvasNode[], storyboard = false) {
-  const ordered = storyboard ? nodes : [...nodes].sort((a, b) =>
-    Math.abs(a.position.y - b.position.y) > 20 ? a.position.y - b.position.y : a.position.x - b.position.x,
-  );
+  const ordered = storyboard ? nodes : [...nodes].sort(compareCanvasPosition);
   const missingNodes: CanvasNode[] = [];
   const videos: AssetRef[] = [];
   const images: AssetRef[] = [];

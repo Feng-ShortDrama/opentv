@@ -159,6 +159,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     if (editorNode?.data.editorTimeline) {
       return editorNode.data.editorTimeline;
     }
+    if (modal?.kind === 'video-editor' && modal.nodeId === effectiveNodeId && modal.initialTimeline) {
+      return modal.initialTimeline;
+    }
     return buildInitialTimelineFromCanvas(effectiveNodeId, canvas, activeProjectId);
   });
   const [durations] = useState(() => createDurationReconciler(timeline.clips));
@@ -202,10 +205,12 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     }
   }, [activeProjectId, refreshProjectAssets]);
 
-  // Persist timeline edits to EditorNode in canvas store
+  // Metadata probes must not turn an unedited, audio-only preview into a saved timeline.
+  const hasSavedTimeline = useRef(Boolean(editorNode?.data.editorTimeline));
   const persistTimelineToNode = useCallback(
     (next: EditorTimelineState) => {
       if (!effectiveNodeId) return;
+      hasSavedTimeline.current = true;
       updateNode(effectiveNodeId, {
         editorTimeline: next, aspectRatio: next.aspectRatio, resolution: next.resolution, fps: next.fps,
       });
@@ -273,22 +278,16 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       const next = { ...latest, clips };
       timelineRef.current = next;
       setTimeline(next);
-      persistTimelineToNode(next);
+      if (hasSavedTimeline.current) persistTimelineToNode(next);
     })();
     return () => {
       cancelled = true;
     };
   }, [activeProjectId, durations, persistTimelineToNode, sourceKey]);
 
-  // Persist initial auto-assembled timeline once if node had no editorTimeline yet
-  const didInitialSaveRef = useRef(false);
   useEffect(() => {
-    if (didInitialSaveRef.current || !effectiveNodeId) return;
-    didInitialSaveRef.current = true;
-    if (!editorNode?.data.editorTimeline) {
-      persistTimelineToNode(timeline);
-    }
-  }, [effectiveNodeId, editorNode?.data.editorTimeline, persistTimelineToNode, timeline]);
+    if (!hasSavedTimeline.current && !timelineSources(timeline).blocked) persistTimelineToNode(timeline);
+  }, [persistTimelineToNode, timeline]);
 
   const handleChangeTimeline = useCallback(
     (next: EditorTimelineState, recordHistory = true) => {
@@ -356,7 +355,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       const nextTimeline = { ...latest, clips: nextClips };
       timelineRef.current = nextTimeline;
       setTimeline(nextTimeline);
-      persistTimelineToNode(nextTimeline);
+      if (hasSavedTimeline.current) persistTimelineToNode(nextTimeline);
     },
     [durations, persistTimelineToNode, sourceKey],
   );

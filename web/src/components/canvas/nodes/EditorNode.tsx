@@ -208,6 +208,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       };
     }
 
+    if (!savedTimeline && timelineSources(next).blocked) return openVideoEditor(id, next);
     updateNode(id, {
       editorTimeline: next,
       aspectRatio: next.aspectRatio,

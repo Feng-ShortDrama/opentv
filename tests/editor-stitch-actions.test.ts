@@ -189,3 +189,15 @@ test('validation for an empty upstream image identifies the node and suggests us
   assert.doesNotMatch(error, /断开/);
   assert.match(error, /视频或图片/);
 });
+
+test('opening a template before the shot is ready leaves no empty saved timeline', options, async t => {
+  const { server, project, canvas, setup, missing, editor, open, page, click } = await fixture(t);
+  await setup([missing], [missing.id]);
+  await open();
+  await page.locator('.otv-editor-tpl-pill:nth-child(2)').click();
+  await page.waitForSelector('.otv-ve-clip-subtitle');
+  await click('close-video-editor-btn');
+  await page.waitForSelector('[data-testid="video-editor-workbench"]', { hidden: true });
+  const saved = await server.store.getCanvas(project.id, canvas.id);
+  assert.equal(saved.nodes.find(node => node.id === editor.id)?.data.editorTimeline, undefined);
+});

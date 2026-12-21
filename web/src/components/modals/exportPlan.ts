@@ -1,4 +1,4 @@
-import { canvasSources, connectedSources } from '../../../../shared/stitch-sources.ts';
+import { canvasSources, compareCanvasPosition, connectedSources } from '../../../../shared/stitch-sources.ts';
 import type { AspectRatio, AssetRef, CanvasDocument, CanvasNode } from '../../../../shared/types.ts';
 
 export type ExportAspectRatio = Exclude<AspectRatio, 'auto' | '2.39:1'>;
@@ -60,12 +60,15 @@ export function resolveDefaultExportAspectRatio(
     if (inferred) return inferred;
   }
 
-  const sourceSet = new Set(sources);
-  const selected = (asset: AssetRef) => sourceSet.has(asset);
+  const ratios = new Map<AssetRef, ExportAspectRatio>();
   for (const { data } of nodes) {
-    if (isExportAspectRatio(data.aspectRatio) && (data.outputAssets?.some(selected) || data.inputAssets?.some(selected))) {
-      return data.aspectRatio;
-    }
+    if (!isExportAspectRatio(data.aspectRatio)) continue;
+    for (const asset of data.outputAssets ?? []) ratios.set(asset, data.aspectRatio);
+    for (const asset of data.inputAssets ?? []) ratios.set(asset, data.aspectRatio);
+  }
+  for (const asset of sources) {
+    const ratio = ratios.get(asset);
+    if (ratio) return ratio;
   }
 
   if (isExportAspectRatio(projectAspectRatio)) {
@@ -86,7 +89,7 @@ export function exportPlan(nodes: CanvasNode[], canvas?: CanvasDocument, editorI
     ...plan, stills,
     duration: sources.some(a => a.kind === 'video' && !a.durationSec) ? undefined : duration,
     missing: missingNodes.length,
-    editors: nodes.filter(n => n.type === 'editor'),
+    editors: nodes.filter(n => n.type === 'editor').sort(compareCanvasPosition),
     audioCount: audioAssets.length,
   };
 }
