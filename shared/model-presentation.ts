@@ -1,4 +1,5 @@
 import h3Copy from './local-h3-copy.json' with { type: 'json' };
+import { standardGptImage } from './image-ratios.ts';
 import type { ModelDescriptor, VideoAudioCapability } from './types.ts';
 import { isLocalCodingAgentModel } from './local-agent-models.ts';
 
@@ -45,8 +46,11 @@ function bareSlug(modelId: string): string {
   return modelId.trim().replace(/^(opendesign|fal|wavespeed):/i, '').toLowerCase();
 }
 
-export function supportsModelTransparentBackground(model?: Pick<ModelDescriptor, 'id' | 'name' | 'displayName' | 'modality'> | null): boolean {
+export function supportsModelTransparentBackground(model?: Pick<ModelDescriptor, 'id' | 'name' | 'displayName' | 'modality'> & Partial<Pick<ModelDescriptor, 'providerKind' | 'compatible'>> | null): boolean {
   if (!model || model.modality !== 'image') return false;
+  if (model.providerKind === 'openai-compatible') {
+    return model.compatible?.protocol !== 'ark-images' && standardGptImage(model.id);
+  }
   const token = normalizeToken(model);
   return (
     /seedream[- ]5[.-]5/.test(token) ||

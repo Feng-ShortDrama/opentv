@@ -532,12 +532,11 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
   apiKey?: string;
   model: string;
   descriptor?: ModelDescriptor;
-  size?: string;
   n?: number;
 }): Promise<Array<{ buffer: Buffer; mimeType: string }>> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
   const refs = opts.referenceImages ?? [];
-  const { size = opts.size, error, inputError, edit } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
+  const { error, inputError, edit, ...output } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
   if (error || inputError) throw new Error(error ?? inputError);
   const prompt = refs.length && !opts.prompt.trim() ? 'Enhance details while preserving the original subject and composition.' : opts.prompt;
   if (edit) {
@@ -548,7 +547,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
     }
     const json = edit === 'json';
     const images = await editInputs(refs, json, opts.signal);
-    const body = editBody(images, json, { model: opts.model, prompt, size, n: opts.n });
+    const body = editBody(images, json, { model: opts.model, prompt, ...output, n: opts.n });
     opts.signal?.throwIfAborted();
     await opts.beforeDispatch?.();
     const timeout = AbortSignal.timeout(180_000);
@@ -575,7 +574,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
       model: opts.model,
       prompt,
       ...(images.length && { image: images.length === 1 ? images[0] : images }),
-      ...(size ? { size } : {}),
+      ...output,
       ...(opts.n ? { n: opts.n } : {}),
     }),
     signal: opts.signal ?? AbortSignal.timeout(180_000),

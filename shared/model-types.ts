@@ -20,6 +20,8 @@ export interface CompatibleModelDeclaration {
   modality?: ModelModality;
   available?: boolean;
   supportedModes?: string[];
+  imageProfiles?: ModelOutputProfile[];
+  imageEditProfiles?: ModelOutputProfile[];
   supportsImageEdits?: boolean;
   supportsFirstFrame?: boolean;
   supportsFirstLastFrame?: boolean;

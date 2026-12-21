@@ -1,6 +1,7 @@
 import { arkImageFeatures, standardImageFeatures } from './ark-image.ts';
 import { agnesVideoFeatures, arkVideoModes, compatibleVideoProtocol, isArkProvider, isManualCompatibleModel, permitsOpenAIVideo, runwayFrameCapabilities } from './compatible-provider.ts';
 import { canonicalizeImageMode, canonicalizeVideoMode } from './model-capabilities.ts';
+import { customGptSize, gptSizeCapabilities } from './image-ratios.ts';
 import { compatibleProtocols } from './model-types.ts';
 import type { CompatibleModelDeclaration, CompatibleModelInfo, ModelDescriptor, ModelModality, VideoAudioCapability } from './types.ts';
 
@@ -70,6 +71,17 @@ export function compatibleInputLimit(first?: number, second?: number): number | 
   return a === undefined || b === undefined ? a ?? b : Math.min(a, b);
 }
 
+function imageProfiles(group: unknown) {
+  if (group === undefined) return;
+  const list = fields(group).profiles;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap(value => {
+    const { aspect_ratio, resolution } = fields(value);
+    return typeof aspect_ratio === 'string' && typeof resolution === 'string'
+      ? [{ aspectRatio: aspect_ratio.trim(), resolution: resolution.trim().toUpperCase() }] : [];
+  });
+}
+
 // Read only recognized output metadata. Vision inputs do not imply image generation.
 export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclaration {
   const row = fields(value);
@@ -93,6 +105,8 @@ export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclar
     available: flag(row.available, row.enabled, caps.available, caps.enabled,
       row.disabled === true || caps.disabled === true ? false : undefined),
     supportedModes: Array.isArray(modes) ? modes.map(token).filter(Boolean) : taskMode ? [taskMode] : undefined,
+    imageProfiles: imageProfiles(fields(caps.profiles).generations),
+    imageEditProfiles: imageProfiles(fields(caps.profiles).edits),
     supportsImageEdits: flag(caps.image_edits, caps.edits, caps.supportsImageEdits),
     supportsFirstFrame: flag(caps.first_frame, caps.input_reference, caps.supportsFirstFrame),
     supportsFirstLastFrame: flag(caps.first_last_frame, caps.supportsFirstLastFrame),
@@ -243,13 +257,15 @@ function resolveModel(
       ...model, supportedModes: undefined, supportsReferenceImages: declared.supportsReferenceImages,
       capabilities: { ...model.capabilities, maxInputImages: declared.maxInputImages },
     });
+    const sizes = standard && customGptSize(id) ? gptSizeCapabilities(manual?.capabilities, row) : undefined;
     const supported = features ? features.supportedModes : ['text-to-image'];
     model.supportedModes = supported.filter(mode =>
       (!modes?.length || modes.includes(canonicalizeImageMode(mode))) &&
-      (mode !== 'image-to-image' || declared.supportsImageEdits !== false));
+      (mode !== 'text-to-image' || sizes?.imageProfiles?.length !== 0) &&
+      (mode !== 'image-to-image' || (declared.supportsImageEdits !== false && sizes?.imageEditProfiles?.length !== 0)));
     model.supportsReferenceImages = model.supportedModes.some(mode => mode !== 'text-to-image');
     model.capabilities = {
-      ...model.capabilities, ...features?.capabilities,
+      ...model.capabilities, ...features?.capabilities, ...sizes,
       supportsImageEdits: model.supportedModes.includes('image-to-image'),
       maxInputImages: features && model.supportsReferenceImages ? features.capabilities.maxInputImages : 0,
     };

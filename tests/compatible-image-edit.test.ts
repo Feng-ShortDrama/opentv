@@ -101,7 +101,7 @@ test('explicit negatives and channel scope override names and protocol, with no 
   for (const descriptor of [
     { ...known, available: false }, { ...known, providerId: 'another' }, { ...known, supportsReferenceImages: false },
     { ...known, capabilities: { maxInputImages: 0 } }, { ...known, capabilities: { supportsImageEdits: false } },
-    { ...alias, id: 'my-gpt-image-2' }, { ...alias, id: 'gpt-image-2.6' },
+    { ...alias, id: 'my-gpt-image-2' }, { ...alias, id: 'gpt-image-2.6-custom' },
   ]) assert.ok(compatibleImageSpec(providerId, baseUrl, descriptor, {}, 1).error);
   assert.ok(compatibleImageSpec('ark', baseUrl, model, {}, 1).error);
   assert.ok(compatibleImageSpec(providerId, baseUrl, model, { mode: 'upscale' }, 1).error);
@@ -130,7 +130,7 @@ test('invalid or missing inputs, oversize batches, cancellation and failed autho
 
 test('MCP edits send direct then locked images, workflow preflight also counts planned inputs', async t => {
   const { service, store, executor, calls } = await setup(t);
-  const { project, canvas } = await store.createProject({ name: 'Edit' });
+  const { project, canvas } = await store.createProject({ name: 'Edit', aspectRatio: '9:16' });
   const ids = [project.id, canvas.id] as const;
   const refs = await Promise.all([png, jpeg, makeValidPng(50)].map((buffer, i) =>
     store.saveAssetBuffer(project.id, { buffer, filename: i === 1 ? 'b.jpg' : 'a.png', kind: 'image' })));
@@ -140,7 +140,8 @@ test('MCP edits send direct then locked images, workflow preflight also counts p
   const tool = OPENTV_MCP_TOOL_MAP.get('opentv_run_node')!;
   await tool.handler({ projectId: project.id, nodeId: node.id }, { projectStore: store, executor, providers: service });
   const form = await calls[0].formData();
-  assert.deepEqual([...form.keys()], ['model', 'prompt', 'image[]', 'image[]', 'image[]']);
+  assert.deepEqual([...form.keys()], ['model', 'prompt', 'size', 'image[]', 'image[]', 'image[]']);
+  assert.equal(form.get('size'), '720x1280');
   const files = form.getAll('image[]') as File[];
   assert.deepEqual(await Promise.all(files.map(async f => Buffer.from(await f.arrayBuffer()))), [png, jpeg, makeValidPng(50)]);
   await service.upsertProvider({ id: providerId, customModels: [{ ...alias, id: model, capabilities: { maxInputImages: 3 } }] });

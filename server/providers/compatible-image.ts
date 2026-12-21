@@ -65,7 +65,7 @@ export async function editInputs(refs: (string | Buffer)[], json: boolean, signa
 }
 
 export function editBody(images: Awaited<ReturnType<typeof editInputs>>, json: boolean,
-  fields: { model: string; prompt: string; size?: string; n?: number }) {
+  fields: { model: string; prompt: string; size?: string; n?: number; background?: 'transparent' | 'opaque'; output_format?: 'png' }) {
   if (json) {
     return JSON.stringify({ ...fields, images: images.map(image => ({
       image_url: typeof image === 'string' ? image : `data:${image.mimeType};base64,${image.buffer.toString('base64')}`,

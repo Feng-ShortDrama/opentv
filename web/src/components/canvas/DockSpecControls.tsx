@@ -4,22 +4,13 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Slider } from 'open-design-ui/slider';
 import { isOpenDesignVideoTake } from '@shared/video-take';
+import { fixedImageRatios } from '@shared/image-ratios';
 import { getModelPresentation } from '@shared/model-presentation';
 import type { AspectRatio, CanvasNode, ModelDescriptor, NodeTake } from '@shared/types';
 import { useI18n } from '../../store/useI18n';
 import { RatioGlyph } from './RatioGlyph';
 
-const IMAGE_RATIO_ORDER: ReadonlyArray<string> = [
-  '1:1',
-  '9:16',
-  '16:9',
-  '3:4',
-  '4:3',
-  '3:2',
-  '2:3',
-  '21:9',
-  'auto',
-];
+const IMAGE_RATIO_ORDER = [...fixedImageRatios, 'auto'];
 
 const VIDEO_RATIO_ORDER: ReadonlyArray<string> = [
   'auto',

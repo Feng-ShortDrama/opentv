@@ -233,8 +233,8 @@ export function reconcileNodeParamsForModel(
 
   const caps = model?.capabilities;
   if (nodeType === 'image' && caps?.strictImageSize && (
-    (current.resolution && !caps.resolutions?.includes(current.resolution.toUpperCase())) ||
-    (current.aspectRatio && !caps.aspectRatios?.includes(current.aspectRatio))
+    (current.resolution && !getAllowedResolutions(nodeType, model, current.aspectRatio, current.mode).includes(current.resolution.toUpperCase())) ||
+    (current.aspectRatio && !getAllowedAspectRatios(nodeType, model, current.mode).includes(current.aspectRatio))
   )) {
     return patch;
   }

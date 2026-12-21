@@ -83,11 +83,9 @@ import {
   validateCanvasNodeInputs,
   validateCanvasNodeMediaHealth,
 } from '@shared/node-validation';
+import { dockSpecChoices } from './dockSpecChoices';
 import {
   canonicalizeVideoMode,
-  getAllowedAspectRatios,
-  getAllowedDurations,
-  getAllowedResolutions,
   isModelAvailable,
   modelMatchesMediaMode,
   reconcileNodeParamsForModel,
@@ -1119,17 +1117,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     : scaleOptions
     ? (isZh ? '当前规格不支持，请重新选择放大倍率。' : 'Unsupported setting. Select a new scale.')
     : (isZh ? '当前规格不支持，请重新选择输出分辨率。' : 'Unsupported setting. Select a new output resolution.');
-  const allowedAspectRatios = useMemo(
-    () => getAllowedAspectRatios(node.type, effectiveModel, node.data.mode),
-    [node.type, effectiveModel, node.data.mode],
-  );
-  const allowedResolutions = useMemo(
-    () => getAllowedResolutions(node.type, effectiveModel, node.data.aspectRatio, node.data.mode),
-    [node.type, effectiveModel, node.data.aspectRatio, node.data.mode],
-  );
-  const allowedDurations = useMemo(
-    () => getAllowedDurations(effectiveModel),
-    [effectiveModel],
+  const { specMode, autoSize, allowedAspectRatios, allowedResolutions, allowedDurations } = useMemo(
+    () => dockSpecChoices(node, effectiveModel, canvas, activeProjectEntities),
+    [node, effectiveModel, canvas, activeProjectEntities],
   );
 
   const [openedForPreflight] = useState(() => {
@@ -1138,7 +1128,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   });
 
   function reconcileDockParams(data: CanvasNode['data'], model?: ModelDescriptor) {
-    const patch = reconcileNodeParamsForModel(node.type, data, model);
+    const useSpecMode = model === effectiveModel && data.mode === node.data.mode;
+    const patch = reconcileNodeParamsForModel(node.type, useSpecMode ? { ...data, mode: specMode } : data, model);
     // Keep saved settings visible until the user switches models, chooses replacements or confirms a run.
     if (node.type === 'video' && model?.providerKind === 'opendesign-account' && model.id === effectiveModel?.id) {
       if (data.durationSec !== undefined) delete patch.durationSec;
@@ -1165,6 +1156,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     node.id,
     node.type,
     modelId,
+    specMode,
     node.data.mode,
     node.data.aspectRatio,
     node.data.resolution,
@@ -3730,7 +3722,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       const durText = `${node.data.durationSec ?? allowedDurations[0] ?? 5}s`;
                       return `${arText} · ${resText} · ${durText} · ${isZh ? `${countVal}个` : `${countVal}×`}`;
                     }
-                    return `${arText} · ${resText} · ${isZh ? `${countVal}张` : `${countVal}×`}`;
+                    return `${arText}${autoSize ? '' : ` · ${resText}`} · ${isZh ? `${countVal}张` : `${countVal}×`}`;
                   })()}
                 </span>
                 {node.type === 'video' && !upscaler && effectiveModelPresentation && effectiveModelPresentation.audioCapability !== 'unknown' && (
