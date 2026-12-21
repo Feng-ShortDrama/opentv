@@ -24,10 +24,9 @@ export function transcriptionBase(provider: ProviderConfig) {
       !provider.hasApiKey || isArkProvider(id, baseUrl)) return;
   const url = URL.parse(baseUrl);
   if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) return;
-  let path = url.pathname.replace(/\/+$/, '');
-  if (!path && url.hostname === 'api.groq.com') path = 'openai';
-  if (!path && url.hostname === 'openrouter.ai') path = 'api';
-  url.pathname = path.endsWith('/v1') ? path : path + '/v1';
+  const path = url.pathname.replace(/\/+$/, '');
+  url.pathname = path || (url.hostname === 'api.groq.com' ? 'openai/v1'
+    : url.hostname === 'openrouter.ai' ? 'api/v1' : 'v1');
   return url;
 }
 

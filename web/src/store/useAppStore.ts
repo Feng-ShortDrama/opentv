@@ -991,7 +991,7 @@ export interface AppState extends ConfirmationState {
   addUserPreset: (preset: Omit<MaterialPreset, 'id' | 'source'>) => void;
   deleteUserPreset: (id: string) => void;
 
-  refreshProviders: () => Promise<void>;
+  refreshProviders: (signal?: AbortSignal) => Promise<boolean>;
   saveProvider: (provider: ProviderSaveInput) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: typeof api.testProvider;
@@ -3716,13 +3716,13 @@ function createAppStore(
     set({ userPresets: next });
   },
 
-  refreshProviders: async () => {
+  refreshProviders: async (signal) => {
     try {
-      const providers = await api.listProviders();
+      const providers = await api.listProviders(signal);
+      if (signal?.aborted) return false;
       set({ providers });
-    } catch {
-      // ignore
-    }
+      return true;
+    } catch { return false; }
   },
 
   saveProvider: async (provider) => {
