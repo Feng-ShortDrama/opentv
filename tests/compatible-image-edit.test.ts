@@ -1,7 +1,7 @@
 import { PNG } from 'pngjs';
 import { maskDestination } from '../shared/image-mask.ts';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -334,7 +334,8 @@ test('masked canvas edit binds first image and preserves prompt and references a
   assert.equal(calls[0].redirect, 'error');
   const form = await calls[0].formData();
   assert.equal(form.get('prompt'), prompt);
-  assert.deepEqual([...form.keys()], ['model', 'prompt', 'image[]', 'image[]', 'mask']);
+  assert.equal(form.get('size'), '1280x720');
+  assert.deepEqual([...form.keys()], ['model', 'prompt', 'size', 'image[]', 'image[]', 'mask']);
   const files = [...form.getAll('image[]'), form.get('mask')] as File[];
   assert.deepEqual(await Promise.all(files.map(async file => Buffer.from(await file.arrayBuffer()))), [png, jpeg, maskPng()]);
   assert.equal(files[2].type, 'image/png');
@@ -522,6 +523,48 @@ test('import discards a mask route injected into a project archive', async t => 
   zip.file(file.name, JSON.stringify(canvas));
   const imported = await importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' }));
   assert.equal(imported.canvas.nodes[0].data.imageMask?.route, '');
+});
+
+test('canvas ZIP import keeps the PNG but discards injected mask bindings before persistence', async t => {
+  const { store, ids, imageMask } = await maskFixture(t);
+  const { exportProjectZip, importCanvasFromZip } = await import('../server/projects/archive.ts');
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync((await exportProjectZip(store, ids[0])).buffer);
+  const file = zip.file(/\.canvas\.json$/)[0];
+  const canvas = JSON.parse(await file.async('string'));
+  canvas.nodes[0].data.imageMask = { ...imageMask, sourceProjectId: ids[0] };
+  zip.file(file.name, JSON.stringify(canvas));
+  const { project } = await store.createProject({ name: 'Bundle target' });
+  const imported = await importCanvasFromZip(store, project.id, await zip.generateAsync({ type: 'nodebuffer' }));
+  const saved = await store.getCanvas(project.id, imported.id);
+  assert.deepEqual(saved.nodes[0].data.imageMask, { ...imageMask, route: '' });
+  assert.deepEqual(await readFile(await store.resolveAssetAbsolutePath(project.id, imageMask.relativePath)), maskPng());
+});
+
+test('saving a custom template omits the project mask without mutating its source node', async t => {
+  const { root, node, imageMask } = await maskFixture(t);
+  const { TemplateStore } = await import('../server/projects/templates.ts');
+  const templates = new TemplateStore(path.join(root, 'templates.json'), { env: 'off' });
+  const saved = await templates.saveTemplate({ name: 'Reusable edit', nodes: [node], edges: [] });
+  const [stored] = JSON.parse(await readFile(templates.templatesPath, 'utf8'));
+  assert.equal('imageMask' in stored.nodes[0].data, false);
+  assert.equal('imageMask' in saved.nodes[0].data, false);
+  assert.equal(saved.nodes[0].data.prompt, prompt);
+  assert.deepEqual(node.data.imageMask, imageMask);
+});
+
+test('cloning a legacy custom template into another project drops its mask', async t => {
+  const { root, store, node } = await maskFixture(t);
+  const { TemplateStore } = await import('../server/projects/templates.ts');
+  const templates = new TemplateStore(path.join(root, 'templates.json'), { env: 'off' });
+  const legacy = await templates.saveTemplate({ name: 'Legacy edit', nodes: [node], edges: [] });
+  await writeFile(templates.templatesPath, JSON.stringify([{ ...legacy, nodes: [node] }]));
+  const { project } = await store.createProject({ name: 'Template target' });
+  const { canvas } = await templates.instantiateCanvas(store, project.id, legacy.id);
+  const saved = await store.getCanvas(project.id, canvas.id);
+  assert.equal(saved.nodes[0].data.imageMask, undefined);
+  assert.equal(saved.nodes[0].data.prompt, prompt);
+  assert.notEqual(saved.nodes[0].id, node.id);
 });
 
 test('a planned direct source stops a masked workflow even with stopOnError disabled', async t => {

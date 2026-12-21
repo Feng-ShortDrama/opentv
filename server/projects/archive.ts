@@ -620,6 +620,7 @@ async function parseArchiveZip(zip: ZipFile) {
         return copy;
       };
       const data = { ...node.data };
+      if (data.imageMask) data.imageMask = { ...data.imageMask, sourceProjectId: undefined, route: '' };
       if (data.inputAssets) data.inputAssets = data.inputAssets.map(clearRef);
       if (data.outputAssets) data.outputAssets = data.outputAssets.map(clearRef);
       if (data.editorTimeline?.clips) {
@@ -649,7 +650,6 @@ function sanitizeImportedCanvasNodes(doc: CanvasDocument): CanvasDocument {
     ...doc,
     nodes: doc.nodes.map((node) => {
       const data = { ...node.data };
-      if (data.imageMask) data.imageMask = { ...data.imageMask, sourceProjectId: undefined, route: '' };
       delete data.lastJobId;
       delete data.errorMessage;
       delete data.uploadState;
