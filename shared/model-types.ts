@@ -47,6 +47,7 @@ export interface ModelCapabilities {
   supportsFirstFrame?: boolean;
   maxInputVideos?: number;
   strictImageSize?: boolean;
+  omitSizeOnAuto?: boolean;
   voices?: string[];
   defaultVoice?: string;
   voiceRequired?: boolean;

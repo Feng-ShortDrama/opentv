@@ -885,6 +885,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const userPresets = useAppStore((s) => s.userPresets);
   const projectAssets = useAppStore((s) => s.projectAssets);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
+  const projectAspectRatio = useAppStore(s => s.getActiveProject()?.aspectRatio);
   const activeProjectEntities = useAppStore((s) => s.getActiveProject()?.entities);
   const canvasMediaHealth = useAppStore((s) =>
     activeProjectId && activeCanvasId
@@ -1116,9 +1117,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     : scaleOptions
     ? (isZh ? '当前规格不支持，请重新选择放大倍率。' : 'Unsupported setting. Select a new scale.')
     : (isZh ? '当前规格不支持，请重新选择输出分辨率。' : 'Unsupported setting. Select a new output resolution.');
-  const { specMode, autoSize, allowedAspectRatios, allowedResolutions, allowedDurations } = useMemo(
-    () => dockSpecChoices(node, effectiveModel, canvas, activeProjectEntities),
-    [node, effectiveModel, canvas, activeProjectEntities],
+  const { specMode, autoSize, displayData, allowedAspectRatios, allowedResolutions, allowedDurations } = useMemo(
+    () => dockSpecChoices(node, effectiveModel, canvas, activeProjectEntities, projectAspectRatio),
+    [node, effectiveModel, canvas, activeProjectEntities, projectAspectRatio],
   );
 
   const [openedForPreflight] = useState(() => {
@@ -1127,7 +1128,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   });
 
   function reconcileDockParams(data: CanvasNode['data'], model?: ModelDescriptor) {
-    return reconcileDockSelection(node, model, effectiveModel, data, canvas, activeProjectEntities);
+    return reconcileDockSelection(node, model, effectiveModel, data, canvas, activeProjectEntities, projectAspectRatio);
   }
 
   useEffect(() => {
@@ -1339,6 +1340,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const modePatch = (modeId: string) => resolveNodeModeSwitchPatch({
     nodeType: node.type, nodeData: node.data, modeId, models, providers, accountStatus, defaultModels,
+    nodeId: node.id, canvas, entities: activeProjectEntities, projectAspectRatio,
   });
   const referencePatch = conflict?.code === 'video_frame_reference_conflict' ? modePatch('reference-to-video') : undefined;
   const nextId = referencePatch?.model;
@@ -1421,7 +1423,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       {
         presets: nextPresets,
         prompt: nextPrompt,
-        ...(selected && preset.aspectHint ? { aspectRatio: preset.aspectHint } : {}),
+        ...(selected && preset.aspectHint ? {
+          aspectRatio: preset.aspectHint,
+          ...(node.type === 'image' && reconcileDockParams({ ...node.data, aspectRatio: preset.aspectHint }, effectiveModel)),
+        } : {}),
       },
       true,
       true,
@@ -1662,7 +1667,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     : followsFirstFrame
       ? { label: translations.workspace.matchFirstFrame, hint: translations.workspace.firstFrameRatioHint }
       : undefined;
-  const aspectLabel = aspectLock?.label ?? node.data.aspectRatio ?? '9:16';
+  const aspectLabel = aspectLock?.label ?? displayData.aspectRatio ?? '9:16';
   const assets = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
   const filteredRefAssets = useMemo(
     () =>
@@ -3702,7 +3707,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         ? `${voiceLabel} · ${audioTrackRoleLabel}`
                         : `${audioTrackRoleLabel}${node.data.durationSec ? ` · ${node.data.durationSec}s` : ''}`;
                     }
-                    const resText = (node.data.resolution ?? allowedResolutions[0] ?? (node.type === 'image' ? '2K' : '720p')).toUpperCase();
+                    const resText = (displayData.resolution ?? allowedResolutions[0] ?? (node.type === 'image' ? '2K' : '720p')).toUpperCase();
                     const arText = aspectLabel === 'auto' ? (isZh ? '自适应' : 'Auto') : aspectLabel;
                     if (node.type === 'video') {
                       const durText = `${node.data.durationSec ?? allowedDurations[0] ?? 5}s`;
@@ -3756,7 +3761,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                           )}
                           <div className="otv-form-row">
                             <span>{isZh ? '下次生成' : 'Next run'}</span>
-                            <span>{requestSpecs(node.data, node.type === 'video') || (isZh ? '默认' : 'Default')}</span>
+                            <span>{requestSpecs(displayData, node.type === 'video') || (isZh ? '默认' : 'Default')}</span>
                           </div>
                         </>
                       ) : null;
@@ -3796,7 +3801,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       return (
                         <ImageSpecPopoverContent
                           isZh={isZh}
-                          node={node}
+                          node={{ ...node, data: displayData }}
                           effectiveModel={effectiveModel}
                           takes={takes}
                           currentTake={currentTake}

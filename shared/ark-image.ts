@@ -94,9 +94,10 @@ export function compatibleImageSpec(
     if (editing && count !== undefined && count > max) return { error: `${model} supports at most ${max} images.` };
     const background = params.background ?? params.imageBackground;
     if (background && !['transparent', 'opaque', 'auto'].includes(background)) return { error: 'Invalid image background.' };
+    const output = customGptSize(model) ? gptImageSize(model, descriptor?.capabilities, editing, ratio, params.resolution) : {};
+    if (output.error) return output;
     return {
-      ...(editing && { edit }),
-      ...(customGptSize(model) && gptImageSize(model, descriptor?.capabilities, editing, ratio, params.resolution)),
+      ...(editing && { edit }), ...output,
       ...(standardGptImage(model) && (background === 'transparent' || background === 'opaque') && {
         background, ...(background === 'transparent' && { output_format: 'png' }),
       }),

@@ -9,6 +9,7 @@ import {
   templateReferenceCount,
 } from '../../shared/account-models.ts';
 import { isArkProvider, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
+import { imageAspectRatio } from '../../shared/image-ratios.ts';
 import { compatibleImageCount } from '../../shared/compatible-image-inputs.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import {
@@ -24,7 +25,7 @@ import {
   speechVoiceState,
 } from '../../shared/model-capabilities.ts';
 import { CURATED_MODELS, findCuratedModel, resolveModelAlias } from '../../shared/model-presets.ts';
-import type { CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from '../../shared/types.ts';
+import type { CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProjectMetadata, ProviderConfig } from '../../shared/types.ts';
 import { mediaRequest, missingMediaModel, type MediaRequest } from '../providers/media-model.ts';
 import type { ProviderService } from '../providers/store.ts';
 
@@ -195,7 +196,8 @@ export async function loadGraphModels(
     return changed;
   }
 
-  function report(nodes: CanvasNode[], canvas?: Pick<CanvasDocument, 'nodes' | 'edges'>) {
+  function report(nodes: CanvasNode[], canvas?: Pick<CanvasDocument, 'nodes' | 'edges' | 'consistencyLock'>,
+    project?: Pick<ProjectMetadata, 'aspectRatio' | 'entities'>) {
     const blockedNodes: BlockedNode[] = [];
     function checkVoice(nodeId: string, data: CanvasNodeData, model: ModelDescriptor) {
       if (model.modality !== 'audio' || !model.categories.includes('TEXT-TO-SPEECH')) return;
@@ -247,7 +249,9 @@ export async function loadGraphModels(
           continue;
         } else if (type === 'image' && media.entry?.providerKind === 'openai-compatible') {
           const baseUrl = providers.find(provider => provider.id === media.providerId)?.baseUrl ?? '';
-          const { error } = compatibleImageSpec(media.entry.providerId, baseUrl, media.entry, data, compatibleImageCount(node, canvas));
+          const { error } = compatibleImageSpec(media.entry.providerId, baseUrl, media.entry,
+            { ...data, aspectRatio: imageAspectRatio(data.aspectRatio, project?.aspectRatio) },
+            compatibleImageCount(node, canvas, undefined, media.entry.supportsReferenceImages ? project?.entities : undefined));
           if (error) blockedNodes.push({ nodeId: id, label: data.label, modality: type, reason: error });
           continue;
         } else {

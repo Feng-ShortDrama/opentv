@@ -12,7 +12,7 @@ import { generateCompatibleImage } from '../server/providers/compatible.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import { compatibleImageSpec } from '../shared/ark-image.ts';
-import type { ModelDescriptor } from '../shared/types.ts';
+import type { CanvasNode, ModelDescriptor } from '../shared/types.ts';
 import { makeValidJpeg, makeValidPng } from './fixtures/media.ts';
 
 const model = 'gpt-image-2';
@@ -243,4 +243,31 @@ test('blank base64 fields fall back to a trimmed URL without another edit reques
   const outputs = await generateCompatibleImage({ ...request, apiKey: 'fixture', referenceImages: [jpeg] });
   assert.deepEqual(outputs, [png, png].map(buffer => ({ buffer, mimeType: 'image/png' })));
   assert.deepEqual(calls, [baseUrl + '/images/edits', url, url]);
+});
+
+test('MCP readiness, canvas and execution use project framing for omitted image ratios', async t => {
+  const { store, service, executor, calls } = await setup(t, [{ ...alias, id: model, capabilities: {
+    imageProfiles: [{ aspectRatio: '16:9', resolution: '2K' }, { aspectRatio: '9:16', resolution: '1K' }],
+  } }]);
+  const { project, canvas } = await store.createProject({ name: 'Landscape', aspectRatio: '16:9' });
+  const deps = { projectStore: store, executor, providers: service };
+  const input = { type: 'image', model, providerId, prompt, resolution: '1K' };
+  const ids = { projectId: project.id, canvasId: canvas.id };
+  type Report = { blockedNodes?: { reason: string }[] };
+  const { node, blockedNodes } = await OPENTV_MCP_TOOL_MAP.get('opentv_add_node')!.handler({ ...ids, ...input }, deps) as Report & { node: CanvasNode };
+  assert.equal(node.data.aspectRatio, undefined);
+  const models = await service.listModels({ providerId, modality: 'image' });
+  const providers = await service.listProviders();
+  const ready = (projectAspectRatio?: typeof project.aspectRatio) => evaluateCanvasNodeAvailability({
+    node, canvas, models, providers, accountStatus: null, modelsLoaded: true, modelWarnings: [], isZh: false,
+    forExecution: true, projectAspectRatio,
+  }).ready;
+  assert.equal(ready(), true);
+  assert.equal(ready('auto'), true);
+  assert.equal(ready(project.aspectRatio), false);
+  assert.match(blockedNodes?.[0].reason ?? '', /16:9 1K/);
+  const graph = await OPENTV_MCP_TOOL_MAP.get('opentv_batch_build_workflow')!.handler({ ...ids, nodes: [input] }, deps) as Report;
+  assert.match(graph.blockedNodes?.[0].reason ?? '', /16:9 1K/);
+  await assert.rejects(executor.runNode(project.id, canvas.id, node.id), /16:9 1K/);
+  assert.deepEqual(calls, []);
 });

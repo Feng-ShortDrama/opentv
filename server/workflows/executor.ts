@@ -1,4 +1,5 @@
 import { usesRunway, type UpscaleReview } from '../../shared/runway.ts';
+import { imageAspectRatio } from '../../shared/image-ratios.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
 import type { NodeModelBindingInput, NodeModelBindingResult } from '../providers/store.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
@@ -1812,10 +1813,9 @@ export class WorkflowExecutor {
       return {
         mode: node.data.mode || imageMode,
         hasReferenceImages: imagePaths.length > 0,
-        imagePaths,
-        consistencyImagePaths,
+        imagePaths, consistencyImagePaths,
         missingImageInput: upstream.missingImageInput,
-        aspectRatio: node.data.aspectRatio ?? project.aspectRatio ?? '9:16',
+        aspectRatio: imageAspectRatio(node.data.aspectRatio, project.aspectRatio),
       };
     }
     if (node.type === 'video') {

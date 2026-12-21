@@ -56,20 +56,16 @@ export function getActiveImageProfiles(
 ): { profiles: ModelOutputProfile[]; defaultProfile?: ModelOutputProfile } {
   const caps = model?.capabilities;
   if (!caps) return { profiles: [] };
-  const isEdit = mode === 'image-to-image' || mode === 'edit' || mode === 'multi_ref_i2i';
-  if (isEdit && caps.imageEditProfiles?.length) {
+  const edit = canonicalizeImageMode(mode) === 'image-to-image';
+  if (edit && (caps.strictImageSize || caps.imageEditProfiles?.length)) {
     return {
-      profiles: caps.imageEditProfiles,
-      defaultProfile: caps.defaultImageEditProfile ?? caps.defaultImageProfile,
+      profiles: caps.imageEditProfiles ?? [],
+      defaultProfile: caps.defaultImageEditProfile ?? (caps.strictImageSize ? undefined : caps.defaultImageProfile),
     };
   }
-  if (caps.imageProfiles?.length) {
-    return {
-      profiles: caps.imageProfiles,
-      defaultProfile: caps.defaultImageProfile,
-    };
-  }
-  return { profiles: [] };
+  return caps.strictImageSize || caps.imageProfiles?.length
+    ? { profiles: caps.imageProfiles ?? [], defaultProfile: caps.defaultImageProfile }
+    : { profiles: [] };
 }
 
 function sortAspectRatios(ratios: string[]): string[] {
@@ -219,6 +215,7 @@ export function reconcileNodeParamsForModel(
   nodeType: NodeType,
   current: NodeModelParams & Pick<CanvasNodeData, 'mode'>,
   model?: ModelDescriptor,
+  intent: 'restore' | 'select' = 'restore',
 ): NodeModelParams {
   const patch: NodeModelParams = {};
   if (nodeType === 'audio' && model) {
@@ -232,12 +229,9 @@ export function reconcileNodeParamsForModel(
   if (atlasUpscaler(model) || model?.providerKind === 'runway') return patch;
 
   const caps = model?.capabilities;
-  if (nodeType === 'image' && caps?.strictImageSize && (
-    (current.resolution && !getAllowedResolutions(nodeType, model, current.aspectRatio, current.mode).includes(current.resolution.toUpperCase())) ||
-    (current.aspectRatio && !getAllowedAspectRatios(nodeType, model, current.mode).includes(current.aspectRatio))
-  )) {
-    return patch;
-  }
+  // Restoring a saved strict request must never silently change the intended output.
+  const strict = nodeType === 'image' && caps?.strictImageSize;
+  if (strict && intent === 'restore') return patch;
   const allowedRatios = getAllowedAspectRatios(nodeType, model, current.mode);
 
   let effectiveRatio: string | undefined = current.aspectRatio;
@@ -247,12 +241,14 @@ export function reconcileNodeParamsForModel(
         ? getActiveImageProfiles(model, current.mode).defaultProfile?.aspectRatio ?? caps?.defaultAspectRatio
         : caps?.defaultAspectRatio;
     const defRatio = defRatioRaw === 'adaptive' ? 'auto' : defRatioRaw;
-    const nextRatio = (defRatio && allowedRatios.includes(defRatio) ? defRatio : allowedRatios[0]) as AspectRatio;
+    const fixed = strict && allowedRatios.find(ratio => ratio !== 'auto');
+    const nextRatio = (defRatio && allowedRatios.includes(defRatio) ? defRatio : fixed || allowedRatios[0]) as AspectRatio;
     patch.aspectRatio = nextRatio;
     effectiveRatio = nextRatio;
   }
 
   if (nodeType === 'image') {
+    if (caps?.omitSizeOnAuto && effectiveRatio === 'auto') return patch;
     const { profiles, defaultProfile } = getActiveImageProfiles(model, current.mode);
     const allowedRes = getAllowedResolutions('image', model, effectiveRatio, current.mode);
     const normalizedCurrent = normalizeImageResolution(current.resolution);
@@ -270,8 +266,9 @@ export function reconcileNodeParamsForModel(
         isVideoResolution(current.resolution) ||
         !current.resolution)
     ) {
+      const profileMatches = !strict || defaultProfile?.aspectRatio === effectiveRatio;
       const preferredDefault =
-        findResolutionMatch(allowedRes, defaultProfile?.resolution) ??
+        findResolutionMatch(allowedRes, profileMatches ? defaultProfile?.resolution : undefined) ??
         findResolutionMatch(allowedRes, caps?.defaultResolution) ??
         allowedRes[0];
       if (preferredDefault && current.resolution !== preferredDefault) {

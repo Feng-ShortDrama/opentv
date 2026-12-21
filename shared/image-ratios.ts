@@ -1,9 +1,14 @@
-import type { AspectRatio, CompatibleModelDeclaration, ModelCapabilities, ModelOutputProfile } from './types.ts';
+import type { AspectRatio, CompatibleModelDeclaration, ModelCapabilities } from './types.ts';
 
 export const legacySeedreamRatios: AspectRatio[] = ['1:1', '9:16', '16:9', '3:4', '4:3'];
 export const fixedImageRatios: AspectRatio[] = [
   ...legacySeedreamRatios, '3:2', '2:3', '21:9', '9:21', '5:4', '4:5', '2:1', '1:2',
 ];
+
+export function imageAspectRatio(ratio?: AspectRatio, projectRatio?: AspectRatio): AspectRatio {
+  const value: string = ratio ?? projectRatio ?? '9:16';
+  return value === 'adaptive' ? 'auto' : value as AspectRatio;
+}
 
 export function customGptSize(id: string) {
   return /^gpt-image-2(?:\.[56](?:-(?:flare|sunburst))?)?$/i.test(id);
@@ -48,33 +53,36 @@ export function gptSizeCapabilities(caps?: ModelCapabilities, row?: CompatibleMo
   const combinations = fixedImageRatios.flatMap(aspectRatio => tiers.map(resolution => ({ aspectRatio, resolution })));
   function allowed(key: 'imageProfiles' | 'imageEditProfiles') {
     const restrictions = [caps?.[key], row?.[key]];
-    const matches = combinations.filter(p => (!caps?.aspectRatios || caps.aspectRatios.includes(p.aspectRatio)) &&
-      (!caps?.resolutions || caps.resolutions.some(r => r.toUpperCase() === p.resolution)) &&
+    const matches = combinations.filter(p => (!caps?.aspectRatios?.length || caps.aspectRatios.includes(p.aspectRatio)) &&
+      (!caps?.resolutions?.length || caps.resolutions.some(r => r.trim().toUpperCase() === p.resolution)) &&
       restrictions.every(list => !list || list.some(item =>
-        item.aspectRatio === p.aspectRatio && item.resolution?.toUpperCase() === p.resolution)));
+        item.aspectRatio === p.aspectRatio && item.resolution?.trim().toUpperCase() === p.resolution)));
     return matches.length === combinations.length ? undefined : matches;
   }
   const imageProfiles = allowed('imageProfiles');
   const imageEditProfiles = allowed('imageEditProfiles');
   return {
-    strictImageSize: true, aspectRatios, resolutions: [...tiers], imageProfiles,
-    imageEditProfiles: imageEditProfiles ?? (imageProfiles ? combinations : undefined),
+    strictImageSize: true, omitSizeOnAuto: true, aspectRatios, resolutions: [...tiers],
+    defaultResolution: tiers[0], imageProfiles, imageEditProfiles,
   };
+}
+
+function gptImageTiers(caps: ModelCapabilities | undefined, editing: boolean, ratio: string) {
+  const profiles = editing ? caps?.imageEditProfiles : caps?.imageProfiles;
+  const preferred = editing ? caps?.defaultImageEditProfile : caps?.defaultImageProfile;
+  const allowed = profiles ? tiers.filter(tier => profiles.some(p =>
+    p.aspectRatio === ratio && p.resolution.trim().toUpperCase() === tier)) : tiers;
+  const tier = preferred?.aspectRatio === ratio ? preferred.resolution?.trim().toUpperCase() : undefined;
+  return { allowed, defaultTier: tier && allowed.includes(tier) ? tier : allowed[0] };
 }
 
 export function gptImageSize(model: string, caps: ModelCapabilities | undefined, editing: boolean,
   ratio: string, requested?: string): { size?: string; error?: string } {
   if (ratio === 'auto') return {};
-  const profiles = editing ? caps?.imageEditProfiles : caps?.imageProfiles;
-  const matches = (p: ModelOutputProfile) => p.aspectRatio === ratio;
-  const preferred = editing ? caps?.defaultImageEditProfile : caps?.defaultImageProfile;
-  const allowed = (tier: string) => tiers.includes(tier) &&
-    (!profiles || profiles.some(p => matches(p) && p.resolution === tier));
-  const defaultTier = preferred && matches(preferred) ? preferred.resolution?.trim().toUpperCase() : undefined;
-  const resolution = requested?.trim().toUpperCase() ||
-    (defaultTier && allowed(defaultTier) ? defaultTier : profiles?.find(matches)?.resolution) || '1K';
+  const { allowed, defaultTier } = gptImageTiers(caps, editing, ratio);
+  const resolution = requested?.trim().toUpperCase() || defaultTier || '1K';
   const size = fixedImageSize(ratio, resolution, true);
-  if (!size || !allowed(resolution)) {
+  if (!size || !allowed.includes(resolution)) {
     return { error: `${model} does not support ${ratio} ${resolution} for ${editing ? 'edits' : 'generation'}.` };
   }
   return { size };
