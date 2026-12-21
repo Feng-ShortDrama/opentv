@@ -86,7 +86,7 @@ test('empty generic constraints do not disable GPT routes or override explicit e
 
 test('manual defaults and profile tiers compare trimmed canonical values on both routes', () => {
   const profile = { aspectRatio: '16:9', resolution: ' 2k ' };
-  const customModels = [{ ...target, capabilities: {
+  const customModels = [{ ...target, compatible: undefined, capabilities: {
     imageProfiles: [profile], imageEditProfiles: [profile], defaultImageProfile: profile,
     defaultImageEditProfile: { ...profile, resolution: '4K' },
   } }];
@@ -107,7 +107,7 @@ test('a locked character uses the edit profile when switching providers with the
 test('unspecified edit tier follows the edit default independently of the generation default', () => {
   const aspectRatio = '16:9';
   const [entry] = compatibleCatalog({ ...relay, customModels: [{
-    ...target, capabilities: { defaultImageProfile: { aspectRatio, resolution: '4K' },
+    ...target, compatible: undefined, capabilities: { defaultImageProfile: { aspectRatio, resolution: '4K' },
       defaultImageEditProfile: { aspectRatio, resolution: ' 2k ' } },
   }] }, readCompatibleCatalog([{ id: target.id }]));
   const node = { ...shot, data: { ...shot.data, aspectRatio: '16:9' as const, resolution: undefined } };

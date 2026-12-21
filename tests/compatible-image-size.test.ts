@@ -162,7 +162,7 @@ test('dock follows attached sources, preserves stale choices and hides unsent au
 
 test('catalog or manual scope can narrow editing but cannot enable arbitrary profiles', () => {
   const [entry] = compatibleCatalog(relay, readCompatibleCatalog([{ id: model }]));
-  const customModels = [{ ...entry, capabilities: { imageEditProfiles: [{ aspectRatio: '9:16', resolution: '2K' }] } }];
+  const customModels = [{ ...entry, compatible: undefined, capabilities: { imageEditProfiles: [{ aspectRatio: '9:16', resolution: '2K' }] } }];
   for (const capabilities of [
     { profiles: { edits: { profiles: [{ aspect_ratio: '9:16', resolution: '4K' }] } } },
     { profiles: { edits: { profiles: [] } } }, { image_edits: false }, { max_input_images: 0 },
