@@ -29,6 +29,7 @@ async function setup(t: TestContext, rows: unknown[] = [music], respond = async 
   const calls: { url: string; init: RequestInit }[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === baseUrl + '/models') return Response.json({ data: rows });
+    if (url === 'https://speech.example/v1/models') return Response.json({ data: [{ id: 'tts-1' }] });
     calls.push({ url: String(url), init });
     return respond();
   });
@@ -312,6 +313,13 @@ test('gateway cancellation failures cannot replace the music response error', as
   assert.equal(calls.length, 1);
 });
 
+async function setCuratedAliases(service: ProviderService) {
+  const entries = await service.listModels({ modality: 'audio', providerId });
+  const customModels = entries.filter(m => m.id === music.id || m.id === 'tts-1')
+    .map(m => ({ ...m, aliases: [m.id === music.id ? 'minimax-music' : 'gemini-tts'] }));
+  await service.upsertProvider({ id: providerId, customModels });
+}
+
 for (const tool of ['opentv_update_node', 'update_node'] as const) {
   test(tool + ' reconciles a model-only music update and rejects explicit track conflicts', async t => {
     const { root, service, calls } = await setup(t, [music, { ...music, id: 'music_v2' }, { id: 'tts-1' }, { id: 'music_v2_5' }]);
@@ -342,6 +350,22 @@ for (const tool of ['opentv_update_node', 'update_node'] as const) {
     for (const conflict of [{ mode: 'text-to-speech' }, { audioTrackKind: 'voiceover' }, { audioTrackKind: 'sfx' }]) {
       await assert.rejects(update({ model: music.id, ...conflict }), ModelUnavailableError);
     }
+    await setCuratedAliases(service);
+    if (tool === 'update_node') {
+      await assert.rejects(runtime.executeNativeTool(session, 'add_node', {
+        type: 'audio', model: 'minimax-music', audioTrackKind: 'sfx',
+      }), ModelUnavailableError);
+      assert.equal((await projectStore.getCanvas(project.id, canvas.id)).nodes.length, 1);
+    }
+    await assert.rejects(update({ model: 'minimax-music', audioTrackKind: 'voiceover' }), ModelUnavailableError);
+    await assert.rejects(update({ model: 'gemini-tts', audioTrackKind: 'bgm' }), ModelUnavailableError);
+    await checkMusic();
+    await update({ model: 'gemini-tts' });
+    await update({ model: 'minimax-music' });
+    const saved = (await projectStore.getCanvas(project.id, canvas.id)).nodes[0].data;
+    assert.deepEqual([saved.providerId, saved.model, saved.mode, saved.audioTrackKind],
+      [providerId, music.id, 'text-to-music', 'bgm']);
+    await update({ model: 'music_v2' });
     await assert.rejects(update({ model: 'music_v2_5' }), ModelUnavailableError);
     await assert.rejects(update({ providerId, model: '', audioTrackKind: 'bgm' }), ModelUnavailableError);
     await checkMusic();
@@ -371,4 +395,59 @@ test('exact matches for curated aliases also validate the requested music track'
   await assert.rejects(resolve('voiceover'), ModelUnavailableError);
   await assert.rejects(resolve('sfx'), ModelUnavailableError);
   assert.deepEqual(calls, []);
+});
+
+test('curated aliases reject incompatible tracks before binding a new node', async t => {
+  const { service, calls } = await setup(t, [music, { id: 'tts-1' }]);
+  await setCuratedAliases(service);
+  const model = 'minimax-music';
+  const bind = (patch: { model: string; mode?: string; audioTrackKind?: 'bgm' | 'sfx' | 'voiceover' }) =>
+    service.resolveNodeModelBinding({ nodeType: 'audio', ...patch });
+  for (const patch of [
+    { model, audioTrackKind: 'voiceover' }, { model, mode: 'text-to-speech' }, { model, audioTrackKind: 'sfx' },
+    { model, mode: 'text-to-music', audioTrackKind: 'sfx' }, { model: 'gemini-tts', audioTrackKind: 'bgm' },
+  ] as const) {
+    await assert.rejects(bind(patch), ModelUnavailableError);
+    await assert.rejects(bindNewNodeModel(service, 'audio', { ...patch }, {}), ModelUnavailableError);
+  }
+  assert.deepEqual(await bind({ model, audioTrackKind: 'bgm' }), { providerId, model: music.id });
+  assert.deepEqual(await bind({ model: 'gemini-tts', audioTrackKind: 'voiceover' }), { providerId, model: 'tts-1' });
+  assert.deepEqual(calls, []);
+});
+
+test('preflight checks curated aliases on saved nodes without a provider', async t => {
+  const { service, calls } = await setup(t, [music, { id: 'tts-1' }]);
+  await setCuratedAliases(service);
+  const adapter = createWorkflowProviderAdapter(service);
+  for (const [model, audioTrackKind] of [['minimax-music', 'sfx'], ['gemini-tts', 'bgm']] as const) {
+    const data = { ...audioNode.data, model, audioTrackKind };
+    await assert.rejects(adapter.validateMediaBindings([{ ...audioNode, data }]), ModelUnavailableError);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('a curated music alias can infer the track only on model-only updates', async t => {
+  const { service, calls } = await setup(t);
+  await setCuratedAliases(service);
+  const model = 'minimax-music';
+  const inferAudioMode = true;
+  const resolved = await service.resolveModel(model, 'audio', undefined, undefined, { inferAudioMode });
+  assert.equal(resolved.model.id, music.id);
+  await assert.rejects(service.resolveModel(model, 'audio'), ModelUnavailableError);
+  await assert.rejects(service.resolveModel(model, 'audio', undefined, undefined, { inferAudioMode, mode: 'tts' }), ModelUnavailableError);
+  await assert.rejects(service.resolveNodeModelBinding({ nodeType: 'audio', model, inferAudioMode, audioTrackKind: 'sfx' }), ModelUnavailableError);
+  assert.deepEqual(calls, []);
+});
+
+test('a music-only channel without a default leaves unbound speech to the next TTS channel', async t => {
+  const { service, calls } = await setup(t);
+  await service.upsertProvider({ id: 'speech', baseUrl: 'https://speech.example/v1', defaultAudioModel: 'tts-1', apiKey: 'fixture' });
+  const adapter = createWorkflowProviderAdapter(service);
+  const audioTrackKind = 'voiceover' as const;
+  await adapter.validateMediaBindings([{ ...audioNode, data: { ...audioNode.data, audioTrackKind } }]);
+  const result = await service.generateAudio({ audioTrackKind, prompt: 'Hello' });
+  assert.deepEqual([result.providerId, result.modelId], ['speech', 'tts-1']);
+  assert.deepEqual(calls.map(call => call.url), ['https://speech.example/v1/audio/speech']);
+  await assert.rejects(service.generateAudio({ audioTrackKind: 'bgm', prompt: 'Piano' }), ModelUnavailableError);
+  assert.equal(calls.length, 1);
 });
