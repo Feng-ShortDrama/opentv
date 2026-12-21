@@ -6,6 +6,7 @@ import { acceptedVideo, forgetFailedVideo, videoChannelHash, type VideoLookup, i
 import { compatibleVideoProtocol, compatibleVideoResolution } from '../../shared/compatible-provider.ts';
 import type { VideoOrderUpdate } from './media-recovery.ts';
 import type { ModelDescriptor, VideoOrder, ProviderConfig } from '../../shared/types.ts';
+import { NodeValidationError, validationMessage } from '../../shared/node-validation.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { compatibleErrorDetail, compatibleFetch, compatHeaders, generateArkVideo, lookupArkVideo, readCompatibleImage } from './compatible.ts';
@@ -124,6 +125,15 @@ async function download(url: string, apiKey: string | undefined, signal: AbortSi
   return readBoundedResponse(response, 256 * 1024 * 1024);
 }
 
+export function assertCompatibleFrameMode(model: ModelDescriptor, issue?: VideoGenerationRequest['frameIssue']) {
+  if (!model.supportsFirstLastFrame || !model.supportedModes?.includes('first-last-frame')) {
+    throw new Error('Compatible video model does not support first-last-frame.');
+  }
+  if (model.compatible?.protocol === 'runway-video' && issue) {
+    throw new NodeValidationError(validationMessage(issue, 'en-US'), issue);
+  }
+}
+
 export async function generateCompatibleVideo(opts: Options & { providerId: string; descriptor: ModelDescriptor }, tasks: VideoSubmissions) {
   const protocol = compatibleVideoProtocol(opts.providerId, opts.baseUrl, opts.model);
   const model = opts.descriptor;
@@ -152,6 +162,11 @@ export async function generateCompatibleVideo(opts: Options & { providerId: stri
       throw new Error('Ark model does not support these video inputs.');
     }
     return generateArkVideo(request, tasks);
+  }
+  if (protocol === 'runway-video') {
+    assertCompatibleFrameMode(model, opts.frameIssue);
+    const { generateRunwayVideo } = await import('./runway-video.ts');
+    return generateRunwayVideo(request, tasks);
   }
   if (protocol === 'agnes-video') {
     const { generateAgnesVideo } = await import('./agnes-video.ts');

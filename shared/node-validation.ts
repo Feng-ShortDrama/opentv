@@ -1,3 +1,5 @@
+import { explicitFrameIssue, resolveFirstLastFrameEntries } from './video-frames.ts';
+export { explicitFrameIssue, resolveFirstLastFrameEntries } from './video-frames.ts';
 import { BRAND } from './brand.ts';
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
 import { hasAnySelectedPreset } from './node-presets.ts';
@@ -667,60 +669,6 @@ export function applyNodeOverrides(
     }
   }
   return { ...node, data };
-}
-
-export function resolveFirstLastFrameEntries<
-  T extends { key: string; role?: AssetRole; targetHandle?: string },
->(entries: readonly T[]): { firstFrame?: T; lastFrame?: T } {
-  if (entries.length === 0) return {};
-
-  const handleFirst = entries.find((entry) => entry.targetHandle === 'first_frame');
-  const handleLast = entries.find((entry) => entry.targetHandle === 'last_frame');
-
-  // Only legacy handles (absent or 'in') and local inputAssets (no handle) participate in
-  // implicit first/last frame fallback; semantic 'ref_image' and unknown handles never do.
-  const legacyEntries = entries.filter(
-    (entry) => !entry.targetHandle || entry.targetHandle === 'in',
-  );
-
-  const dedupeByKey = (list: readonly T[]): T[] => {
-    const out: T[] = [];
-    const seen = new Set<string>();
-    for (const item of list) {
-      if (!seen.has(item.key)) {
-        seen.add(item.key);
-        out.push(item);
-      }
-    }
-    return out;
-  };
-
-  const uniqueLegacy = dedupeByKey(legacyEntries);
-
-  const explicitRoleEnd = legacyEntries.find((entry) => entry.role === 'end_frame');
-  const explicitRoleFirst = uniqueLegacy.find((entry) => entry.role === 'first_frame');
-
-  const endBoundaryKey = (handleLast ?? explicitRoleEnd)?.key;
-  const firstFrame =
-    handleFirst ??
-    explicitRoleFirst ??
-    uniqueLegacy.find((entry) => entry.key !== endBoundaryKey);
-
-  const roleEndAfterFirst = legacyEntries.find(
-    (entry) =>
-      entry.role === 'end_frame' &&
-      entry !== firstFrame &&
-      (entry.key !== firstFrame?.key || firstFrame?.role === 'first_frame'),
-  );
-
-  const lastFrame =
-    handleLast ??
-    roleEndAfterFirst ??
-    (firstFrame
-      ? uniqueLegacy.find((entry) => entry.key !== firstFrame.key)
-      : undefined);
-
-  return { firstFrame, lastFrame };
 }
 
 export function validateResolvedNodeInputs(
@@ -1447,6 +1395,15 @@ export function validateCanvasNodeInputs(
   const { firstFrame, lastFrame } = resolveFirstLastFrameEntries(imageEntries);
   const videoMode = effectiveNode.type === 'video'
     ? resolveCanvasVideoMode(canvas, effectiveNode, imageEntries.length > 0) : undefined;
+
+  if (videoMode === 'first-last-frame' && options.models?.some(model =>
+      model.compatible?.protocol === 'runway-video' && model.providerId === effectiveNode.data.providerId &&
+      (effectiveNode.data.model === model.id || effectiveNode.data.model === model.providerId + '/' + model.id ||
+        model.aliases?.includes(effectiveNode.data.model ?? '')))) {
+    const code = explicitFrameIssue(imageEntries);
+    if (code) return { nodeId: effectiveNode.id, nodeType: effectiveNode.type, code, mode: videoMode,
+      message: validationMessage(code, options.locale ?? 'zh-CN') };
+  }
 
   const resolvedIssue = validateResolvedNodeInputs(
     {

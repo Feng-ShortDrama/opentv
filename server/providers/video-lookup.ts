@@ -4,7 +4,7 @@ import { compatibleFetch, compatHeaders } from './compatible.ts';
 // A lookup may retry the same accepted ID. This helper never takes a POST body.
 export async function lookupVideoJob<T>(
   url: string, apiKey: string | undefined, signal: AbortSignal, interval: number, timeoutMs: number,
-  read: (response: Response) => Promise<T>, once = false,
+  read: (response: Response) => Promise<T>, once = false, extraHeaders?: Record<string, string>,
 ): Promise<T> {
   let wait = 0;
   for (;;) {
@@ -13,7 +13,7 @@ export async function lookupVideoJob<T>(
     let retryAfter = 0;
     try {
       const response = await compatibleFetch(url, {
-        headers: compatHeaders(apiKey), redirect: 'error', signal: AbortSignal.any([signal, timeout]),
+        headers: compatHeaders(apiKey, extraHeaders), redirect: 'error', signal: AbortSignal.any([signal, timeout]),
       });
       if (once || (response.status !== 408 && response.status !== 429 && response.status < 500)) return await read(response);
       retryAfter = Number(response.headers.get('retry-after')) * 1000;

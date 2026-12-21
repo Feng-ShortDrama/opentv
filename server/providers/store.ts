@@ -57,7 +57,7 @@ import {
   reconcileNodeParamsForModel,
   speechVoiceState,
 } from '../../shared/model-capabilities.ts';
-import { imageReferenceModelError, NodeValidationError, normalizeVideoMode } from '../../shared/node-validation.ts';
+import { type explicitFrameIssue, imageReferenceModelError, NodeValidationError, normalizeVideoMode } from '../../shared/node-validation.ts';
 import { buildProviderConnectionFailure, classifyProviderConnectionError } from '../../shared/provider-errors.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import type {
@@ -114,7 +114,7 @@ import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from '
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
 import type { VideoReceipt, VideoOrderUpdate } from './media-recovery.ts';
-import { generateCompatibleVideo, recoverCompatibleVideo } from './compatible-video.ts';
+import { assertCompatibleFrameMode, generateCompatibleVideo, recoverCompatibleVideo } from './compatible-video.ts';
 import { canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, localFallback, pinnedCompatibleVideo } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
 import { localFailure } from './local-diagnostics.ts';
@@ -222,6 +222,7 @@ export interface VideoGenerationRequest {
   providerId?: string;
   prompt: string;
   image?: string | Buffer;
+  frameIssue?: ReturnType<typeof explicitFrameIssue>;
   lastImage?: string | Buffer;
   referenceImages?: Array<string | Buffer>;
   video?: string | Buffer;
@@ -3504,6 +3505,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         if (type === 'video' && (checkVideoSpecs || (checkCompatible &&
             (inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
           const { model, provider } = await resolveBinding();
+          if (context.mode === 'first-last-frame' && provider.kind === 'openai-compatible') assertCompatibleFrameMode(model, context.frameIssue);
           if (inputs) checkCompatibleLimits(model, inputs);
           // Account requests validate the confirmed settings against the final gateway payload.
           if (checkVideoSpecs && provider.kind !== 'opendesign-account' && videoChoices(data, model).length) {
@@ -3673,14 +3675,9 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         return false;
       }
     },
-    async generateVideo(input: {
-      beforeDispatch?: BeforeVideoDispatch;
-      useModelResolution?: boolean;
-      onDispatchRejected?: () => void;
-      onTerminalError?: (error: unknown) => void;
-      onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
-      requiredProviderId?: string;
-      onReceipt?: VideoGenerationRequest['onReceipt'];
+    async generateVideo(input: Pick<VideoGenerationRequest,
+      'beforeDispatch' | 'useModelResolution' | 'onDispatchRejected' | 'onTerminalError' |
+      'onQueueState' | 'requiredProviderId' | 'onReceipt' | 'frameIssue'> & {
       onProgress?: (progress: number, message?: string) => void;
       model?: string;
       providerId?: string;
@@ -3736,6 +3733,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         nodeMode: input.nodeMode,
         providerId: input.providerId,
         prompt: input.prompt,
+        frameIssue: input.frameIssue,
         image: input.firstFramePath,
         lastImage: input.lastFramePath,
         referenceImages: input.referenceImagePaths,

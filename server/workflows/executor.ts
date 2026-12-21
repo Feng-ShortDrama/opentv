@@ -30,6 +30,7 @@ import {
   applyNodeOverrides,
   audioGenerationPrompt,
   connectedImageAssets,
+  explicitFrameIssue,
   formatWorkflowValidationIssue,
   isWorkflowSource,
   lipsyncInputConflict,
@@ -114,6 +115,7 @@ export interface NodeModelValidationContext {
   aspectRatio?: AspectRatio;
   mode?: string;
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
+  frameIssue?: ReturnType<typeof explicitFrameIssue>;
   hasFirstFrame?: boolean;
   hasLastFrame?: boolean;
   hasReferenceImages?: boolean;
@@ -198,6 +200,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     resolution?: string;
     durationSec?: number;
     generateAudio?: boolean;
+    frameIssue?: ReturnType<typeof explicitFrameIssue>;
     firstFramePath?: string;
     lastFramePath?: string;
     referenceImagePaths?: string[];
@@ -1322,6 +1325,7 @@ export class WorkflowExecutor {
     shots: EditorShot[];
     directImagePaths: string[];
     missingImageInput: boolean;
+    frameIssue?: ReturnType<typeof explicitFrameIssue>;
     directFirstFramePath?: string;
     directLastFramePath?: string;
     referenceImagePaths: string[];
@@ -1544,15 +1548,8 @@ export class WorkflowExecutor {
     }
 
     const handleRefImages = resolvedImages.filter((i) => i.targetHandle === 'ref_image');
-    const allDirectImages = [...resolvedImages, ...plannedImageEntries];
-    const { firstFrame, lastFrame } = resolveFirstLastFrameEntries(
-      allDirectImages.map((item) => ({
-        ...item,
-        key: item.path,
-        role: item.ref.role,
-        targetHandle: item.targetHandle,
-      })),
-    );
+    const allDirectImages = [...resolvedImages, ...plannedImageEntries].map(item => ({ ...item, key: item.path, role: item.ref.role }));
+    const { firstFrame, lastFrame } = resolveFirstLastFrameEntries(allDirectImages);
 
     const orderedVisualEntries: Array<{ orderIdx: number; path: string; durationSec?: number }> =
       resolvedImages.map((img) => ({
@@ -1741,6 +1738,7 @@ export class WorkflowExecutor {
         (normalizeImageMode(node.data.mode, node.data.model) !== 'upscale' && Boolean(consistency.missingRef)),
       shots: node.id === 'adapt-editor' && node.data.burnSubtitles === false ? [] : shots,
       directImagePaths,
+      frameIssue: explicitFrameIssue(allDirectImages),
       directFirstFramePath: firstFrame?.path,
       directLastFramePath: lastFrame?.path,
       referenceImagePaths: [...mergedRefPaths],
@@ -1843,6 +1841,7 @@ export class WorkflowExecutor {
       return {
         videoInputs: { image: firstFramePath, lastImage: lastFramePath, referenceImages, video },
         mode: isExtend && canonicalizeVideoMode(node.data.mode) !== 'video-extend' ? 'video-to-video' : videoMode,
+        frameIssue: videoMode === 'first-last-frame' ? upstream.frameIssue : undefined,
         hasFirstFrame: Boolean(firstFramePath),
         hasLastFrame: Boolean(lastFramePath),
         hasReferenceImages: referenceImages.length > 0,
@@ -2914,6 +2913,7 @@ export class WorkflowExecutor {
             useModelResolution: effectiveNode.data.resolution === undefined,
             durationSec,
             generateAudio: effectiveNode.data.generateAudio ?? false,
+            frameIssue: validationContext.frameIssue,
             firstFramePath: validationContext.videoInputs?.image,
             lastFramePath: validationContext.videoInputs?.lastImage,
             referenceImagePaths: validationContext.videoInputs?.referenceImages,

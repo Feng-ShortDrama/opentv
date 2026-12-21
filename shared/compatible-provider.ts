@@ -30,7 +30,18 @@ export function isArkProvider(providerId: string, baseUrl: string): boolean {
 }
 
 export function requiresCompatibleKey(id: string, baseUrl = ''): boolean {
-  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl) || isAgnesEndpoint(baseUrl);
+  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl) || isAgnesEndpoint(baseUrl) || isRunwayEndpoint(baseUrl);
+}
+
+function isRunwayEndpoint(baseUrl: string) {
+  return baseUrl.trim().replace(/\/+$/, '') === 'https://api.dev.runwayml.com/v1';
+}
+
+export function runwayFrameCapabilities() {
+  return {
+    maxInputImages: 2, aspectRatios: ['16:9', '9:16'], resolutions: ['720p', '1080p'],
+    durations: [4, 6, 8], defaultResolution: '720p',
+  };
 }
 
 function isAgnesEndpoint(baseUrl: string): boolean {
@@ -83,6 +94,10 @@ export function permitsOpenAIVideo(id: string, declared?: CompatibleProtocol) {
 // Dedicated hosts never fall through to the generic Videos API.
 export function compatibleVideoProtocol(providerId: string, baseUrl: string, model: string) {
   if (!baseUrl.trim()) return 'unsupported';
+  if (URL.parse(baseUrl)?.hostname === 'api.dev.runwayml.com') {
+    return isRunwayEndpoint(baseUrl) && !isArkProvider(providerId, baseUrl) &&
+      (model === 'veo3.1' || model === 'veo3.1_fast') ? 'runway-video' : 'unsupported';
+  }
   if (isArkProvider(providerId, baseUrl)) {
     return isArkVideoModel(providerId, baseUrl, model) && !isAgnesEndpoint(baseUrl) ? 'ark-video' : 'unsupported';
   }

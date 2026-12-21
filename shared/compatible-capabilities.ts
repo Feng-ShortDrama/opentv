@@ -1,5 +1,5 @@
 import { arkImageFeatures, standardImageFeatures } from './ark-image.ts';
-import { agnesVideoFeatures, arkVideoModes, compatibleVideoProtocol, isArkProvider, isManualCompatibleModel, permitsOpenAIVideo } from './compatible-provider.ts';
+import { agnesVideoFeatures, arkVideoModes, compatibleVideoProtocol, isArkProvider, isManualCompatibleModel, permitsOpenAIVideo, runwayFrameCapabilities } from './compatible-provider.ts';
 import { canonicalizeImageMode, canonicalizeVideoMode } from './model-capabilities.ts';
 import { compatibleProtocols } from './model-types.ts';
 import type { CompatibleModelDeclaration, CompatibleModelInfo, ModelDescriptor, ModelModality, VideoAudioCapability } from './types.ts';
@@ -197,7 +197,7 @@ function resolveModel(
 ): ModelDescriptor {
   const manual = saved && isManualCompatibleModel(saved) ? saved : undefined;
   const video = compatibleVideoProtocol(providerId, baseUrl, id);
-  const [inferred, source] = classify(id, video === 'ark-video' || video === 'agnes-video', manual, row);
+  const [inferred, source] = classify(id, video === 'ark-video' || video === 'agnes-video' || video === 'runway-video', manual, row);
   // Keep an opaque ID in its last known section when discovery is unavailable.
   // This hint must never upgrade the source to a manual or live protocol claim.
   const modality = source === 'fallback' && saved?.modality ? saved.modality : inferred;
@@ -267,7 +267,15 @@ function resolveModel(
     const categories = manual?.categories?.map(canonicalizeVideoMode).filter(Boolean);
     const modes = requested?.map(canonicalizeVideoMode) ?? (categories?.length ? categories : undefined);
     const permits = (mode: string) => !modes || modes.some(value => value === mode);
-    if (video === 'agnes-video' && permits('text-to-video')) {
+    if (video === 'runway-video' && permits('first-last-frame') &&
+        declared.supportsFirstFrame !== false && declared.supportsFirstLastFrame !== false &&
+        (declared.maxInputImages ?? 2) >= 2 && (row?.maxInputImages ?? 2) >= 2 &&
+        (!row?.supportedModes || row.supportedModes.some(mode => canonicalizeVideoMode(mode) === 'first-last-frame'))) {
+      info.protocol = video;
+      model.supportedModes = ['first-last-frame'];
+      model.supportsFirstLastFrame = true;
+      model.capabilities = runwayFrameCapabilities();
+    } else if (video === 'agnes-video' && permits('text-to-video')) {
       info.protocol = video;
       model.supportedModes = ['text-to-video'];
       model.capabilities = agnesVideoFeatures(baseUrl, id)!.capabilities;

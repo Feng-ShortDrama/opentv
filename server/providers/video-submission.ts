@@ -5,12 +5,13 @@ import { FailedVideoOrderReplayError } from './errors.ts';
 import type { VideoOrderUpdate } from './media-recovery.ts';
 
 type Protocol = NonNullable<VideoOrder['compatible']>['protocol'];
+type SubmissionProtocol = Protocol | 'runway-video';
 export type VideoLookup = Pick<VideoGenerationRequest, 'onProgress' | 'onProgressUpdate' | 'onTerminalError'> & {
   baseUrl: string; apiKey?: string; model: string; signal: AbortSignal;
   update: VideoOrderUpdate; once?: boolean;
 };
 
-export function videoChannelHash(providerId: string, protocol: Protocol, baseUrl: string, apiKey?: string) {
+export function videoChannelHash(providerId: string, protocol: SubmissionProtocol, baseUrl: string, apiKey?: string) {
   return createHash('sha256').update(JSON.stringify([
     providerId, protocol, baseUrl.trim().replace(/\/+$/, ''), apiKey?.trim(),
   ])).digest('hex');
@@ -78,7 +79,7 @@ async function fingerprint(payload: string | FormData) {
 export async function submitVideoOnce(
   tasks: VideoSubmissions,
   opts: { baseUrl: string; providerId?: string; apiKey?: string; idempotencyKey?: string; signal?: AbortSignal; onDispatchRejected?: () => void },
-  protocol: Protocol,
+  protocol: SubmissionProtocol,
   payload: string | FormData,
   submit: (rejected: () => void) => Promise<string>,
 ): Promise<string> {
