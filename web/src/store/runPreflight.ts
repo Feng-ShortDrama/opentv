@@ -166,7 +166,7 @@ export async function reviewBeforeRun(
     store.getState().models === initial.models;
   try {
     const review = await reviewRun(doc.projectId, doc.id, scope, revision);
-    if (!current() || !review.rows.some(row => row.state === 'blocked' || row.state === 'confirm')) {
+    if (!current() || !review.rows.some(row => row.state === 'blocked' || row.state === 'confirm' || row.reusedUpscale)) {
       initial.pushToast(zh ? '画布或模型已变化，请重新检查。' : 'Canvas or models changed. Check again.', 'warning');
       return;
     }

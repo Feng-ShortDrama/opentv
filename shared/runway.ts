@@ -22,4 +22,5 @@ export interface UpscaleReview {
   height: number;
   binding: string;
   order: string;
+  retry?: string;
 }

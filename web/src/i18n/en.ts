@@ -9,7 +9,7 @@ import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
-  upscale: { limits: 'Runway accepts one image up to 5 MiB after encoding, 300–8000 px per side. Compress the image or choose a scale that keeps output under 25.3 MP.', confirm: 'Review the image and destination before sending. Runway may charge for this task.', image: '1 original image', output: 'Estimated output', setup: 'Enable Runway with a separate API key in Settings to upscale images.' },
+  upscale: { retry: 'I checked Runway. The previous submission is unconfirmed. Submit again even if I may be charged twice.', reused: 'All results reused', limits: 'Runway accepts one image up to 5 MiB after encoding, 300–8000 px per side. Compress the image or choose a scale that keeps output under 25.3 MP.', confirm: 'Review the image and destination before sending. Runway may charge for this task.', image: '1 original image', output: 'Estimated output', setup: 'Enable Runway with a separate API key in Settings to upscale images.' },
   invalidScultaOutput: (format: string) => `The modeling tool produced an invalid ${format} file. Nothing was saved. Check the tool version and try again.`,
   emptyScultaOutput: (format: string) => `The generated ${format} file is empty. Nothing was saved. Check the model and try again.`,
   modelDeclaration: {

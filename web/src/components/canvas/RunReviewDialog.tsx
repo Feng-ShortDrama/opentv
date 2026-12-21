@@ -18,7 +18,9 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
   const { app, upscale: copy } = useI18n();
   const zh = useAppStore(s => s.locale === 'zh-CN');
   const [selections, setSelections] = useState<Record<string, number>>({});
-  const unresolved = review.rows.filter(r => r.state === 'blocked' && !Object.hasOwn(selections, r.id)).length;
+  const [retries, setRetries] = useState<Record<string, string>>({});
+  const unresolved = review.rows.filter(r => (r.state === 'blocked' && !Object.hasOwn(selections, r.id)) ||
+    (r.upscale?.retry && retries[r.id] !== r.upscale.retry)).length;
   const count = review.rows.filter(r => r.state !== 'reuse').length;
   return (
     <Dialog.Root open onOpenChange={open => { if (!open) finish(); }}>
@@ -33,12 +35,13 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
             </div>
             <div className="otv-modal-body">
               <Dialog.Description className="otv-confirm-description">
-                {review.rows.some(r => r.upscale) ? copy.confirm : zh ? '手动选择只对本次运行生效，画布保留原设置。' : 'Your selections apply to this run only. Canvas settings stay unchanged.'}
+                {!count ? copy.reused : review.rows.some(r => r.upscale) ? copy.confirm : zh ? '手动选择只对本次运行生效，画布保留原设置。' : 'Your selections apply to this run only. Canvas settings stay unchanged.'}
               </Dialog.Description>
               {notices.map((notice, i) => <div key={i} className="otv-run-row-hint">{notice}</div>)}
               {review.rows.map(row => {
                 const selected = Object.hasOwn(selections, row.id);
-                const blocked = row.state === 'blocked' && !selected;
+                const retry = row.upscale?.retry;
+                const blocked = (row.state === 'blocked' && !selected) || (retry && retries[row.id] !== retry);
                 const label = row.state === 'reuse' ? (zh ? '复用成品' : 'Reuse')
                   : blocked ? (zh ? '待处理' : 'Blocked') : (zh ? '将运行' : 'Run');
                 return (
@@ -49,6 +52,13 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
                         <div>{row.upscale.channel} · {row.upscale.host}</div>
                         <div>{copy.image} · {row.upscale.scale}× · {copy.output} {row.upscale.width} × {row.upscale.height} px</div>
                       </>
+                    )}
+                    {retry && (
+                      <label className="otv-run-retry">
+                        <input type="checkbox" checked={retries[row.id] === retry} data-testid="review-retry"
+                          onChange={event => setRetries({ ...retries, [row.id]: event.target.checked ? retry : '' })} />
+                        <span>{copy.retry}</span>
+                      </label>
                     )}
                     {row.reason && (
                       <>
@@ -82,11 +92,13 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
               <Button variant="secondary" size="sm" onClick={() => finish()} data-testid="review-cancel">
                 {zh ? '返回画布' : 'Back to canvas'}
               </Button>
-              <Button variant="primary" size="sm" disabled={unresolved > 0}
-                onClick={() => finish({ signature: review.signature, selections })} data-testid="review-run">
-                {unresolved > 0 ? (zh ? `还有 ${unresolved} 项待处理` : `${unresolved} remaining`)
-                  : zh ? `运行 ${count} 个节点` : `Run ${count} node${count === 1 ? '' : 's'}`}
-              </Button>
+              {count > 0 && (
+                <Button variant="primary" size="sm" disabled={unresolved > 0}
+                  onClick={() => finish({ signature: review.signature, selections, ...(Object.keys(retries).length ? { retries } : {}) })} data-testid="review-run">
+                  {unresolved > 0 ? (zh ? `还有 ${unresolved} 项待处理` : `${unresolved} remaining`)
+                    : zh ? `运行 ${count} 个节点` : `Run ${count} node${count === 1 ? '' : 's'}`}
+                </Button>
+              )}
             </div>
           </Dialog.Popup>
         </Dialog.Viewport>

@@ -1070,12 +1070,12 @@ export function selectMediaModel(
   const atlasHasKey = providers.some(
     (p) => p.kind === 'atlascloud' && p.enabled && Boolean(p.hasApiKey || p.apiKey?.trim()),
   );
-  if (modality === 'image' && mode === 'upscale' && !atlasHasKey && providers.some(p => p.kind === 'runway')) {
-    return models.find(m => m.id === runwayModel.id && m.providerKind === 'runway') ?? runwayModel;
-  }
-  const allModalityModels = models.filter((m) => m.modality === modality && (m.providerKind !== 'runway' || mode === 'upscale'));
-  const availablePool = allModalityModels.filter(isModelAvailable);
   const normalizedMode = (mode ?? '').trim().toLowerCase();
+  const runway = modality === 'image' && normalizedMode === 'upscale' &&
+    providers.some(p => p.kind === 'runway' && p.enabled && (p.hasApiKey || p.apiKey?.trim()));
+  if (runway && !atlasHasKey) return models.find(m => m.id === runwayModel.id && m.providerKind === 'runway') ?? runwayModel;
+  const allModalityModels = models.filter((m) => m.modality === modality && (m.providerKind !== 'runway' || runway));
+  const availablePool = allModalityModels.filter(isModelAvailable);
   const isGenericMode = GENERIC_DEFAULT_MODES.has(normalizedMode);
   const isSpecialized = SPECIALIZED_MEDIA_MODES.has(normalizedMode);
 

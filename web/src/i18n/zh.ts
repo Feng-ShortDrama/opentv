@@ -9,7 +9,7 @@ import { zhStageActors, zhStageRecording } from './stage3d.ts';
 import { openskydiveZh, voiceCompanionZh, voiceLauncherZh } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
-  upscale: { limits: 'Runway 直传单张原图编码后上限为 5 MiB，每边须为 300–8000 像素。请先压缩图片或降低倍率，输出最多 2530 万像素。', confirm: '发送前请核对原图和接收渠道。Runway 可能会收取费用。', image: '原图 1 张', output: '预计输出', setup: '请在设置中单独配置 Runway 密钥并启用渠道，再放大图片。' },
+  upscale: { retry: '上次提交结果不明。我已在 Runway 核对，确认重新提交，可能重复计费。', reused: '已复用全部成品', limits: 'Runway 直传单张原图编码后上限为 5 MiB，每边须为 300–8000 像素。请先压缩图片或降低倍率，输出最多 2530 万像素。', confirm: '发送前请核对原图和接收渠道。Runway 可能会收取费用。', image: '原图 1 张', output: '预计输出', setup: '请在设置中单独配置 Runway 密钥并启用渠道，再放大图片。' },
   invalidScultaOutput: (format: string) => `生成的 ${format} 文件格式无效，未保存。请检查建模工具版本后重试。`,
   emptyScultaOutput: (format: string) => `生成的 ${format} 文件为空，未保存。请检查模型后重试。`,
   modelDeclaration: {

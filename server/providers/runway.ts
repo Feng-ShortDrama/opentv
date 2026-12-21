@@ -1,6 +1,6 @@
 import { compatibleFetch } from './compatible.ts';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { NodeValidationError } from '../../shared/node-validation.ts';
@@ -8,12 +8,13 @@ import { runwayModel, runwayUpscaler, runwayUrl, type UpscaleReview } from '../.
 import type { ProviderConfig } from '../../shared/types.ts';
 import { probeImageBufferDimensions } from '../media/image-dimensions.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
+import { readBoundedResponse } from '../projects/prism-templates.ts';
+import { receiptPath, RejectedSubmission, releaseFailedTask, reviewRetry, submitOnce, unknownOrder } from './runway-orders.ts';
 import type { ImageGenerationRequest } from './store.ts';
 
 const limit = 5 * 1024 * 1024;
 const tooLarge = 'Compress the image to fit the 5 MiB encoded data URI limit.';
 const check = 'Review the Runway channel, scale and one source image.';
-const unknownOrder = 'Submission unconfirmed. Check Runway before starting a new task.';
 const hash = (values: unknown[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 
 export function runwayProvider(providers: ProviderConfig[], model?: string, providerId?: string) {
@@ -37,11 +38,16 @@ export async function runwayInput(provider: ProviderConfig, files: (string | Buf
   const file = files?.[0];
   if (files?.length !== 1 || typeof file !== 'string' || !path.isAbsolute(file) ||
       !runwayModel.capabilities?.outscales?.includes(scale)) throw new NodeValidationError(check);
-  if ((await stat(file)).size > limit * 3 / 4) throw new NodeValidationError(tooLarge, 'upscale_invalid_spec');
-  const bytes = await readFile(file, { signal });
+  const missing = (): never => {
+    signal?.throwIfAborted();
+    throw new NodeValidationError('Check the source file before running.', 'media_input_missing');
+  };
+  if ((await stat(file).catch(missing)).size > limit * 3 / 4) throw new NodeValidationError(tooLarge, 'upscale_invalid_spec');
+  const bytes = await readFile(file, { signal }).catch(missing);
   const prefix = 'data:' + mime(bytes) + ';base64,';
   if (prefix.length + Math.ceil(bytes.length / 3) * 4 > limit) throw new NodeValidationError(tooLarge, 'upscale_invalid_spec');
   const dims = probeImageBufferDimensions(bytes);
+  const swapped = dims?.width !== probeImageBufferDimensions(bytes, false)?.width;
   if (!dims || Math.min(dims.width, dims.height) < 300 || Math.max(dims.width, dims.height) > 8000 ||
       dims.width * dims.height * scale ** 2 > 25_300_000) {
     throw new NodeValidationError('Use 300–8000 px per side and at most 25.3 MP after scaling.', 'upscale_invalid_spec');
@@ -49,7 +55,7 @@ export async function runwayInput(provider: ProviderConfig, files: (string | Buf
   await validateProviderMediaInput(bytes, 'image', { signal });
   const source = createHash('sha256').update(bytes).digest('hex');
   const binding = hash([provider.name, provider.updatedAt, provider.baseUrl, source, scale]);
-  return { bytes, prefix, source, review: { binding, channel: provider.name, host: new URL(runwayUrl).host,
+  return { bytes, prefix, swapped, source, review: { binding, channel: provider.name, host: new URL(runwayUrl).host,
     scale, width: dims.width * scale, height: dims.height * scale } };
 }
 
@@ -57,18 +63,38 @@ export function runwayOrder(ids: string[], source: string, scale: number) {
   return hash([...ids, source, scale]);
 }
 
+export async function reviewRunway(config: string, provider: ProviderConfig, ids: string[], file: string, scale?: number) {
+  const { review, source } = await runwayInput(provider, [file], scale);
+  const order = runwayOrder(ids, source, review.scale);
+  if (!provider.apiKey) throw new NodeValidationError(check);
+  const retry = await reviewRetry(receiptPath(config, order, provider.apiKey));
+  return { ...review, order, retry };
+}
+
 async function request(key: string, route: string, signal?: AbortSignal, body?: string) {
+  let response;
   try {
-    const response = await compatibleFetch(runwayUrl + route, {
+    response = await compatibleFetch(runwayUrl + route, {
       method: body ? 'POST' : 'GET', body, redirect: 'error',
       headers: { Authorization: 'Bearer ' + key, 'X-Runway-Version': '2024-11-06', 'Content-Type': 'application/json' },
       signal: AbortSignal.any([AbortSignal.timeout(60_000), ...(signal ? [signal] : [])]),
     });
-    if (response.ok) return await response.json();
+  } catch (cause) {
+    signal?.throwIfAborted();
+    if (route === '/organization') throw new Error('Runway connection failed.', { cause });
+    throw new Error(body ? unknownOrder : 'Check the Runway task or channel settings.');
+  }
+  if (!response.ok) {
+    const message = 'Runway HTTP ' + response.status;
+    if (body && [400, 401, 402, 403, 413, 415, 422, 429].includes(response.status)) throw new RejectedSubmission(message);
+    throw new Error(body ? unknownOrder : message);
+  }
+  try {
+    return await response.json();
   } catch {
     signal?.throwIfAborted();
+    throw new Error(body ? unknownOrder : 'Invalid Runway response.');
   }
-  throw new Error(body ? unknownOrder : 'Check the Runway task or channel settings.');
 }
 
 export async function testRunway(baseUrl?: string, key?: string) {
@@ -77,41 +103,16 @@ export async function testRunway(baseUrl?: string, key?: string) {
   return [runwayModel];
 }
 
-async function taskId(directory: string, order: string, key: string, body: string, req: ImageGenerationRequest) {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const receipt = path.join(directory, order);
-  const valid = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
-  // An empty receipt reserves the paid POST even across process restarts and ambiguous timeouts.
-  try {
-    await writeFile(receipt, '', { flag: 'wx', mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    const id = await readFile(receipt, 'utf8');
-    if (!valid(id)) throw new Error(unknownOrder);
-    return id;
-  }
-  try {
-    req.signal?.throwIfAborted();
-    if (!req.beforeDispatch) throw new NodeValidationError(check);
-    await req.beforeDispatch();
-  } catch (error) {
-    await unlink(receipt);
-    throw error;
-  }
-  const result = await request(key, '/image_upscale', req.signal, body);
-  if (!valid(result?.id)) throw new Error(unknownOrder);
-  await writeFile(receipt, result.id);
-  return result.id;
-}
-
-async function download(url: unknown, expected: UpscaleReview, signal?: AbortSignal) {
+async function download(url: unknown, expected: UpscaleReview, swapped: boolean, signal: AbortSignal) {
   try {
     if (typeof url !== 'string' || new URL(url).protocol !== 'https:') throw new Error();
-    const response = await compatibleFetch(url, { redirect: 'error', signal });
-    if (!response.ok || Number(response.headers.get('content-length')) > 128 * 1024 * 1024) throw new Error();
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const response = await compatibleFetch(url, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]) });
+    if (!response.body) throw new Error();
+    const buffer = await readBoundedResponse(response, 128 * 1024 * 1024);
     const dims = probeImageBufferDimensions(buffer);
-    if (dims?.width !== expected.width || dims.height !== expected.height) throw new Error();
+    // Some encoders align to an 8-pixel grid. Only rotated JPEGs have two valid axis orders.
+    const matches = (w: number, h: number) => dims && Math.abs(dims.width - w) < 8 && Math.abs(dims.height - h) < 8;
+    if (!matches(expected.width, expected.height) && !(swapped && matches(expected.height, expected.width))) throw new Error();
     await validateProviderMediaInput(buffer, 'image', { signal });
     return { buffer, mimeType: mime(buffer) };
   } catch {
@@ -124,16 +125,26 @@ export async function upscale(req: ImageGenerationRequest, provider: ProviderCon
   const expected = req.upscaleReview;
   if (!expected || !/^[a-f0-9]{64}$/.test(expected.order) || !provider.apiKey ||
       req.mode !== 'upscale' || req.resolution !== undefined || req.consistencyImagePaths?.length) throw new NodeValidationError(check);
-  const { bytes, prefix, review } = await runwayInput(provider, req.referenceImages, req.outscale, req.signal);
+  const { bytes, prefix, review, swapped } = await runwayInput(provider, req.referenceImages, req.outscale, req.signal);
   if (review.binding !== expected.binding) throw new NodeValidationError(check);
   const body = JSON.stringify({ model: runwayUpscaler, scaleFactor: review.scale, imageUri: prefix + bytes.toString('base64') });
-  const id = await taskId(path.join(path.dirname(configPath), 'runway-orders'), expected.order, provider.apiKey, body, req);
+  const key = provider.apiKey;
+  const receipt = receiptPath(configPath, expected.order, key);
+  const id = await submitOnce(receipt, expected.retry, async () => {
+    req.signal?.throwIfAborted();
+    if (!req.beforeDispatch) throw new NodeValidationError(check);
+    await req.beforeDispatch();
+    req.signal?.throwIfAborted();
+  }, async () => (await request(key, '/image_upscale', req.signal, body))?.id);
   const signal = AbortSignal.any([AbortSignal.timeout(15 * 60_000), ...(req.signal ? [req.signal] : [])]);
   for (;;) {
     const task = await request(provider.apiKey, '/tasks/' + id, signal);
     if (task?.id === id && task.status === 'SUCCEEDED' && Array.isArray(task.output) && task.output.length === 1) {
-      const output = await download(task.output[0], expected, signal);
+      const output = await download(task.output[0], expected, swapped, signal);
       return { modelId: runwayModel.id, providerId: provider.id, predictionId: id, estimatedCostUsd: 0, outputs: [output] };
+    }
+    if (task?.id === id && ['FAILED', 'CANCELED', 'CANCELLED'].includes(task.status)) {
+      await releaseFailedTask(receipt, id);
     }
     if (task?.id !== id || !['PENDING', 'THROTTLED', 'RUNNING'].includes(task.status)) {
       throw new Error('Check the Runway task status.');

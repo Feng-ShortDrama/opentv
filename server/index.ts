@@ -1574,7 +1574,7 @@ export async function createServer(
       (n.data.model?.startsWith('opendesign:') || n.data.providerId === 'opendesign-account'))) {
       throw new NodeValidationError('模型列表加载失败，请重新检查。 Refresh the model list and try again.');
     }
-    const review = await reviewRun(store, projectId, canvasId, scope, revision, models, id => canReadProject(c, id), await providers.listProviders());
+    const review = await reviewRun(store, projectId, canvasId, scope, revision, models, id => canReadProject(c, id), providers);
     return { review, models };
   }
 

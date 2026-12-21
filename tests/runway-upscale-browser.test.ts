@@ -63,6 +63,19 @@ test('HD Image Upscale switches a batch to one Runway image and confirms the rea
     assert.deepEqual(calls, []);
     const saved = (await store.getCanvas(project.id, canvas.id)).nodes[0].data;
     assert.deepEqual([saved.providerId, saved.batchCount, saved.resolution, saved.outscale], ['runway', 1, undefined, 4]);
+    // Simulate a lost response to an approved POST, then reopen review on the same image.
+    await click('[data-testid="dock-run-btn"]');
+    await click('[data-testid="review-run"]');
+    await page.waitForFunction(() => !document.querySelector('[data-testid="run-review"]'));
+    await page.waitForFunction(() => document.querySelector('.react-flow__node')?.textContent?.includes('unconfirmed'));
+    await click('[data-testid="dock-run-btn"]');
+    await page.waitForSelector('[data-testid="review-retry"]', { visible: true });
+    const disabled = () => page.$eval('[data-testid="review-run"]', el => (el as HTMLButtonElement).disabled);
+    assert.equal(await disabled(), true);
+    await click('[data-testid="review-retry"]');
+    assert.equal(await disabled(), false);
+    await click('[data-testid="review-cancel"]');
+    assert.equal(calls.length, 1);
   } finally {
     await page.close();
   }

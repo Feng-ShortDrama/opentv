@@ -17,6 +17,7 @@ export interface RunRow {
   label: string;
   state: 'reuse' | 'run' | 'blocked' | 'confirm';
   upscale?: UpscaleReview;
+  reusedUpscale?: true;
   reason?: 'spec' | 'reference';
   current?: string;
   aspectRatios?: string[];
@@ -30,6 +31,7 @@ export interface RunConfirmation {
   signature: string;
   // The client can only choose indices from the server's current list.
   selections: Record<string, number>;
+  retries?: Record<string, string>;
 }
 
 export function reviewModel(node: CanvasNode, models: readonly ModelDescriptor[]) {

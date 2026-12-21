@@ -1,5 +1,5 @@
 import { runwayModel, runwayUrl, usesRunway, type UpscaleReview } from '../../shared/runway.ts';
-import { runwayProvider, testRunway, upscale } from './runway.ts';
+import { reviewRunway, runwayProvider, testRunway, upscale } from './runway.ts';
 import type { NodeModelValidationContext, ProviderGatewayLike } from '../workflows/executor.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
 import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
@@ -333,13 +333,9 @@ const MODALITY_ZH: Record<ModelModality, string> = {
 };
 
 export function providerNeedsApiKey(provider: ProviderConfig): boolean {
-  if (provider.kind === 'runway' || provider.kind === 'atlascloud' || provider.kind === 'fal' || provider.kind === 'wavespeed') {
-    return !provider.apiKey?.trim();
-  }
-  if (provider.kind === 'openai-compatible' && requiresCompatibleKey(provider.id, provider.baseUrl)) {
-    return !provider.apiKey?.trim();
-  }
-  return false;
+  const required = ['runway', 'atlascloud', 'fal', 'wavespeed'].includes(provider.kind) ||
+    (provider.kind === 'openai-compatible' && requiresCompatibleKey(provider.id, provider.baseUrl));
+  return required && !provider.apiKey?.trim();
 }
 
 export function isByokProviderReady(provider: ProviderConfig): boolean {
@@ -894,9 +890,13 @@ export class ProviderService {
     return provider.apiKey?.trim() || (provider.kind === 'openai-compatible' ? '' : undefined);
   }
 
+  async reviewRunway(ids: string[], file: string, model?: string, providerId?: string, scale?: number) {
+    return reviewRunway(this.configPath, runwayProvider(await this.loadInternalProviders(), model, providerId), ids, file, scale);
+  }
+
   async listProviderDiagnostics() {
     return (await this.loadInternalProviders()).map(({ kind, enabled, apiKey, baseUrl }) => ({
-      kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video'].includes(kind)
+      kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video', 'runway'].includes(kind)
         ? kind : 'unknown',
       enabled: enabled === true,
       hasApiKey: isConfigured(apiKey),
@@ -1127,7 +1127,7 @@ export class ProviderService {
                   : 'openai-compatible');
 
       const nextBaseUrl = (input.baseUrl ?? prev?.baseUrl)?.trim() || undefined;
-      if (kind === 'runway' && (id !== 'runway' || nextBaseUrl !== runwayUrl)) throw new Error('Invalid Runway endpoint.');
+      if ((id === 'runway') !== (kind === 'runway') || (kind === 'runway' && nextBaseUrl !== runwayUrl)) throw new Error('Invalid Runway endpoint.');
       const rebound = prev && (kind !== prev.kind || nextBaseUrl !== (prev.baseUrl?.trim() || undefined));
       if (rebound && (prev?.apiKey?.trim() || hasEncryptedKey(stored)) && input.apiKey === undefined) {
         throw new MissingProviderCredentialsError(
