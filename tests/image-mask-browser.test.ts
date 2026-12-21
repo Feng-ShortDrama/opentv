@@ -60,12 +60,17 @@ for (const locale of ['zh-CN', 'en-US'] as const) test('image mask upload, previ
   const row = '.otv-image-mask';
   const upload = await page.waitForSelector(row + ' input[type=file]');
   assert.match(await page.$eval(row, el => el.textContent!), /Studio · studio.invalid/);
-  const saved = () => page.waitForResponse(res => res.url().endsWith('/canvases/' + canvas.id) &&
-    res.request().method() === 'PUT' && res.ok());
+  const saved = (withMask: boolean) => page.waitForResponse(res => {
+    if (!res.url().endsWith('/canvases/' + canvas.id) || res.request().method() !== 'PUT' || !res.ok()) return false;
+    const sent: typeof canvas = JSON.parse(res.request().postData() ?? '{}');
+    const target = sent.nodes?.find(item => item.id === node.id);
+    return !!target && Boolean(target.data.imageMask) === withMask;
+  });
   const file = path.join(home, 'mask.png');
   await writeFile(file, scene(true));
+  await page.waitForFunction(sel => (document.querySelector(sel) as HTMLImageElement)?.naturalWidth === 200, {}, row + ' > img');
   const input = await upload!.toElement('input');
-  const attached = saved();
+  const attached = saved(true);
   await input.uploadFile(file);
   const preview = row + ' button img';
   await page.waitForSelector(preview);
@@ -90,7 +95,7 @@ for (const locale of ['zh-CN', 'en-US'] as const) test('image mask upload, previ
   const disclosure = await answerAppConfirmation(page, 'cancel');
   assert.match(disclosure, /Studio · studio.invalid/);
   assert.match(disclosure, /1.*0.*1.*1/);
-  const cleared = saved();
+  const cleared = saved(false);
   await page.click(row + ' button:last-of-type');
   await cleared;
   assert.equal(await readMask(), undefined);

@@ -384,6 +384,7 @@ test('each masked edit checks dispatch once and stops on redirects, 404, 5xx or 
     if (url.endsWith('/models')) return Response.json({ data: [{ id: model }] });
     assert.equal(url, endpoint + '/images/edits');
     assert.equal(init.redirect, 'error');
+    assert.ok(init.body instanceof FormData && init.body.has('mask'));
     events.push('post');
     if (events.length === 8) throw new DOMException('timeout', 'TimeoutError');
     return new Response('sensitive material', { status: [307, 404, 503][events.length / 2 - 1] });
