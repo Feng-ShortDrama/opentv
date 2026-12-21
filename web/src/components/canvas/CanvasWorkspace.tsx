@@ -227,11 +227,16 @@ function getPointerClientCoords(ev: MouseEvent | TouchEvent): { clientX: number;
   return null;
 }
 
+function isEditableTarget(target: EventTarget | null) {
+  return target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable);
+}
+
 const CanvasInner: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const checkingDraft = useAppStore(isCanvasDraftChecking);
+  const videoEditorOpen = useAppStore((s) => s.modal?.kind === 'video-editor');
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
@@ -1463,16 +1468,7 @@ const CanvasInner: React.FC = () => {
 
     const onAutoLayoutEv = () => handleAutoLayout();
     const onKeyDown = (ev: KeyboardEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
+      if (isEditableTarget(ev.target)) return;
       if (ev.code === 'Space' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
         ev.preventDefault();
         setSpacePanning(true);
@@ -1570,16 +1566,7 @@ const CanvasInner: React.FC = () => {
     };
 
     const onPaste = (ev: ClipboardEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
+      if (isEditableTarget(ev.target)) return;
       const files = Array.from(ev.clipboardData?.files ?? []);
       if (files.length === 0 || !stageRef.current) return;
       ev.preventDefault();
@@ -2040,6 +2027,15 @@ const CanvasInner: React.FC = () => {
         onDragOver={handleCanvasDragOver}
         onDragLeave={handleCanvasDragLeave}
         onDrop={handleCanvasDrop}
+        onKeyDown={(event) => {
+          if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+          // React Flow listens on document even when a control already handled the key.
+          const target = event.target;
+          if (isEditableTarget(target) || (target instanceof Element &&
+            target.closest('button, [role="button"], [role="textbox"]'))) {
+            event.stopPropagation();
+          }
+        }}
         onDoubleClick={(e) => {
           const el = e.target as HTMLElement;
           if (
@@ -2107,7 +2103,7 @@ const CanvasInner: React.FC = () => {
           }}
           connectOnClick={false}
           connectionDragThreshold={5}
-          deleteKeyCode={checkingDraft ? null : ['Backspace', 'Delete']}
+          deleteKeyCode={checkingDraft || videoEditorOpen ? null : ['Backspace', 'Delete']}
           onPaneClick={(e) => {
             dismissCanvasMenus();
             selectNode(null);
