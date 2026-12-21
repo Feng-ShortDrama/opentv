@@ -420,3 +420,112 @@ test('invalid default frame specs never start a planned upstream image', async t
   await assert.rejects(run(), { code: 'video_flf_missing_last_frame' });
   assert.equal(generate.mock.callCount(), 0);
 });
+
+for (const status of ['FAILED', 'CANCELLED']) {
+  test('Runway regression: ' + status + ' releases the same submission key', async t => {
+    const tasks = new Map();
+    let posts = 0;
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      if (init.method === 'POST') return Response.json({ id: 'job-' + ++posts });
+      if (url.endsWith('/job-1')) return Response.json({ id: 'job-1', status });
+      if (url.endsWith('/job-2')) return Response.json({ id: 'job-2', status: 'SUCCEEDED', output: ['https://cdn.example/out'] });
+      return new Response(VALID_MP4_BUFFER);
+    });
+    const run = () => generateCompatibleVideo({ ...options, idempotencyKey: 'retry' }, tasks);
+    await assert.rejects(run(), /generation failed/);
+    assert.equal((await run()).predictionId, 'job-2');
+    assert.equal(posts, 2);
+  });
+}
+
+test('Runway regression: restart resumes the accepted job and refreshes an interrupted download without POST', async t => {
+  const { service, project, canvas, node, executor, store } = await frameCase(t);
+  const { providerId, baseUrl } = channel;
+  await service.upsertProvider({ id: providerId, baseUrl: 'HTTPS://API.DEV.RUNWAYML.COM:443/v1/', apiKey: options.apiKey });
+  const controller = new AbortController();
+  const calls: string[] = [];
+  const responses = [
+    Response.json({ id: 'clip' }), Response.json({ id: 'clip', status: 'RUNNING' }),
+    Response.json({ id: 'clip', status: 'SUCCEEDED', output: ['https://cdn.example/old'] }), new Response(null, { status: 503 }),
+    Response.json({ id: 'clip', status: 'SUCCEEDED', output: ['https://cdn.example/new'] }), new Response(VALID_MP4_BUFFER),
+  ];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push((init.method ?? 'GET') + ' ' + url);
+    if (init.method === 'POST') controller.abort();
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get('X-Runway-Version'), url.startsWith(baseUrl) ? '2024-11-06' : null);
+    assert.equal(headers.has('Authorization'), url.startsWith(baseUrl));
+    return responses.shift()!;
+  });
+  await assert.rejects(executor.runNode(project.id, canvas.id, node.id, { signal: controller.signal }));
+  const current = async () => (await store.getProject(project.id)).videoOrders?.[0];
+  const order = await current();
+  assert.ok(order, 'Runway acceptance must survive cancellation');
+  assert.deepEqual(order.compatible, { providerId, protocol: 'runway-video' });
+  assert.equal(order.status, 'pending');
+  assert.equal(order.taskId, 'clip');
+  const recover = () => new WorkflowExecutor(new ProjectStore(path.dirname(service.configPath)),
+    createWorkflowProviderAdapter(new ProviderService(service.configPath))).recoverVideoOrder(project.id, order.id);
+  await service.upsertProvider({ id: providerId, apiKey: 'changed' });
+  await assert.rejects(recover(), { name: 'VideoRecoveryAccessError' });
+  assert.equal(calls.length, 1);
+  await service.upsertProvider({ id: providerId, apiKey: options.apiKey, baseUrl });
+  assert.equal((await recover()).status, 'pending');
+  await assert.rejects(recover(), /download failed .*503/);
+  assert.equal((await current())?.status, 'succeeded');
+  assert.doesNotMatch(JSON.stringify(await current()), /cdn\.example|fixture/);
+  assert.equal((await recover()).status, 'saved');
+  assert.equal((await recover()).status, 'saved');
+  assert.equal((await store.getCanvas(project.id, canvas.id)).nodes[0].data.takeHistory?.length, 1);
+  const lookup = 'GET ' + baseUrl + 'tasks/clip';
+  assert.deepEqual(calls, ['POST ' + baseUrl + 'image_to_video', lookup, lookup, 'GET https://cdn.example/old', lookup, 'GET https://cdn.example/new']);
+});
+
+test('Runway regression: a batch saves the first take before the second lookup fails', async t => {
+  const { store, project, canvas, node, executor } = await frameCase(t);
+  await store.updateNode(project.id, canvas.id, node.id, { data: { batchCount: 2 } });
+  let posts = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') return Response.json({ id: 'job-' + ++posts });
+    if (url.endsWith('/job-1')) return Response.json({ id: 'job-1', status: 'SUCCEEDED', output: ['https://cdn.example/one'] });
+    if (url.endsWith('/job-2')) throw new Error('interrupted lookup');
+    return new Response(VALID_MP4_BUFFER);
+  });
+  await assert.rejects(executor.runNode(project.id, canvas.id, node.id), /interrupted lookup/);
+  const orders = (await store.getProject(project.id)).videoOrders;
+  assert.deepEqual(orders?.map(o => [o.taskId, o.status]), [['job-1', 'saved'], ['job-2', 'pending']]);
+  assert.equal((await store.getCanvas(project.id, canvas.id)).nodes[0].data.takeHistory?.length, 1);
+});
+
+for (const pinned of [true, false]) {
+  test('Runway regression: empty catalog resolves ' + (pinned ? 'a prefixed default' : 'a unique bare ID'), async t => {
+    const { service, node } = await frameCase(t);
+    await service.upsertProvider({ id: channel.providerId, defaultVideoModel: '  ' + channel.providerId + '/' + model + '  ' });
+    const providers = await service.listProviders();
+    const data = { ...node.data, providerId: pinned ? channel.providerId : undefined, model: pinned ? '' : model };
+    const result = evaluateCanvasNodeAvailability({ node: { ...node, data }, models: [], providers, accountStatus: null,
+      modelsLoaded: false, modelWarnings: [], forExecution: true, isZh: false });
+    assert.equal(result.ready, true);
+    assert.equal(result.videoSpec?.durationSec, 4);
+    if (!pinned) {
+      const other = { ...providers.find(p => p.id === channel.providerId)!, id: 'other', baseUrl: 'https://other.example/v1' };
+      const specs = { [node.id]: { durationSec: 5, resolution: '720p' } };
+      assert.deepEqual(videoSettingChanges([{ ...node, data }], specs, { models: [], providers: [...providers, other] }), []);
+    }
+  });
+}
+
+test('Runway regression: an unrelated compatible channel does not tighten default Atlas video specs', async t => {
+  const { service, adapter, node } = await frameCase(t);
+  const provider = { id: 'atlascloud', kind: 'atlascloud' as const, enabled: true, name: 'AtlasCloud', hasApiKey: true };
+  const atlas = { ...descriptor, providerId: provider.id, providerKind: provider.kind, id: 'atlas-clip', compatible: undefined };
+  t.mock.method(service, 'resolveModel', async () => ({ provider, model: atlas }));
+  t.mock.method(service, 'listProviders', async () => [provider, {
+    id: 'text', kind: 'openai-compatible', enabled: true, name: 'Text', baseUrl: 'https://text.example/v1',
+  }]);
+  const data = { ...node.data, providerId: undefined, model: '', durationSec: 5 };
+  const contexts = new Map([[node.id, { mode, videoInputs: { image: 'first.png', lastImage: 'last.png', referenceImages: [] } }]]);
+  await adapter.validateMediaBindings([{ ...node, data }], undefined, contexts);
+  await assert.rejects(adapter.validateMediaBindings([{ ...node, data: { ...data, model: atlas.id } }], undefined, contexts),
+    { name: 'ModelUnavailableError' });
+});

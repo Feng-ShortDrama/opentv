@@ -53,9 +53,18 @@ export function runwayDuration(data: CanvasNode['data'], models: readonly ModelD
   const video = compatibleVideoModel(models, raw, data.providerId);
   if (video) return video.compatible?.protocol === 'runway-video' ? video.capabilities?.defaultDuration : undefined;
   const prefix = raw?.includes('/') ? raw.split('/')[0] : undefined;
-  const pinned = providers.find(p => p.id === (data.providerId || prefix));
+  let providerId = data.providerId || prefix;
+  if (!providerId && raw && !models.length) {
+    // Only infer an unpinned channel from a unique saved video binding while discovery loads.
+    const saved = providers.filter(p => p.enabled).flatMap(p => (p.customModels ?? []).map(m => ({
+      ...m, providerId: p.id, providerKind: p.kind,
+    })));
+    providerId = compatibleVideoModel(saved, raw)?.providerId;
+  }
+  const pinned = providers.find(p => p.id === providerId);
   if (pinned?.kind !== 'openai-compatible' || !pinned.baseUrl) return;
-  const id = raw && prefix === pinned.id ? raw.slice(prefix.length + 1) : raw || pinned.defaultVideoModel;
+  const selected = raw || pinned.defaultVideoModel?.trim();
+  const id = selected?.startsWith(pinned.id + '/') ? selected.slice(pinned.id.length + 1) : selected;
   if (!id) return;
   const manual = pinned.customModels?.find(m => m.id === id || m.aliases?.some(a => a.toLowerCase() === id.toLowerCase()));
   if (compatibleVideoProtocol(pinned.id, pinned.baseUrl, manual?.id ?? id) === 'runway-video') {

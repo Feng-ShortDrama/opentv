@@ -7,7 +7,7 @@ import { readBoundedResponse } from '../projects/prism-templates.ts';
 import { compatHeaders, compatibleFetch, readCompatibleImage } from './compatible.ts';
 import type { VideoGenerationRequest } from './store.ts';
 import { lookupVideoJob } from './video-lookup.ts';
-import { isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
+import { acceptedVideo, isSubmissionRejected, submitVideoOnce, type VideoLookup, type VideoSubmissions } from './video-submission.ts';
 
 type Options = VideoGenerationRequest & {
   model: string; providerId: string; descriptor: ModelDescriptor; baseUrl: string; apiKey: string;
@@ -58,6 +58,9 @@ async function framePayload(opts: Options) {
   });
 }
 
+const version = { 'X-Runway-Version': '2024-11-06' };
+const taskId = /^[a-zA-Z0-9_-]+$/;
+
 async function task(response: Response, signal: AbortSignal, rejected?: () => void) {
   if (!response.ok) {
     if (isSubmissionRejected(response.status)) rejected?.();
@@ -70,7 +73,7 @@ async function task(response: Response, signal: AbortSignal, rejected?: () => vo
     if (error instanceof TypeError && error.cause) throw error;
     throw new Error('Invalid Runway task response.');
   });
-  if (typeof job?.id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(job.id)) throw new Error('Invalid Runway task ID.');
+  if (typeof job?.id !== 'string' || !taskId.test(job.id)) throw new Error('Invalid Runway task ID.');
   return job as { id: string; status?: string; output?: unknown };
 }
 
@@ -80,7 +83,6 @@ export async function generateRunwayVideo(opts: Options, tasks: VideoSubmissions
   const body = await framePayload(opts);
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) throw new Error('Install FFmpeg before generating Runway videos.');
-  const version = { 'X-Runway-Version': '2024-11-06' };
   // Equivalent spellings of the same origin must share the uncertain-submission guard.
   const base = new URL(opts.baseUrl).href.replace(/\/+$/, '');
   signal.throwIfAborted();
@@ -93,11 +95,19 @@ export async function generateRunwayVideo(opts: Options, tasks: VideoSubmissions
     });
     return (await task(response, signal, rejected)).id;
   });
+  return acceptedVideo(opts, tasks, 'runway-video', id, signal, context => lookupRunwayVideo(context, id, ffmpeg));
+}
+
+export async function lookupRunwayVideo(opts: VideoLookup, id: string, ffmpeg: string) {
+  if (!taskId.test(id)) throw new Error('Invalid Runway task ID.');
+  const { signal } = opts;
+  const statusUrl = new URL(opts.baseUrl).href.replace(/\/+$/, '') + '/tasks/' + id;
   for (;;) {
-    const job = await lookupVideoJob(base + '/tasks/' + id, opts.apiKey, signal, 5000, 60_000,
-      response => task(response, signal), false, version);
+    const job = await lookupVideoJob(statusUrl, opts.apiKey, signal, 5000, 60_000,
+      response => task(response, signal), opts.once, version);
     if (job.id !== id) throw new Error('Mismatched Runway task ID.');
     if (job.status === 'SUCCEEDED') {
+      await opts.update('succeeded');
       const output = Array.isArray(job.output) ? job.output[0] : undefined;
       const url = typeof output === 'string' && URL.parse(output);
       if (!url || url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid Runway output URL.');
@@ -110,9 +120,11 @@ export async function generateRunwayVideo(opts: Options, tasks: VideoSubmissions
       }
       const buffer = await readBoundedResponse(response, 256 * 1024 * 1024);
       await validateMp4Buffer(buffer, ffmpeg, signal);
-      return { predictionId: id, outputs: [{ buffer, mimeType: 'video/mp4' }] };
+      return buffer;
     }
     if (job.status === 'FAILED' || job.status === 'CANCELLED') {
+      await opts.update('failed');
+      if (opts.once) return;
       const error = new Error('Runway video generation failed or was cancelled.');
       opts.onTerminalError?.(error);
       throw error;
@@ -120,6 +132,7 @@ export async function generateRunwayVideo(opts: Options, tasks: VideoSubmissions
     if (job.status !== 'PENDING' && job.status !== 'THROTTLED' && job.status !== 'RUNNING') {
       throw new Error('Unknown Runway task status.');
     }
+    if (opts.once) return;
     await opts.onProgress?.(job.status);
     await delay(5000, undefined, { signal });
   }

@@ -242,7 +242,7 @@ async function lookupOpenAIVideo(opts: VideoLookup, id: string, ffmpeg: string, 
 }
 
 // A recovery is a single status check, never catalog resolution or a new submission.
-// Signed URLs expire, so Agnes and Ark fetch a fresh URL even for settled tasks.
+// Signed URLs expire, so Agnes, Ark and Runway fetch a fresh URL even for settled tasks.
 export async function recoverCompatibleVideo(
   order: VideoOrder, provider: ProviderConfig | undefined, tasks: VideoSubmissions, update: VideoOrderUpdate, signal?: AbortSignal,
 ) {
@@ -266,6 +266,10 @@ export async function recoverCompatibleVideo(
     },
   };
   if (compatible.protocol === 'ark-video') return lookupArkVideo(opts, taskId, ffmpeg);
+  if (compatible.protocol === 'runway-video') {
+    const { lookupRunwayVideo } = await import('./runway-video.ts');
+    return lookupRunwayVideo(opts, taskId, ffmpeg);
+  }
   if (compatible.protocol === 'agnes-video') {
     const { lookupAgnesVideo } = await import('./agnes-video.ts');
     return lookupAgnesVideo(opts, taskId, ffmpeg);

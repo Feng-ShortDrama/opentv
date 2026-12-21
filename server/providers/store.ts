@@ -3512,7 +3512,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           });
           if (inputs) checkCompatibleLimits(model, inputs);
           // Account requests validate the confirmed settings against the final gateway payload.
-          if (checkVideoSpecs && provider.kind !== 'opendesign-account' && videoChoices(data, model).length) {
+          if (checkVideoSpecs && (rawModel || provider.kind === 'openai-compatible') &&
+              provider.kind !== 'opendesign-account' && videoChoices(data, model).length) {
             throw new ModelUnavailableError(model.id, '当前镜头的时长或分辨率不受支持，请先选择兼容规格。 Choose a supported duration and resolution.');
           }
           continue;
