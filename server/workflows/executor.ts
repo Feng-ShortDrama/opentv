@@ -73,11 +73,7 @@ import { emitEvent, type WorkflowOutcome } from '../events.ts';
 import { buildEditorSrt, ffmpegMedia, type MediaProbeResult } from '../media/ffmpeg.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
 import { assertValidMediaInputs, type MediaInputCheckItem } from '../media/validate-media.ts';
-import {
-  type AudioModelSource,
-  prepareAudioModelUpdate,
-  reconcileAudioNodeModelUpdate,
-} from '../projects/account-models.ts';
+import { type AudioModelSource, prepareAudioModelUpdate, reconcileAudioNodeModelUpdate } from '../projects/account-models.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
 import type { TrackingCaller, TrackingRunScope } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
@@ -4313,7 +4309,8 @@ export class WorkflowExecutor {
               {
                 guarded,
                 canAccessProject: options.canAccessProject,
-                upscales: options.upscales, expectedVideoSpecs: options.expectedVideoSpecs,
+                upscales: options.upscales,
+                expectedVideoSpecs: options.expectedVideoSpecs,
                 checkLogin: options.checkLogin,
                 onRejected: (_rev, failedCanvas) => {
                   rejected = true;

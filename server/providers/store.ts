@@ -1,5 +1,4 @@
 import { runwayModel, runwayProviderId, runwayUrl, usesRunway, type UpscaleReview } from '../../shared/runway.ts';
-import { reviewRunway, runwayProvider, testRunway, upscale } from './runway.ts';
 import type { NodeModelValidationContext, ProviderGatewayLike } from '../workflows/executor.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
 import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
@@ -892,6 +891,7 @@ export class ProviderService {
   }
 
   async reviewRunway(ids: string[], file: string, model?: string, providerId?: string, scale?: number) {
+    const { reviewRunway, runwayProvider } = await import('./runway.ts');
     return reviewRunway(this.configPath, runwayProvider(await this.loadInternalProviders(), model, providerId), ids, file, scale);
   }
 
@@ -1362,7 +1362,7 @@ export class ProviderService {
       let models: ModelDescriptor[];
       let catalogError: unknown;
       if (provider.kind === 'runway') {
-        models = await testRunway(baseUrl, apiKey);
+        models = await (await import('./runway.ts')).testRunway(baseUrl, apiKey);
       } else if (provider.kind === 'atlascloud') {
         if (!input.catalogOnly && input.apiKey === undefined) return testAtlasCloudConnection({ baseUrl, apiKey });
         try {
@@ -1697,7 +1697,7 @@ export class ProviderService {
     checkSavedKey(providers, explicitProviderId);
     if (usesRunway({ model: rawId, providerId: explicitProviderId })) {
       if (fallbackModality !== 'image') throw new NodeValidationError('Runway only supports image upscale.');
-      return { model: runwayModel, provider: runwayProvider(providers, rawId, explicitProviderId) };
+      return { model: runwayModel, provider: (await import('./runway.ts')).runwayProvider(providers, rawId, explicitProviderId) };
     }
     if (!rawId && (fallbackModality === 'image' || fallbackModality === 'video')) {
       const selected = providers.find(p => p.enabled && p.id === explicitProviderId);
@@ -2815,7 +2815,7 @@ export class ProviderService {
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'image', model.id);
-    if (provider.kind === 'runway') return upscale(req, provider, this.configPath);
+    if (provider.kind === 'runway') return (await import('./runway.ts')).upscale(req, provider, this.configPath);
     if (req.upscaleReview) throw new NodeValidationError('Runway provider changed.');
     req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
     checkCompatibleLimits(model, req);
