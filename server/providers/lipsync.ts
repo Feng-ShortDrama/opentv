@@ -1,3 +1,5 @@
+import dns from 'node:dns';
+import { Agent, buildConnector, Dispatcher1Wrapper, EnvHttpProxyAgent } from 'undici';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,7 +9,7 @@ import { syncEndpoint } from '../../shared/sync-lipsync.ts';
 import type { ModelDescriptor } from '../../shared/types.ts';
 import { runCommand } from '../child-processes.ts';
 import { probeMedia, resolveMediaBinaries } from '../media/ffmpeg.ts';
-import { publicMediaTarget, requestMedia, resolvePublicUrl } from '../remake/url-ingest.ts';
+import { publicMediaTarget, unsafeAddress } from '../remake/url-ingest.ts';
 import { readBoundedResponse } from '../projects/prism-templates.ts';
 import { proxyOptions } from './compatible-proxy.ts';
 import { compatibleFetch } from './compatible.ts';
@@ -26,8 +28,9 @@ const formats = {
 
 async function inspect(bytes: Buffer, ext: keyof typeof formats, kind: 'video' | 'audio' | 'output',
   ffmpeg: string, signal: AbortSignal) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'sync-media-'));
+  let dir: string | undefined;
   try {
+    dir = await mkdtemp(path.join(tmpdir(), 'sync-media-'));
     const file = path.join(dir, 'media' + ext);
     await writeFile(file, bytes, { signal });
     const format = formats[ext][1];
@@ -42,11 +45,8 @@ async function inspect(bytes: Buffer, ext: keyof typeof formats, kind: 'video' |
       '-protocol_whitelist', 'file', '-f', format, '-i', file, '-map', kind === 'audio' ? '0:a:0' : '0:V:0',
       ...(kind === 'output' ? ['-map', '0:a:0', '-t', '2'] : []), '-f', 'null', '-'], { signal, timeout: 60_000 });
     return { duration, fps: media.fps, resolution: Math.min(media.width, media.height) + 'p' };
-  } catch {
-    signal.throwIfAborted();
-    throw new Error('Invalid Sync ' + kind + ' file. Check the tracks, duration and encoding.');
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
   }
 }
 
@@ -63,7 +63,10 @@ async function input(form: ReturnType<typeof videoForm>, kind: 'video' | 'audio'
   if (!info.isFile() || info.size > maxBytes) throw new Error(invalid);
   const bytes = await readFile(file, { signal }).catch(unreadable);
   if (bytes.length !== info.size) throw new Error('Sync input changed. Check the files again.');
-  const media = await inspect(bytes, ext, kind, ffmpeg, signal);
+  const media = await inspect(bytes, ext, kind, ffmpeg, signal).catch(() => {
+    signal.throwIfAborted();
+    throw new Error('Invalid Sync ' + kind + ' file. Check the tracks, duration and encoding.');
+  });
   form.append(kind, bytes, kind + ext, formats[ext][0]);
   return media;
 }
@@ -138,40 +141,41 @@ export async function generateSyncVideo(opts: Options, tasks: VideoSubmissions) 
   return acceptedVideo(opts, tasks, 'sync-lipsync', id, signal, ctx => lookupSyncVideo(ctx, id, ffmpeg, durationSec, initial));
 }
 
-async function downloadBytes(raw: string, signal: AbortSignal) {
-  if (proxyOptions) {
-    const { url, host } = publicMediaTarget(raw);
-    // NO_PROXY connections still require the direct path's DNS validation and pinning.
-    const bypass = proxyOptions.noProxy?.split(/[,\s]+/).some(entry => {
-      const match = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(entry.toLowerCase());
-      if (!match || (match[2] && Number(match[2]) !== Number(url.port || 443))) return false;
-      const name = match[1].replace(/^\[|\]$|\.$/g, '');
-      const suffix = name.replace(/^\*?\./, '');
-      return name === '*' || (!name.startsWith('*') && host === suffix) || host.endsWith('.' + suffix);
-    });
-    if (!bypass) {
-      const response = await compatibleFetch(url.href, { signal, redirect: 'error' });
-      if (response.status !== 200) {
-        await response.body?.cancel();
-        throw new Error();
+// Only DIRECT and NO_PROXY use this connector. For CONNECT, the configured
+// proxy resolves the destination. Keep the hostname for SNI and pin the socket
+// to one checked answer without a second resolver call.
+const connect = buildConnector({
+  autoSelectFamily: false,
+  lookup(host, _options, callback) {
+    dns.lookup(host, { all: true, order: 'ipv4first' }, (error, addresses) => {
+      if (error || !addresses.length || addresses.some(({ address }) => unsafeAddress(address))) {
+        return callback(new Error('Expected a public media address.'), '', 4);
       }
-      return readBoundedResponse(response, maxBytes);
+      const { address, family } = addresses[0];
+      callback(null, address, family);
+    });
+  },
+});
+
+async function downloadBytes(raw: string, signal: AbortSignal) {
+  const { url } = publicMediaTarget(raw);
+  signal.throwIfAborted();
+  const proxy = proxyOptions;
+  const options = proxy?.httpsProxy ? { ...proxy } : undefined;
+  const dispatcher = new Dispatcher1Wrapper(options
+    ? new EnvHttpProxyAgent({ ...options, noProxy: options.noProxy?.replaceAll(';', ','), connect })
+    : new Agent({ connect }));
+  try {
+    const init = { dispatcher, signal, redirect: 'error' as const };
+    const response = await compatibleFetch(url.href, init);
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      throw new Error();
     }
+    return await readBoundedResponse(response, maxBytes);
+  } finally {
+    void dispatcher.close().catch(() => console.warn('Sync media dispatcher close failed.'));
   }
-  const { url, address } = await resolvePublicUrl(raw);
-  const response = await requestMedia(url, address, signal);
-  if (response.statusCode !== 200 || Number(response.headers['content-length']) > maxBytes) {
-    response.destroy();
-    throw new Error();
-  }
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of response) {
-    size += chunk.length;
-    if (size > maxBytes) throw new Error();
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
 }
 
 async function download(raw: unknown, ffmpeg: string, duration: number | undefined, signal: AbortSignal) {

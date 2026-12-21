@@ -67,6 +67,7 @@ export interface GeneratedMediaOutput {
 }
 
 export interface NodeModelValidationContext extends InputContext {
+  syncBinding?: string;
   videoEditInputs?: VideoEditInputs;
   providerChecks?: MediaInputCheckItem[];
 }

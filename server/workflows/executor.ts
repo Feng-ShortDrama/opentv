@@ -3899,8 +3899,7 @@ export class WorkflowExecutor {
     for (const node of levels.flat()) if (!restoreOnlyVideoOrder(project, initialCanvas, node)) requireUpscaleReview(node, options);
     const stopOnError = guarded || (options.stopOnError ?? !isAdaptation);
 
-    // A stale selection can invalidate every take. Refresh once for this run's
-    // scope, including downstream video, before charging for any upstream asset.
+    // Check downstream consent even in workflows that continue after individual errors.
     const recovering = (node: CanvasNode) => restoreOnlyVideoOrder(project, initialCanvas,
       applyNodeOverrides(node, { ...options.reviewedOverrides?.get(node.id) }));
     if (isAdaptation && totalNodes && this.providers.preflightAdaptationMedia) {
@@ -3910,7 +3909,7 @@ export class WorkflowExecutor {
     }
 
     const editSources = new Map<string, Blob>();
-    if (totalNodes > 0 && stopOnError) {
+    if (totalNodes > 0) {
       const planned = new Set<string>();
       const validatedNodes: CanvasNode[] = [];
       const validationContexts = new Map<string, NodeModelValidationContext>();
@@ -3918,8 +3917,9 @@ export class WorkflowExecutor {
         (_, index) => level.slice(index * concurrency, (index + 1) * concurrency)));
       for (const batch of batches) {
         for (const original of batch) {
-          if (recovering(original)) continue;
           const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
+          if (!stopOnError && (requested.type !== 'video' || resolveCanvasVideoMode(initialCanvas, requested) !== 'lipsync')) continue;
+          if (restoreOnlyVideoOrder(project, initialCanvas, requested)) continue;
           const { node, requiredProviderId } = bindExecutionProvider(requested, options);
           try {
             const { context } = await this.prepareAndValidateNodeInputs(
@@ -3932,7 +3932,7 @@ export class WorkflowExecutor {
             );
             validatedNodes.push(node);
             if (requiredProviderId) context.requireProvider = true;
-            validationContexts.set(node.id, context);
+            validationContexts.set(node.id, { ...context, syncBinding: options.expectedVideoSpecs?.[node.id]?.syncBinding });
           } catch (error) {
             if (error instanceof NodeValidationError) {
               const formatted = formatWorkflowValidationIssue(

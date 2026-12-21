@@ -1,3 +1,4 @@
+export { isSyncHost } from '../../shared/sync-lipsync.ts';
 import { syncEndpoint } from '../../shared/sync-lipsync.ts';
 import type { compatibleFetch } from './compatible.ts';
 

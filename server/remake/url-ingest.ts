@@ -81,7 +81,7 @@ function unsafeUrl() {
   return new RemakeError(400, 'UNSAFE_URL', 'Provide a public HTTP or HTTPS video URL.');
 }
 
-function unsafeAddress(address: string) {
+export function unsafeAddress(address: string) {
   return isIP(address) === 4 ? blocked.check(address) :
     isIP(address) !== 6 || !globalV6.check(address, 'ipv6') || blocked.check(address, 'ipv6');
 }

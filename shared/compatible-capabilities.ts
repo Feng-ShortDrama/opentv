@@ -1,3 +1,4 @@
+import { isSyncHost } from './sync-lipsync.ts';
 import { videoUpscaleCapabilities, videoUpscaleProtocol } from './video-upscale.ts';
 import { arkImageFeatures, standardImageFeatures } from './ark-image.ts';
 import { agnesVideoFeatures, arkVideoModes, compatibleVideoProtocol, isArkProvider, isManualCompatibleModel, permitsOpenAIVideo, runwayFrameCapabilities } from './compatible-provider.ts';
@@ -287,7 +288,7 @@ function resolveModel(
       model.supportedModes = ['upscale'];
       model.capabilities = capabilities;
     } else model.available = false;
-  } else if (modality !== 'video' && (URL.parse(baseUrl)?.hostname === 'api.sync.so' ||
+  } else if (modality !== 'video' && (isSyncHost(baseUrl) ||
       declared.protocol === 'sync-lipsync' || row?.protocol === 'sync-lipsync')) {
     declared.available = false;
   } else if (modality === 'text') {

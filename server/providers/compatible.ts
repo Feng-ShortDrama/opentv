@@ -1,6 +1,6 @@
 import { runwayUrl } from '../../shared/runway.ts';
 import { readBoundedResponse } from '../projects/prism-templates.ts';
-import { syncModelRows, syncModels } from './sync-catalog.ts';
+import { isSyncHost, syncModelRows, syncModels } from './sync-catalog.ts';
 import { readSpeechResponse, validateSpeechInput } from './compatible-speech.ts';
 import { speechVoiceState } from '../../shared/speech-voices.ts';
 import { acceptedVideo, type VideoLookup, isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
@@ -108,7 +108,7 @@ function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefin
   let success = false;
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
-  const direct = URL.parse(opts.baseUrl)?.hostname === 'api.sync.so';
+  const direct = isSyncHost(opts.baseUrl);
   const request = (direct ? syncModels(opts, signal, compatibleFetch) :
     requestCompatibleApi({ ...opts, signal }, opts.videoCatalog ? '/videos/models' : '/models')).then(async res => {
     if (opts.videoCatalog && !res.ok) await res.body?.cancel();

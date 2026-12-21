@@ -2,7 +2,7 @@ import { NodeValidationError } from '../../shared/node-validation.ts';
 import type { VideoGenerationRequest } from './store.ts';
 import { syncDestination } from '../../shared/sync-lipsync.ts';
 import { modelMatchesMediaMode } from '../../shared/model-capabilities.ts';
-import type { ProviderConfig, ModelDescriptor, ModelModality } from '../../shared/types.ts';
+import type { CanvasNodeData, ProviderConfig, ModelDescriptor, ModelModality } from '../../shared/types.ts';
 import { compatibleCatalog } from '../../shared/compatible-capabilities.ts';
 import { compatibleVideoProtocol } from '../../shared/compatible-provider.ts';
 import { currentGeneration } from '../generation-tracking.ts';
@@ -60,23 +60,29 @@ export function checkProviderSupport(provider: ProviderConfig, modality: ModelMo
   }
 }
 
+function requireSyncConsent(model: ModelDescriptor, provider: ProviderConfig | undefined,
+  data: Pick<CanvasNodeData, 'providerId' | 'model' | 'batchCount'>, binding?: string) {
+  if (!binding || data.providerId !== provider?.id || data.model !== model.id ||
+      (data.batchCount ?? 1) !== 1 || binding !== syncDestination(provider, model)?.binding) {
+    throw new NodeValidationError('Confirm the current Sync destination before sending both files.');
+  }
+}
+
 export function confirmedSyncRequest(req: VideoGenerationRequest, model: ModelDescriptor, provider: ProviderConfig,
   refresh: () => Promise<ProviderConfig[]>): VideoGenerationRequest['beforeDispatch'] {
   if (req.syncBinding === undefined && model.compatible?.protocol !== 'sync-lipsync') return req.beforeDispatch;
-  const check = (current?: ProviderConfig) => {
-    if (!req.syncBinding || req.providerId !== current?.id || req.model !== model.id ||
-        req.syncBinding !== syncDestination(current, model)?.binding) {
-      throw new NodeValidationError('Confirm the current Sync destination before sending both files.');
-    }
-  };
-  check(provider);
+  requireSyncConsent(model, provider, req, req.syncBinding);
   return async (submission, spec) => {
-    check((await refresh()).find(p => p.id === provider.id));
+    requireSyncConsent(model, (await refresh()).find(p => p.id === provider.id), req, req.syncBinding);
     await req.beforeDispatch?.(submission, spec);
   };
 }
 
-export function assertLipsyncAudioSupport(model: ModelDescriptor, provider: ProviderConfig) {
+export function assertLipsyncAudioSupport(model: ModelDescriptor, provider: ProviderConfig,
+  review?: { data: CanvasNodeData; syncBinding?: string }) {
+  if (review && (review.syncBinding !== undefined || model.compatible?.protocol === 'sync-lipsync')) {
+    return requireSyncConsent(model, provider, review.data, review.syncBinding);
+  }
   if (syncDestination(provider, model)) return;
   if (provider.kind !== 'atlascloud') {
     throw new ModelUnavailableError(model.id, 'Choose a lip-sync service that accepts video and voice input.');

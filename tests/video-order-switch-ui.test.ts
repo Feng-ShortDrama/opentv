@@ -141,3 +141,20 @@ test('a superseded original order no longer gates ordinary runs on the canvas', 
   assert.equal(runs.length, 3);
   assert.ok(runs.every(args => args[8] === undefined), 'no confirmation for the superseded order');
 });
+
+test('an unchanged Sync order is checked before preflight without another send confirmation', async t => {
+  const { store, api } = await loadUi(t);
+  const node = film('sync-3', { mode: 'lipsync', providerId: 'studio' });
+  const calls: string[] = [];
+  seed(store, node, calls);
+  api.runNode = async () => { throw new Error('Unexpected generation'); };
+  for (const status of ['pending', 'succeeded'] as const) {
+    const prior = order({ status, waitTimedOut: undefined, inputKey: videoOrderInputKey(project, canvasOf(node), node),
+      compatible: { protocol: 'sync-lipsync', providerId: 'studio' } });
+    const [current] = store.getState().projects as ProjectMetadata[];
+    store.setState({ projects: [{ ...current, videoOrders: [prior] }],
+      recoverVideoOrder: async (id: string) => { calls.push(id); } });
+    await store.getState().runNode('film');
+    assert.deepEqual(calls.splice(0), [prior.id]);
+  }
+});

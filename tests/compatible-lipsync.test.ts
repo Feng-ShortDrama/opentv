@@ -1,10 +1,10 @@
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import https from 'node:https';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Readable } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { compatibleCatalog, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
 import { syncDestination, syncEndpoint } from '../shared/sync-lipsync.ts';
@@ -90,6 +90,14 @@ async function setup(t: TestContext) {
   const calls: string[] = [];
   const state = { status: 'COMPLETED', outputUrl, id: 'job_1', http: 200, dispatches: 0, downloads: 0, output };
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === outputUrl) {
+      state.downloads++;
+      assert.equal(init.headers, undefined);
+      assert.ok('dispatcher' in init && init.dispatcher);
+      assert.equal(init.redirect, 'error');
+      init.signal?.throwIfAborted();
+      return new Response(new Uint8Array(state.output));
+    }
     if (url.endsWith('/models')) return Response.json({ data: [] });
     calls.push(init.method + ' ' + url);
     const headers = new Headers(init.headers);
@@ -107,14 +115,6 @@ async function setup(t: TestContext) {
       return Response.json({ id: state.id, status: 'PENDING' }, { status: state.http });
     }
     return Response.json({ id: 'job_1', status: state.status, outputUrl: state.outputUrl });
-  });
-  t.mock.method(https, 'get', (url: URL, options: https.RequestOptions, send: (response: unknown) => void) => {
-    state.downloads++;
-    assert.equal(url.href, outputUrl);
-    assert.equal(options.headers, undefined);
-    assert.equal(options.auth, undefined);
-    send(Object.assign(Readable.from([state.output]), { statusCode: 200, headers: {} }));
-    return new Readable();
   });
   const req = { model, providerId, mode: 'lipsync', syncBinding, prompt: '', video: file, audio: voice, idempotencyKey: 'one',
     beforeDispatch: async () => { state.dispatches++; } };
@@ -272,11 +272,10 @@ test('Sync downloads use the configured proxy with no credentials and block priv
   const publicUrl = 'https://cdn.invalid/result?signature=private';
   let target = publicUrl;
   let downloads = 0;
-  t.mock.method(https, 'get', () => assert.fail('bypassed proxy'));
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit & { dispatcher?: unknown }) => {
     if (url === baseUrl + 'generate/job') return Response.json({ id: 'job', status: 'COMPLETED', outputUrl: target });
     downloads++;
-    assert.equal(String(url), publicUrl);
+    assert.equal(String(url), target);
     assert.ok(init.dispatcher);
     assert.equal(init.redirect, 'error');
     assert.deepEqual([...new Headers(init.headers).keys()], []);
@@ -290,17 +289,8 @@ test('Sync downloads use the configured proxy with no credentials and block priv
   assert.equal(downloads, 1);
   configureCompatibleProxy({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://proxy.invalid', NO_PROXY: '8.8.8.8:443' });
   target = outputUrl;
-  let direct = 0;
-  t.mock.method(https, 'get', (_url: URL, options: https.RequestOptions, send: (response: unknown) => void) => {
-    direct++;
-    assert.equal(options.agent, false);
-    assert.equal(options.headers, undefined);
-    send(Object.assign(Readable.from([output]), { statusCode: 200, headers: {} }));
-    return new Readable();
-  });
   assert.deepEqual(await run(), output);
-  assert.equal(direct, 1);
-  assert.equal(downloads, 1);
+  assert.equal(downloads, 2);
 });
 
 test('Sync validates extensions before file access and hides missing input paths', async t => {
@@ -339,6 +329,7 @@ for (const ext of ['mp3', 'm4a']) test('Sync accepts attached cover art in ' + e
     '-map', '0:a', '-map', '1:v', '-c:v', 'mjpeg', '-disposition:v', 'attached_pic', file]);
   let sent = false;
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    if (_url === outputUrl) return new Response(new Uint8Array(output));
     sent = init.method === 'POST';
     return Response.json({ id: 'job', status: 'COMPLETED', outputUrl });
   });
@@ -447,4 +438,135 @@ test('small Sync timing offsets are accepted without warnings', async t => {
     '-f', 'lavfi', '-i', 'sine=d=1.32', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', '-']);
   assert.deepEqual((await service.generateVideo(req)).outputs[0].buffer, state.output);
   assert.equal(warnings.mock.callCount(), 0);
+});
+
+test('a trailing root dot still uses the direct Sync catalog, dedicated header and restrictions', async t => {
+  const dotted = 'https://API.Sync.so./v2';
+  const urls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    urls.push(url);
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get('x-api-key'), apiKey);
+    assert.equal(headers.has('authorization'), false);
+    assert.equal(init.redirect, 'error');
+    return Response.json([{ name: model }, { name: 'other-video' }]);
+  });
+  const models = await listCompatibleModels({ providerId: 'dotted', baseUrl: dotted, apiKey });
+  assert.deepEqual(urls, ['https://api.sync.so/v2/models']);
+  assert.deepEqual(models.filter(m => m.available !== false).map(m => m.id), [model]);
+  assert.equal(models[0].compatible?.protocol, protocol);
+  assert.equal(syncEndpoint(dotted), 'https://api.sync.so/v2');
+  assert.equal(syncEndpoint('https://api.sync.so.:8443'), undefined);
+  assert.equal(syncEndpoint('https://api.sync.so./other'), undefined);
+});
+
+function failCleanup(t: TestContext, code: string) {
+  const original = fs.rm;
+  const options: Array<Parameters<typeof fs.rm>[1]> = [];
+  const cleanup = t.mock.method(fs, 'rm', async (dir: string, opts: Parameters<typeof fs.rm>[1]) => {
+    await original(dir, opts);
+    if (path.basename(dir).startsWith('sync-media-')) {
+      options.push(opts);
+      throw Object.assign(new Error(code + ' C:\\Users\\private-user\\AppData\\Local\\Temp\\' + dir), { code });
+    }
+  });
+  syncBuiltinESMExports();
+  t.after(() => { cleanup.mock.restore(); syncBuiltinESMExports(); });
+  return options;
+}
+
+for (const code of ['EBUSY', 'EPERM']) {
+  test(code + ' on cleanup preserves the verified paid Sync video', async t => {
+    const { state } = await setup(t);
+    const options = failCleanup(t, code);
+    const result = await lookupSyncVideo({ baseUrl, model, apiKey, signal: new AbortController().signal,
+      once: true, update: async () => {} }, state.id, ffmpeg!, 1, { status: 'COMPLETED', outputUrl, id: state.id });
+    assert.deepEqual(result, output);
+    assert.equal(state.downloads, 1);
+    assert.deepEqual(options, [{ recursive: true, force: true, maxRetries: 3 }]);
+  });
+
+  test(code + ' cannot mask a bad Sync input or expose the Windows user directory', async t => {
+    const { req, calls } = await setup(t);
+    const options = failCleanup(t, code);
+    await writeFile(req.video, 'invalid');
+    await assert.rejects(generateSyncVideo({ ...req, baseUrl, descriptor, apiKey }, new Map()), (error: Error) => {
+      assert.doesNotMatch(error.message, /private-user|Users|sync-media-|EBUSY|EPERM/);
+      assert.ok(!error.message.includes(tmpdir()));
+      assert.match(error.message, /Invalid Sync video/);
+      return true;
+    });
+    assert.equal(options.length, 1);
+    assert.deepEqual(calls, []);
+  });
+}
+
+test('Sync hides a path from temporary directory creation before inspecting inputs', async t => {
+  const { req, calls } = await setup(t);
+  const failure = t.mock.method(fs, 'mkdtemp', async () => { throw new Error('EPERM C:\\Users\\private-user\\Temp'); });
+  syncBuiltinESMExports();
+  t.after(() => { failure.mock.restore(); syncBuiltinESMExports(); });
+  await assert.rejects(generateSyncVideo({ ...req, baseUrl, descriptor, apiKey }, new Map()), (error: Error) => {
+    assert.doesNotMatch(error.message, /private-user|Users|EPERM/);
+    assert.match(error.message, /Sync video/);
+    return true;
+  });
+  assert.deepEqual(calls, []);
+});
+
+for (const scenario of ['missing', 'stale', 'batch', 'continue on error', 'confirmed']) {
+  test('workflow checks Sync consent before a paid video upstream: ' + scenario, async t => {
+    const { dir, service, req, calls } = await setup(t);
+    const store = new ProjectStore(dir);
+    const { project, canvas } = await store.createProject({ name: 'Sync sequence' });
+    const ids = [project.id, canvas.id] as const;
+    const generate = { ...manual, id: 'generate', providerId: 'source', categories: [],
+      compatible: { source: 'manual', protocol: 'openai-videos', declared: { protocol: 'openai-videos' } } } as const;
+    await service.upsertProvider({ id: 'source', baseUrl: 'https://source.invalid/v1', apiKey,
+      customModels: [{ ...generate, categories: [] }] });
+    const { node: upstream } = await store.addNode(...ids, { type: 'video', data: {
+      mode: 'text-to-video', model: generate.id, providerId: generate.providerId, prompt: 'Test',
+    } });
+    const voice = await store.saveAssetBuffer(project.id, { kind: 'audio', buffer: audio, filename: 'voice.wav' });
+    const { node: lip } = await store.addNode(...ids, { type: 'video', data: {
+      mode: 'lipsync', model, providerId, batchCount: scenario === 'batch' ? 2 : 1, inputAssets: [voice],
+    } });
+    await store.connectNodes(...ids, { source: upstream.id, target: lip.id });
+    const adapter = createWorkflowProviderAdapter(service);
+    const paid = t.mock.fn(async () => { throw new Error('Paid upstream invoked'); });
+    const executor = new WorkflowExecutor(store, { ...adapter, generateVideo: paid });
+    const syncBinding = scenario === 'missing' || scenario === 'continue on error' ? undefined :
+      scenario === 'stale' ? req.syncBinding.replace('studio.invalid', 'old.invalid') : req.syncBinding;
+    const run = executor.runWorkflow(...ids, { all: true, concurrency: 1, stopOnError: scenario !== 'continue on error',
+      expectedVideoSpecs: { [lip.id]: { durationSec: 5, resolution: '720p', syncBinding } } });
+    if (scenario === 'confirmed') {
+      await assert.rejects(run, /Paid upstream invoked/);
+      assert.equal(paid.mock.callCount(), 1);
+    } else {
+      await assert.rejects(run, /Confirm the current Sync destination/);
+      assert.equal(paid.mock.callCount(), 0);
+    }
+    assert.deepEqual(calls, []);
+  });
+}
+
+test('an unconfirmed Sync node blocks a paid voice track even before the audio exists', async t => {
+  const { dir, service, calls } = await setup(t);
+  const store = new ProjectStore(dir);
+  const { project, canvas } = await store.createProject({ name: 'Planned audio' });
+  const ids = [project.id, canvas.id] as const;
+  await service.upsertProvider({ id: 'speech', baseUrl: 'https://speech.invalid/v1', apiKey,
+    customModels: [{ ...manual, id: 'tts-1', modality: 'audio', providerId: 'speech', categories: ['TEXT-TO-SPEECH'],
+      compatible: { source: 'manual', protocol: 'openai-speech', declared: { protocol: 'openai-speech' } } }] });
+  const { node: upstream } = await store.addNode(...ids, { type: 'audio', data: {
+    mode: 'text-to-speech', model: 'tts-1', providerId: 'speech', prompt: 'Test', voiceId: 'alloy',
+  } });
+  const clip = await store.saveAssetBuffer(project.id, { kind: 'video', buffer: video, filename: 'clip.mp4' });
+  const { node: lip } = await store.addNode(...ids, { type: 'video', data: { model, providerId, inputAssets: [clip] } });
+  await store.connectNodes(...ids, { source: upstream.id, target: lip.id });
+  const paid = t.mock.fn(async () => { throw new Error('Paid voice invoked'); });
+  const executor = new WorkflowExecutor(store, { ...createWorkflowProviderAdapter(service), generateAudio: paid });
+  await assert.rejects(executor.runWorkflow(...ids, { all: true }), /Confirm the current Sync destination/);
+  assert.equal(paid.mock.callCount(), 0);
+  assert.deepEqual(calls, []);
 });

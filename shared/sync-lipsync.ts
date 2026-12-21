@@ -1,10 +1,17 @@
 import type { ModelDescriptor, ProviderConfig } from './types.ts';
 
+export function isSyncHost(baseUrl: string) {
+  return URL.parse(baseUrl)?.hostname.replace(/\.$/, '') === 'api.sync.so';
+}
+
 export function syncEndpoint(baseUrl: string) {
   const url = URL.parse(baseUrl);
   if (!url || url.protocol !== 'https:' || url.username || url.password || /[?#\\]/.test(baseUrl)) return;
   const prefix = url.pathname.replace(/\/+$/, '');
-  if (url.hostname === 'api.sync.so' && (url.port || (prefix && prefix !== '/v2'))) return;
+  if (isSyncHost(baseUrl)) {
+    if (url.port || (prefix && prefix !== '/v2')) return;
+    url.hostname = 'api.sync.so';
+  }
   if (/\/v\d+$/i.test(prefix) && !prefix.endsWith('/v2')) return;
   return url.origin + prefix + (prefix.endsWith('/v2') ? '' : '/v2');
 }

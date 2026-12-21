@@ -3418,10 +3418,10 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           if (state.pendingVerification) await service.validateSpeechVoice(model, state.requested, signal);
           continue;
         }
-        if (type === 'video' && context.mode === 'lipsync' && context.hasAudioInput) {
+        if (type === 'video' && context.mode === 'lipsync' && (context.hasAudioInput || workflowPreflight)) {
           const binding = await service.resolveModel(rawModel || undefined, type, data.providerId, signal, context);
           if (context.videoInputs) checkCompatibleLimits(binding.model, context.videoInputs);
-          assertLipsyncAudioSupport(binding.model, binding.provider);
+          assertLipsyncAudioSupport(binding.model, binding.provider, workflowPreflight ? { data, syncBinding: context.syncBinding } : undefined);
           continue;
         }
         const upscaler = atlasUpscalerForNode(type, data);

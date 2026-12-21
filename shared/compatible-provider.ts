@@ -1,5 +1,5 @@
 import { videoUpscaleBase, videoUpscaleProtocol } from './video-upscale.ts';
-import { syncEndpoint } from './sync-lipsync.ts';
+import { isSyncHost, syncEndpoint } from './sync-lipsync.ts';
 import type { CompatibleProtocol, ModelDescriptor, ModelModality, ProviderConfig } from './types.ts';
 
 export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api', 'volcengine-ark']);
@@ -25,7 +25,7 @@ export function isArkProvider(providerId: string, baseUrl: string): boolean {
 }
 
 export function requiresCompatibleKey(id: string, baseUrl = ''): boolean {
-  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl) || isAgnesEndpoint(baseUrl) || isRunwayEndpoint(baseUrl) || URL.parse(baseUrl)?.hostname === 'api.sync.so';
+  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl) || isAgnesEndpoint(baseUrl) || isRunwayEndpoint(baseUrl) || isSyncHost(baseUrl);
 }
 
 export function isRunwayEndpoint(baseUrl: string) {
@@ -83,7 +83,7 @@ export function permitsOpenAIVideo(id: string, declared?: CompatibleProtocol) {
 
 // Dedicated hosts never fall through to the generic Videos API.
 export function compatibleVideoProtocol(providerId: string, baseUrl: string, model: string, declared?: CompatibleProtocol) {
-  const direct = URL.parse(baseUrl)?.hostname === 'api.sync.so';
+  const direct = isSyncHost(baseUrl);
   if (direct || declared === 'sync-lipsync') {
     if (!syncEndpoint(baseUrl) || isArkProvider(providerId, baseUrl) || isAgnesEndpoint(baseUrl) ||
         URL.parse(baseUrl)?.hostname === 'api.dev.runwayml.com') return 'unsupported';
