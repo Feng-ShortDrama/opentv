@@ -315,6 +315,66 @@ for (const restart of [false, true]) for (const stillPending of [false, true]) {
   });
 }
 
+for (const [outcome, restart, failed, latest] of [
+  ['cancelled', false, false, signedOut],
+  ['restart', true, false, signedOut],
+  ['network_error', true, true, signedOut],
+  ['signed in', true, false, signedIn],
+  ['replacement', true, false, { ...signedOut, loginPending: true, loginId: 'external' }],
+  ['replacement on failure', true, true, { ...signedOut, loginPending: true, loginId: 'external' }],
+] as const) {
+  test(`OPEND-7633: cancellation after two refreshes (${outcome})`, async t => {
+    const { store, apiUrl } = await storeFixture(t);
+    const state = store.useAppStore.getState;
+    const cancel = Promise.withResolvers<Response>();
+    const pending = { ...signedOut, loginPending: true, loginId: '1' };
+    let logins = 0;
+    let checks = 0;
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      if (url === apiUrl('/account/login')) {
+        return Response.json({ account: { ...pending, loginId: String(++logins) } });
+      }
+      if (url === apiUrl('/account/login/cancel')) return cancel.promise;
+      if (url.startsWith(apiUrl('/account/status'))) return Response.json({ account: ++checks === 1 ? pending : latest });
+      if (url.startsWith(apiUrl('/models'))) return Response.json({ models: [] });
+      throw new Error('Unexpected request');
+    });
+    assert.equal(await state().loginOpenDesign(), true);
+    const cancelling = state().cancelLogin(restart);
+    assert.equal(state().loginPolling, false);
+    await state().refreshAccount(true, { skipModels: true });
+    assert.equal(state().loginPolling, true);
+    assert.equal(state().loginNotice, 'pending');
+    await state().refreshAccount(true, { skipModels: true });
+    assert.equal(state().accountStatus.loginId, latest.loginId);
+    if (failed) cancel.reject(new TypeError('offline'));
+    else cancel.resolve(Response.json({}));
+    await cancelling;
+    if (failed) await new Promise(resolve => setImmediate(resolve));
+
+    if (latest.loginPending || latest.signedIn) {
+      assert.equal(logins, 1);
+      assert.equal(checks, 2);
+      assert.equal(state().accountStatus.loginId, latest.loginId);
+      assert.equal(state().accountStatus.signedIn, latest.signedIn);
+      assert.equal(state().loginNotice, latest.signedIn ? undefined : 'pending');
+      assert.equal(state().loginPolling, !latest.signedIn);
+      return;
+    }
+    if (!restart || failed) {
+      assert.equal(state().loginNotice, failed ? 'network_error' : 'cancelled');
+      assert.equal(state().loginPolling, false);
+      assert.equal(loginInProgress(state()), false);
+      assert.equal(logins, 1);
+      assert.equal(await state().retryLogin(), true);
+    }
+    assert.equal(logins, 2);
+    assert.equal(state().accountStatus.loginId, '2');
+    assert.equal(state().loginNotice, 'pending');
+    assert.equal(state().loginPolling, true);
+  });
+}
+
 for (const outcome of ['cancelled', 'network_error'] as const) {
   test(`OPEND-7633: a restarted poll cannot outlive cancellation (${outcome})`, async t => {
     const { store, timers, apiUrl } = await storeFixture(t);
