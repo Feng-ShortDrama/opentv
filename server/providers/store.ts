@@ -21,8 +21,6 @@ import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey, sameCompatibleGateway } from '../../shared/compatible-provider.ts';
 import { isMusicTrack, supportsCompatibleMusic } from './compatible-music.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
-import { checkMaskDestination, withConsistencyImages } from './image-references.ts';
-import { editInputs } from './compatible-image.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -2809,6 +2807,7 @@ export class ProviderService {
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
     checkProviderSupport(provider, 'image', model.id);
+    const { checkMaskDestination, withConsistencyImages } = await import('./image-references.ts');
     checkMaskDestination(provider, model, req.resolvedMask);
     if (provider.kind === 'runway') return (await import('./runway.ts')).upscale(req, provider, this.configPath);
     if (req.upscaleReview) throw new NodeValidationError('Runway provider changed.');
@@ -3495,6 +3494,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           const key = JSON.stringify([data.providerId, rawModel, context.mode, context.hasReferenceImages, context.requireProvider]);
           const binding = imageBindings.get(key) ?? await resolveBinding();
           imageBindings.set(key, binding);
+          const { checkMaskDestination, withConsistencyImages } = await import('./image-references.ts');
           checkMaskDestination(binding.provider, binding.model, context.resolvedMask);
           const paths = withConsistencyImages(binding.model, binding.provider, context.imagePaths, context.consistencyImagePaths);
           if (workflowPreflight && binding.provider.kind === 'local-video' && binding.model.id === 'local/minimax-h3-image') {
@@ -3509,7 +3509,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
               { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio }, paths?.length);
             if (error) throw new ModelUnavailableError(binding.model.id, error);
             const existing = paths?.filter(path => !path.startsWith('__planned_image__:')) ?? [];
-            if (edit) await editInputs(existing, edit === 'json', signal, context.resolvedMask?.path);
+            if (edit) await (await import('./compatible-image.ts')).editInputs(existing, edit === 'json', signal, context.resolvedMask?.path);
             else for (const path of existing) await arkImageInput(path, true);
           }
           continue;

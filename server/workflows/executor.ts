@@ -1,6 +1,5 @@
 import { usesRunway, type UpscaleReview } from '../../shared/runway.ts';
 import { imageAspectRatio } from '../../shared/image-ratios.ts';
-import { hasPlannedMaskInput } from '../../shared/image-mask.ts';
 import { resolveImageMask, type NodeModelValidationContext } from './image-inputs.ts';
 export type { NodeModelValidationContext } from './image-inputs.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
@@ -3915,7 +3914,8 @@ export class WorkflowExecutor {
     const scheduled = isAdaptation && !guarded && project.adaptationMeta && this.providers.reviewVideo
       ? shootingSchedule(initialCanvas, targetIds) : initialCanvas;
     const levels = this.computeTopologicalLevels(scheduled, targetIds);
-    if (hasPlannedMaskInput(initialCanvas, levels.flat(), project.entities)) {
+    if (levels.some(level => level.some(node => node.data.imageMask)) &&
+        (await import('../../shared/image-mask.ts')).hasPlannedMaskInput(initialCanvas, levels.flat(), project.entities)) {
       throw new NodeValidationError('Check the source and reattach the PNG mask.');
     }
     const totalNodes = levels.reduce((acc, lvl) => acc + lvl.length, 0);
