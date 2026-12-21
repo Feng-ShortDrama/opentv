@@ -3461,7 +3461,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
             const params = { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio };
             const { assertCompatibleImage } = await import('./model-availability.ts');
             const edit = assertCompatibleImage(binding.model, binding.provider, params, paths,
-              providers, service.alternativeCatalog?.(), context.imagePaths?.length ?? (paths ? 0 : undefined));
+              providers, service.alternativeCatalog?.(), context);
             const existing = paths?.filter(path => !path.startsWith('__planned_image__:')) ?? [];
             if (edit) await (await import('./compatible-image.ts')).editInputs(existing, edit === 'json', signal, context.resolvedMask?.path);
             else for (const path of existing) await arkImageInput(path, true);

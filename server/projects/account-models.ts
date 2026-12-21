@@ -255,10 +255,9 @@ export async function loadGraphModels(
       const modality = accountModality(type, data);
       if (!modality) continue;
       const requestedModel = data.model?.trim() ?? '';
+      const warning = warnings.find(w => (!w.providerId || w.providerId === 'opendesign-account') &&
+        (modality === 'text' ? w.code === 'text_catalog_failed' || w.code === 'missing_runtime_key' : w.code === 'media_catalog_failed'));
       if (requestedModel.startsWith('opendesign:') && loadAccountCatalog) {
-        const warning = warnings.find(w =>
-          modality === 'text' ? w.code !== 'media_catalog_failed' : w.code === 'media_catalog_failed',
-        );
         if (warning) continue;
         const exact = models.find(
           m =>
@@ -335,7 +334,6 @@ export async function loadGraphModels(
         }
         continue;
       }
-      const warning = warnings.find(w => modality === 'text' ? w.code !== 'media_catalog_failed' : w.code === 'media_catalog_failed');
       const explicitMissingProvider =
         data.providerId && data.providerId !== 'opendesign-account'
           ? providers.find(provider => provider.id === data.providerId && (!provider.enabled || !provider.hasApiKey))
