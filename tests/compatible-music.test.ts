@@ -3,6 +3,11 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { AgentRuntime } from '../server/agents/runtime.ts';
+import { OPENTV_MCP_TOOL_MAP } from '../server/mcp/tools.ts';
+import { ProjectStore } from '../server/projects/store.ts';
+import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { NodeValidationError } from '../shared/node-validation.ts';
 import { MissingProviderCredentialsError, ModelUnavailableError, ProviderService, createWorkflowProviderAdapter } from '../server/providers/store.ts';
 import { compatibleCatalog, compatibleMusicEndpoint, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
 import { bindNewNodeModel } from '../server/projects/account-models.ts';
@@ -166,6 +171,7 @@ test('compatible music rejects errors, non-MP3 or truncated bodies and never ret
   for (let i = 1; i <= count; i++) {
     await assert.rejects(service.generateAudio({ ...request, saveToPath }), error => {
       assert.ok(error instanceof Error);
+      assert.ok(!(error instanceof NodeValidationError));
       assert.doesNotMatch(error.message, /sensitive/);
       return true;
     });
@@ -295,5 +301,74 @@ test('unbound audio cannot fall back to music or use a speech default for BGM', 
   const speech = await service.resolveModel(undefined, 'audio', undefined, undefined, { mode: 'tts' });
   assert.equal(speech.model.id, 'tts-1');
   assert.equal(dispatched, 0);
+  assert.deepEqual(calls, []);
+});
+
+test('gateway cancellation failures cannot replace the music response error', async t => {
+  const { service, calls } = await setup(t, [music], async () => new Response(new ReadableStream({
+    cancel() { throw new Error('private gateway diagnostics'); },
+  }), { status: 502 }));
+  await assert.rejects(service.generateAudio(request), /Music generation returned no MP3 file \(HTTP 502\)/);
+  assert.equal(calls.length, 1);
+});
+
+for (const tool of ['opentv_update_node', 'update_node'] as const) {
+  test(tool + ' reconciles a model-only music update and rejects explicit track conflicts', async t => {
+    const { root, service, calls } = await setup(t, [music, { ...music, id: 'music_v2' }, { id: 'tts-1' }, { id: 'music_v2_5' }]);
+    t.mock.property(process, 'env', {
+      HOME: root, USERPROFILE: root, AMR_HOME: path.join(root, '.amr'), OPENTV_PI_AGENT: '0', OPENTV_TELEMETRY: '0',
+    });
+    const projectStore = new ProjectStore(root);
+    const { project, canvas } = await projectStore.createProject({ name: 'Soundtrack' });
+    const deps = { projectStore, providers: service, executor: new WorkflowExecutor(projectStore, createWorkflowProviderAdapter(service)) };
+    const runtime = new AgentRuntime(deps);
+    const session = await runtime.createSession(project.id);
+    const { node } = await projectStore.addNode(project.id, canvas.id, {
+      type: 'audio', data: { ...request, audioTrackKind: 'bgm' },
+    });
+    const update = (patch: Record<string, unknown>) => tool === 'opentv_update_node'
+      ? OPENTV_MCP_TOOL_MAP.get(tool)!.handler({ projectId: project.id, nodeId: node.id, data: patch }, deps)
+      : runtime.executeNativeTool(session, tool, { nodeId: node.id, ...patch });
+    const checkMusic = async () => {
+      const { data } = (await projectStore.getCanvas(project.id, canvas.id)).nodes[0];
+      assert.deepEqual([data.providerId, data.model, data.mode, data.audioTrackKind],
+        [providerId, 'music_v2', 'text-to-music', 'bgm']);
+    };
+    await update({ model: 'music_v2' });
+    await checkMusic();
+    await update({ model: 'tts-1', mode: 'text-to-speech' });
+    await update({ model: providerId + '/music_v2' });
+    await checkMusic();
+    for (const conflict of [{ mode: 'text-to-speech' }, { audioTrackKind: 'voiceover' }, { audioTrackKind: 'sfx' }]) {
+      await assert.rejects(update({ model: music.id, ...conflict }), ModelUnavailableError);
+    }
+    await assert.rejects(update({ model: 'music_v2_5' }), ModelUnavailableError);
+    await assert.rejects(update({ providerId, model: '', audioTrackKind: 'bgm' }), ModelUnavailableError);
+    await checkMusic();
+    assert.deepEqual(calls, []);
+  });
+}
+
+test('unbound BGM fails preflight even without a compatible audio default', async t => {
+  const { service, calls } = await setup(t);
+  await service.upsertProvider({ id: providerId, defaultAudioModel: '' });
+  const adapter = createWorkflowProviderAdapter(service);
+  for (const track of [{ audioTrackKind: 'bgm' as const }, { mode: 'text-to-music' }]) {
+    const node = { ...audioNode, data: { ...audioNode.data, ...track } };
+    await assert.rejects(adapter.validateMediaBindings([node]), ModelUnavailableError);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('exact matches for curated aliases also validate the requested music track', async t => {
+  const { service, calls } = await setup(t);
+  const [entry] = await service.listModels({ modality: 'audio', providerId });
+  const alias = 'minimax-music';
+  await service.upsertProvider({ id: providerId, customModels: [{ ...entry, aliases: [alias] }] });
+  const resolve = (audioTrackKind: 'bgm' | 'voiceover' | 'sfx') =>
+    service.resolveModel(alias, 'audio', undefined, undefined, { mode: 'text-to-music', audioTrackKind });
+  assert.equal((await resolve('bgm')).model.id, music.id);
+  await assert.rejects(resolve('voiceover'), ModelUnavailableError);
+  await assert.rejects(resolve('sfx'), ModelUnavailableError);
   assert.deepEqual(calls, []);
 });

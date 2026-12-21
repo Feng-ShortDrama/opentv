@@ -263,6 +263,7 @@ export interface AudioGenerationRequest {
 
 export interface ResolveModelContext extends NodeModelValidationContext {
   requireTextModel?: boolean;
+  inferAudioMode?: boolean;
 }
 
 export interface NodeModelBindingInput {
@@ -270,6 +271,7 @@ export interface NodeModelBindingInput {
   generateAudio?: boolean;
   nodeType: NodeType;
   initializeVoice?: boolean;
+  inferAudioMode?: boolean;
   previousProviderId?: string;
   previousModel?: string;
   graphMedia?: (type: NodeType, request: MediaRequest, audioMode?: string) => ReturnType<typeof matchMedia>;
@@ -1746,7 +1748,8 @@ export class ProviderService {
     const media = !localOnly && fallbackModality !== 'text' && mediaRequest(providers, fallbackModality, rawId, explicitProviderId);
     if (media) {
       const select = await this.mediaCatalog([media], enabled);
-      const { entry: model, providerId, conflict, model: bare } = select(fallbackModality, media, audioMode);
+      const inferMode = fallbackModality === 'audio' && rawId && context?.inferAudioMode && !context.mode?.trim() && !context.audioTrackKind;
+      const { entry: model, providerId, conflict, model: bare } = select(fallbackModality, media, inferMode ? undefined : audioMode);
       if (!conflict) checkSavedKey(providers, providerId);
       const provider = pickProvider(providerId);
       if (!model && !conflict && missingArkKey(providers, fallbackModality, bare, providerId ?? media.prefix)) {
@@ -1765,7 +1768,7 @@ export class ProviderService {
       }
       if (conflict || !model || !provider) throw new ModelUnavailableError(rawId, reason);
       if (!isModelAvailable(model)) throw buildUnavailableModelError(model);
-      assertMusicTrack(model, context);
+      if (!inferMode || !supportsCompatibleMusic(model)) assertMusicTrack(model, context);
       if (requireProvider) checkProviderSupport(provider, fallbackModality, model.id);
       if (provider.kind !== 'opendesign-account') return { model, provider };
       rawId = model.id;
@@ -1878,6 +1881,7 @@ export class ProviderService {
         const provider = pickProvider(exact.providerId, exact.providerKind);
         if (provider && !providerNeedsApiKey(provider)) {
           if (fallbackModality === 'audio' && provider.kind === 'openai-compatible') assertCompatibleMusicMode(exact, audioMode, rawId);
+          assertMusicTrack(exact, context);
           return { model: exact, provider };
         }
       }
@@ -2390,15 +2394,9 @@ export class ProviderService {
         input.nodeType, { aspectRatio, resolution, durationSec, mode: effectiveMode }, picked,
       );
       const filtered: Partial<Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec'>> = {};
-      if (fullPatch.aspectRatio !== undefined && input.aspectRatio !== undefined) {
-        filtered.aspectRatio = fullPatch.aspectRatio;
-      }
-      if (fullPatch.resolution !== undefined && input.resolution !== undefined) {
-        filtered.resolution = fullPatch.resolution;
-      }
-      if (fullPatch.durationSec !== undefined && input.durationSec !== undefined) {
-        filtered.durationSec = fullPatch.durationSec;
-      }
+      if (fullPatch.aspectRatio !== undefined && input.aspectRatio !== undefined) filtered.aspectRatio = fullPatch.aspectRatio;
+      if (fullPatch.resolution !== undefined && input.resolution !== undefined) filtered.resolution = fullPatch.resolution;
+      if (fullPatch.durationSec !== undefined && input.durationSec !== undefined) filtered.durationSec = fullPatch.durationSec;
       return Object.keys(filtered).length > 0 ? filtered : undefined;
     };
 
@@ -3442,12 +3440,10 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         if (type === 'text' && !data.model?.trim() && modeLower !== 'llm') continue;
         if (type === 'script' && modeLower === 'manual' && data.scriptShots?.length) continue;
 
-        const context: ResolveModelContext = contexts?.get(id) ?? {
-          mode: data.mode,
-          audioTrackKind: data.audioTrackKind,
-        };
+        const context: ResolveModelContext = contexts?.get(id) ?? { mode: data.mode, audioTrackKind: data.audioTrackKind };
+        const audioMode = type === 'audio' && canonicalizeAudioRequest(context.mode, context.audioTrackKind);
         const rawModel = data.model?.trim() || '';
-        if (type === 'audio' && canonicalizeAudioRequest(context.mode, context.audioTrackKind) === 'text-to-speech') {
+        if (type === 'audio' && audioMode === 'text-to-speech') {
           const { model } = await service.resolveModel(rawModel || undefined, type, data.providerId, signal, context);
           const state = speechVoiceState(model, data);
           if (state.blocked) {
@@ -3540,7 +3536,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           }
         }
 
-        const audioFallback = type === 'audio' && !rawModel && !atlasHasKey && compatibleMediaFallback(providers, type, undefined, data.providerId);
+        const audioFallback = type === 'audio' && !rawModel && !atlasHasKey &&
+          (audioMode === 'text-to-music' || compatibleMediaFallback(providers, type, undefined, data.providerId));
         if (audioFallback || (accountModality(type, data) && (await isAccountRouted()))) {
           const key = JSON.stringify([modality, data.providerId ?? '', rawModel, context]);
           if (!checked.has(key)) {
