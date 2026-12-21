@@ -27,6 +27,16 @@ function entry(id: string, protocol?: string, extra = {}) {
   return compatibleCatalog(channel, readCompatibleCatalog([{ id, protocol, modality: 'video', ...extra }]))[0];
 }
 
+// Resolve fixtures before registering tests so --test-force-exit cannot stop after the first case.
+const ffmpeg = (await resolveMediaBinaries()).ffmpeg!;
+function clip(size = '64x36', seconds = 1) {
+  return execFileSync(ffmpeg, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=' + size + ':r=10:d=' + seconds,
+    '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', '-']);
+}
+const original = clip();
+const source = 'https://media.example/file.mp4?signature=private';
+const output = 'https://cdn.example/video?signature=private';
+
 test('video upscale requires the dedicated protocol, supported model and a single permitted input', () => {
   const model = entry(magnific, runway);
   assert.deepEqual(model.supportedModes, ['upscale']);
@@ -39,15 +49,6 @@ test('video upscale requires the dedicated protocol, supported model and a singl
     entry(magnific, runway, { supported_modes: ['text-to-video'] }), entry('interpolation', runway),
     entry(flux, router)]) assert.equal(disabled.available, false, JSON.stringify(disabled));
 });
-
-const ffmpeg = (await resolveMediaBinaries()).ffmpeg!;
-function clip(size = '64x36', seconds = 1) {
-  return execFileSync(ffmpeg, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=' + size + ':r=10:d=' + seconds,
-    '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', '-']);
-}
-const original = clip();
-const source = 'https://media.example/file.mp4?signature=private';
-const output = 'https://cdn.example/video?signature=private';
 
 async function fixture(t: TestContext, remote: boolean, input = original) {
   const root = await mkdtemp(join(tmpdir(), 'otv-upscale-'));
