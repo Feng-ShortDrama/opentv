@@ -248,6 +248,44 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
     }
   });
 
+  it('shows Base URL warnings only for manual overrides, including legacy entries', async t => {
+    const chromePath = resolveChromePath();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) return t.skip('Requires web/dist and Chrome');
+    const snapshots = ['catalog', 'known', 'name', 'fallback'].map(source => ({
+      id: source, modality: 'image', compatible: { source, protocol: 'images', declared: {} },
+    }));
+    const manual = { id: 'alias', modality: 'image', compatible: { source: 'manual', protocol: 'images', declared: {} } };
+    const cases = [
+      { name: 'Snapshot only', customModels: snapshots, warn: false },
+      { name: 'Mixed entries', customModels: [...snapshots, manual], warn: true },
+      { name: 'Legacy override', customModels: [{ id: 'legacy', modality: 'image' }], warn: true },
+    ];
+    const { server } = await createProviderFixture(t, cases.map(({ name, customModels }, index) => ({
+      id: 'gateway-' + index, name, customModels, kind: 'openai-compatible', enabled: false, baseUrl: 'https://studio.example/v1',
+    })));
+    await server.providers.updateUserSettings({ locale: 'en-US' });
+    const { url } = await server.listen(0, '127.0.0.1');
+    const browser = await launchBrowser(t, { executablePath: chromePath, headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+    const page = await browser.newPage();
+    await page.goto(url + '/settings/providers', { waitUntil: 'domcontentloaded' });
+    for (const { name, warn } of cases) {
+      await page.waitForFunction(label => [...document.querySelectorAll('.otv-sc-list-item')].some(el => el.textContent?.includes(label)), {}, name);
+      await page.evaluate(label => [...document.querySelectorAll<HTMLButtonElement>('.otv-sc-list-item')]
+        .find(el => el.textContent?.includes(label))!.click(), name);
+      const input = 'input[placeholder="https://api.example.com/v1"]';
+      await page.waitForSelector(input);
+      for (const [address, message] of [['https://studio.example:8443/v2', /review/i], ['https://other.example/v1', /removes/i]] as const) {
+        await page.$eval(input, el => (el as HTMLInputElement).select());
+        await page.keyboard.type(address);
+        assert.equal(await page.$eval(input, el => (el as HTMLInputElement).value), address);
+        const alerts = await page.$$eval('[role="alert"].otv-sc-connection', els => els.map(el => el.textContent!));
+        if (warn) assert.match(alerts[0], message, name);
+        else assert.deepEqual(alerts, [], name);
+      }
+    }
+    await page.close();
+  });
+
   it('promotes only the fields confirmed in the editor and distinguishes path edits from gateway changes', async t => {
     const chromePath = resolveChromePath();
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) return t.skip('Requires web/dist and Chrome');

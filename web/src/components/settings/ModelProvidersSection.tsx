@@ -21,7 +21,7 @@ import { api } from '../../api/client';
 import { modelKey } from '../../platform/models';
 import { useI18n } from '../../store/useI18n';
 import { planLabel, useAppStore } from '../../store/useAppStore';
-import { isArkProvider, sameCompatibleGateway } from '@shared/compatible-provider';
+import { isArkProvider, isManualCompatibleModel, sameCompatibleGateway } from '@shared/compatible-provider';
 import { CompatibleModelEditor } from './CompatibleModelEditor';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
@@ -846,7 +846,7 @@ export function ModelProvidersSection() {
                       </label>
                     </div>
 
-                    {changedUrl && !!activeProvider.customModels?.length && activeProvider.kind === 'openai-compatible' && (
+                    {changedUrl && activeProvider.kind === 'openai-compatible' && activeProvider.customModels?.some(isManualCompatibleModel) && (
                       <div role="alert" className="otv-sc-connection">
                         {sameCompatibleGateway(activeProvider.baseUrl, draft.baseUrl) ? t.modelDeclaration.reviewUrl : t.modelDeclaration.changeUrl}
                       </div>
