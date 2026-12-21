@@ -72,20 +72,33 @@ test('image scenarios reconcile a newly selected edit mode and use its allowed f
     id: providerId, kind: 'openai-compatible', enabled: true, baseUrl: apiUrl + '/relay',
     customModels: [{ id: model, providerId, providerKind: 'openai-compatible', name: model, displayName: model,
       modality: 'image', categories: ['TEXT-TO-IMAGE'], costTier: 'standard', capabilities: {
-        imageProfiles: [{ aspectRatio: '1:1', resolution: '1K' }],
-        imageEditProfiles: [{ aspectRatio: '1:1', resolution: '2K' }, { aspectRatio: '16:9', resolution: '4K' }],
+        imageProfiles: [{ aspectRatio: '1:1', resolution: '1K' }, { aspectRatio: '21:9', resolution: '1K' }],
+        imageEditProfiles: [
+          { aspectRatio: '1:1', resolution: '2K' }, { aspectRatio: '16:9', resolution: '4K' },
+          { aspectRatio: '4:3', resolution: '2K' },
+        ],
       } }],
   });
   const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
   const screenshots = browserTestConfig.screenshots;
   if (screenshots) await mkdir(screenshots, { recursive: true });
   const selections = [];
-  for (const [locale, scenario] of [['zh-CN', '画面推演 - 3秒后'], ['en-US', 'Blocking Storyboard']] as const) {
+  for (const [locale, scenario, source] of [
+    ['zh-CN', '画面推演 - 3秒后', 'scenario'], ['en-US', 'Blocking Storyboard', 'scenario'],
+    // Both presets suggest generation, but the existing reference routes the request to edits.
+    ['zh-CN', '720全景', 'panorama'], ['en-US', '720° Panorama', 'panorama'],
+    ['zh-CN', '故事板', 'storyboard'], ['en-US', 'Storyboard', 'storyboard'],
+  ] as const) {
     await studio.providers.updateUserSettings({ locale });
     const { project, canvas } = await studio.store.createProject({ name: 'Image scenarios' });
+    const reference = source === 'scenario' ? undefined : await studio.store.saveAssetBuffer(project.id, {
+      filename: 'source.png', buffer: VALID_PNG_BUFFER, kind: 'image',
+    });
     await studio.store.addNode(project.id, canvas.id, {
       id: 'shot', type: 'image', position: { x: 240, y: 160 },
-      data: { model, providerId, prompt: 'Sunlight', aspectRatio: '1:1', resolution: '1K' },
+      data: { model, providerId, prompt: 'Sunlight', ...reference
+        ? { inputAssets: [reference], aspectRatio: '4:3', resolution: '2K' }
+        : { aspectRatio: '1:1', resolution: '1K' } },
     });
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 960 });
@@ -103,9 +116,13 @@ test('image scenarios reconcile a newly selected edit mode and use its allowed f
     if (screenshots) {
       await page.locator(params).click();
       await page.waitForSelector('.otv-ratio-tile');
-      await page.screenshot({ path: path.join(screenshots, `${locale}-scenario.png`) });
+      await page.screenshot({ path: path.join(screenshots, `${locale}-${source}.png`) });
     }
     await page.close();
   }
-  assert.deepEqual(selections, [['1:1', '2K'], ['16:9', '4K']]);
+  assert.deepEqual(selections, [
+    ['1:1', '2K'], ['16:9', '4K'],
+    ['4:3', '2K'], ['4:3', '2K'],
+    ['16:9', '4K'], ['16:9', '4K'],
+  ]);
 });

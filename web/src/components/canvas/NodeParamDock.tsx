@@ -86,7 +86,6 @@ import {
 import { dockSpecChoices, reconcileDockSelection } from './dockSpecChoices';
 import {
   canonicalizeVideoMode,
-  getAllowedAspectRatios,
   isModelAvailable,
   modelMatchesMediaMode,
   speechVoiceState,
@@ -2148,7 +2147,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     if (!node.data.mode && preset.recommendedMode) {
       patch.mode = preset.recommendedMode;
     }
-    const ratios = getAllowedAspectRatios('image', effectiveModel, patch.mode ?? specMode);
+    const ratios = dockSpecChoices({ ...node, data: { ...node.data, ...patch } },
+      effectiveModel, canvas, activeProjectEntities, projectAspectRatio).allowedAspectRatios;
     if (preset.recommendedAspectRatio && !aspectLock && ratios.includes(preset.recommendedAspectRatio)) {
       patch.aspectRatio = preset.recommendedAspectRatio;
     }
