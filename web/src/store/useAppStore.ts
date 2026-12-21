@@ -123,7 +123,7 @@ import { clearUploadPreviewUrl } from '../utils/uploadPreviewCache';
 import { sanitizeUserErrorMessage } from '@shared/media-limit';
 import { linkBilling, parseLinkBilling } from '../utils/linkBilling';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
-import type { WorkflowErrors } from './runPreflight';
+import type { WorkflowErrors, RunInputFocus } from './runPreflight';
 import type { WorkflowActionContext } from './workflowActions';
 export type { ThemeMode };
 export type { HomeTab, ViewMode };
@@ -806,6 +806,7 @@ export interface AppState extends ConfirmationState {
   activeSessionId: Record<string, string>;
   agentTasks: AgentTaskSummary[];
   focusNodeId: string | null;
+  runInputFocus?: RunInputFocus;
   workflowErrors?: WorkflowErrors;
   locateWorkflowError: (next?: boolean) => void;
   dismissWorkflowErrors: () => void;
@@ -4606,8 +4607,7 @@ function createAppStore(
     navigateApp(buildWorkspacePath(projectId, get().viewMode, targetCanvasId));
   },
 
-  requestFocusNode: (nodeId) => set({ focusNodeId: nodeId }),
-
+  requestFocusNode: (nodeId) => set({ focusNodeId: nodeId, runInputFocus: undefined }),
   locateWorkflowError: (next = false) => {
     const errors = get().workflowErrors;
     if (!errors) return;

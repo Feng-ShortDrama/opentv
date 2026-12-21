@@ -608,3 +608,18 @@
   padding: var(--od-space-4) var(--od-space-8);
   color: var(--otv-text-2);
 }
+
+.otv-param-dock [data-run-input] {
+  outline: 2px solid var(--otv-danger);
+  outline-offset: -2px;
+  border-radius: var(--od-radius-md);
+  background: var(--otv-danger-soft);
+}
+
+.otv-param-dock [data-run-input="prompt"] {
+  outline-offset: 2px;
+}
+
+.otv-param-dock button[data-run-input] {
+  flex-shrink: 0;
+}

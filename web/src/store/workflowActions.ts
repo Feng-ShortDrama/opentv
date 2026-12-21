@@ -10,6 +10,7 @@ import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import { api, ApiError, JobCancelledError } from '../api/client';
 import { selectTextModels } from '../platform/models';
 import { trackUiClick } from '../tracking/tracert';
+import { runInputTarget } from './runInputTarget';
 import type { WorkflowErrors } from './runPreflight';
 import { canvasKey, linkBilling, type AppState } from './useAppStore';
 import { formatUserError } from '../utils/errorDisplay';
@@ -101,6 +102,9 @@ export async function runNode(
         trigger: 'run_node',
         work_id: activeProjectId,
       });
+      if (currentCanvas && runInputTarget(validationIssue.code)) {
+        set({ focusNodeId: nodeId, runInputFocus: { canvas: currentCanvas, nodeId, code: validationIssue.code } });
+      }
       get().pushToast(validationIssue.message, 'warning');
       return;
     }

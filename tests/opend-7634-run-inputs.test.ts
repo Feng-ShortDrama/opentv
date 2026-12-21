@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createServer } from '../server/index.ts';
+import { makeValidPng } from './fixtures/media.ts';
+import { browserTestConfig, resolveChromeBinary } from './helpers/browser.ts';
+import { manageOpenDesignFixture } from './opendesign-fixture.ts';
+
+for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict']) {
+  test(`OPEND-7634: repair blocked ${scenario} input without submitting`, async t => {
+    const executablePath = resolveChromeBinary();
+    if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
+    const home = await mkdtemp(join(tmpdir(), 'opentv-run-inputs-'));
+    const fixture = manageOpenDesignFixture(t, home);
+    fixture.setEnvironment({ HOME: home, PATH: browserTestConfig.path, OPENTV_TELEMETRY: '0' });
+    const studio = await createServer({
+      projectsDir: join(home, 'projects'), configPath: join(home, 'config.json'),
+      templatesPath: join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false, tracking: { spmA: null },
+    });
+    fixture.trackStudio(studio);
+    const { project, canvas } = await studio.store.createProject({ name: 'Storyboard' });
+    const type = scenario === 'prompt' ? 'image' : 'video';
+    const inputAssets = scenario === 'conflict' ? await Promise.all([10, 80, 150].map(color =>
+      studio.store.saveAssetBuffer(project.id, { filename: color + '.png', buffer: makeValidPng(color, 120, 150), kind: 'image' })
+    )) : [];
+    if (scenario === 'last-only') {
+      const last = await studio.store.saveAssetBuffer(project.id, {
+        filename: 'end.png', buffer: makeValidPng(10, 10, 40), kind: 'image',
+      });
+      inputAssets.push({ ...last, role: 'end_frame' });
+    }
+    await studio.store.updateCanvas(project.id, canvas.id, {
+      nodes: [{
+        id: 'shot', type, position: { x: 0, y: 0 },
+        data: {
+          label: 'Shot 1', nodeType: type, status: 'idle', aspectRatio: '16:9', inputAssets,
+          mode: type === 'image' ? 'text-to-image' : scenario === 'first' ? 'image-to-video' : 'first-last-frame',
+          ...(scenario === 'conflict' ? { model: 'sand-ai/magi-2/image-to-video' } : {}),
+        },
+      }], edges: [],
+    });
+    const { url } = await studio.listen(0, '127.0.0.1');
+    const browser = await fixture.launchBrowser({ executablePath, args: ['--no-sandbox'] });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(12000);
+    await page.setViewport({ width: 1280, height: 800 });
+    const locale = 'en-US';
+    const runs: string[] = [];
+    page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/run')) runs.push(r.url()); });
+    await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id + '?lang=' + locale, { waitUntil: 'networkidle2' });
+    if (scenario === 'first' || scenario === 'conflict' || scenario === 'last-only') {
+      await page.locator('.otv-node-eyebrow-title').click();
+      if (scenario === 'last-only') await page.locator('.otv-node-actions button:first-child').click();
+      if (scenario === 'first') await page.locator('[data-testid="dock-run-btn"]:enabled').click();
+    } else {
+      await page.locator('.otv-bar-run-btn:enabled').click();
+      await page.waitForSelector('.otv-workflow-errors');
+    }
+    await page.waitForSelector('.otv-param-dock');
+    await page.waitForFunction(lang => document.documentElement.lang.startsWith(lang.slice(0, 2)), {}, locale);
+    if (browserTestConfig.screenshots) {
+      await page.waitForNetworkIdle({ idleTime: 600 });
+      await page.screenshot({ path: join(browserTestConfig.screenshots, locale + '-' + scenario + '.png') });
+    }
+    const highlighted = '[data-run-input]';
+    const checkFocus = async (target: string) => {
+      await page.waitForFunction(value => {
+        const input = document.activeElement?.closest('[data-run-input]');
+        return input?.getAttribute('data-run-input') === value && getComputedStyle(input).outlineStyle === 'solid';
+      }, {}, target);
+    };
+    if (scenario === 'prompt') {
+      await checkFocus('prompt');
+      await page.keyboard.type('A rainy street');
+      await page.waitForSelector(highlighted, { hidden: true });
+      assert.equal(await page.$eval('.otv-dock-prompt-input', el => el.textContent), 'A rainy street');
+    } else if (scenario === 'conflict') {
+      const button = '[data-testid="dock-frame-conflict"] button';
+      assert.ok(await page.$(button));
+      await page.locator(button).click();
+      await page.waitForSelector('[data-testid="dock-frame-conflict"]', { hidden: true });
+      assert.match(await page.$eval('[data-testid="dock-modes-btn"]', el => el.textContent ?? ''), /全能参考|Reference/);
+      assert.equal((await page.$$('.otv-dock-ref-thumb')).length, 3);
+    } else {
+      await checkFocus('first_frame');
+      const file = join(home, 'frame.png');
+      await writeFile(file, makeValidPng());
+      const [chooser] = await Promise.all([page.waitForFileChooser(), page.locator('[data-run-input="first_frame"]').click()]);
+      const saved = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/canvases/' + canvas.id)
+        && !!r.request().postData()?.includes('first_frame') && r.ok());
+      await chooser.accept([file]);
+      await saved;
+      const data = (await studio.store.getCanvas(project.id, canvas.id)).nodes[0].data;
+      assert.deepEqual(data.inputAssets?.map(a => a.role),
+        scenario === 'last-only' ? ['end_frame', 'first_frame'] : ['first_frame']);
+      if (scenario === 'both') await checkFocus('end_frame');
+      else assert.equal(await page.$(highlighted), null);
+    }
+    assert.deepEqual(runs, []);
+  });
+}
