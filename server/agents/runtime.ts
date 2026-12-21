@@ -72,7 +72,7 @@ import type {
 import { emitEvent } from '../events.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC, resolveElectronHelperBinary } from '../mcp/hosts.ts';
 import { mcpArgs } from '../paths.ts';
-import { redactSecrets } from '../mcp/doctor.ts';
+import { diagnosticMessage } from '../mcp/tool-failure.ts';
 import { READ_TOOL_RESULT } from './turn-progress.ts';
 import { loadCreativeSopBundle } from '../remake/creative-sop.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
@@ -3787,7 +3787,7 @@ ${choiceHint}
             executedValidTool = true;
             if (toolResult && typeof toolResult === 'object' && 'error' in toolResult && toolResult.error) {
               ok = false;
-              toolResult = { ...toolResult, error: redactSecrets(String(toolResult.error)) };
+              toolResult = { ...toolResult, error: diagnosticMessage(toolResult.error, true) };
             }
             if (details?.fileOps?.length) finishedFileOps = details.fileOps;
             if (details?.nodeId) finishedNodeId = details.nodeId;
@@ -3804,7 +3804,7 @@ ${choiceHint}
           } catch (err) {
             ok = false;
             toolResult = {
-              error: redactSecrets(err instanceof Error ? err.message : String(err)),
+              error: diagnosticMessage(err, true),
               ...(err instanceof NodeValidationError ? { code: 'node_validation_error', reason: err.code } : {}),
             };
           }

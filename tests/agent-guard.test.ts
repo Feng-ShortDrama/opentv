@@ -1118,6 +1118,32 @@ test('Agent MCP balance failures omit required credits from tool results and pro
   }
 });
 
+test('native Agent balance failures omit required credits from the timeline and model feedback', async t => {
+  const { providers, server, send, canvas } = await fixture(t);
+  const requests: TextGenerationRequest[] = [];
+  t.mock.method(providers, 'generateText', async (request: TextGenerationRequest) => {
+    requests.push(request);
+    if (requests.length > 1) return { modelId: 'test', content: 'done', toolCalls: [] };
+    return { modelId: 'test', content: '', toolCalls: [{
+      id: 'run', type: 'function', function: { name: 'run_workflow', arguments: JSON.stringify({ nodeIds: ['two'] }) },
+    }] };
+  });
+  t.mock.method(server.executor, 'runWorkflow', async () => {
+    throw new OpenDesignMediaError('video', 402, 'Required credits: 395.');
+  });
+  const response = await send({
+    content: 'Run workflow', explicitSettings: { executionScope: 'selected' }, expectedRevision: canvas.revision,
+  });
+  const { session } = await response.json();
+  const event = session.messages.find((message: AgentMessage) => message.toolEvent?.tool === 'run_workflow')?.toolEvent;
+  assert.equal(event?.status, 'failed');
+  const feedback = requests[1].messages.findLast(message => message.role === 'tool');
+  for (const output of [event.summary, event.outputPreview, feedback?.content]) {
+    assert.match(output, /Insufficient workspace credits/);
+    assert.doesNotMatch(output, /395|required credits/i);
+  }
+});
+
 test('MCP checks scope, mode, selected target, paid route and replay independent of model arguments', async t => {
   const { server, bind, mcp, store, projectId, canvasId, canvas } = await fixture(t);
   for (const turn of [undefined, bind('auto')]) {
