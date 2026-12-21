@@ -1,9 +1,10 @@
+import { runwayModelId } from './runway-id.ts';
 import type { CanvasNodeData, ModelDescriptor } from './types.ts';
 
 export const runwayUrl = 'https://api.dev.runwayml.com/v1';
-export const runwayUpscaler = 'magnific_precision_upscaler_v2';
+export { runwayUpscaler } from './runway-id.ts';
 export const runwayModel: ModelDescriptor = {
-  id: 'runway:' + runwayUpscaler, name: 'Magnific Precision Upscaler v2',
+  id: runwayModelId, name: 'Magnific Precision Upscaler v2',
   displayName: 'Runway · Magnific Precision Upscaler v2', modality: 'image',
   providerId: 'runway', providerKind: 'runway', costTier: 'standard',
   categories: ['IMAGE-UPSCALE'], supportedModes: ['upscale'], supportsReferenceImages: true,
@@ -11,7 +12,7 @@ export const runwayModel: ModelDescriptor = {
 };
 
 export function usesRunway(data: Pick<CanvasNodeData, 'model' | 'providerId'>) {
-  return data.providerId?.trim() === 'runway' || data.model?.trim() === runwayModel.id;
+  return data.providerId?.trim() === 'runway' || data.model?.trim() === runwayModelId;
 }
 
 export interface UpscaleReview {

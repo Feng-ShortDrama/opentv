@@ -1,4 +1,4 @@
-import { runwayModel } from '@shared/runway';
+import { runwayModelId } from '@shared/runway-id';
 import { upscalePatch } from './upscalePatch';
 import { createConfirmationRequest, type ConfirmationState } from './appConfirmation';
 import { BRAND } from '../../../shared/brand.ts';
@@ -1495,7 +1495,7 @@ function createAppStore(
     ++loginAttempt;
     ++accountRequest;
     ++billingVersion;
-    const local = next === standalone;
+    const local = !mountedBuild && next === standalone;
     store.setState({
       standalone: local,
       canLogin: Boolean(next.auth?.login),
@@ -1820,7 +1820,7 @@ function createAppStore(
           const nextSettings = settingsR.status === 'fulfilled' ? settingsSnapshot(settingsR.value, settingsVersion) : state.userSettings;
           return {
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
-            modelDefaults: state.standalone ? modelDefaults(state.models, nextSettings.defaultModels) : state.modelDefaults,
+            modelDefaults: !mountedBuild && state.standalone ? modelDefaults(state.models, nextSettings.defaultModels) : state.modelDefaults,
             providers: providersR.status === 'fulfilled' ? providersR.value : state.providers,
             userSettings: nextSettings,
             defaultAspectRatio: nextSettings.defaultAspectRatio ?? state.defaultAspectRatio,
@@ -2604,7 +2604,7 @@ function createAppStore(
         nodeType,
       },
     };
-    if ((newNode.data.model === runwayModel.id || atlasUpscalerId(nodeType, newNode.data)) && opts?.data?.resolution === undefined) {
+    if ((newNode.data.model === runwayModelId || atlasUpscalerId(nodeType, newNode.data)) && opts?.data?.resolution === undefined) {
       newNode.data.resolution = nodeType === 'video' ? '1080p' : undefined;
       if (nodeType === 'image') newNode.data.outscale ??= 2;
     }
@@ -4008,7 +4008,7 @@ function createAppStore(
       const userSettings = settingsSnapshot(await api.getSettings(), version);
       set({
         userSettings,
-        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
+        modelDefaults: !mountedBuild && get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
@@ -4032,7 +4032,7 @@ function createAppStore(
       const userSettings = toggling ? saved : settingsSnapshot(saved, version);
       set({
         userSettings,
-        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
+        modelDefaults: !mountedBuild && get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });

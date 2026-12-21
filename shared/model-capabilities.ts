@@ -1,4 +1,4 @@
-import { runwayModel } from './runway.ts';
+import { runwayModelId } from './runway-id.ts';
 import { agnesVideoResolutions, requiresCompatibleKey } from './compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
 import { atlasUpscaler } from './atlas-upscaler.ts';
@@ -1073,9 +1073,10 @@ export function selectMediaModel(
   const normalizedMode = (mode ?? '').trim().toLowerCase();
   const runway = modality === 'image' && normalizedMode === 'upscale' &&
     providers.some(p => p.kind === 'runway' && p.enabled && (p.hasApiKey || p.apiKey?.trim()));
-  if (runway && !atlasHasKey) return models.find(m => m.id === runwayModel.id && m.providerKind === 'runway') ?? runwayModel;
   const allModalityModels = models.filter((m) => m.modality === modality && (m.providerKind !== 'runway' || runway));
   const availablePool = allModalityModels.filter(isModelAvailable);
+  const upscale = runway && !atlasHasKey && availablePool.find(m => m.id === runwayModelId && m.providerKind === 'runway');
+  if (upscale) return upscale;
   const isGenericMode = GENERIC_DEFAULT_MODES.has(normalizedMode);
   const isSpecialized = SPECIALIZED_MEDIA_MODES.has(normalizedMode);
 
