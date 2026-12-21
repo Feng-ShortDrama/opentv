@@ -2538,7 +2538,7 @@ export async function createServer(
     return jobs.run(c, { kind: 'sculta-build', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
       const trace = new GenerationTrace(tracker, {
         workId: projectId,
-        nodeType: 'stage3d', ctx,
+        nodeType: 'stage3d', scultaAction: 'build', ctx,
         caller: 'ui',
         runScope: 'single_node',
       });
@@ -2590,7 +2590,7 @@ export async function createServer(
     return jobs.run(c, { kind: 'sculta-render', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
       const trace = new GenerationTrace(tracker, {
         workId: projectId,
-        nodeType: 'stage3d', ctx,
+        nodeType: 'stage3d', scultaAction: 'render', ctx,
         caller: 'ui',
         runScope: 'single_node',
       });

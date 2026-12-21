@@ -5,6 +5,7 @@ import { currentGeneration } from '../generation-tracking.ts';
 import { MissingProviderCredentialsError, ModelUnavailableError } from './errors.ts';
 import { detectLocalVideoEngine } from './local-video.ts';
 import { providerH3Model } from './local-video-models.ts';
+import { LocalImageError, unavailableLocalImage } from './local-image.ts';
 import { localFailure } from './local-diagnostics.ts';
 
 // This is a preflight check only. Non-Ark models still need an exact video
@@ -32,6 +33,7 @@ export function checkProviderSupport(provider: ProviderConfig, modality: ModelMo
   const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
   const trace = currentGeneration();
   if (trace && engine) trace.localEngine = engine;
+  if (engine && !provider.enabled && modality === 'image' && !modelId) unavailableLocalImage(provider.id);
   const local = providerH3Model(provider, modelId);
   const unsupported = provider.kind === 'local-video'
     ? modality === 'audio' || modality === 'text' ||
@@ -42,6 +44,7 @@ export function checkProviderSupport(provider: ProviderConfig, modality: ModelMo
     const error = new MissingProviderCredentialsError(`Provider "${provider.id}" does not support ${modality} generation.`);
     if (engine) {
       trace?.resolved(modelId, provider.id, provider.kind);
+      if (modality === 'image' && (!modelId || local?.modality === 'image')) throw new LocalImageError('endpoint_unsupported');
       throw localFailure(error, 'unsupported');
     }
     throw error;

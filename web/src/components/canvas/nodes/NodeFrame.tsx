@@ -20,6 +20,7 @@ import {
 import { validateCanvasNodeMediaHealth } from '@shared/node-validation';
 import { isOpenDesignVideoDownloadError } from '@shared/video-download-error';
 import type { CanvasNodeData, NodeType } from '@shared/types';
+import { localImageMessage } from '@/i18n/local-image';
 import { membership } from '@/i18n/membership';
 import { isPaidMultimodalPlan, nodeErrorHookId } from '@/utils/monetization';
 import { planLabel, useAppStore } from '@/store/useAppStore';
@@ -149,7 +150,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     ? membership[locale].tierFailure
     : isVideoDownloadFailure
       ? sanitizeUserErrorMessage(data.errorMessage, isZh)
-      : mediaLimitMessage(data.errorCode, isZh) ?? sanitizeUserErrorMessage(data.errorMessage, isZh);
+      : mediaLimitMessage(data.errorCode, isZh) ?? localImageMessage(data.errorMessage, locale) ?? sanitizeUserErrorMessage(data.errorMessage, isZh);
   const rejectedInput = isError && !data.errorCode && (nodeType === 'video' || nodeType === 'image') &&
     !!errorMessage && isContentSafetyError(errorMessage);
   const hasOpenOrder = useAppStore(s => rejectedInput && nodeType === 'video' &&
@@ -484,7 +485,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
             : isOtherWorkspaceTierFailure
               ? errorMessage
               : mediaLimitErr ??
-                formatUserError(errorMessage || errorSummary, isZh ? 'zh-CN' : 'en-US', {
+                formatUserError(errorMessage || errorSummary, locale, {
                   errorCode: data.errorCode,
                   context: 'node',
                 });

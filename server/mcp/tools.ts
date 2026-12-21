@@ -1028,7 +1028,7 @@ export async function importProjectAssetAndAttach(
 
 async function buildTrackedScultaAsset(deps: McpDeps, projectId: string, options: BuildScultaOptions) {
   const trace = new GenerationTrace(deps.tracker, {
-    workId: projectId, nodeType: 'stage3d', chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
+    workId: projectId, nodeType: 'stage3d', scultaAction: 'build', chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
     caller: deps.turn ? 'agent' : 'external_mcp', runScope: 'single_node', ctx: deps.trackingContext,
   });
   const model = { model: 'sculta-3d', modelProvider: 'sculta', estimatedCostUsd: 0 };
@@ -3131,7 +3131,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       }
       const trace = new GenerationTrace(deps.tracker, {
         workId: projectId,
-        nodeType: 'stage3d', chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
+        nodeType: 'stage3d', scultaAction: 'render', chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
         caller: deps.turn ? 'agent' : 'external_mcp',
         runScope: 'single_node',
         ctx: deps.trackingContext,
