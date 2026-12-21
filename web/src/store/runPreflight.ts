@@ -1,7 +1,9 @@
+import { findDockSelection } from '../components/canvas/dockModelDisplay';
+import { syncDestination } from '@shared/sync-lipsync';
 import { getTranslations } from '../i18n';
 import { usesRunway } from '@shared/runway';
 import { hasPlannedMaskInput, maskDestination } from '@shared/image-mask';
-import { collectConsumedNodeMediaRefs, normalizeImageMode, type NodeValidationReasonCode } from '@shared/node-validation';
+import { collectConsumedNodeMediaRefs, normalizeImageMode, normalizeVideoMode, type NodeValidationReasonCode } from '@shared/node-validation';
 import type { StoreApi } from 'zustand';
 import type { RunConfirmation } from '@shared/run-review';
 import type { CanvasDocument, CanvasNode } from '@shared/types';
@@ -26,6 +28,26 @@ export { classifyNodeError } from '../utils/monetization';
 export { reviewRow } from '@shared/run-review';
 export { needsProviderSetupForNode, needsProviderSetupForWorkflow, setupProvider } from '../utils/providerReadiness';
 export { confirmVideoSettings };
+
+export async function confirmLipSync(state: AppState, nodes: CanvasNode[], specs: ExpectedVideoSpecs) {
+  const targets = nodes.filter(n => n.type === 'video' && normalizeVideoMode(n.data.mode, n.data.model) === 'lipsync');
+  if (!targets.length) return true;
+  const t = getTranslations(state.locale).lipSync;
+  const summaries = [];
+  for (const node of targets) {
+    const model = findDockSelection(state.models, 'video', node.data.model, node.data.providerId);
+    const provider = state.providers.find(p => p.id === (node.data.providerId ?? model?.providerId));
+    if (provider?.kind === 'atlascloud') continue;
+    const destination = syncDestination(provider, model);
+    if (!provider || !model || !destination || !specs[node.id] || (node.data.batchCount ?? 1) !== 1) {
+      state.pushToast(t.unavailable, 'warning');
+      return false;
+    }
+    specs[node.id].syncBinding = destination.binding;
+    summaries.push([provider.name, destination.host, model.id].join(' · ') + '\n' + t.storage);
+  }
+  return !summaries.length || state.requestConfirmation([...summaries, t.trim, t.confirm].join('\n\n'));
+}
 
 export function confirmImageMasks(state: AppState, canvas: CanvasDocument, nodes: CanvasNode[], workflow = false) {
   const t = getTranslations(state.locale).imageMask;

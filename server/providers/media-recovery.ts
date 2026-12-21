@@ -7,7 +7,7 @@ export type VideoReceipt = Pick<VideoOrder, 'taskId' | 'taskUrl' | 'compatible' 
   modelId: string;
   estimatedCostUsd?: number;
 };
-export type VideoOrderUpdate = (status: 'succeeded' | 'failed' | 'pending', cost?: number, upscaleNeedsReview?: true) => Promise<void>;
+export type VideoOrderUpdate = (status: 'succeeded' | 'failed' | 'pending', cost?: number, upscaleNeedsReview?: true, failureMessage?: string) => Promise<void>;
 
 const ACTIVE_VIDEO_TASK_STATUSES = new Set(['running', 'processing', 'downloading', 'uploading']);
 

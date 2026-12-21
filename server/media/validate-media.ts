@@ -196,13 +196,17 @@ function runMediaCommand(
   });
 }
 
-function localMediaArgs(formats?: string) {
-  return formats ? ['-protocol_whitelist', 'file', '-format_whitelist', formats] : [];
+function localMediaArgs(header: Buffer, formats?: string) {
+  if (!formats) return [];
+  // Long APP segments can make FFmpeg guess image2. Keep the single-file demuxer.
+  const jpeg = formats === remakeFormats.image && header[0] === 0xff && header[1] === 0xd8;
+  return ['-protocol_whitelist', 'file', '-format_whitelist', formats, ...(jpeg ? ['-f', 'jpeg_pipe'] : [])];
 }
 
 async function runFfprobe(
   ffprobe: string,
   filePath: string,
+  header: Buffer,
   signal?: AbortSignal,
   formats?: string,
 ): Promise<FfprobeOutput | null> {
@@ -211,7 +215,7 @@ async function runFfprobe(
     const res = await runMediaCommand(
       ffprobe,
       ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams',
-        ...localMediaArgs(formats), filePath],
+        ...localMediaArgs(header, formats), filePath],
       PROBE_TIMEOUT_MS,
       signal,
     );
@@ -237,7 +241,7 @@ async function decodeWithFfmpeg(
   const input = [
     '-v', 'level+warning', '-nostats', ...(flacAudio ? [] : ['-progress', 'pipe:1']),
     '-xerror', '-abort_on', 'empty_output_stream', '-err_detect', 'explode', '-threads', '2', '-filter_threads', '1',
-    ...localMediaArgs(formats), '-i', filePath,
+    ...localMediaArgs(header, formats), '-i', filePath,
   ];
   const args = flacAudio
     ? [...input, '-map', '0:a:0', '-af', 'pan=mono|c0=c0', '-f', 's16le', 'pipe:1']
@@ -701,7 +705,7 @@ function isValidAudioFrameHeader(buf: Buffer, offset: number, totalSize: number)
   return isValidMpegFrameHeader(buf, offset);
 }
 
-function hasValidId3Mp3Header(buf: Buffer, totalSize: number): boolean {
+export function hasValidId3Mp3Header(buf: Buffer, totalSize: number): boolean {
   if (buf.length < 10 || totalSize < 10) return false;
   if (buf.subarray(0, 3).toString('latin1') !== 'ID3') return false;
   if (buf[3]! > 4 || buf[4] !== 0) return false;
@@ -861,13 +865,17 @@ async function inspectMediaFile(
 
   const { ffmpeg, ffprobe } = binaries ?? await resolveMediaBinaries();
 
-  // Reject manifests before probing. Templates also require a working probe.
-  if ((requireProbe && !ffprobe) || (formats && !container.iso && !validateFallbackBuffer(container.header, info.size, kind).ok)) {
+  // Reject manifests before restricted probes. Long JPEG metadata may push dimensions past the header.
+  const headerCheck = (!ffprobe || (formats && !container.iso)) &&
+    validateFallbackBuffer(container.header, info.size, kind, container.iso);
+  if ((requireProbe && !ffprobe) || (headerCheck && !headerCheck.ok &&
+      !(kind === 'image' && await probeImageFileDimensions(absPath)))) {
+    if (headerCheck && !formats) return headerCheck;
     const detail = requireProbe ? 'Invalid template media container' : 'Invalid self-contained media container';
     return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail };
   }
   if (ffprobe) {
-    const probed = await runFfprobe(ffprobe, absPath, signal, formats);
+    const probed = await runFfprobe(ffprobe, absPath, container.header, signal, formats);
     if (!probed) {
       return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: 'Failed to probe media container' };
     }
@@ -934,17 +942,6 @@ async function inspectMediaFile(
     return { ok: true, kind, sizeBytes: info.size };
   }
 
-  // Fallback when ffprobe is unavailable
-  const headerCheck = validateFallbackBuffer(container.header, info.size, kind, container.iso);
-  if (!headerCheck.ok) {
-    // Camera/Photoshop JPEGs can place >64 KiB of EXIF/ICC APP segments before SOF; scan full file before rejecting.
-    if (kind === 'image' && (await probeImageFileDimensions(absPath))) {
-      // Valid raster dimensions confirmed; proceed to optional FFmpeg decode below.
-    } else {
-      return headerCheck;
-    }
-  }
-
   if (ffmpeg) {
     const decoded = await decodeWithFfmpeg(ffmpeg, absPath, kind, container.header, signal, formats);
     if (!decoded.ok && !decoded.missingDecoder) {
@@ -973,7 +970,7 @@ async function runWithConcurrency<T>(
 
 export async function validateMediaInputs(
   items: readonly MediaInputCheckItem[],
-  options: { signal?: AbortSignal; ignoreMissing?: boolean } = {},
+  options: { signal?: AbortSignal; ignoreMissing?: boolean; selfContained?: boolean } = {},
 ): Promise<MediaInputDiagnostic[]> {
   const deduped: MediaInputCheckItem[] = [];
   const seen = new Set<string>();
@@ -1002,7 +999,7 @@ export async function validateMediaInputs(
         };
         return;
       }
-      const check = await validateMediaFile(item.absPath, item.kind, { signal: options.signal });
+      const check = await validateMediaFile(item.absPath, item.kind, { signal: options.signal, selfContained: options.selfContained });
       if (check.ok) return;
       if (options.ignoreMissing && check.reason === 'missing') return;
       results[index] = {
@@ -1020,7 +1017,7 @@ export async function validateMediaInputs(
 
 export async function assertValidMediaInputs(
   items: readonly MediaInputCheckItem[],
-  options: { signal?: AbortSignal; locale?: NodeValidationLocale; ignoreMissing?: boolean } = {},
+  options: { signal?: AbortSignal; locale?: NodeValidationLocale; ignoreMissing?: boolean; selfContained?: boolean } = {},
 ): Promise<void> {
   const diagnostics = await validateMediaInputs(items, options);
   if (diagnostics.length === 0) return;
@@ -1099,7 +1096,7 @@ export async function validateProviderMediaInput(
   const baseName = options.label?.trim() || path.basename(trimmed);
   await assertValidMediaInputs(
     [{ absPath: trimmed, kind, label: baseName, relativePath: baseName }],
-    { signal: options.signal, locale: options.locale },
+    options,
   );
 }
 

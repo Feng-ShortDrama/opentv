@@ -15,6 +15,18 @@
     "zh-CN": "OpenDesign 登录已过期，当前画布与提示词已保留",
     "en-US": "OpenDesign session expired (canvas and prompt preserved)"
   },
+  "video_ref_unsupported": {
+    "zh-CN": "当前模型暂未支持这种音视频参考组合。可切换模型，或移除不支持的参考素材。",
+    "en-US": "This model does not support this combination of references. Change models or remove unsupported media."
+  },
+  "video_ref_invalid": {
+    "zh-CN": "请检查参考素材的类型、大小和时长。每类音视频总长最多 15 秒，Runway 本地文件编码后每个最多 5 MB。",
+    "en-US": "Check reference types, sizes and durations. Video and audio each allow 15 seconds total. Each local Runway file must fit in 5 MB after encoding."
+  },
+  "video_ref_role": {
+    "zh-CN": "请切回全能参考，或先移除不符合当前模式的参考素材。",
+    "en-US": "Return to Reference mode or remove references that do not match this mode."
+  },
   "upscale": {
     "video_upscale_url": {
       "zh": "请在高清放大参数中填写一条可公开访问的 HTTPS 视频链接，并移除其他素材。",

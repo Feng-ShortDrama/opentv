@@ -1,3 +1,4 @@
+import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
 import { compatibleFailureCopy } from '../../../shared/compatible-failure.ts';
 import { modelAdviceCopy } from '../../../shared/model-advice-copy.ts';
 import { enRemakeInput } from './remake-input.ts';
@@ -20,6 +21,13 @@ export const en = {
   },
   upscale: { resume: 'Check the existing Runway task and retrieve its result. No new image will be sent.', replace: 'Send the original again as a new task. Runway may charge again.', retry: 'I checked Runway. The previous submission is unconfirmed. Submit again even if I may be charged twice.', reused: 'All results reused', limits: 'Runway accepts one image up to 5 MiB after encoding, 300–8000 px per side. Compress the image or choose a scale that keeps output under 25.3 MP.', confirm: 'Review the image and destination before sending. Runway may charge for this task.', image: '1 original image', output: 'Estimated output', setup: 'Enable Runway with a separate API key in Settings to upscale images.' },
   compatibleFailure: compatibleFailureCopy['en-US'],
+  lipSync: {
+    service: 'Lip-Sync service',
+    storage: 'Sync will save 1 video (including its original audio) and 1 voice track in your organization’s asset library.',
+    trim: 'If the durations differ, the longer clip will be trimmed to match the shorter one.',
+    confirm: 'The service may charge for this task. Send both files for Lip-Sync?',
+    unavailable: 'Choose a configured Lip-Sync service and model that accept video and voice input.',
+  },
   imageMask: {
     first: 'First image', confirm: 'Send these inputs to the selected channel for masked editing?',
     upload: 'PNG mask',
@@ -58,7 +66,17 @@ export const en = {
   modelAdvice: modelAdviceCopy['en-US'],
   invalidScultaOutput: (format: string) => `The modeling tool produced an invalid ${format} file. Nothing was saved. Check the tool version and try again.`,
   emptyScultaOutput: (format: string) => `The generated ${format} file is empty. Nothing was saved. Check the model and try again.`,
+  videoReferences: {
+    title: 'Video & audio links', done: 'Done', saved: 'Links are saved with this project. Do not include credentials.',
+    video: 'Reference video', audio: 'Reference audio', add: 'Add link', remove: 'Remove', earlier: 'Move up',
+    local: referenceLinkCopy.video_ref_local['en-US'], formats: 'MP4, WebM, MP3 or WAV. Links follow local files.',
+    remote: 'Use public HTTPS links for video and audio. Local clips are not uploaded.',
+    limit: 'Up to 3 videos and 3 audio clips, 15 s total per type.',
+    confirm: 'OpenTV will check the links. The channel and its upstream providers can access the prompt and media. Charges may apply.',
+    summary: (images: number, videos: number, audio: number) => `Images: ${images} · Videos: ${videos} · Audio: ${audio}`,
+  },
   modelDeclaration: {
+    audio: 'Max input audio clips',
     all: 'All', filter: 'Model modality filter', search: 'Search models...',
     title: 'Model capabilities', id: 'Model ID or gateway alias', placeholder: 'Select a model or enter its exact ID',
     type: 'Model type', protocol: 'Protocol', auto: 'Automatic', remove: 'Remove override',
@@ -66,10 +84,13 @@ export const en = {
     images: 'Max input images', videos: 'Max input videos', invalid: 'Enter a whole number of 0 or more.',
     hint: 'For an unknown image alias, select the edit protocol supported by your gateway. Limits can only restrict supported inputs. Zero disables that input.',
     reviewUrl: 'Saving keeps your model overrides. Review them for the new path or port.',
+    syncHint: 'For direct Sync access, add a separate provider with https://api.sync.so/v2 and its own API key. Enter a model such as sync-3.',
     protocols: {
+      'sync-lipsync': 'Lip-Sync with Sync',
       'chat-completions': 'Text chat', images: 'Generate images',
       'openai-images-edit': 'Edit images (multipart upload)', 'openai-images-edit-json': 'Edit images (JSON)',
       'runway-video-upscale': 'Upscale video to a target resolution', 'openrouter-video-upscale': 'Upscale video by a scale factor',
+      'runway-reference': 'References · seedance2', 'openrouter-reference': 'References · bytedance/seedance-2.0',
       'openai-videos': 'Generate video', 'agnes-video': 'Generate video with Agnes',
       'openai-speech': 'Read text aloud', 'elevenlabs-music': 'Music generation',
       'elevenlabs-sfx': 'Generate sound effects', 'openai-transcription': 'Speech to text',

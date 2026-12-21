@@ -1,5 +1,4 @@
-import { runwayModelId } from '@shared/runway-id';
-import { upscalePatch } from './upscalePatch';
+import { initializeUpscale, upscalePatch } from './upscalePatch';
 import { createConfirmationRequest, type ConfirmationState } from './appConfirmation';
 import { BRAND } from '../../../shared/brand.ts';
 import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
@@ -54,7 +53,6 @@ import {
 } from '@shared/canvas-ports';
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
-import { atlasUpscalerId } from '@shared/atlas-upscaler';
 import { formatUserError as standaloneError } from '../utils/errorDisplay';
 import {
   isModelAvailable,
@@ -294,7 +292,7 @@ const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
   'audioTrackKind',
   'seed',
   'presets',
-  'inputAssets', 'imageMask',
+  'inputAssets', 'imageMask', 'referenceLinks',
   'scriptShots',
   'outputAssets',
   'outputText',
@@ -2604,10 +2602,7 @@ function createAppStore(
         nodeType,
       },
     };
-    if ((newNode.data.model === runwayModelId || atlasUpscalerId(nodeType, newNode.data)) && opts?.data?.resolution === undefined) {
-      newNode.data.resolution = nodeType === 'video' ? '1080p' : undefined;
-      if (nodeType === 'image') newNode.data.outscale ??= 2;
-    }
+    initializeUpscale(newNode, opts?.data?.resolution, get().models);
     if (nodeType === 'audio') {
       const providerId = opts?.data?.model ? opts.data.providerId : newNode.data.providerId;
       const model = selectAudioNodeModel(get(), newNode.data.model, providerId);
@@ -2711,7 +2706,7 @@ function createAppStore(
     const existingNode = current.nodes.find((n) => n.id === nodeId);
     if (!existingNode) return;
 
-    dataPatch = upscalePatch(existingNode, dataPatch);
+    dataPatch = upscalePatch(existingNode, dataPatch, get().models);
 
     if (existingNode.type === 'audio' && ['model', 'providerId', 'mode', 'voiceId', 'speakerVoice'].some(key => Object.hasOwn(dataPatch, key))) {
       const model = selectAudioNodeModel(get(), dataPatch.model ?? existingNode.data.model, dataPatch.providerId ?? existingNode.data.providerId);

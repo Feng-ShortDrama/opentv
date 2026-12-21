@@ -1,4 +1,6 @@
 import { videoUpscaleBase, videoUpscaleProtocol } from './video-upscale.ts';
+import { isSyncHost, syncEndpoint } from './sync-lipsync.ts';
+import { compatibleApiBase, referenceBase, referenceProtocol } from './video-references.ts';
 import type { CompatibleProtocol, ModelDescriptor, ModelModality, ProviderConfig } from './types.ts';
 
 export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api', 'volcengine-ark']);
@@ -24,11 +26,11 @@ export function isArkProvider(providerId: string, baseUrl: string): boolean {
 }
 
 export function requiresCompatibleKey(id: string, baseUrl = ''): boolean {
-  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl) || isAgnesEndpoint(baseUrl) || isRunwayEndpoint(baseUrl);
+  return KEY_REQUIRED_PRESETS.has(id) || isArkProvider(id, baseUrl) || isAgnesEndpoint(baseUrl) || isRunwayEndpoint(baseUrl) || isSyncHost(baseUrl);
 }
 
 export function isRunwayEndpoint(baseUrl: string) {
-  const url = URL.parse(baseUrl);
+  const url = URL.parse(compatibleApiBase(baseUrl));
   return Boolean(url && url.origin === 'https://api.dev.runwayml.com' && !url.username && !url.password &&
     !url.href.includes('?') && !url.href.includes('#') && url.pathname.replace(/\/+$/, '') === '/v1');
 }
@@ -81,12 +83,35 @@ export function permitsOpenAIVideo(id: string, declared?: CompatibleProtocol) {
 }
 
 // Dedicated hosts never fall through to the generic Videos API.
-export function compatibleVideoProtocol(providerId: string, baseUrl: string, model: string) {
+export function compatibleVideoProtocol(providerId: string, baseUrl: string, model: string, declared?: CompatibleProtocol) {
+  const direct = isSyncHost(baseUrl);
+  if (direct || declared === 'sync-lipsync') {
+    if (!syncEndpoint(baseUrl) || isArkProvider(providerId, baseUrl) || isAgnesEndpoint(baseUrl) ||
+        URL.parse(baseUrl)?.hostname === 'api.dev.runwayml.com') return 'unsupported';
+    if (direct && !['sync-3', 'lipsync-2', 'lipsync-2-pro', 'lipsync-1.9.0-beta'].includes(model)) return 'unsupported';
+    return 'sync-lipsync';
+  }
   if (!baseUrl.trim()) return 'unsupported';
   const upscale = videoUpscaleProtocol(model);
   if (upscale) return !isArkProvider(providerId, baseUrl) && !isAgnesEndpoint(baseUrl) && videoUpscaleBase(baseUrl, upscale)
     ? upscale : 'unsupported';
-  if (URL.parse(baseUrl)?.hostname === 'api.dev.runwayml.com') {
+  const url = URL.parse(baseUrl);
+  const runway = url?.hostname === 'api.dev.runwayml.com';
+  const router = url?.hostname === 'openrouter.ai';
+  const native = runway && model === 'seedance2' ? 'runway-reference'
+    : router && model === 'bytedance/seedance-2.0' ? 'openrouter-reference' : undefined;
+  if (native || referenceProtocol(declared)) {
+    const protocol = native ?? declared;
+    if (!referenceProtocol(protocol) || (declared && declared !== protocol) ||
+        isArkProvider(providerId, baseUrl) || isAgnesEndpoint(baseUrl) ||
+        model !== (protocol === 'runway-reference' ? 'seedance2' : 'bytedance/seedance-2.0')) return 'unsupported';
+    const base = referenceBase(baseUrl, protocol);
+    if (!base || (runway && (!native || !isRunwayEndpoint(base))) ||
+        (router && (!native || base !== 'https://openrouter.ai/api/v1'))) return 'unsupported';
+    return protocol;
+  }
+  if (model === 'seedance2' || model === 'bytedance/seedance-2.0') return 'unsupported';
+  if (runway) {
     return isRunwayEndpoint(baseUrl) && !isArkProvider(providerId, baseUrl) &&
       (model === 'veo3.1' || model === 'veo3.1_fast') ? 'runway-video' : 'unsupported';
   }

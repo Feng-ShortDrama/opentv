@@ -1,10 +1,12 @@
 import { fluxVideo, type VideoUpscaleReview } from '../../shared/video-upscale.ts';
+import { referencePlan, withReferenceDependencies } from '../../shared/canvas-inputs.ts';
+import { referenceProtocol, unsupportedReferenceOptions, type ReferenceReview } from '../../shared/video-references.ts';
 import type { ProviderService } from '../providers/store.ts';
 import type { UpscaleReview } from '../../shared/runway.ts';
 import { localizeTemplateInputs } from './template-inputs.ts';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { canvasMediaInputs, getOrderedIncomingEntries, isWorkflowSource, collectConsumedNodeMediaRefs, NodeValidationError, applyNodeOverrides, validateCanvasWorkflowInputs } from '../../shared/node-validation.ts';
+import { resolveCanvasVideoMode, validationMessage, canvasMediaInputs, getOrderedIncomingEntries, isWorkflowSource, collectConsumedNodeMediaRefs, NodeValidationError, applyNodeOverrides, validateCanvasWorkflowInputs } from '../../shared/node-validation.ts';
 import type { AssetRef, CanvasDocument, CanvasNode, ModelDescriptor, ProjectMetadata } from '../../shared/types.ts';
 import { reviewModel, reviewRow, type RunChoice, type RunConfirmation, type RunReview } from '../../shared/run-review.ts';
 import type { VideoSpec, WorkflowScope } from '../../shared/workflow-scope.ts';
@@ -87,6 +89,8 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
     const takes = node.data.takeHistory ?? [];
     const take = takes[node.data.activeTakeIndex ?? takes.length - 1];
     const assets = node.data.outputAssets;
+    // An unchanged external URL can serve different media without changing the input fingerprint.
+    if (node.data.referenceLinks?.length && referenceProtocol(reviewModel(node, models)?.compatible?.protocol)) continue;
     const canReuseUpscale = rows[i].state === 'confirm' && ('all' in scope || targets.size > 1);
     if ((rows[i].state !== 'run' && !canReuseUpscale) || node.data.stale || node.data.status !== 'completed' ||
         !take?.inputFingerprint || !assets?.length || !['image', 'video'].includes(node.type) ||
@@ -109,8 +113,9 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
   }
   const byId = new Map(rows.map(row => [row.id, row]));
   const pending = rows.filter(row => row.state !== 'reuse');
+  const dependencies = withReferenceDependencies(canvas, project.entities);
   for (const row of pending) {
-    for (const edge of canvas.edges) {
+    for (const edge of dependencies.edges) {
       const downstream = edge.source === row.id && byId.get(edge.target);
       if (downstream && downstream.state === 'reuse') {
         downstream.state = downstream.reusedUpscale ? 'confirm' : 'run';
@@ -125,7 +130,26 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
   const inputs = [];
   for (const [i, node] of nodes.entries()) {
     const model = reviewModel(node, models);
-    if (rows[i].state === 'confirm' && node.type === 'video') {
+    const reference = model && referenceProtocol(model.compatible?.protocol);
+    if (reference && resolveCanvasVideoMode(canvas, node) !== 'reference-to-video') {
+      throw new NodeValidationError(validationMessage('video_ref_role', 'en-US'), 'video_ref_role');
+    }
+    if (reference && unsupportedReferenceOptions(node.data)) {
+      throw new NodeValidationError(validationMessage('video_ref_unsupported', 'en-US'), 'video_ref_unsupported');
+    }
+    if (reference && rows[i].state !== 'reuse' && !rows[i].aspectRatios) {
+      const local = await localizeTemplateInputs(store, project, canvas, node, planned, canAccessProject);
+      const refs = collectConsumedNodeMediaRefs(local, node, { entities: project.entities, plannedUpstreamNodeIds: planned });
+      const { images, videos, audio, batched } = referencePlan(local, node, planned, project.entities, refs);
+      if (batched) throw new NodeValidationError('Review one output per reference node.', 'video_ref_unsupported');
+      const provider = (await providers.listProviders()).find(p => p.id === model.providerId);
+      const key = provider && await providers.getAgentProviderApiKey(provider);
+      if (!provider || !key) throw new NodeValidationError('Review one reference video and its provider.');
+      const { referenceReview } = await import('../providers/reference-inputs.ts');
+      rows[i].references = referenceReview(model, { ...provider, apiKey: key }, images, {
+        videos, audio, links: node.data.referenceLinks ?? [],
+      });
+    } else if (rows[i].state === 'confirm' && node.type === 'video') {
       const local = await localizeTemplateInputs(store, project, canvas, node, planned, canAccessProject);
       const refs = collectConsumedNodeMediaRefs(local, node, { entities: project.entities, plannedUpstreamNodeIds: planned });
       // The consumed list may contain just the first video even with multiple connected inputs.
@@ -133,7 +157,7 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
       const media = canvasMediaInputs(node, getOrderedIncomingEntries(local, node.id), planned);
       if (canvas.edges.some(edge => edge.target === node.id && planned.has(edge.source)) ||
           refs.length !== expected || refs.some(ref => ref.kind !== 'video') ||
-          (expected === 1 && (media.directVideoCount !== 1 || media.directAudioCount || media.imageEntries.length))) {
+          (media.directVideoCount !== expected || media.directAudioCount || media.imageEntries.length)) {
         throw new NodeValidationError('Prepare one source video before upscaling.');
       }
       const source = refs.length ? await resolveInputAsset(store, refs[0].sourceProjectId || projectId,
@@ -167,6 +191,7 @@ export function confirmRun(review: RunReview, confirmation: RunConfirmation, can
   const invalid = () => new NodeValidationError('画布、输入或可用规格已变化，请重新检查。 Recheck the canvas, inputs and available settings.');
   if (!confirmation || review.signature !== confirmation.signature || !confirmation.selections ||
       typeof confirmation.selections !== 'object' || Array.isArray(confirmation.selections)) throw invalid();
+  const referenceReviews = new Map<string, ReferenceReview>();
   const upscales = new Map<string, UpscaleReview | VideoUpscaleReview>();
   const overrides = new Map<string, RunChoice>();
   const nodeIds: string[] = [];
@@ -174,6 +199,7 @@ export function confirmRun(review: RunReview, confirmation: RunConfirmation, can
     if (row.state === 'reuse') continue;
     nodeIds.push(row.id);
     if (row.videoUpscale) upscales.set(row.id, row.videoUpscale);
+    if (row.references) referenceReviews.set(row.id, row.references);
     if (row.upscale) {
       const retry = confirmation.retries?.[row.id];
       if ((retry !== undefined || !row.upscale.resume) && retry !== row.upscale.retry) throw invalid();
@@ -184,9 +210,9 @@ export function confirmRun(review: RunReview, confirmation: RunConfirmation, can
     if (!Object.hasOwn(confirmation.selections, row.id) || !Number.isInteger(index) || !row.choices[index]) throw invalid();
     overrides.set(row.id, row.choices[index]);
   }
-  if (!nodeIds.length || (!upscales.size && !overrides.size && !review.rows.some(row => row.reusedUpscale)) || Object.keys(confirmation.selections).length !== overrides.size) throw invalid();
+  if (!nodeIds.length || (!referenceReviews.size && !upscales.size && !overrides.size && !review.rows.some(row => row.reusedUpscale)) || Object.keys(confirmation.selections).length !== overrides.size) throw invalid();
   const snapshot = { ...canvas, nodes: canvas.nodes.map(n => applyNodeOverrides(n, { ...overrides.get(n.id) })) };
   const issue = validateCanvasWorkflowInputs(snapshot, nodeIds, 'zh-CN', project.entities, models);
   if (issue) throw new NodeValidationError(issue.message, issue.code);
-  return { nodeIds, overrides, snapshot, upscales };
+  return { nodeIds, overrides, snapshot, upscales, referenceReviews };
 }

@@ -7,7 +7,7 @@ export interface ModelOutputProfile {
 
 export const compatibleProtocols = [
   'chat-completions', 'images', 'ark-images', 'ark-video', 'speech', 'unsupported',
-  'openai-images-edit', 'openai-images-edit-json', 'openai-videos', 'agnes-video', 'runway-video', 'openrouter-video-upscale', 'runway-video-upscale',
+  'openai-images-edit', 'openai-images-edit-json', 'openai-videos', 'agnes-video', 'runway-video', 'openrouter-video-upscale', 'runway-video-upscale', 'sync-lipsync', 'runway-reference', 'openrouter-reference',
   'elevenlabs-music', 'elevenlabs-sfx', 'openai-speech', 'openai-transcription',
 ] as const;
 export type CompatibleProtocol = typeof compatibleProtocols[number];
@@ -34,6 +34,8 @@ export interface CompatibleModelDeclaration {
   audioControl?: VideoAudioCapability;
   maxInputImages?: number;
   maxInputVideos?: number;
+  maxInputAudios?: number;
+  maxInputAudio?: number;
   audioTask?: 'speech' | 'music' | 'sound-effects' | 'transcription';
 }
 
@@ -49,6 +51,7 @@ export interface ModelCapabilities {
   supportsImageEdits?: boolean;
   supportsFirstFrame?: boolean;
   maxInputVideos?: number;
+  maxInputAudio?: number;
   strictImageSize?: boolean;
   omitSizeOnAuto?: boolean;
   voices?: string[];

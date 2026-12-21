@@ -9,6 +9,9 @@ import {
   openDesignModelSupportsRequest, speechVoicePatch, speechVoiceState,
 } from './model-capabilities.ts';
 import { validUpscaleSpec } from './model-presets.ts';
+import { referenceIssue, referenceProtocol, unsupportedReferenceOptions } from './video-references.ts';
+import { videoSourceUrl, videoUpscaleProtocol } from './video-upscale.ts';
+import { runwayProviderId, runwayUrl } from './runway.ts';
 import type {
   CanvasNodeData, ModelCatalogWarning, ModelDescriptor, ModelModality, ProviderConfig,
 } from './types.ts';
@@ -73,6 +76,9 @@ function providerReady(provider: ProviderConfig, model: ModelDescriptor, catalog
     if (!provider.baseUrl?.trim()) return false;
     if (model.modality !== 'video' && !requiresCompatibleKey(provider.id, provider.baseUrl) && model.compatible?.protocol !== 'elevenlabs-sfx' &&
         model.compatible?.protocol !== 'elevenlabs-music') return true;
+  } else if (provider.kind === 'runway') {
+    if (provider.id !== runwayProviderId || provider.baseUrl !== runwayUrl ||
+        model.compatible?.protocol !== 'runway-video-upscale') return false;
   } else if (provider.kind !== 'atlascloud') return false;
   return Boolean(provider.hasApiKey || provider.apiKey?.trim());
 }
@@ -135,6 +141,12 @@ function matchesRequest(model: ModelDescriptor, provider: ProviderConfig, reques
     return !voice.blocked && !voice.pendingVerification;
   }
   if (modality !== 'image' && modality !== 'video') return false;
+  const reference = modality === 'video' && referenceProtocol(model.compatible?.protocol);
+  if (modality === 'video' && data.referenceLinks?.length && !reference) return false;
+  if (reference && (mode !== 'reference-to-video' || unsupportedReferenceOptions(data) ||
+      unsupportedRunwayRatio(model, data.aspectRatio) || referenceIssue(model, images, {
+        videos: Array(videos), audio: Array(audio), links: data.referenceLinks ?? [],
+      }))) return false;
   if (atlasUpscaler(model)) {
     return mode === 'upscale' && !audio && (modality === 'image' ? images === 1 && !videos : videos === 1 && !images) &&
       validUpscaleSpec(model, data.resolution, data.outscale);
@@ -144,6 +156,12 @@ function matchesRequest(model: ModelDescriptor, provider: ProviderConfig, reques
   if (videos > (model.capabilities?.maxInputVideos ?? 1)) return false;
   const declared = model.compatible?.declared;
   if (images > (declared?.maxInputImages ?? Infinity) || videos > (declared?.maxInputVideos ?? Infinity)) return false;
+  const upscale = modality === 'video' && videoUpscaleProtocol(model.id);
+  if (upscale) {
+    if (model.compatible?.protocol !== upscale || mode !== 'upscale' || audio || images ||
+        !validUpscaleSpec(model, data.resolution, data.outscale)) return false;
+    return upscale === 'openrouter-video-upscale' ? !videos && Boolean(videoSourceUrl(data.videoUpscaleUrl)) : videos === 1;
+  }
   if (mode === 'upscale' && data.outscale !== undefined && !model.capabilities?.outscales?.includes(data.outscale)) return false;
   if (modality === 'image') {
     if (audio || videos || (mode !== 'text-to-image' && !images)) return false;
@@ -163,12 +181,12 @@ function matchesRequest(model: ModelDescriptor, provider: ProviderConfig, reques
     if (data.durationSec && !getAllowedDurations(model).includes(data.durationSec)) return false;
     if (mode === 'lipsync') return provider.kind === 'atlascloud' && videos === 1 && audio === 1 && !images;
     if (mode === 'first-last-frame' && model.supportsFirstLastFrame === false) return false;
-    if (mode === 'reference-to-video' && model.supportsReferenceImages === false) return false;
+    if (mode === 'reference-to-video' && images && model.supportsReferenceImages === false) return false;
     if (mode === 'image-to-video' && model.capabilities?.supportsFirstFrame === false) return false;
-    if (audio || videos !== Number(['video-extend', 'video-to-video', 'upscale'].includes(mode))) return false;
+    if (!reference && (audio || videos !== Number(['video-extend', 'video-to-video', 'upscale'].includes(mode)))) return false;
     if (mode === 'first-last-frame' && !(request.firstFrame && request.lastFrame && images === 2)) return false;
     if (mode === 'image-to-video' && (!request.firstFrame || images !== 1)) return false;
-    if (mode === 'reference-to-video' && !images) return false;
+    if (mode === 'reference-to-video' && !reference && !images) return false;
     if (images && !['first-last-frame', 'image-to-video', 'reference-to-video'].includes(mode)) return false;
   }
   return (!data.aspectRatio || data.aspectRatio === 'auto' || getAllowedAspectRatios(modality, model, mode).includes(data.aspectRatio)) &&

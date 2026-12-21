@@ -1,6 +1,7 @@
 import { magnificVideo } from '../../../shared/video-upscale.ts';
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
 import { compatibleVideoProtocol, permitsOpenAIVideo, isArkProvider, isManualCompatibleModel, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
+import { normalizeVideoMode } from '../../../shared/node-validation.ts';
 import { isLocalCodingAgentModel } from '../../../shared/local-agent-models.ts';
 
 const LOCAL_ONLY_NODE_TYPES = new Set<CanvasNode['type']>([
@@ -64,8 +65,12 @@ function isCompatibleVideoReady(
   const matches = (model: ModelDescriptor) => !nodeModel || nodeModel === model.id ||
     nodeModel === provider.id + '/' + model.id || model.aliases?.some(alias => alias.toLowerCase() === nodeModel.toLowerCase());
   const available = (model: ModelDescriptor) => {
-    const protocol = compatibleVideoProtocol(provider.id, baseUrl, model.id);
     const info = model.compatible;
+    const protocol = compatibleVideoProtocol(provider.id, baseUrl, model.id, info?.declared?.protocol);
+    const mode = normalizeVideoMode(node?.data.mode, nodeModel);
+    if (mode === 'lipsync' && protocol !== 'sync-lipsync') return false;
+    if (protocol === 'sync-lipsync' && (node && mode !== 'lipsync' ||
+        info?.declared?.maxInputVideos === 0 || info?.declared?.maxInputAudios === 0 || model.capabilities?.maxInputVideos === 0)) return false;
     // Older automatic overrides stored 'unsupported' before the catalog was resolved.
     const expected = info?.source === 'manual' ? info.declared?.protocol : info?.protocol;
     if (protocol === 'openrouter-video-upscale' || protocol === 'runway-video-upscale') {

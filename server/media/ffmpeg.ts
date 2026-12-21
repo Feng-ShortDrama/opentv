@@ -251,7 +251,7 @@ function parseFrameRate(raw?: string): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-export async function probeMedia(filePath: string, signal?: AbortSignal, allowedFormats?: string): Promise<MediaProbeResult> {
+export async function probeMedia(filePath: string, signal?: AbortSignal, allowedFormats?: string, ignoreCoverArt = false): Promise<MediaProbeResult> {
   const { ffprobe } = await resolveMediaBinaries();
   if (!ffprobe) {
     throw new Error('ffprobe binary not found; set FFPROBE_PATH or install ffmpeg');
@@ -281,13 +281,14 @@ export async function probeMedia(filePath: string, signal?: AbortSignal, allowed
       side_data_list?: { rotation?: number }[];
       width?: number; height?: number;
       avg_frame_rate?: string;
+      disposition?: { attached_pic?: number };
       r_frame_rate?: string;
       duration?: string;
     }>;
   };
 
   const streams = parsed.streams ?? [];
-  const videoStream = streams.find((s) => s.codec_type === 'video');
+  const videoStream = streams.find((s) => s.codec_type === 'video' && (!ignoreCoverArt || s.disposition?.attached_pic !== 1));
   const audioStream = streams.find((s) => s.codec_type === 'audio');
 
   const rawDuration =
@@ -296,12 +297,9 @@ export async function probeMedia(filePath: string, signal?: AbortSignal, allowed
     Number(audioStream?.duration) ||
     0;
 
-  const isStaticImage = IMAGE_EXTENSIONS.has(ext);
-  const durationSec = isStaticImage
-    ? 0
-    : Number.isFinite(rawDuration)
-      ? Number(rawDuration.toFixed(3))
-      : 0;
+  const durationSec = !IMAGE_EXTENSIONS.has(ext) && Number.isFinite(rawDuration)
+    ? Number(rawDuration.toFixed(3))
+    : 0;
 
   const videoDurationSec = Number(videoStream?.duration);
   const rotation = videoStream?.side_data_list?.find(item => Number.isFinite(item.rotation))?.rotation;

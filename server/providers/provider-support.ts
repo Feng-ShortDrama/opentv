@@ -1,4 +1,8 @@
-import type { ProviderConfig, ProviderEndpointExpectation, ModelDescriptor, ModelModality } from '../../shared/types.ts';
+import { NodeValidationError } from '../../shared/node-validation.ts';
+import type { ProviderService, ResolveModelContext, VideoGenerationRequest } from './store.ts';
+import { syncDestination } from '../../shared/sync-lipsync.ts';
+import { modelMatchesMediaMode } from '../../shared/model-capabilities.ts';
+import type { CanvasNode, CanvasNodeData, ProviderConfig, ProviderEndpointExpectation, ModelDescriptor, ModelModality } from '../../shared/types.ts';
 import { compatibleCatalog } from '../../shared/compatible-capabilities.ts';
 import { compatibleVideoProtocol } from '../../shared/compatible-provider.ts';
 import { currentGeneration } from '../generation-tracking.ts';
@@ -11,8 +15,10 @@ import { localFailure } from './local-diagnostics.ts';
 // This is a preflight check only. Non-Ark models still need an exact video
 // catalog or custom model match before dispatch.
 export function canResolveCompatibleVideo(provider: ProviderConfig, model: string) {
-  const protocol = compatibleVideoProtocol(provider.id, provider.baseUrl ?? '', model);
-  if (protocol === 'runway-video-upscale' || protocol === 'openrouter-video-upscale') return Boolean(provider.apiKey?.trim());
+  const saved = provider.customModels?.find(m => m.id === model)?.compatible;
+  const declared = saved?.source === 'manual' || saved?.declared?.protocol === 'sync-lipsync' ? saved.declared?.protocol : undefined;
+  const protocol = compatibleVideoProtocol(provider.id, provider.baseUrl ?? '', model, declared);
+  if (protocol === 'runway-video-upscale' || protocol === 'openrouter-video-upscale' || protocol === 'sync-lipsync') return Boolean(provider.apiKey?.trim());
   return protocol !== 'unsupported' && (protocol !== 'openai-videos' || Boolean(provider.apiKey?.trim()));
 }
 
@@ -53,6 +59,57 @@ export function checkProviderSupport(provider: ProviderConfig, modality: ModelMo
   }
   if (provider.kind === 'openai-compatible' && !provider.baseUrl) {
     throw new MissingProviderCredentialsError(`Provider "${provider.id}" is missing baseUrl.`);
+  }
+}
+
+function requireSyncConsent(model: ModelDescriptor, provider: ProviderConfig | undefined,
+  data: Pick<CanvasNodeData, 'providerId' | 'model' | 'batchCount'>, binding?: string) {
+  if (!binding || data.providerId !== provider?.id || data.model !== model.id ||
+      (data.batchCount ?? 1) !== 1 || binding !== syncDestination(provider, model)?.binding) {
+    throw new NodeValidationError('Confirm the current Sync destination before sending both files.');
+  }
+}
+
+// In continue-on-error workflows ordinary input and configuration errors belong
+// to the individual node. Only a resolved Sync route needs a workflow-wide check.
+export async function preflightSyncVideo(service: ProviderService, { data }: CanvasNode, context: ResolveModelContext,
+  signal?: AbortSignal) {
+  const providers = await service.listProviders();
+  if (!providers.some(p => p.enabled && p.kind === 'openai-compatible' &&
+      (!data.providerId || data.providerId === p.id || data.providerId === 'atlascloud'))) return;
+  const binding = await service.resolveModel(data.model, 'video', data.providerId, signal, context).catch(error => {
+    signal?.throwIfAborted();
+    if (error instanceof MissingProviderCredentialsError || error instanceof ModelUnavailableError ||
+        error instanceof NodeValidationError) return;
+    throw error;
+  });
+  if (binding?.model.compatible?.protocol !== 'sync-lipsync') return;
+  const { assertCompatibleFrameMode } = await import('./compatible-video.ts');
+  assertCompatibleFrameMode(binding.model, context);
+  requireSyncConsent(binding.model, binding.provider, data, context.syncBinding);
+}
+
+export function confirmedSyncRequest(req: VideoGenerationRequest, model: ModelDescriptor, provider: ProviderConfig,
+  refresh: () => Promise<ProviderConfig[]>): VideoGenerationRequest['beforeDispatch'] {
+  if (req.syncBinding === undefined && model.compatible?.protocol !== 'sync-lipsync') return req.beforeDispatch;
+  requireSyncConsent(model, provider, req, req.syncBinding);
+  return async (submission, spec) => {
+    requireSyncConsent(model, (await refresh()).find(p => p.id === provider.id), req, req.syncBinding);
+    await req.beforeDispatch?.(submission, spec);
+  };
+}
+
+export function assertLipsyncAudioSupport(model: ModelDescriptor, provider: ProviderConfig,
+  review?: { data: CanvasNodeData; syncBinding?: string }) {
+  if (review && (review.syncBinding !== undefined || model.compatible?.protocol === 'sync-lipsync')) {
+    return requireSyncConsent(model, provider, review.data, review.syncBinding);
+  }
+  if (syncDestination(provider, model)) return;
+  if (provider.kind !== 'atlascloud') {
+    throw new ModelUnavailableError(model.id, 'Choose a lip-sync service that accepts video and voice input.');
+  }
+  if (!modelMatchesMediaMode(model, 'video', 'lipsync')) {
+    throw new ModelUnavailableError(model.id, 'Choose a model that supports lip-sync.');
   }
 }
 

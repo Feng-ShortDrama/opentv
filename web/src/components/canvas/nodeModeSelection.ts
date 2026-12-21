@@ -1,4 +1,5 @@
 import { videoUpscaleProtocol } from '../../../../shared/video-upscale.ts';
+import { syncDestination } from '../../../../shared/sync-lipsync.ts';
 import { autoModelMessage, videoSwitchMessages } from '../../i18n/generation-modes.ts';
 import { reconcileDockSelection } from './dockSpecChoices.ts';
 import { atlasUpscaler } from '../../../../shared/atlas-upscaler.ts';
@@ -111,6 +112,16 @@ export function isModelReadyForCurrentAccount(
 }
 
 const STRICT_VIDEO_TASK_MODES = new Set(['video-extend', 'lipsync', 'upscale']);
+
+export function lipsyncModel(provider: ProviderConfig, data: Pick<CanvasNodeData, 'model' | 'providerId' | 'takeHistory'>, models: readonly ModelDescriptor[]) {
+  if (!provider.enabled || !(provider.hasApiKey || provider.apiKey?.trim())) return;
+  const options = models.filter(m => m.providerId === provider.id && m.modality === 'video' &&
+    isModelAvailable(m) && modelSupportsMode(m, 'video', 'lipsync') &&
+    (provider.kind === 'atlascloud' || syncDestination(provider, m)));
+  const last = data.takeHistory?.findLast(take => take.providerId === provider.id && take.mode === 'lipsync');
+  return options.find(m => m.id === data.model && data.providerId === provider.id) ??
+    options.find(m => m.id === last?.modelId) ?? options[0];
+}
 
 export function isStrictVideoTaskMode(mode?: string): boolean {
   if (!mode) return false;
@@ -380,6 +391,15 @@ export function resolveNodeModeSwitchPatch({
     const targetMode =
       nodeType === 'image' ? normalizeImageMode(modeId) : normalizeVideoMode(modeId);
     const patch: Partial<CanvasNodeData> = { mode: targetMode };
+    let targetModel: ModelDescriptor | undefined;
+    if (nodeType === 'video' && targetMode === 'lipsync' && nodeData.providerId) {
+      const provider = providers.find(p => p.id === nodeData.providerId);
+      targetModel = provider && lipsyncModel(provider, nodeData, models);
+      if (targetModel) {
+        patch.model = targetModel.id;
+        patch.providerId = targetModel.providerId;
+      }
+    }
 
     const currentModel = findCurrentModelForNode(modality, nodeData, models);
     const modalityModels = models.filter((m) => m.modality === modality);
@@ -398,16 +418,28 @@ export function resolveNodeModeSwitchPatch({
       accountStatus?.signedIn &&
         providers.some((p) => p.kind === 'opendesign-account' && p.enabled),
     );
+    const scoped = modality === 'video' && (targetMode === 'reference-to-video' ||
+      normalizeVideoMode(nodeData.mode) === 'reference-to-video') && nodeData.providerId &&
+      providers.find(p => p.id === nodeData.providerId && p.kind === 'openai-compatible');
     const preferOpenDesign =
       odEnabled && (!atlasHasKey || currentModel?.providerKind === 'opendesign-account');
 
-    let targetModel = sameChannel ?? (currentModel &&
+    targetModel ??= sameChannel ?? (currentModel &&
       isModelReadyForCurrentAccount(currentModel, providers, accountStatus) &&
       modelSupportsMode(currentModel, modality, targetMode)
         ? currentModel
         : undefined);
-    if (sameChannel) Object.assign(patch, { model: sameChannel.id, providerId: sameChannel.providerId });
+    if (sameChannel && targetModel === sameChannel) Object.assign(patch, { model: sameChannel.id, providerId: sameChannel.providerId });
 
+    if (scoped && (!targetModel || targetModel.providerId !== scoped.id)) {
+      const candidates = modalityModels.filter(m => m.providerId === scoped.id && scoped.enabled && (scoped.hasApiKey || scoped.apiKey) &&
+        isModelReadyForCurrentAccount(m, providers, accountStatus) && modelSupportsMode(m, modality, targetMode));
+      const last = nodeData.takeHistory?.findLast(t => t.providerId === scoped.id && candidates.some(m => m.id === t.modelId));
+      targetModel = candidates.find(m => m.id === last?.modelId) ?? candidates[0];
+      if (!targetModel) return patch;
+      patch.model = targetModel.id;
+      patch.providerId = scoped.id;
+    }
     if (!targetModel) {
       let picked: ModelDescriptor | undefined;
       if (preferOpenDesign) {
@@ -451,6 +483,9 @@ export function resolveNodeModeSwitchPatch({
       }
     }
 
+    if (targetModel?.compatible?.protocol === 'sync-lipsync') {
+      return { ...patch, batchCount: 1, generateAudio: false };
+    }
     if (targetModel) {
       const data = { ...nodeData, ...patch };
       Object.assign(patch, nodeType === 'image'

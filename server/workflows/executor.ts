@@ -1,3 +1,5 @@
+import { referenceProtocol, type ReferenceReview } from '../../shared/video-references.ts';
+import { workflowLevels, referencePlan, withReferenceDependencies } from '../../shared/canvas-inputs.ts';
 import { usesRunway, type UpscaleReview } from '../../shared/runway.ts';
 import { imageAspectRatio } from '../../shared/image-ratios.ts';
 import { resolveImageMask } from './image-inputs.ts';
@@ -38,7 +40,7 @@ import {
   explicitFrameIssue,
   formatWorkflowValidationIssue,
   isWorkflowSource,
-  lipsyncInputConflict,
+  referenceRoleConflict, lipsyncInputConflict,
   NodeValidationError,
   normalizeAudioMode,
   normalizeImageMode,
@@ -99,6 +101,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
   withWorkflowAccount?<T>(run: () => Promise<T>): Promise<T>;
   reviewFrames?: FrameReviewer;
   reviewVideo?: TakeReviewer;
+  preflightSyncVideo?(node: CanvasNode, context: NodeModelValidationContext, signal?: AbortSignal): Promise<void>;
   preflightAdaptationMedia?(nodes: CanvasNode[], signal?: AbortSignal): Promise<void>;
   validateMediaBindings?(
     nodes: CanvasNode[],
@@ -1658,7 +1661,7 @@ export class WorkflowExecutor {
     }
 
     const alignedAudioTracks =
-      rawAudioTracks.length > 0 && !plannedUpstreamNodeIds
+      rawAudioTracks.length > 0 && !plannedUpstreamNodeIds && canonicalizeVideoMode(node.data.mode) !== 'reference-to-video'
         ? await ffmpegMedia.alignSequentialAudioTracks(
             clipsForTiming,
             rawAudioTracks,
@@ -1785,8 +1788,12 @@ export class WorkflowExecutor {
         isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
       const referenceImages = isTextToVideo || isLipsync || isUpscale || isExtend ? [] : upstream.referenceImagePaths;
       const video = usesVideoInput ? upstream.videoClipPaths[0]?.path : undefined;
+      const references = videoMode === 'reference-to-video' ? {
+        videos: upstream.videoClipPaths.map(clip => clip.path), audio: upstream.audioTracks.map(track => track.path),
+        links: node.data.referenceLinks ?? [],
+      } : undefined;
       return {
-        videoInputs: { image: firstFramePath, lastImage: lastFramePath, referenceImages, video },
+        videoInputs: { image: firstFramePath, lastImage: lastFramePath, referenceImages, video, references },
         videoEditInputs: videoMode === 'video-to-video' ? {
           videos: upstream.videoClipPaths.length, audio: !!(upstream.audioTracks.length || upstream.missingAudios.length),
           styles: [...new Set(upstream.directImagePaths)], missingStyle: upstream.missingDirectInput,
@@ -1853,6 +1860,11 @@ export class WorkflowExecutor {
       const isUpscale = videoMode === 'upscale';
       const isExtend = videoMode === 'video-extend';
       const usesVideoInput = isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
+      if (videoMode === 'reference-to-video') {
+        for (const clip of upstream.videoClipPaths) push('video', clip.path);
+        for (const track of upstream.audioTracks) push('audio', track.path);
+        items.push(...upstream.missingVideos, ...upstream.missingAudios);
+      }
       if (usesVideoInput) {
         push('video', upstream.videoClipPaths[0]?.path);
         items.push(...upstream.missingVideos);
@@ -1891,6 +1903,7 @@ export class WorkflowExecutor {
     plannedUpstreamNodeIds?: ReadonlySet<string>,
     signal?: AbortSignal,
     canAccessProject?: ProjectAccess,
+    referenceReview?: ReferenceReview,
   ) {
     const conflict = lipsyncInputConflict(canvas, effectiveNode, 'zh-CN', plannedUpstreamNodeIds);
     if (conflict) throw new NodeValidationError(conflict.message, conflict.code);
@@ -1906,6 +1919,9 @@ export class WorkflowExecutor {
     const videoMode = effectiveNode.type === 'video'
       ? resolveCanvasVideoMode(canvas, effectiveNode, hasDirectOrMissingImage)
       : undefined;
+    if (videoMode && referenceRoleConflict(canvas, effectiveNode, videoMode, plannedUpstreamNodeIds)) {
+      throw new NodeValidationError('Check reference media roles.', 'video_ref_role');
+    }
     const firstFramePath = videoMode === 'image-to-video' || videoMode === 'first-last-frame'
       ? upstream.directFirstFramePath : undefined;
     const lastFramePath = videoMode === 'first-last-frame' ? upstream.directLastFramePath : undefined;
@@ -1930,13 +1946,19 @@ export class WorkflowExecutor {
       ? mediaItems.filter(item => item.kind === 'video' ? !item.forcedReason : item.kind === 'image' &&
         !upstream.directImagePaths.includes(item.absPath) && !upstream.missingDirectImages.includes(item)) : [];
     if (deferred.length) context.providerChecks = deferred;
-    await assertValidMediaInputs(mediaItems.filter(item => !deferred.includes(item)), { signal });
+    let checks = mediaItems.filter(item => !deferred.includes(item));
+    const reference = videoMode === 'reference-to-video';
+    if (reference && !referenceProtocol(referenceReview?.protocol)) {
+      await assertValidMediaInputs(checks.filter(item => item.kind === 'image'), { signal });
+      checks = checks.filter(item => item.kind !== 'image');
+    }
+    await assertValidMediaInputs(checks, { signal, selfContained: reference });
     const issue = validateResolvedNodeInputs({
       node: effectiveNode,
       deferImageModelCheck: Boolean(this.providers.validateMediaBindings),
       videoMode,
       combinedPrompt,
-      directImageCount: upstream.directImagePaths.length,
+      directImageCount: videoMode === 'reference-to-video' ? upstream.referenceImagePaths.length : upstream.directImagePaths.length,
       hasDirectFirstFrame: Boolean(firstFramePath),
       hasDirectLastFrame: Boolean(lastFramePath),
       hasExtraReference: upstream.referenceImagePaths.some((ref) => ref !== firstFramePath && ref !== lastFramePath),
@@ -2061,22 +2083,22 @@ export class WorkflowExecutor {
     const { canvasId, nodeId, take: { durationSec, resolution } } = order;
     const projectId = project.id;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
-    const buffer = await this.providers.recoverVideo(order, async (status, cost, upscaleNeedsReview) => {
+    let failureMessage: string | undefined;
+    const buffer = await this.providers.recoverVideo(order, async (status, cost, upscaleNeedsReview, message) => {
       if (upscaleNeedsReview) order.take.upscaleNeedsReview = true;
+      failureMessage = message;
       order.status = status;
       order.actualCostUsd = cost;
       order.take.costUsd = cost ?? order.take.costUsd;
       await this.recordVideoOrder(projectId, order);
     }, signal);
-    if (!buffer) {
-      if (order.status === 'failed') {
-        const canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'error', {
-          errorMessage: `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
-        }, order.jobId ?? order.id, revision);
-        return { status: order.status, canvas };
-      }
-      return { status: order.status, waitTimedOut: order.waitTimedOut };
+    if (!buffer && order.status === 'failed') {
+      const canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'error', {
+        errorMessage: failureMessage ?? `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
+      }, order.jobId ?? order.id, revision);
+      return { status: order.status, canvas };
     }
+    if (!buffer) return { status: order.status, waitTimedOut: order.waitTimedOut };
     signal?.throwIfAborted();
     const current = await this.store.getCanvas(projectId, canvasId);
     const node = current.nodes.find(item => item.id === nodeId && item.type === 'video');
@@ -2190,6 +2212,7 @@ export class WorkflowExecutor {
       undefined,
       options.signal,
       options.canAccessProject,
+      options.referenceReviews?.get(nodeId),
     ).catch(error => { // Changed settings still check the original order. Only a new order needs valid inputs.
       if (!switched) throw error;
       invalidInputs = error;
@@ -2215,6 +2238,7 @@ export class WorkflowExecutor {
       startGeneration();
       trace.finish({ ...input, attemptNo });
     };
+    validationContext.referenceReview = options.referenceReviews?.get(nodeId);
     if (requiredProviderId) validationContext.requireProvider = true;
     let editModel: ModelDescriptor | undefined;
     try {
@@ -2241,7 +2265,7 @@ export class WorkflowExecutor {
     const fingerprint = (node: CanvasNode) => createHash('sha256').update(JSON.stringify([
       node.data, Object.entries(options.overrides ?? {}).sort(([a], [b]) => a.localeCompare(b)),
       requiredProviderId, project.aspectRatio, combinedPrompt, inputs?.firstFramePath, inputs?.lastFramePath,
-      inputs?.upstream.referenceImagePaths, inputs?.upstream.videoClipPaths[0]?.path, inputs?.upstream.audioTracks[0]?.path,
+      inputs?.upstream.referenceImagePaths, inputs?.upstream.videoClipPaths.map(clip => clip.path), inputs?.upstream.audioTracks.map(track => track.path),
     ])).digest('hex');
     const recoveredFingerprint = (node: CanvasNode) => {
       const { takeHistory, activeTakeIndex, ...draft } = node.data;
@@ -2758,8 +2782,7 @@ export class WorkflowExecutor {
               if (!spec) {
                 return beforeDispatch(submission);
               }
-              // The catalog can change between confirmation and the actual gateway request.
-              if (!videoReview && options.expectedVideoSpecs) {
+              if (!videoReview && options.expectedVideoSpecs && !spec.syncBinding) {
                 const expected = options.expectedVideoSpecs[nodeId];
                 if (!expected || expected.durationSec !== spec.durationSec ||
                     typeof expected.resolution !== 'string' ||
@@ -2880,7 +2903,10 @@ export class WorkflowExecutor {
             firstFramePath: validationContext.videoInputs?.image,
             lastFramePath: validationContext.videoInputs?.lastImage,
             referenceImagePaths: validationContext.videoInputs?.referenceImages,
+            syncBinding: batchCount === 1 ? options.expectedVideoSpecs?.[nodeId]?.syncBinding : undefined,
             videoEditInputs: validationContext.videoEditInputs,
+            references: validationContext.videoInputs?.references,
+            referenceReview: validationContext.referenceReview,
             videoReview, outscale: videoReview ? effectiveNode.data.outscale : undefined,
             videoPath: videoReview?.sourceHost ? effectiveNode.data.videoUpscaleUrl : validationContext.videoInputs?.video,
             audioPath: isLipsync ? upstreamAudioPath : undefined,
@@ -3753,45 +3779,8 @@ export class WorkflowExecutor {
     targetIds?: Set<string>,
   ): CanvasNode[][] {
     const nodes = canvas.nodes.filter(n => (!targetIds || targetIds.has(n.id)) && !isWorkflowSource(canvas, n));
-    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-    const inDegree = new Map<string, number>();
-    const outgoing = new Map<string, string[]>();
-
-    for (const n of nodes) {
-      inDegree.set(n.id, 0);
-      outgoing.set(n.id, []);
-    }
-
-    for (const edge of canvas.edges) {
-      if (!nodeMap.has(edge.source) || !nodeMap.has(edge.target)) continue;
-      outgoing.get(edge.source)!.push(edge.target);
-      inDegree.set(edge.target, (inDegree.get(edge.target) ?? 0) + 1);
-    }
-
-    const levels: CanvasNode[][] = [];
-    let queue = nodes.filter((n) => (inDegree.get(n.id) ?? 0) === 0);
-    let visited = 0;
-
-    while (queue.length > 0) {
-      levels.push(queue);
-      visited += queue.length;
-      const nextQueue: CanvasNode[] = [];
-      for (const n of queue) {
-        for (const targetId of outgoing.get(n.id) ?? []) {
-          const deg = (inDegree.get(targetId) ?? 1) - 1;
-          inDegree.set(targetId, deg);
-          if (deg === 0) {
-            const target = nodeMap.get(targetId);
-            if (target) nextQueue.push(target);
-          }
-        }
-      }
-      queue = nextQueue;
-    }
-
-    if (visited < nodes.length) {
-      throw new Error('Workflow graph contains a cycle; please remove circular edges');
-    }
+    const levels = workflowLevels(canvas, nodes);
+    if (!levels) throw new Error('Workflow graph contains a cycle; please remove circular edges');
     return levels;
   }
 
@@ -3888,7 +3877,16 @@ export class WorkflowExecutor {
     }
     const scheduled = isAdaptation && !guarded && project.adaptationMeta && this.providers.reviewVideo
       ? shootingSchedule(initialCanvas, targetIds) : initialCanvas;
-    const levels = this.computeTopologicalLevels(scheduled, targetIds);
+    const dependencies = withReferenceDependencies(scheduled, project.entities);
+    const levels = this.computeTopologicalLevels(dependencies, targetIds);
+    if (options.referenceReviews?.size) {
+      const planned = new Set(levels.flat().map(n => n.id));
+      for (const node of levels.flat()) {
+        if (options.referenceReviews.has(node.id) && referencePlan(dependencies, node, planned).batched) {
+          throw new NodeValidationError('Review one output per reference node.', 'video_ref_unsupported');
+        }
+      }
+    }
     if (levels.some(level => level.some(node => node.data.imageMask)) &&
         (await import('../../shared/image-mask.ts')).hasPlannedMaskInput(initialCanvas, levels.flat(), project.entities)) {
       throw new NodeValidationError('Check the source and reattach the PNG mask.');
@@ -3899,8 +3897,7 @@ export class WorkflowExecutor {
     for (const node of levels.flat()) if (!restoreOnlyVideoOrder(project, initialCanvas, node)) requireUpscaleReview(node, options);
     const stopOnError = guarded || (options.stopOnError ?? !isAdaptation);
 
-    // A stale selection can invalidate every take. Refresh once for this run's
-    // scope, including downstream video, before charging for any upstream asset.
+    // Check downstream consent even in workflows that continue after individual errors.
     const recovering = (node: CanvasNode) => restoreOnlyVideoOrder(project, initialCanvas,
       applyNodeOverrides(node, { ...options.reviewedOverrides?.get(node.id) }));
     if (isAdaptation && totalNodes && this.providers.preflightAdaptationMedia) {
@@ -3910,7 +3907,7 @@ export class WorkflowExecutor {
     }
 
     const editSources = new Map<string, Blob>();
-    if (totalNodes > 0 && stopOnError) {
+    if (totalNodes > 0) {
       const planned = new Set<string>();
       const validatedNodes: CanvasNode[] = [];
       const validationContexts = new Map<string, NodeModelValidationContext>();
@@ -3918,21 +3915,23 @@ export class WorkflowExecutor {
         (_, index) => level.slice(index * concurrency, (index + 1) * concurrency)));
       for (const batch of batches) {
         for (const original of batch) {
-          if (recovering(original)) continue;
           const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
+          if (!stopOnError && requested.type !== 'video') continue;
+          if (restoreOnlyVideoOrder(project, initialCanvas, requested)) continue;
           const { node, requiredProviderId } = bindExecutionProvider(requested, options);
+          const syncBinding = options.expectedVideoSpecs?.[node.id]?.syncBinding;
+          if (!stopOnError) {
+            await this.providers.preflightSyncVideo?.(node, { mode: resolveCanvasVideoMode(initialCanvas, node),
+              requireProvider: !!requiredProviderId, syncBinding }, options.signal);
+            continue;
+          }
           try {
-            const { context } = await this.prepareAndValidateNodeInputs(
-              project,
-              initialCanvas,
-              node,
-              planned,
-              options.signal,
-              options.canAccessProject,
-            );
+            const referenceReview = options.referenceReviews?.get(node.id);
+            const { context } = await this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
+              options.signal, options.canAccessProject, referenceReview);
             validatedNodes.push(node);
             if (requiredProviderId) context.requireProvider = true;
-            validationContexts.set(node.id, context);
+            validationContexts.set(node.id, { ...context, syncBinding, referenceReview });
           } catch (error) {
             if (error instanceof NodeValidationError) {
               const formatted = formatWorkflowValidationIssue(
@@ -4280,6 +4279,7 @@ export class WorkflowExecutor {
               {
                 guarded, editSources,
                 canAccessProject: options.canAccessProject,
+                referenceReviews: options.referenceReviews,
                 upscales: options.upscales,
                 expectedVideoSpecs: options.expectedVideoSpecs,
                 checkLogin: options.checkLogin,

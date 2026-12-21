@@ -1,3 +1,4 @@
+import { referenceProtocol } from './video-references.ts';
 import type { ModelDescriptor } from './types.ts';
 
 // This comparison only scopes model overrides. Credentials stay bound to the full URL.
@@ -17,6 +18,7 @@ export function runwayFrameCapabilities() {
 }
 
 export function unsupportedRunwayRatio(model?: ModelDescriptor, ratio?: string) {
-  return model?.compatible?.protocol === 'runway-video' && ratio !== undefined &&
-    !model.capabilities?.aspectRatios?.includes(ratio);
+  const protocol = model?.compatible?.protocol;
+  return (protocol === 'runway-video' || referenceProtocol(protocol)) && ratio !== undefined &&
+    !model?.capabilities?.aspectRatios?.includes(ratio);
 }
