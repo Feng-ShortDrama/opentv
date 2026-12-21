@@ -6,7 +6,7 @@
     "ko-KR": "로컬 H3가 준비되지 않았습니다. 설정에서 시작하세요."
   },
   "endpoint_unsupported": {
-    "en-US": "Switch engines. This one does not support images.",
+    "en-US": "This endpoint doesn't support images. Switch to an engine that does.",
     "zh-CN": "此接口不支持生图。请切换到支持生图的引擎。",
     "ja-JP": "画像生成に対応したエンジンに切り替えてください。",
     "ko-KR": "이미지 생성을 지원하는 엔진으로 전환하세요."

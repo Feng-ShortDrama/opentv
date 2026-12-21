@@ -36,7 +36,8 @@ for (const engine of ['h3c', 'h3-ncnn']) {
     let dispatched = false;
     for (const model of ['local-h3-image', 'local/minimax-h3-image', 'local/h3-image']) {
       await assert.rejects(service.generateImage({ model, prompt: 'test', providerId: provider.id,
-        beforeDispatch: async () => { dispatched = true; } }), /does not support image/);
+        beforeDispatch: async () => { dispatched = true; } }),
+        { message: "This endpoint doesn't support images. Switch to an engine that does." });
     }
     assert.equal(dispatched, false);
   });
