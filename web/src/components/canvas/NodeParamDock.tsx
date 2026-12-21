@@ -1,8 +1,8 @@
 import { runwayModel, usesRunway } from '@shared/runway';
 import { FrameInput, FrameConflict, useRunInput } from './RunInput';
 import { connectedSources, timelineSources } from '@shared/stitch-sources';
-import { buildExportTimeline } from '../workbenches/videoeditor/timelineUtils';
-import { StitchNotice } from '../common/StitchNotice';
+import { timelineStitchOptions } from '../workbenches/videoeditor/timelinePreflight';
+import { connectedStitchHint, StitchNotice } from '../common/StitchNotice';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
@@ -1609,7 +1609,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     }
     runInFlightRef.current = true;
     if (node.type === 'editor') setStitching(true);
-    const task = node.type === 'editor' ? stitchCanvas({ nodeId: node.id, timeline: editorTimeline && buildExportTimeline(editorTimeline) }) : runNode(node.id);
+    const task = node.type === 'editor' ? stitchCanvas(timelineStitchOptions(node.id, editorTimeline)) : runNode(node.id);
     void Promise.resolve(task).finally(() => {
       runInFlightRef.current = false;
       if (node.type === 'editor') setStitching(false);
@@ -2420,7 +2420,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     const missing = 'missingNodes' in editorPlan ? editorPlan.missingNodes
       : editorPlan.blocked ? connectedSources(canvas, node.id).missingNodes : [];
     const copy = translations.exportTask;
-    const hint = editorTimeline ? copy.timeline : missing.length ? copy.incomplete : copy.connect;
+    const hint = editorTimeline ? copy.timeline : connectedStitchHint(copy, clipCount, missing.length);
 
     return (
       <div

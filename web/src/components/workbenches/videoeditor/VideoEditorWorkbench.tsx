@@ -30,12 +30,11 @@ import { useWindowInsets } from '@/components/chrome/useWindowInsets';
 import { useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
 import { displayNodeLabel, openMediaLightbox } from '@/utils/nodeVisuals';
-import { checkTimelineSources, missingClipMessage, timelineSourceKey } from './timelinePreflight';
+import { checkTimelineSources, missingClipMessage, timelineSourceKey, timelineStitchOptions } from './timelinePreflight';
 import { EditorInspector } from './EditorInspector';
 import { EditorPreviewMonitor } from './EditorPreviewMonitor';
 import { EditorTimeline, type EditorSelection } from './EditorTimeline';
 import {
-  buildExportTimeline,
   buildInitialTimelineFromCanvas,
   clampNum,
   computeActualContentEndSec,
@@ -775,15 +774,8 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     setJobId(undefined);
     setSubmitting(true);
     try {
-      const exportTimeline = buildExportTimeline(timeline);
       const asset = await stitchCanvas({
-        nodeId: effectiveNodeId,
-        timeline: exportTimeline,
-        aspectRatio: timeline.aspectRatio,
-        resolution: timeline.resolution,
-        fps: timeline.fps,
-        keepClipAudio: timeline.keepClipAudio,
-        burnSubtitles: exportTimeline.burnSubtitles,
+        ...timelineStitchOptions(effectiveNodeId, timeline),
         silentToast: true, downloadName: sanitizeDownloadFilename(nodeTitle),
       }, j => setJobId(j.id));
 

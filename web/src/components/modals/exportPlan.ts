@@ -1,5 +1,5 @@
 import { canvasSources, connectedSources } from '../../../../shared/stitch-sources.ts';
-import type { AspectRatio, CanvasDocument, CanvasNode } from '../../../../shared/types.ts';
+import type { AspectRatio, AssetRef, CanvasDocument, CanvasNode } from '../../../../shared/types.ts';
 
 export type ExportAspectRatio = Exclude<AspectRatio, 'auto' | '2.39:1'>;
 
@@ -53,19 +53,18 @@ export function inferAspectRatioFromDimensions(
 export function resolveDefaultExportAspectRatio(
   nodes: CanvasNode[],
   projectAspectRatio?: AspectRatio,
+  sources = canvasSources(nodes).sources,
 ): ExportAspectRatio {
-  const { sources } = canvasSources(nodes);
-  const sourceSet = new Set(sources);
-  const sourceNodes = nodes.filter(node => node.data.outputAssets?.some(asset => sourceSet.has(asset)));
-
   for (const asset of sources) {
     const inferred = inferAspectRatioFromDimensions(asset.width, asset.height);
     if (inferred) return inferred;
   }
 
-  for (const node of sourceNodes) {
-    if (isExportAspectRatio(node.data.aspectRatio)) {
-      return node.data.aspectRatio;
+  const sourceSet = new Set(sources);
+  const selected = (asset: AssetRef) => sourceSet.has(asset);
+  for (const { data } of nodes) {
+    if (isExportAspectRatio(data.aspectRatio) && (data.outputAssets?.some(selected) || data.inputAssets?.some(selected))) {
+      return data.aspectRatio;
     }
   }
 

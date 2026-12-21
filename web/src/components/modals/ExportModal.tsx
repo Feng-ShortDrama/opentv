@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '@/router/paths';
-import { StitchNotice } from '../common/StitchNotice';
+import { connectedStitchHint, StitchNotice } from '../common/StitchNotice';
 import { ExportCancel, downloadExport, exportStage } from '../common/ExportJobActions';
 import { use, useEffect, useId, useRef, useState } from 'react';
 import { BRAND } from '@shared/brand';
@@ -153,7 +153,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const audioLabel = audioCount
     ? (zh ? `混入 ${audioCount} 条音轨` : `${audioCount} audio track${audioCount === 1 ? '' : 's'}`)
     : stills ? (zh ? '无声' : 'Silent') : (zh ? '保留原声' : 'Source audio');
-  const defaultRatio = resolveDefaultExportAspectRatio(canvas?.nodes ?? [], project.aspectRatio);
+  const defaultRatio = resolveDefaultExportAspectRatio(canvas?.nodes ?? [], project.aspectRatio, sources);
   const ratio = manualRatio ?? defaultRatio;
   const editor = editors.find(n => n.id === destination);
   const editorLabel = editor ? displayNodeLabel(editor.data) : '';
@@ -389,12 +389,13 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
               ) : (
                 <div className="otv-export-no-media" role="status">
                   <RiFilmLine size={24} aria-hidden="true" />
-                  {local ? t.exportTask.emptyCanvas : missingNodes.length ? t.exportTask.incomplete : t.exportTask.connect}
+                  {local ? t.exportTask.emptyCanvas : connectedStitchHint(t.exportTask, sources.length, missingNodes.length)}
                   {destinationPicker}
                 </div>
               )}
               {!result && !busy && missingNodes.length > 0 && (
                 <StitchNotice nodes={missingNodes} hint={preview && noSources ? t.exportTask.incomplete : undefined}
+                  label={local && !noSources ? t.exportTask.skipUnfinished : undefined}
                   onLocate={id => {
                     closeWithTracking();
                     const state = useAppStore.getState();

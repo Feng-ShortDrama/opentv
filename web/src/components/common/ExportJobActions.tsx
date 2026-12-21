@@ -42,7 +42,7 @@ type VideoResult = { asset?: AssetItem; downloadName?: string; exportOptions?: S
 type BundleResult = { downloadUrl?: string; filename?: string; exportOptions?: ProjectExportOptions };
 
 export function ExportJobActions({ job }: { job: WorkflowJob }) {
-  const { exportTask: copy } = useI18n();
+  const { exportTask: copy, editorSave } = useI18n();
   const activeCanvas = useAppStore(s => s.activeCanvasId);
   const focus = useAppStore(s => s.requestFocusNode);
   const toast = useAppStore(s => s.pushToast);
@@ -85,8 +85,13 @@ export function ExportJobActions({ job }: { job: WorkflowJob }) {
           ? { exportOptions: saved } : (await api.exportJobResult<VideoResult>(job)).result;
         if (!result || (retry && !result.exportOptions)) throw new Error(copy.unavailable);
         const options = result.exportOptions;
-        if (retry && options && stitchSources(await api.getCanvas(job.projectId, job.canvasId), options).blocked) {
-          throw new Error(copy.noVisuals);
+        if (retry && options) {
+          const saves = useAppStore.getState().canvasSaves;
+          const key = canvasKey(job.projectId, job.canvasId);
+          await saves.flush(key);
+          if (saves.hasUnsavedChanges(key)) throw new Error(editorSave.failed);
+          const latest = await api.getCanvas(job.projectId, job.canvasId);
+          if (stitchSources(latest, options).blocked) throw new Error(copy.noVisuals);
         }
         const video = retry ? await api.stitchCanvas(job.projectId, job.canvasId, options) : result;
         if (!video.asset) throw new Error(copy.unavailable);

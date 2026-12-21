@@ -1756,7 +1756,9 @@ export async function createServer(
       const plan = stitchSources(canvas, body);
       if (plan.blocked) {
         const labels = plan.scope === 'connected' ? plan.missingNodes.map(n => n.data.label || n.id).join('、') : '';
-        const message = labels ? `剪辑器连接的上游镜头尚未就绪（${labels}），请先完成或断开连接后再合成。`
+        const message = labels && plan.scope === 'connected' && !plan.sources.length
+          ? `请先完成上游节点（${labels}），或连接可用的视频或图片后再合成。`
+          : labels ? `剪辑器连接的上游镜头尚未就绪（${labels}），请先完成或断开连接后再合成。`
           : plan.scope === 'timeline' ? '没有可合并的视频或画面片段，请先添加片段到时间线。'
           : plan.scope === 'canvas' ? '没有可合并的视频或画面片段，请先生成镜头。'
           : '没有已连接的视频或画面片段，请先连接素材节点后再合成。';

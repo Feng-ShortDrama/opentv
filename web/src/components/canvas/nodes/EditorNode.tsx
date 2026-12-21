@@ -17,11 +17,9 @@ import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData, EditorTimelineState } from '@shared/types';
 import { api } from '@/api/client';
-import { checkTimelineSources, missingClipMessage } from '@/components/workbenches/videoeditor/timelinePreflight';
-import {
-  buildInitialTimelineFromCanvas,
-  buildExportTimeline,
-} from '@/components/workbenches/videoeditor/timelineUtils';
+import { checkTimelineSources, missingClipMessage, timelineStitchOptions } from '@/components/workbenches/videoeditor/timelinePreflight';
+import { connectedStitchHint } from '@/components/common/StitchNotice';
+import { buildInitialTimelineFromCanvas } from '@/components/workbenches/videoeditor/timelineUtils';
 import { useAppStore } from '@/store/useAppStore';
 import { displayNodeLabel, openMediaLightbox, resolveMediaStageLayout } from '@/utils/nodeVisuals';
 import { ReviewCaptions } from '../ReviewCaptions';
@@ -60,7 +58,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const timelineAudioCount = savedTimeline?.clips.filter(c => c.track !== 'video').length ?? 0;
   const timelineSubtitleCount = savedTimeline?.subtitles.length ?? 0;
   const hasRenderableClips = !(saved ?? plan).blocked;
-  const blockedReason = saved ? exportTask.timeline : plan.missingNodes.length ? exportTask.incomplete : exportTask.connect;
+  const blockedReason = saved ? exportTask.timeline : connectedStitchHint(exportTask, visualAssets.length, plan.missingNodes.length);
 
   const finalAsset = nodeData.outputAssets?.[0];
   const finalUrl = finalAsset
@@ -138,16 +136,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       } finally {
         setCheckingSources(false);
       }
-      const compacted = buildExportTimeline(savedTimeline);
-      void stitchCanvas({
-        nodeId: id,
-        timeline: compacted,
-        aspectRatio: compacted.aspectRatio,
-        resolution: compacted.resolution,
-        fps: compacted.fps,
-        keepClipAudio: compacted.keepClipAudio,
-        burnSubtitles: compacted.burnSubtitles,
-      });
+      void stitchCanvas(timelineStitchOptions(id, savedTimeline));
       return;
     }
 
