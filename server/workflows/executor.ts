@@ -1,4 +1,4 @@
-import type { UpscaleReview } from '../../shared/runway.ts';
+import { usesRunway, type UpscaleReview } from '../../shared/runway.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
 import type { NodeModelBindingInput, NodeModelBindingResult } from '../providers/store.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
@@ -1811,7 +1811,7 @@ export class WorkflowExecutor {
       const imageMode = normalizeImageMode(node.data.mode, node.data.model);
       // Optional lock images must not force an edit model or mask a missing direct input.
       const direct = new Set(upstream.directImagePaths);
-      const imagePaths = imageMode === 'upscale' ? upstream.directImagePaths : [...direct];
+      const imagePaths = imageMode === 'upscale' && !usesRunway(node.data) ? upstream.directImagePaths : [...direct];
       const consistencyImagePaths = imageMode === 'upscale' ? [] : upstream.referenceImagePaths.filter(path => !direct.has(path));
       return {
         mode: node.data.mode || imageMode,

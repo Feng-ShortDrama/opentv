@@ -4,12 +4,12 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { NodeValidationError } from '../../shared/node-validation.ts';
-import { runwayModel, runwayUpscaler, runwayUrl, type UpscaleReview } from '../../shared/runway.ts';
+import { runwayModel, runwayProviderId, runwayUpscaler, runwayUrl, type UpscaleReview } from '../../shared/runway.ts';
 import type { ProviderConfig } from '../../shared/types.ts';
 import { probeImageBufferDimensions } from '../media/image-dimensions.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { readBoundedResponse } from '../projects/prism-templates.ts';
-import { receiptPath, RejectedSubmission, releaseFailedTask, reviewRetry, submitOnce, unknownOrder } from './runway-orders.ts';
+import { receiptPath, RejectedSubmission, updateRunwayTask, reviewRetry, submitOnce, unknownOrder } from './runway-orders.ts';
 import type { ImageGenerationRequest } from './store.ts';
 
 const limit = 5 * 1024 * 1024;
@@ -18,8 +18,8 @@ const check = 'Review the Runway channel, scale and one source image.';
 const hash = (values: unknown[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 
 export function runwayProvider(providers: ProviderConfig[], model?: string, providerId?: string) {
-  const p = providers.find(item => item.id === 'runway');
-  if (model !== runwayModel.id || providerId !== 'runway' || p?.kind !== 'runway' || !p.enabled ||
+  const p = providers.find(item => item.id === runwayProviderId);
+  if (model !== runwayModel.id || providerId !== runwayProviderId || p?.kind !== 'runway' || !p.enabled ||
       p.baseUrl !== runwayUrl || !(p.apiKey?.trim() || p.hasApiKey)) {
     throw new NodeValidationError('Configure and enable Runway with its own API key.');
   }
@@ -67,9 +67,10 @@ export async function reviewRunway(config: string, provider: ProviderConfig, ids
   const { review, source } = await runwayInput(provider, [file], scale);
   const order = runwayOrder(ids, source, review.scale);
   if (!provider.apiKey) throw new NodeValidationError(check);
-  const retry = await reviewRetry(receiptPath(config, order, provider.apiKey));
-  return { ...review, order, retry };
+  return { ...review, order, ...await reviewRetry(receiptPath(config, order, provider.apiKey)) };
 }
+
+class ExpiredTask extends Error {}
 
 async function request(key: string, route: string, signal?: AbortSignal, body?: string) {
   let response;
@@ -86,6 +87,7 @@ async function request(key: string, route: string, signal?: AbortSignal, body?: 
   }
   if (!response.ok) {
     const message = 'Runway HTTP ' + response.status;
+    if (route.startsWith('/tasks/') && [404, 410].includes(response.status)) throw new ExpiredTask(message);
     if (body && [400, 401, 402, 403, 413, 415, 422, 429].includes(response.status)) throw new RejectedSubmission(message);
     throw new Error(body ? unknownOrder : message);
   }
@@ -130,25 +132,36 @@ export async function upscale(req: ImageGenerationRequest, provider: ProviderCon
   const body = JSON.stringify({ model: runwayUpscaler, scaleFactor: review.scale, imageUri: prefix + bytes.toString('base64') });
   const key = provider.apiKey;
   const receipt = receiptPath(configPath, expected.order, key);
-  const id = await submitOnce(receipt, expected.retry, async () => {
+  const id = await submitOnce(receipt, expected, async () => {
     req.signal?.throwIfAborted();
     if (!req.beforeDispatch) throw new NodeValidationError(check);
     await req.beforeDispatch();
     req.signal?.throwIfAborted();
-  }, async () => (await request(key, '/image_upscale', req.signal, body))?.id);
+  }, async () => (await request(key, '/image_upscale', req.signal, body))?.id, async () => {
+    req.signal?.throwIfAborted();
+    await req.beforeResume?.();
+    req.signal?.throwIfAborted();
+  });
   const signal = AbortSignal.any([AbortSignal.timeout(15 * 60_000), ...(req.signal ? [req.signal] : [])]);
   for (;;) {
-    const task = await request(provider.apiKey, '/tasks/' + id, signal);
-    if (task?.id === id && task.status === 'SUCCEEDED' && Array.isArray(task.output) && task.output.length === 1) {
+    const task = await request(key, '/tasks/' + id, signal).catch(async error => {
+      if (error instanceof ExpiredTask) await updateRunwayTask(receipt, id, 'replaceable');
+      throw error;
+    });
+    if (task?.id === id && task.status === 'SUCCEEDED') {
+      await updateRunwayTask(receipt, id, 'replaceable');
+      if (!Array.isArray(task.output) || task.output.length !== 1) throw new Error('Check the Runway task output.');
       const output = await download(task.output[0], expected, swapped, signal);
       return { modelId: runwayModel.id, providerId: provider.id, predictionId: id, estimatedCostUsd: 0, outputs: [output] };
     }
     if (task?.id === id && ['FAILED', 'CANCELED', 'CANCELLED'].includes(task.status)) {
-      await releaseFailedTask(receipt, id);
+      await updateRunwayTask(receipt, id, 'failed');
     }
     if (task?.id !== id || !['PENDING', 'THROTTLED', 'RUNNING'].includes(task.status)) {
       throw new Error('Check the Runway task status.');
     }
+    // A transient 404 can be followed by a live task. Withdraw the replacement option.
+    if (expected.resume && expected.retry) await updateRunwayTask(receipt, id, 'running');
     await req.onProgress?.(task.status);
     await delay(5000, undefined, { signal });
   }

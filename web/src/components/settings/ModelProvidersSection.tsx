@@ -438,8 +438,8 @@ export function ModelProvidersSection() {
   };
   const emptyMessage = !visibleModels.length && emptyModels();
 
-  const isBuiltinProvider = (id: string) =>
-    ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'runway', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
+  const isBuiltinProvider = ({ id, kind }: ProviderConfig) => kind === 'runway' ||
+    ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
 
   return (
     <div className="otv-sc-split otv-sc-providers" data-testid="settings-providers-panel">
@@ -851,7 +851,7 @@ export function ModelProvidersSection() {
                         {sameCompatibleGateway(activeProvider.baseUrl, draft.baseUrl) ? t.modelDeclaration.reviewUrl : t.modelDeclaration.changeUrl}
                       </div>
                     )}
-                    {!isBuiltinProvider(activeProvider.id) && (
+                    {!isBuiltinProvider(activeProvider) && (
                       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                         <Button
                           type="button"

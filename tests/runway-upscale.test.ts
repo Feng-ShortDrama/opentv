@@ -3,18 +3,18 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { ProviderService } from '../server/providers/store.ts';
+import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { runwayInput, runwayOrder } from '../server/providers/runway.ts';
 import { runwayModel, runwayUrl } from '../shared/runway.ts';
 import type { RunReview } from '../shared/run-review.ts';
 import { createServer } from './fixtures/server.ts';
-import { makeValidPng } from './fixtures/media.ts';
+import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
 
 const image = makeValidPng(60, 112, 210, 480, 320);
 const result = makeValidPng(60, 112, 210, 960, 640);
-const nodeData = { model: runwayModel.id, providerId: 'runway', mode: 'upscale', outscale: 2 };
+const nodeData = { model: runwayModel.id, providerId: runwayModel.providerId, mode: 'upscale', outscale: 2 };
 const output = 'https://cdn.example.org/output.png?signature=private';
-const channel = { id: 'runway', enabled: true, apiKey: 'offline', name: 'Runway Studio' };
+const channel = { id: runwayModel.providerId, enabled: true, apiKey: 'offline', name: 'Runway Studio' };
 
 async function fixture(t: TestContext) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'otv-upscale-'));
@@ -180,7 +180,7 @@ test('Runway is opt-in for Upscale and never a default for ordinary image genera
   const patch = resolveNodeModeSwitchPatch({ models, providers, modeId: 'upscale', accountStatus: null,
     nodeType: 'image', nodeData: { nodeType: 'image', status: 'idle', label: 'Image', mode: 'text-to-image' } });
   assert.equal(patch.model, runwayModel.id);
-  assert.equal(patch.providerId, 'runway');
+  assert.equal(patch.providerId, runwayModel.providerId);
 });
 
 test('Runway cancellation during an accepted task can only resume with a status read', async t => {
@@ -270,7 +270,7 @@ test('Disabled or keyless Runway never takes over an available upscaler', async 
   for (const kind of ['fal', 'wavespeed', 'opendesign-account'] as const) {
     const model = { ...runwayModel, id: kind + '/upscale', providerKind: kind, providerId: kind };
     for (const enabled of [false, true]) {
-      const providers = [{ id: 'runway', kind: 'runway' as const, enabled, hasApiKey: !enabled },
+      const providers = [{ id: runwayModel.providerId, kind: 'runway' as const, enabled, hasApiKey: !enabled },
         { id: kind, kind, enabled: true, hasApiKey: true }];
       for (const mode of ['upscale', ' Upscale ']) {
         assert.equal(selectMediaModel([runwayModel, model], providers, kind === 'opendesign-account', 'image', undefined, mode)?.id, model.id);
@@ -340,7 +340,7 @@ test('Runway localizes a trusted template image before reviewing its dimensions'
   assert.deepEqual(calls, [url]);
 });
 
-test('Concurrent Runway callers share the pending dispatch and observe only complete task IDs', async t => {
+test('Concurrent Runway callers serialize the pending dispatch and observe only complete task IDs', async t => {
   const { service, request, events } = await fixture(t);
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -406,10 +406,10 @@ test('Runway connection diagnostics preserve HTTP and TLS signals without the er
     if (tls) throw Object.assign(new Error(output), { code: 'CERT_HAS_EXPIRED' });
     return new Response(output, { status: 401 });
   });
-  const auth = await service.testProvider('runway');
+  const auth = await service.testProvider(channel.id);
   assert.match(auth.message, /401/);
   tls = true;
-  const certificate = await service.testProvider('runway');
+  const certificate = await service.testProvider(channel.id);
   assert.equal(certificate.errorCode, 'tls_error');
   assert.doesNotMatch(JSON.stringify([auth, certificate]), /private|offline/);
 });
@@ -474,4 +474,183 @@ test('Runway migrates existing accepted and uncertain receipts without another s
   await writeFile(path.join(dir, order), '');
   await assert.rejects(service.generateImage({ ...request, upscaleReview: { ...request.upscaleReview, order } }), /unconfirmed/);
   assert.deepEqual(events, ['poll', 'download']);
+});
+
+test('An installed Runway compatible provider keeps its Veo binding, key and edit controls alongside Upscale', async t => {
+  const { configPath, service } = await fixture(t);
+  const legacy = { id: 'runway', kind: 'openai-compatible', name: 'Runway', enabled: true,
+    baseUrl: runwayUrl, apiKey: 'legacy-fixture', customModels: [{ id: 'veo3.1' }] };
+  await writeFile(configPath, JSON.stringify({ providers: [legacy, { id: 'opendesign-account', enabled: false },
+    { id: 'atlascloud', enabled: false }] }));
+  const providers = await service.listProviders();
+  assert.equal(providers.find(p => p.id === legacy.id)?.kind, 'openai-compatible');
+  const builtin = providers.find(p => p.kind === 'runway');
+  assert.ok(builtin && !builtin.enabled && !builtin.hasApiKey);
+  assert.notEqual(builtin.id, legacy.id);
+  await service.upsertProvider(channel);
+  await service.upsertProvider({ id: legacy.id, enabled: false });
+  await service.upsertProvider({ id: legacy.id, enabled: true, apiKey: 'updated-fixture' });
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/models')) return new Response(null, { status: 404 });
+    requests.push(url);
+    if (url === 'https://cdn.example.org/movie.mp4') return new Response(new Uint8Array(VALID_MP4_BUFFER));
+    assert.equal(new Headers(init.headers).get('Authorization') === 'Bearer updated-fixture', true);
+    if (url === runwayUrl + '/image_to_video') return Response.json({ id: 'veo' });
+    if (url === runwayUrl + '/tasks/veo') return Response.json({ id: 'veo', status: 'SUCCEEDED', output: ['https://cdn.example.org/movie.mp4'] });
+    throw new Error('Unexpected endpoint');
+  });
+  const selected = await service.resolveModel('veo3.1', 'video', legacy.id);
+  assert.equal(selected.model.compatible?.protocol, 'runway-video');
+  await service.generateVideo({ model: 'veo3.1', providerId: legacy.id, mode: 'first-last-frame', prompt: 'Ocean',
+    duration: 8, resolution: '720p', aspectRatio: '9:16', image, lastImage: image, beforeDispatch: async () => {} });
+  assert.deepEqual(requests, [runwayUrl + '/image_to_video', runwayUrl + '/tasks/veo', 'https://cdn.example.org/movie.mp4']);
+  assert.equal(await service.deleteProvider(legacy.id), true);
+  assert.equal((await service.listProviders()).find(p => p.id === builtin.id)?.hasApiKey, true);
+  assert.equal((await service.upsertProvider({ ...legacy, createOnly: true, kind: 'openai-compatible', customModels: [] })).id, legacy.id);
+});
+
+test('Custom image nodes named Runway never require the built-in upscale review', async t => {
+  const { node, canvas } = await studioFixture(t);
+  const { reviewRow } = await import('../shared/run-review.ts');
+  const { requireUpscaleReview } = await import('../server/workflows/execution-provider.ts');
+  const custom = { ...node, data: { ...node.data, model: 'custom-editor', providerId: 'runway', mode: 'image-to-image' } };
+  assert.equal(reviewRow(canvas, custom, [], new Set([node.id])).state, 'run');
+  assert.doesNotThrow(() => requireUpscaleReview(custom, {}));
+});
+
+for (const phase of ['completed', 'poll', 'download'] as const) {
+  test('Runway ' + phase + ' receipt defaults to lookup and permits one explicitly approved replacement', async t => {
+    const { read, post, node, events, fail } = await studioFixture(t);
+    const review = async () => {
+      const expectedRevision = (await read()).revision;
+      const response = await post('run-review', { expectedRevision, nodeIds: [node.id] });
+      assert.equal(response.status, 200);
+      const { signature, rows } = await response.json() as RunReview;
+      return { signature, expectedRevision, detail: rows[0].upscale! };
+    };
+    const run = ({ signature, expectedRevision }: Awaited<ReturnType<typeof review>>, retry?: string) =>
+      post('nodes/' + node.id + '/run?wait=1', { expectedRevision,
+        confirmation: { signature, selections: {}, ...(retry && { retries: { [node.id]: retry } }) } });
+    if (phase !== 'completed') fail(phase, 404);
+    await run(await review());
+    const previous = await review();
+    assert.equal(previous.detail.resume, true);
+    assert.ok(previous.detail.retry);
+    assert.equal((await run(previous, 'stale')).status, 400);
+    await run(previous);
+    assert.equal(events.filter(e => e === 'submit').length, 1);
+    assert.equal(events.filter(e => e === 'poll').length, 2);
+    fail();
+    const fresh = await review();
+    assert.equal((await run(fresh, fresh.detail.retry)).status, 200);
+    assert.equal(events.filter(e => e === 'submit').length, 2);
+    const updated = await review();
+    assert.notEqual(updated.detail.retry, fresh.detail.retry);
+    assert.equal((await run(updated, fresh.detail.retry)).status, 400);
+    assert.equal(events.filter(e => e === 'submit').length, 2);
+  });
+}
+
+for (const firstFails of [true, false]) {
+  test('Concurrent Runway dispatch guards are independent when the first check ' + (firstFails ? 'fails' : 'passes'), async t => {
+    const { service, request, file, events } = await fixture(t);
+    const adapter = createWorkflowProviderAdapter(service);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const input = { ...request, imagePaths: [file] };
+    const first = adapter.generateImage({ ...input, beforeDispatch: async () => {
+      started.resolve();
+      await release.promise;
+      if (firstFails) throw new Error('first revision changed');
+    } });
+    await started.promise;
+    let checks = 0;
+    const second = adapter.generateImage({ ...input, beforeDispatch: async () => {
+      checks++;
+      if (!firstFails) throw new Error('second revision changed');
+    } });
+    const done = Promise.allSettled([first, second]);
+    setTimeout(release.resolve, 400);
+    assert.deepEqual((await done).map(result => result.status), firstFails ? ['rejected', 'fulfilled'] : ['fulfilled', 'rejected']);
+    assert.equal(checks, 1);
+    assert.deepEqual(events, ['submit', 'poll', 'download']);
+  });
+}
+
+test('A stale retry cannot join a concurrent authorized Runway replacement', async t => {
+  const { service, file, request, events, fail } = await fixture(t);
+  fail('submit', 0);
+  await assert.rejects(service.generateImage(request));
+  fail();
+  const review = await service.reviewRunway(['one'], file, request.model, request.providerId, 2);
+  assert.ok(review.retry);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const first = service.generateImage({ ...request, upscaleReview: { ...review, confirmedRetry: review.retry }, beforeDispatch: async () => {
+    started.resolve();
+    await release.promise;
+  } });
+  await started.promise;
+  const second = service.generateImage({ ...request, upscaleReview: { ...review, retry: 'wrong', confirmedRetry: 'wrong' } });
+  const done = Promise.allSettled([first, second]);
+  setTimeout(release.resolve, 400);
+  assert.deepEqual((await done).map(r => r.status), ['fulfilled', 'rejected']);
+  assert.equal(events.filter(e => e === 'submit').length, 2);
+  assert.equal(events.filter(e => e === 'poll').length, 1);
+});
+
+for (const upstream of [true, false]) {
+  test('Runway submits a repeated ' + (upstream ? 'upstream and local' : 'local') + ' reference exactly once', async t => {
+    const { node, studio, project, canvas, asset, post, read, events, calls } = await studioFixture(t);
+    const source = { ...node, id: 'source', data: { ...node.data, inputAssets: [], outputAssets: [asset] } };
+    await studio.store.updateCanvas(project.id, canvas.id, upstream
+      ? { nodes: [source, node], edges: [{ id: 'input', source: source.id, target: node.id }] }
+      : { nodes: [{ ...node, data: { ...node.data, inputAssets: [asset, { ...asset, id: 'copy' }] } }] });
+    const expectedRevision = (await read()).revision;
+    const review = await post('run-review', { expectedRevision, nodeIds: [node.id] });
+    assert.equal(review.status, 200);
+    const { signature } = await review.json() as RunReview;
+    const run = await post('nodes/' + node.id + '/run?wait=1', { expectedRevision, confirmation: { signature, selections: {} } });
+    assert.equal(run.status, 200, await run.text());
+    assert.deepEqual(events, ['submit', 'poll', 'download']);
+    assert.equal(JSON.parse(String(calls[0].body)).imageUri, 'data:image/png;base64,' + image.toString('base64'));
+  });
+}
+
+test('Canceling a Runway caller before POST leaves an independent caller free to submit', async t => {
+  const { service, request, events } = await fixture(t);
+  const controller = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const canceled = Promise.withResolvers<void>();
+  const first = service.generateImage({ ...request, signal: controller.signal, beforeDispatch: async () => {
+    started.resolve();
+    await canceled.promise;
+    controller.signal.throwIfAborted();
+  } });
+  await started.promise;
+  const second = service.generateImage(request);
+  const done = Promise.allSettled([first, second]);
+  setTimeout(() => { controller.abort(); canceled.resolve(); }, 400);
+  assert.deepEqual((await done).map(r => r.status), ['rejected', 'fulfilled']);
+  assert.deepEqual(events, ['check', 'submit', 'poll', 'download']);
+});
+
+test('A raw review cannot approve a resubmission and a live task revokes the expired lookup option', async t => {
+  const { service, request, file, events, fail } = await fixture(t);
+  const review = () => service.reviewRunway(['one'], file, request.model, request.providerId, 2);
+  fail('poll', 404);
+  await assert.rejects(service.generateImage(request));
+  const expired = await review();
+  assert.ok(expired.retry);
+  const controller = new AbortController();
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, runwayUrl + '/tasks/task-1');
+    return Response.json({ id: 'task-1', status: 'RUNNING' });
+  });
+  await assert.rejects(service.generateImage({ ...request, upscaleReview: expired, signal: controller.signal,
+    onProgress: () => controller.abort() }), { name: 'AbortError' });
+  assert.equal((await review()).retry, undefined);
+  await assert.rejects(service.generateImage({ ...request, upscaleReview: { ...expired, confirmedRetry: expired.retry } }), /unconfirmed/);
+  assert.deepEqual(events, ['check', 'submit', 'poll']);
 });

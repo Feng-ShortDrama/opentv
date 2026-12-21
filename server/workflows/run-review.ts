@@ -155,8 +155,11 @@ export function confirmRun(review: RunReview, confirmation: RunConfirmation, can
   for (const row of review.rows) {
     if (row.state === 'reuse') continue;
     nodeIds.push(row.id);
-    if (row.upscale?.retry && confirmation.retries?.[row.id] !== row.upscale.retry) throw invalid();
-    if (row.upscale) upscales.set(row.id, row.upscale);
+    if (row.upscale) {
+      const retry = confirmation.retries?.[row.id];
+      if ((retry !== undefined || !row.upscale.resume) && retry !== row.upscale.retry) throw invalid();
+      upscales.set(row.id, { ...row.upscale, confirmedRetry: retry });
+    }
     if (row.state !== 'blocked') continue;
     const index = confirmation.selections[row.id];
     if (!Object.hasOwn(confirmation.selections, row.id) || !Number.isInteger(index) || !row.choices[index]) throw invalid();

@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { runwayModel } from '../shared/runway.ts';
 import { buildWorkspacePath } from '../web/src/router/paths.ts';
 import { createServer } from './fixtures/server.ts';
 import { makeValidPng } from './fixtures/media.ts';
@@ -28,15 +29,19 @@ test('HD Image Upscale switches a batch to one Runway image and confirms the rea
   await providers.updateUserSettings({ locale: 'en-US' });
   await providers.upsertProvider({ id: 'opendesign-account', enabled: false });
   await providers.upsertProvider({ id: 'atlascloud', enabled: false });
-  await providers.upsertProvider({ id: 'runway', enabled: true, apiKey: 'offline', name: 'Studio Channel' });
+  await providers.upsertProvider({ id: runwayModel.providerId, enabled: true, apiKey: 'offline', name: 'Studio Channel' });
   const { project, canvas } = await store.createProject({ name: 'Studio' });
   const asset = await store.saveAssetBuffer(project.id, { filename: 'source.png', kind: 'image',
     buffer: makeValidPng(80, 80, 80, 480, 320), source: 'uploaded', role: 'reference', mimeType: 'image/png' });
   const { node } = await store.addNode(project.id, canvas.id, { type: 'image',
     data: { mode: 'image-to-image', batchCount: 4, resolution: '2K', label: 'Magnific', inputAssets: [asset] } });
   const calls: string[] = [];
+  const resumed = Promise.withResolvers<void>();
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     if (String(input).includes('runwayml.com')) calls.push(String(input));
+    if (calls.length === 4) resumed.resolve();
+    if (calls.length > 1 && String(input).endsWith('/image_upscale')) return Response.json({ id: 'accepted' });
+    if (String(input).endsWith('/tasks/accepted')) return new Response(null, { status: 404 });
     throw new Error('Offline');
   });
   const { url } = await studio.listen(0, '127.0.0.1');
@@ -60,9 +65,9 @@ test('HD Image Upscale switches a batch to one Runway image and confirms the rea
       assert.ok(text.includes(expected), text);
     }
     await click('[data-testid="review-cancel"]');
-    assert.deepEqual(calls, []);
+    assert.equal(calls.length, 0);
     const saved = (await store.getCanvas(project.id, canvas.id)).nodes[0].data;
-    assert.deepEqual([saved.providerId, saved.batchCount, saved.resolution, saved.outscale], ['runway', 1, undefined, 4]);
+    assert.deepEqual([saved.providerId, saved.batchCount, saved.resolution, saved.outscale], [runwayModel.providerId, 1, undefined, 4]);
     // Simulate a lost response to an approved POST, then reopen review on the same image.
     await click('[data-testid="dock-run-btn"]');
     await click('[data-testid="review-run"]');
@@ -74,8 +79,23 @@ test('HD Image Upscale switches a batch to one Runway image and confirms the rea
     assert.equal(await disabled(), true);
     await click('[data-testid="review-retry"]');
     assert.equal(await disabled(), false);
-    await click('[data-testid="review-cancel"]');
     assert.equal(calls.length, 1);
+    await click('[data-testid="review-run"]');
+    await page.waitForFunction(() => document.querySelector('.react-flow__node')?.textContent?.includes('Generation failed'));
+    await click('[data-testid="dock-run-btn"]');
+    const retry = '[data-testid="review-retry"]';
+    await page.waitForSelector(retry, { visible: true });
+    assert.equal(await disabled(), false);
+    assert.equal(await page.$eval(retry, el => (el as HTMLInputElement).checked), false);
+    assert.match(await page.$eval(dialog, el => el.textContent ?? ''), /No new image will be sent/);
+    await click(retry);
+    assert.match(await page.$eval(dialog, el => el.textContent ?? ''), /Review the image and destination/);
+    await click(retry);
+    await click('[data-testid="review-run"]');
+    await page.waitForFunction(() => !document.querySelector('[data-testid="run-review"]'));
+    await page.waitForFunction(() => document.querySelector('.react-flow__node')?.textContent?.includes('Generation failed'));
+    await resumed.promise;
+    assert.deepEqual(calls.map(url => url.split('/').at(-1)), ['image_upscale', 'image_upscale', 'accepted', 'accepted']);
   } finally {
     await page.close();
   }

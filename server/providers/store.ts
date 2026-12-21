@@ -1,4 +1,4 @@
-import { runwayModel, runwayUrl, usesRunway, type UpscaleReview } from '../../shared/runway.ts';
+import { runwayModel, runwayProviderId, runwayUrl, usesRunway, type UpscaleReview } from '../../shared/runway.ts';
 import { reviewRunway, runwayProvider, testRunway, upscale } from './runway.ts';
 import type { NodeModelValidationContext, ProviderGatewayLike } from '../workflows/executor.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
@@ -192,6 +192,7 @@ export interface TextGenerationResult extends AtlasTextResponse {
 
 export interface ImageGenerationRequest {
   upscaleReview?: UpscaleReview;
+  beforeResume?: () => Promise<void>;
   beforeDispatch?: () => Promise<void>;
   requiredProviderId?: string;
   model?: string;
@@ -646,7 +647,7 @@ function buildDefaultProviders(): ProviderConfig[] {
       notes: '1/10th cost video & image models (MiniMax H3, HappyWan, Kling, Magi-2, Seedance, Nano Banana).',
       updatedAt: now,
     },
-    { id: 'runway', kind: 'runway', name: 'Runway', enabled: false, baseUrl: runwayUrl, updatedAt: now },
+    { id: runwayProviderId, kind: 'runway', name: 'Runway Upscale', enabled: false, baseUrl: runwayUrl, updatedAt: now },
     {
       id: 'fal',
       kind: 'fal',
@@ -1127,7 +1128,7 @@ export class ProviderService {
                   : 'openai-compatible');
 
       const nextBaseUrl = (input.baseUrl ?? prev?.baseUrl)?.trim() || undefined;
-      if ((id === 'runway') !== (kind === 'runway') || (kind === 'runway' && nextBaseUrl !== runwayUrl)) throw new Error('Invalid Runway endpoint.');
+      if ((id === runwayProviderId) !== (kind === 'runway') || (kind === 'runway' && nextBaseUrl !== runwayUrl)) throw new Error('Invalid Runway endpoint.');
       const rebound = prev && (kind !== prev.kind || nextBaseUrl !== (prev.baseUrl?.trim() || undefined));
       if (rebound && (prev?.apiKey?.trim() || hasEncryptedKey(stored)) && input.apiKey === undefined) {
         throw new MissingProviderCredentialsError(
@@ -3618,6 +3619,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       const imgStartedAt = Date.now();
       const res = await service.generateImage({
         upscaleReview: input.upscaleReview,
+        beforeResume: input.beforeDispatch,
         beforeDispatch: input.beforeDispatch,
         requiredProviderId: input.requiredProviderId,
         model: input.model,

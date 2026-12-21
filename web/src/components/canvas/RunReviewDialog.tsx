@@ -20,7 +20,8 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
   const [selections, setSelections] = useState<Record<string, number>>({});
   const [retries, setRetries] = useState<Record<string, string>>({});
   const unresolved = review.rows.filter(r => (r.state === 'blocked' && !Object.hasOwn(selections, r.id)) ||
-    (r.upscale?.retry && retries[r.id] !== r.upscale.retry)).length;
+    (r.upscale?.retry && !r.upscale.resume && retries[r.id] !== r.upscale.retry)).length;
+  const lookupOnly = review.rows.every(r => r.state === 'reuse' || (r.upscale?.resume && !retries[r.id]));
   const count = review.rows.filter(r => r.state !== 'reuse').length;
   return (
     <Dialog.Root open onOpenChange={open => { if (!open) finish(); }}>
@@ -35,13 +36,13 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
             </div>
             <div className="otv-modal-body">
               <Dialog.Description className="otv-confirm-description">
-                {!count ? copy.reused : review.rows.some(r => r.upscale) ? copy.confirm : zh ? '手动选择只对本次运行生效，画布保留原设置。' : 'Your selections apply to this run only. Canvas settings stay unchanged.'}
+                {!count ? copy.reused : lookupOnly ? copy.resume : review.rows.some(r => r.upscale) ? copy.confirm : zh ? '手动选择只对本次运行生效，画布保留原设置。' : 'Your selections apply to this run only. Canvas settings stay unchanged.'}
               </Dialog.Description>
               {notices.map((notice, i) => <div key={i} className="otv-run-row-hint">{notice}</div>)}
               {review.rows.map(row => {
                 const selected = Object.hasOwn(selections, row.id);
                 const retry = row.upscale?.retry;
-                const blocked = (row.state === 'blocked' && !selected) || (retry && retries[row.id] !== retry);
+                const blocked = (row.state === 'blocked' && !selected) || (retry && !row.upscale?.resume && retries[row.id] !== retry);
                 const label = row.state === 'reuse' ? (zh ? '复用成品' : 'Reuse')
                   : blocked ? (zh ? '待处理' : 'Blocked') : (zh ? '将运行' : 'Run');
                 return (
@@ -49,6 +50,7 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
                     <div className="otv-run-row-title"><strong>{row.label}</strong><span>{label}</span></div>
                     {row.upscale && (
                       <>
+                        {!lookupOnly && row.upscale.resume && !retries[row.id] && <div>{copy.resume}</div>}
                         <div>{row.upscale.channel} · {row.upscale.host}</div>
                         <div>{copy.image} · {row.upscale.scale}× · {copy.output} {row.upscale.width} × {row.upscale.height} px</div>
                       </>
@@ -56,8 +58,13 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
                     {retry && (
                       <label className="otv-run-retry">
                         <input type="checkbox" checked={retries[row.id] === retry} data-testid="review-retry"
-                          onChange={event => setRetries({ ...retries, [row.id]: event.target.checked ? retry : '' })} />
-                        <span>{copy.retry}</span>
+                          onChange={event => {
+                            const next = { ...retries };
+                            if (event.target.checked) next[row.id] = retry;
+                            else delete next[row.id];
+                            setRetries(next);
+                          }} />
+                        <span>{row.upscale?.resume ? copy.replace : copy.retry}</span>
                       </label>
                     )}
                     {row.reason && (
