@@ -149,7 +149,7 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
     }
     let timer = 0;
     let settleTimer = 0;
-    const place = () => {
+    const place = (beforePaint = false) => {
       const root = hudRootRef.current;
       const orb = root?.querySelector('.otv-sk-mini-orb');
       if (!root || !orb) return;
@@ -163,7 +163,8 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
       const next = computeOrbOffset({ base, obstacles: collectOrbObstacles(root) });
       if (next.dx === prev.dx && next.dy === prev.dy) return;
       orbOffsetRef.current = next;
-      setOrbOffset(next);
+      if (beforePaint) flushSync(() => setOrbOffset(next));
+      else setOrbOffset(next);
     };
     const schedule = () => {
       if (!timer) {
@@ -179,19 +180,23 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
     place();
     // Move the orb off newly laid out controls before paint, ahead of the throttled scan.
     const dockSelector = '.otv-param-dock-wrap';
-    const dockResize = new ResizeObserver(() => flushSync(place));
-    for (const dock of document.querySelectorAll(dockSelector)) dockResize.observe(dock);
+    const dockResize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => place(true)) : null;
+    const trackDocks = (nodes: Iterable<Node>, action: 'observe' | 'unobserve') => {
+      if (!dockResize) return;
+      for (const node of nodes) {
+        if (!(node instanceof Element)) continue;
+        if (node.matches(dockSelector)) dockResize[action](node);
+        for (const dock of node.querySelectorAll(dockSelector)) dockResize[action](dock);
+      }
+    };
+    trackDocks([document.body], 'observe');
     const observer = new MutationObserver((records) => {
       const root = hudRootRef.current;
       if (records.every((rec) => root?.contains(rec.target))) return;
       for (const record of records) {
         if (record.type !== 'childList') continue;
-        for (const node of record.addedNodes) {
-          if (node instanceof Element && node.matches(dockSelector)) dockResize.observe(node);
-        }
-        for (const node of record.removedNodes) {
-          if (node instanceof Element && node.matches(dockSelector)) dockResize.unobserve(node);
-        }
+        trackDocks(record.addedNodes, 'observe');
+        trackDocks(record.removedNodes, 'unobserve');
       }
       schedule();
     });
@@ -204,7 +209,7 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
     window.addEventListener('resize', schedule);
     return () => {
       observer.disconnect();
-      dockResize.disconnect();
+      dockResize?.disconnect();
       window.removeEventListener('resize', schedule);
       window.clearTimeout(timer);
       window.clearTimeout(settleTimer);
