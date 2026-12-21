@@ -21,7 +21,6 @@ import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey, sameCompatibleGateway } from '../../shared/compatible-provider.ts';
 import { isMusicTrack, supportsCompatibleMusic } from './compatible-music.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
-import { editInputs } from './compatible-image.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -3513,7 +3512,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
               { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio }, paths?.length);
             if (error) throw new ModelUnavailableError(binding.model.id, error);
             const existing = paths?.filter(path => !path.startsWith('__planned_image__:')) ?? [];
-            if (edit) await editInputs(existing, edit === 'json', signal);
+            if (edit) await (await import('./compatible-image.ts')).editInputs(existing, edit === 'json', signal);
             else for (const path of existing) await arkImageInput(path, true);
           }
           continue;

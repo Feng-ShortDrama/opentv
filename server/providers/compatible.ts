@@ -11,7 +11,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { appendTextPath } from './text-url.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
-import { editBody, editInputs, editResults } from './compatible-image.ts';
 import { readErrorBody } from './error-body.ts';
 import { compatibleVideoModel } from '../../shared/media-model.ts';
 import { arkVideoModes, isArkProvider, isRunwayEndpoint } from '../../shared/compatible-provider.ts';
@@ -545,6 +544,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
         endpoint.search || endpoint.hash || (opts.descriptor && opts.descriptor.id !== opts.model)) {
       throw new Error('Invalid image edit endpoint or model.');
     }
+    const { editBody, editInputs, editResults } = await import('./compatible-image.ts');
     const json = edit === 'json';
     const images = await editInputs(refs, json, opts.signal);
     const body = editBody(images, json, { model: opts.model, prompt, ...output, n: opts.n });
