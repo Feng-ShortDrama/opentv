@@ -656,7 +656,7 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: VideoSub
   await opts.beforeDispatch?.();
   signal.throwIfAborted();
   const id = await submitVideoOnce(accepted, opts, 'ark-video', JSON.stringify(payload), submit);
-  return acceptedVideo(opts, 'ark-video', id, signal, context => lookupArkVideo(context, id, ffmpeg));
+  return acceptedVideo(opts, accepted, 'ark-video', id, signal, context => lookupArkVideo(context, id, ffmpeg));
 }
 
 export async function lookupArkVideo(opts: VideoLookup, id: string, ffmpeg: string) {

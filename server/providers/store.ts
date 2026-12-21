@@ -2963,7 +2963,13 @@ export class ProviderService {
   }
 
   async recoverVideo(order: VideoOrder, update: VideoOrderUpdate, signal?: AbortSignal) {
-    if (order.compatible) return recoverCompatibleVideo(order, await this.loadInternalProviders(true), update, signal);
+    if (order.compatible) {
+      const providers = await this.loadInternalProviders(true);
+      const provider = providers.find(p => p.id === order.compatible?.providerId);
+      if (provider?.credentialError === 'KEYCHAIN_UNAVAILABLE') throw new KeychainUnavailableError();
+      checkSavedKey(providers, order.compatible.providerId);
+      return recoverCompatibleVideo(order, provider, this.compatibleVideoTasks, update, signal);
+    }
     return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
   }
 
@@ -3005,13 +3011,8 @@ export class ProviderService {
       const result = await generateCompatibleVideo({
         ...req, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
       }, this.compatibleVideoTasks);
-      return {
-        modelId: model.id,
-        providerId: provider.id,
-        predictionId: result.predictionId,
-        estimatedCostUsd: 0,
-        outputs: await saveOutputIfRequested(result.outputs, req.saveToPath),
-      };
+      const outputs = await saveOutputIfRequested(result.outputs, req.saveToPath);
+      return { modelId: model.id, providerId: provider.id, predictionId: result.predictionId, estimatedCostUsd: 0, outputs };
     }
 
     if (provider.kind !== 'opendesign-account') {

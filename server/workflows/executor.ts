@@ -2329,9 +2329,9 @@ export class WorkflowExecutor {
     let supersededOrder: VideoOrder | undefined; // Marked once the new order is accepted, with or without a receipt.
     const markSuperseded = async () => { if (supersededOrder) await this.recordVideoOrder(project.id, { ...supersededOrder, supersededBy: jobId }); supersededOrder = undefined; };
     let videoMetadataSource: NodeTake['outputMetadataSource'];
-    const setVideoOrder = (order: VideoOrder) => {
+    const setVideoOrder = async (order: VideoOrder) => {
+      await this.recordVideoOrder(project.id, order);
       videoOrder = order;
-      return this.recordVideoOrder(project.id, order);
     };
     let releaseStitchCommit: (() => void) | undefined;
     const onParentAbort = () => controller.abort(options.signal?.reason);

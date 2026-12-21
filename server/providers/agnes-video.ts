@@ -125,5 +125,5 @@ export async function generateAgnesVideo(opts: Options, accepted: VideoSubmissio
   await opts.beforeDispatch?.();
   signal.throwIfAborted();
   const id = await submitVideoOnce(accepted, opts, 'agnes-video', JSON.stringify(payload), submit);
-  return acceptedVideo(opts, 'agnes-video', id, signal, context => lookupAgnesVideo(context, id, ffmpeg));
+  return acceptedVideo(opts, accepted, 'agnes-video', id, signal, context => lookupAgnesVideo(context, id, ffmpeg));
 }

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { VideoOrder } from '../../shared/types.ts';
 import type { VideoGenerationRequest } from './store.ts';
+import { FailedVideoOrderReplayError } from './errors.ts';
 import type { VideoOrderUpdate } from './media-recovery.ts';
 
 type Protocol = NonNullable<VideoOrder['compatible']>['protocol'];
@@ -18,26 +19,44 @@ export function videoChannelHash(providerId: string, protocol: Protocol, baseUrl
 // Persist acceptance before polling or observing cancellation, and completion before downloading.
 export async function acceptedVideo(
   opts: VideoGenerationRequest & { baseUrl: string; apiKey?: string; model: string },
-  protocol: Protocol, taskId: string, signal: AbortSignal,
+  tasks: VideoSubmissions, protocol: Protocol, taskId: string, signal: AbortSignal,
   lookup: (context: VideoLookup) => Promise<Buffer | undefined>,
 ) {
   const { providerId, baseUrl, apiKey, model } = opts;
+  const accountHash = videoChannelHash(providerId ?? '', protocol, baseUrl, apiKey);
   const update: VideoOrderUpdate = async status => {
+    if (status === 'failed') forgetFailedVideo(tasks, accountHash, taskId);
     if (providerId) await opts.onReceipt?.({
       taskId, status, modelId: model, estimatedCostUsd: 0, compatible: { providerId, protocol },
-      accountHash: videoChannelHash(providerId, protocol, baseUrl, apiKey),
+      accountHash,
     });
   };
-  await update('pending');
+  try {
+    await update('pending');
+  } catch (error) {
+    // The gateway may replay a failed ID for the same idempotency key even after a fresh POST.
+    if (error instanceof FailedVideoOrderReplayError) {
+      forgetFailedVideo(tasks, accountHash, taskId);
+      opts.onDispatchRejected?.();
+    }
+    throw error;
+  }
   signal.throwIfAborted();
   const buffer = await lookup({ ...opts, signal, update });
   if (!buffer) throw new Error('Missing compatible video output.');
   return { predictionId: taskId, outputs: [{ buffer, mimeType: 'video/mp4' }] };
 }
 
-type Submission = { fingerprint: string; id?: Promise<string> | string };
+type Submission = { fingerprint: string; channelHash?: string; id?: Promise<string> | string };
 const maxSubmissions = 10_000;
 export type VideoSubmissions = Map<string, Submission>;
+
+// Recovery has the upstream ID but never the caller's raw idempotency key.
+export function forgetFailedVideo(tasks: VideoSubmissions, channelHash: string, taskId: string) {
+  for (const [key, entry] of tasks) {
+    if (entry.channelHash === channelHash && entry.id === taskId) tasks.delete(key);
+  }
+}
 
 export function isSubmissionRejected(status: number) {
   return status >= 400 && status < 500 && status !== 408 && status !== 409;
@@ -55,8 +74,7 @@ async function fingerprint(payload: string | FormData) {
   return hash.digest('hex');
 }
 
-// Keep accepted IDs and uncertain submissions for the lifetime of this ProviderService.
-// Only a definite rejection permits another POST. A changed payload cannot reuse a key.
+// Retain uncertain and accepted submissions until an explicit rejection or terminal failure.
 export async function submitVideoOnce(
   tasks: VideoSubmissions,
   opts: { baseUrl: string; providerId?: string; apiKey?: string; idempotencyKey?: string; signal?: AbortSignal; onDispatchRejected?: () => void },
@@ -81,7 +99,9 @@ export async function submitVideoOnce(
     opts.onDispatchRejected?.();
     throw new Error('Video submission history is full. Check outstanding orders before restarting the server.');
   }
-  const entry: Submission = { fingerprint: signature };
+  const entry: Submission = {
+    fingerprint: signature, channelHash: videoChannelHash(opts.providerId ?? '', protocol, opts.baseUrl, opts.apiKey),
+  };
   tasks.set(key, entry);
   entry.id = submit(() => {
     tasks.delete(key);

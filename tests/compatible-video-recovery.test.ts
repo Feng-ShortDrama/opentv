@@ -155,3 +155,62 @@ test('two channels with the same endpoint, key, and task ID keep independent ord
   assert.deepEqual((await current()).videoOrders!.map(o => [o.take.providerId, o.status]), [[providerId, 'pending'], ['second', 'saved']]);
   assert.equal(calls.length, 4);
 });
+
+for (const failedDuringRecovery of [false, true]) {
+  test('same service releases a terminal task after ' + (failedDuringRecovery ? 'recovery' : 'initial polling'), async t => {
+    const { service, store, project, canvas, node, calls, responses, current, order } = await fixture(t);
+    const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+    const retry = () => executor.runNode(project.id, canvas.id, node.id, { requiredProviderId: providerId, idempotencyKey: 'retry' });
+    responses.push(Response.json({ id: 'old', status: failedDuringRecovery ? 'unknown' : 'queued' }),
+      Response.json({ id: 'old', status: 'failed' }));
+    if (failedDuringRecovery) {
+      await assert.rejects(retry(), /Unknown/);
+      assert.equal((await executor.recoverVideoOrder(project.id, (await order()).id)).status, 'failed');
+    } else {
+      await assert.rejects(retry(), /Compatible video failed/);
+    }
+    assert.equal((await order()).status, 'failed');
+    responses.push(Response.json({ id: 'new', status: 'completed' }), new Response(mp4));
+    assert.equal((await retry()).job.status, 'completed');
+    await assert.rejects(retry(), /already completed/);
+    assert.deepEqual((await current()).videoOrders!.map(o => [o.taskId, o.status]), [['old', 'failed'], ['new', 'saved']]);
+    assert.deepEqual(calls.map(c => c.split(' ')[0]), ['POST', 'GET', 'POST', 'GET']);
+  });
+}
+
+test('a gateway replay of a failed task ID leaves no orphaned guarded claim', async t => {
+  const { service, store, project, canvas, node, responses, calls } = await fixture(t);
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  const run = (idempotencyKey: string) => executor.runNode(project.id, canvas.id, node.id, { requiredProviderId: providerId, idempotencyKey });
+  responses.push(Response.json({ id: 'old', status: 'failed' }), Response.json({ id: 'old', status: 'failed' }),
+    Response.json({ id: 'new', status: 'completed' }), new Response(mp4));
+  await assert.rejects(run('first'), /Compatible video failed/);
+  await assert.rejects(run('retry'), /Video order already recorded/);
+  assert.equal((await run('retry')).job.status, 'completed');
+  assert.deepEqual(calls.map(c => c.split(' ')[0]), ['POST', 'POST', 'POST', 'GET']);
+});
+
+for (const locked of [true, false]) {
+  test('recovery reports ' + (locked ? 'a locked desktop keychain' : 'an unreadable saved key') + ' before lookup', async t => {
+    const { service, run, order, calls, responses } = await fixture(t);
+    responses.push(Response.json({ id: 'pending', status: 'unknown' }));
+    await assert.rejects(run(), /Unknown/);
+    const values = new Map<string, string>();
+    let breakKey = false;
+    const target = new ProviderService(service.configPath, async (operation, value) => {
+      if (breakKey && (locked || value === 'sealed-0')) throw new Error('unreadable');
+      if (operation === 'seal') {
+        const id = 'sealed-' + values.size;
+        values.set(id, value);
+        return id;
+      }
+      return values.get(value)!;
+    });
+    await target.listProviders();
+    breakKey = true;
+    await assert.rejects(target.recoverVideo(await order(), async () => assert.fail('unchanged receipt')),
+      locked ? { code: 'KEYCHAIN_UNAVAILABLE' } : /Cannot read the saved key for "custom-studio"/);
+    assert.equal(calls.length, 1);
+    assert.equal((await order()).status, 'pending');
+  });
+}
