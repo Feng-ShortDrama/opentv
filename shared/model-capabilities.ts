@@ -1055,7 +1055,8 @@ export function selectMediaModel(
   const normalizedMode = (mode ?? '').trim().toLowerCase();
   const runway = modality === 'image' && normalizedMode === 'upscale' &&
     providers.some(p => p.kind === 'runway' && p.enabled && (p.hasApiKey || p.apiKey?.trim()));
-  const allModalityModels = models.filter((m) => m.modality === modality && (m.providerKind !== 'runway' || runway));
+  const allModalityModels = models.filter(m => m.modality === modality && (videoUpscaleProtocol(m.id)
+    ? normalizedMode === 'upscale' : m.providerKind !== 'runway' || runway));
   const availablePool = allModalityModels.filter(isModelAvailable);
   const upscale = runway && !atlasHasKey && availablePool.find(m => m.id === runwayModelId && m.providerKind === 'runway');
   if (upscale) return upscale;

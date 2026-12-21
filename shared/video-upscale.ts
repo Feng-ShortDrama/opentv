@@ -1,4 +1,4 @@
-import type { CanvasNodeData, CompatibleModelDeclaration, ModelDescriptor } from './types.ts';
+import type { CompatibleModelDeclaration, ModelDescriptor } from './types.ts';
 
 export const fluxVideo = 'black-forest-labs/flux-video-upscale';
 export const magnificVideo = 'magnific_video_upscaler_creative';
@@ -9,6 +9,12 @@ export function videoUpscaleProtocol(id?: string) {
 }
 
 export type UpscaleProtocol = NonNullable<ReturnType<typeof videoUpscaleProtocol>>;
+
+export interface VideoChannelReceipt {
+  providerId: string;
+  protocol: 'ark-video' | 'agnes-video' | 'openai-videos' | 'runway-video' | UpscaleProtocol;
+  source?: { width: number; height: number; durationSec: number };
+}
 
 export function videoUpscaleBase(base: string, protocol: UpscaleProtocol) {
   const url = URL.parse(base);
@@ -33,12 +39,12 @@ export function videoUpscaleCapabilities(id: string, declared: CompatibleModelDe
   const limits = { maxInputImages: 0, maxInputVideos: 1 };
   if (id === magnificVideo) return { ...limits, resolutions: ['720p', '1k', '2k', '4k'], defaultResolution: '720p' };
   if (!row?.upscaleRange) return;
-  const [min, max] = row.upscaleRange;
-  const outscales = [1.5, 2, 2.5, 3].filter(scale => scale >= min && scale <= max);
-  if (outscales.length) return { ...limits, outscales };
+  const min = Math.max(1.5, row.upscaleRange[0]);
+  const max = Math.min(3, row.upscaleRange[1]);
+  if (min <= max) return { ...limits, outscales: [...new Set([min, 2, 2.5, max].filter(scale => scale >= min && scale <= max))] };
 }
 
-export function videoUpscaleSpec(data: Pick<CanvasNodeData, 'model' | 'resolution' | 'outscale'>) {
+export function videoUpscaleSpec(data: { model?: string; resolution?: unknown; outscale?: unknown }) {
   if (data.model === fluxVideo) {
     return data.resolution === undefined && typeof data.outscale === 'number' && data.outscale >= 1.5 && data.outscale <= 3;
   }
@@ -67,8 +73,10 @@ export function validUpscaleSpec(model: ModelDescriptor, resolution: unknown, ou
     return resolution === undefined && (model.capabilities?.outscales ?? []).some(scale => scale === (outscale ?? 2));
   }
   if (videoUpscaleProtocol(model.id)) {
-    return videoUpscaleSpec({ model: model.id, resolution: resolution as string, outscale: outscale as number }) &&
-      (!model.capabilities?.outscales || model.capabilities.outscales.includes(Number(outscale)));
+    if (!videoUpscaleSpec({ model: model.id, resolution, outscale })) return false;
+    if (model.id === magnificVideo) return true;
+    const range = model.compatible?.declared.upscaleRange;
+    return !!range && typeof outscale === 'number' && outscale >= range[0] && outscale <= range[1];
   }
   const target = resolution ?? '1080p';
   return typeof target === 'string' && Boolean(model.capabilities?.resolutions?.some(
@@ -86,6 +94,6 @@ export function upscaleInputIssue(input: import('./node-validation.ts').Resolved
       (selected && !validUpscaleSpec(selected, resolution, outscale))) return 'upscale_invalid_spec';
   if (model === fluxVideo) return videoSourceUrl(videoUpscaleUrl) && !directVideoCount &&
     !directAudioCount && !directImageCount ? undefined : 'video_upscale_url';
-  if (directVideoCount > 1 || directAudioCount || directImageCount || videoUpscaleUrl) return 'video_upscale_single';
+  if (directVideoCount > 1 || directAudioCount || directImageCount) return 'video_upscale_single';
   if (!directVideoCount) return 'video_upscale_missing_video';
 }

@@ -11,7 +11,7 @@ export type VideoLookup = Pick<VideoGenerationRequest, 'onProgress' | 'onProgres
 };
 
 export function videoChannelHash(providerId: string, protocol: Protocol, baseUrl: string, apiKey?: string) {
-  const endpoint = protocol === 'runway-video' ? new URL(baseUrl).href : baseUrl;
+  const endpoint = protocol === 'runway-video' || protocol.endsWith('-upscale') ? new URL(baseUrl).href : baseUrl;
   return createHash('sha256').update(JSON.stringify([
     providerId, protocol, endpoint.trim().replace(/\/+$/, ''), apiKey?.trim(),
   ])).digest('hex');

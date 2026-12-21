@@ -1,4 +1,5 @@
-import { runwayModel, runwayProviderId, runwayUrl, usesRunway, type UpscaleReview } from '../../shared/runway.ts';
+import { videoUpscaleProtocol } from '../../shared/video-upscale.ts';
+import { runwayModel, runwayVideoModel, runwayProviderId, runwayUrl, usesRunway, type UpscaleReview } from '../../shared/runway.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
 import type { VideoGenerationRequest } from './video-request.ts';
 export type { VideoGenerationRequest } from './video-request.ts';
@@ -1503,7 +1504,7 @@ export class ProviderService {
           warnings.push(...result.warnings);
           return annotateProviderModels(p, result.models);
         }
-        if (p.kind === 'runway') return annotateProviderModels(p, [runwayModel]);
+        if (p.kind === 'runway') return annotateProviderModels(p, [runwayModel, runwayVideoModel]);
         if (p.kind === 'atlascloud') {
           const models = await fetchAtlasCloudModels({
             onCatalogFailure: reportFailure,
@@ -1630,7 +1631,14 @@ export class ProviderService {
     const providers = await this.loadInternalProviders();
     checkSavedKey(providers, explicitProviderId);
     if (usesRunway({ model: rawId, providerId: explicitProviderId })) {
-      if (fallbackModality !== 'image') throw new NodeValidationError('Runway only supports image upscale.');
+      if (fallbackModality === 'video' && rawId === runwayVideoModel.id && explicitProviderId === runwayProviderId) {
+        const provider = providers.find(p => p.id === runwayProviderId);
+        if (!provider?.enabled || provider.kind !== 'runway' || provider.baseUrl !== runwayUrl || !provider.apiKey?.trim()) {
+          throw new NodeValidationError('Configure and enable Runway with its own API key.');
+        }
+        return { model: runwayVideoModel, provider };
+      }
+      if (fallbackModality !== 'image') throw new NodeValidationError('Choose a Runway upscaler.');
       return { model: runwayModel, provider: (await import('./runway.ts')).runwayProvider(providers, rawId, explicitProviderId) };
     }
     if (!rawId && (fallbackModality === 'image' || fallbackModality === 'video')) {
@@ -2336,7 +2344,7 @@ export class ProviderService {
     const retainBinding = h3 && ('previousModel' in input ? input.previousModel?.trim() === rawModel : h3.id !== rawModel);
     const rawProviderId = input.providerId?.trim() || (retainBinding && input.previousProviderId?.trim()) || '';
     const modeLower = (input.mode ?? '').trim().toLowerCase();
-    if (usesRunway(input)) return { model: rawModel, providerId: rawProviderId };
+    if (usesRunway(input) || (input.nodeType === 'video' && videoUpscaleProtocol(rawModel))) return { model: rawModel, providerId: rawProviderId };
     if ((rawModel || rawProviderId === 'atlascloud') && atlasUpscalerForNode(input.nodeType, input)) {
       return { model: rawModel || undefined, providerId: 'atlascloud' };
     }
@@ -2949,11 +2957,11 @@ export class ProviderService {
       hasAudioInput: Boolean(req.audio),
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
-    if (req.videoReview && (provider.kind !== 'openai-compatible' || req.providerId !== provider.id || req.model !== model.id)) {
+    if (req.videoReview && ((provider.kind !== 'openai-compatible' && provider.kind !== 'runway') || req.providerId !== provider.id || req.model !== model.id)) {
       throw new NodeValidationError('The video upscale channel changed. Review it again.');
     }
     checkProviderSupport(provider, 'video', model.id);
-    const compatibleVideo = provider.kind === 'openai-compatible' ? await import('./compatible-video.ts') : undefined;
+    const compatibleVideo = provider.kind === 'openai-compatible' || provider.kind === 'runway' ? await import('./compatible-video.ts') : undefined;
     const edit = compatibleVideo?.compatibleEditRequest(model, req);
     if (edit) req = edit;
     checkCompatibleLimits(model, req);

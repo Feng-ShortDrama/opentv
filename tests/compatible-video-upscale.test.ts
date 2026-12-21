@@ -1,5 +1,19 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { ProjectStore } from '../server/projects/store.ts';
+import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
+import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { reviewRun, confirmRun } from '../server/workflows/run-review.ts';
+import { videoOrderInputsChanged } from '../shared/video-order-inputs.ts';
+import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
+import { videoUpscaleBase } from '../shared/video-upscale.ts';
+import { externalVideo } from '../server/providers/upscale-media.ts';
+import type { ModelDescriptor } from '../shared/types.ts';
 import { compatibleCatalog, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
 import { validUpscaleSpec } from '../shared/model-presets.ts';
 
@@ -19,26 +33,11 @@ test('video upscale requires the dedicated protocol, supported model and a singl
   assert.equal(validUpscaleSpec(model, '4k', 2), false);
   assert.equal(validUpscaleSpec(model, '1080p'), false);
   for (const disabled of [entry(magnific), entry(flux, runway), entry(magnific, router),
+    entry(magnific, runway, { max_input_videos: 0, capabilities: { max_input_videos: 1 } }),
     entry(magnific, runway, { max_input_videos: 0 }), entry(magnific, runway, { enabled: false }),
     entry(magnific, runway, { supported_modes: ['text-to-video'] }), entry('interpolation', runway),
     entry(flux, router)]) assert.equal(disabled.available, false, JSON.stringify(disabled));
 });
-
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { TestContext } from 'node:test';
-import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
-import { ProjectStore } from '../server/projects/store.ts';
-import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
-import { WorkflowExecutor } from '../server/workflows/executor.ts';
-import { reviewRun, confirmRun } from '../server/workflows/run-review.ts';
-import { videoOrderInputsChanged } from '../shared/video-order-inputs.ts';
-import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
-import { videoUpscaleBase } from '../shared/video-upscale.ts';
-import { externalVideo } from '../server/providers/upscale-media.ts';
-import type { ModelDescriptor } from '../shared/types.ts';
 
 const ffmpeg = (await resolveMediaBinaries()).ffmpeg!;
 function clip(size = '64x36', seconds = 1) {
@@ -149,6 +148,7 @@ test('OpenRouter preserves the configured prefix, accepts a URL only, and keeps 
     { ...node, data: { ...node.data, videoUpscaleUrl, ...extra } }, { models: f.models })?.code;
   for (const value of ['', 'file:///video.mp4', 'http://media.example/video', 'https://x@y.example/path']) assert.equal(issue(value), 'video_upscale_url');
   assert.equal(issue(source, { resolution: '720p' }), 'upscale_invalid_spec');
+  for (const outscale of [1.5, 1.75, 3]) assert.equal(issue(source, { outscale }), undefined);
   for (const outscale of [1, 3.5, 0, null]) assert.equal(issue(source, { outscale }), 'upscale_invalid_spec');
   assert.equal(issue(source, { inputAssets: [f.asset] }), 'video_upscale_url');
   const id = 'gen-vid-123';
@@ -190,4 +190,57 @@ test('upscale channels reject alternate URL components and untrusted external as
   for (const url of ['https://127.0.0.1/a', 'https://[::1]/a', 'https://localhost/a', 'file:///a', 'https://cdn.example:123/a']) {
     await assert.rejects(externalVideo(url, new AbortController().signal), /public HTTPS/);
   }
+});
+
+test('the dedicated Runway channel accepts video without becoming a general video default', async t => {
+  const { runwayProviderId, runwayUrl } = await import('../shared/runway.ts');
+  const { defaultModelChoices, modelDefaults } = await import('../web/src/platform/models.ts');
+  const { resolveNodeModeSwitchPatch } = await import('../web/src/components/canvas/nodeModeSelection.ts');
+  const { upscalePatch } = await import('../web/src/store/upscalePatch.ts');
+  const f = await fixture(t, false);
+  await f.service.upsertProvider({ id: runwayProviderId, enabled: true, apiKey: 'fixture' });
+  const models = await f.service.listModels();
+  assert.equal(defaultModelChoices(models).video.length, 0);
+  assert.equal(modelDefaults(models, {}).video, undefined);
+  const model = models.find(m => m.id === magnific && m.providerId === runwayProviderId);
+  assert.ok(model);
+  const nodeData = { ...f.node.data, providerId: channel.providerId, mode: 'text-to-video', model: 'ordinary' };
+  const patch = resolveNodeModeSwitchPatch({ nodeType: 'video', nodeData, models, modeId: 'upscale',
+    providers: await f.service.listProviders(), accountStatus: null });
+  assert.equal(patch.providerId, channel.providerId);
+  assert.equal(patch.model, magnific);
+  assert.equal(upscalePatch({ ...f.node, data: nodeData }, patch).resolution, '720p');
+  const file = await f.store.resolveAssetAbsolutePath(f.project.id, f.asset.relativePath);
+  const data = { ...f.node.data, providerId: runwayProviderId };
+  const videoReview = await f.service.reviewVideoUpscale(data, model, file);
+  const request = { ...data, video: file, prompt: '', videoReview, idempotencyKey: 'one' };
+  await assert.rejects(f.service.generateVideo({ ...request, videoReview: undefined }));
+  await assert.rejects(f.service.generateVideo({ ...request, resolution: '4k' }));
+  await assert.rejects(f.service.generateVideo({ ...request, audio: original }));
+  await assert.rejects(f.service.generateVideo({ ...request, signal: AbortSignal.abort() }));
+  assert.deepEqual(f.calls, []);
+  let dispatches = 0;
+  f.responses.push(new Response('private provider response', { status: 503 }));
+  const run = () => f.service.generateVideo({ ...request, beforeDispatch: async () => { dispatches++; } });
+  await assert.rejects(run(), /outcome unknown/);
+  await assert.rejects(run(), /outcome unknown/);
+  assert.equal(dispatches, 1);
+  assert.deepEqual(f.calls, [runwayUrl + '/video_upscale']);
+});
+
+test('OpenRouter completes a confirmed upscale and stores source duration instead of generation defaults', async t => {
+  const f = await fixture(t, true);
+  const id = 'gen-video';
+  const polling_url = f.base + '/videos/' + id;
+  f.responses.push(Response.json({ id, polling_url }, { status: 202 }),
+    Response.json({ id, polling_url, status: 'completed' }), new Response(clip('128x72')));
+  await f.run(await f.checked());
+  const order = await f.order();
+  assert.equal(order.status, 'saved');
+  assert.equal(order.take.durationSec, 1);
+  assert.deepEqual(f.calls, [source, f.base + '/videos', polling_url, polling_url + '/content']);
+  const data = (await f.store.getCanvas(f.project.id, f.current.id)).nodes[0].data;
+  assert.equal(data.takeHistory?.at(-1)?.outscale, 2);
+  assert.equal(data.takeHistory?.at(-1)?.durationSec, 1);
+  assert.equal(data.resolution, undefined);
 });

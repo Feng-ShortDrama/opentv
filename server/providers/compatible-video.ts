@@ -1,3 +1,4 @@
+import { runwayProviderId, runwayUrl } from '../../shared/runway.ts';
 import { createHash } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -250,6 +251,9 @@ async function download(url: string, apiKey: string | undefined, signal: AbortSi
 
 export function assertCompatibleFrameMode(model: ModelDescriptor,
   { mode, frameIssue: issue, aspectRatio }: Pick<VideoGenerationRequest, 'mode' | 'frameIssue' | 'aspectRatio'>) {
+  if (canonicalizeVideoMode(mode) === 'upscale' && !model.supportedModes?.includes('upscale')) {
+    throw new NodeValidationError(validationMessage('video_upscale_unsupported', 'en-US'), 'video_upscale_unsupported');
+  }
   if (canonicalizeVideoMode(mode) !== 'first-last-frame') {
     if (model.compatible?.protocol !== 'runway-video') return;
     throw new NodeValidationError(validationMessage('video_flf_mode_required', 'en-US'), 'video_flf_mode_required');
@@ -388,7 +392,9 @@ export async function recoverCompatibleVideo(
 ) {
   const { compatible, taskId, take } = order;
   const model = take.modelId;
-  if (!compatible || !provider?.enabled || provider.id !== compatible.providerId || provider.kind !== 'openai-compatible' || !provider.baseUrl || !provider.apiKey?.trim() ||
+  const direct = provider?.kind === 'runway' && provider.id === runwayProviderId && provider.baseUrl === runwayUrl &&
+    compatible?.protocol === 'runway-video-upscale';
+  if (!compatible || !provider?.enabled || provider.id !== compatible.providerId || (!direct && provider.kind !== 'openai-compatible') || !provider.baseUrl || !provider.apiKey?.trim() ||
       !model || provider.id !== take.providerId || compatibleVideoProtocol(provider.id, provider.baseUrl, model) !== compatible.protocol ||
       videoChannelHash(provider.id, compatible.protocol, provider.baseUrl, provider.apiKey) !== order.accountHash ||
       typeof taskId !== 'string' || !taskId.trim() || taskId === '.' || taskId === '..') {

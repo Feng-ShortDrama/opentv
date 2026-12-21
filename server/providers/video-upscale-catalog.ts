@@ -28,12 +28,18 @@ export async function discoverUpscaler(opts: Options, rows: Map<string, Compatib
     const row = matches[0];
     const claim = readCompatibleDeclaration(row);
     const { min, max } = row.upscale_factor ?? {};
+    const output = Array.isArray(row.output_modalities) && row.output_modalities.find((v: { type?: string }) => v?.type === 'video');
+    const factor = output?.supported_parameters?.upscale_factor;
+    if (factor !== undefined && (factor?.type !== 'range' || !Number.isFinite(factor.min) || !Number.isFinite(factor.max))) return rows;
     if (!Number.isFinite(min) || !Number.isFinite(max) || !Array.isArray(row.input_modalities) ||
+        (row.output_modalities !== undefined && !output) ||
+        (Array.isArray(row.required_input_modalities) && row.required_input_modalities.some((v: unknown) => v !== 'video')) ||
         !row.input_modalities.some((v: { type?: string }) => v?.type === 'video') ||
         [claim, prior].some(value => value && (value.available === false || value.maxInputVideos === 0 ||
           (value.modality && value.modality !== 'video') || (value.protocol && value.protocol !== protocol) ||
           (value.supportedModes && !value.supportedModes.includes('upscale'))))) return rows;
-    return new Map(rows).set(fluxVideo, { ...prior, modality: 'video', protocol, upscaleRange: [min, max] });
+    return new Map(rows).set(fluxVideo, { ...prior, modality: 'video', protocol,
+      upscaleRange: [Math.max(min, factor?.min ?? min), Math.min(max, factor?.max ?? max)] });
   } catch {
     opts.signal?.throwIfAborted();
     return rows;

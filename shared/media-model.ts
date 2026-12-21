@@ -40,7 +40,7 @@ export function compatibleVideoModel(models: readonly ModelDescriptor[] | undefi
   if (!models) return;
   if (!model) return providerId ? models.find(m => m.providerId === providerId &&
     m.modality === 'video' && m.compatible?.providerDefault) : undefined;
-  const channels = models.filter(m => m.providerKind === 'openai-compatible' || m.providerKind === 'atlascloud');
+  const channels = models.filter(m => m.providerKind === 'openai-compatible' || m.providerKind === 'atlascloud' || m.providerKind === 'runway');
   const first = model.includes('/') ? model.split('/')[0] : undefined;
   const prefix = first && channels.some(m => m.providerId === first && m.providerKind === 'openai-compatible')
     ? first : undefined;

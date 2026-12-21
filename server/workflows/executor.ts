@@ -2729,8 +2729,8 @@ export class WorkflowExecutor {
         const upstreamAudioPath = upstream.audioTracks[0]?.path;
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
-        const durationSec = effectiveNode.data.durationSec ?? 5;
-        const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
+        const durationSec = videoReview ? undefined : effectiveNode.data.durationSec ?? 5;
+        const aspectRatio = videoReview ? 'auto' : effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
         resolvedTakeAspectRatio = aspectRatio;
         resolvedTakeDurationSec = durationSec;
         if (!videoReview && !atlasUpscalerId('video', effectiveNode.data)) resolvedTakeResolution ??= '720p';
@@ -2771,7 +2771,7 @@ export class WorkflowExecutor {
               }
               resolvedTakeDurationSec = spec.durationSec ?? durationSec;
               resolvedTakeResolution = spec.resolution ?? effectiveNode.data.resolution;
-              submittedVideoSpec = { durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution };
+              if (!videoReview) submittedVideoSpec = { durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution };
               if (!videoReview && options.overrides?.durationSec === undefined) updatePatch.durationSec = resolvedTakeDurationSec;
               if (options.overrides?.resolution === undefined) updatePatch.resolution = resolvedTakeResolution;
               await beforeDispatch(submission);

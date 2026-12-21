@@ -383,8 +383,8 @@ export function resolveNodeModeSwitchPatch({
 
     const currentModel = findCurrentModelForNode(modality, nodeData, models);
     const modalityModels = models.filter((m) => m.modality === modality);
-    const pinned = providers.find(p => p.id === nodeData.providerId);
-    if (nodeType === 'video' && pinned?.kind === 'openai-compatible' &&
+    const pinned = providers.find(p => p.id === (nodeData.providerId || currentModel?.providerId));
+    if (nodeType === 'video' && pinned && (pinned.kind === 'openai-compatible' || pinned.kind === 'runway') &&
         (targetMode === 'upscale' || videoUpscaleProtocol(nodeData.model))) {
       const candidates = modalityModels.filter(m => m.providerId === pinned.id && pinned.enabled &&
         (pinned.hasApiKey || pinned.apiKey?.trim()) && isModelAvailable(m) && modelSupportsMode(m, 'video', targetMode));

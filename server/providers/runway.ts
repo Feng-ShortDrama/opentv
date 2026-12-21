@@ -4,7 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { NodeValidationError } from '../../shared/node-validation.ts';
-import { runwayModel, runwayProviderId, runwayUpscaler, runwayUrl, type UpscaleReview } from '../../shared/runway.ts';
+import { runwayModel, runwayVideoModel, runwayProviderId, runwayUpscaler, runwayUrl, type UpscaleReview } from '../../shared/runway.ts';
 import type { ProviderConfig } from '../../shared/types.ts';
 import { probeImageBufferDimensions } from '../media/image-dimensions.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
@@ -102,7 +102,7 @@ async function request(key: string, route: string, signal?: AbortSignal, body?: 
 export async function testRunway(baseUrl?: string, key?: string) {
   if (baseUrl !== runwayUrl || !key) throw new NodeValidationError(check);
   await request(key, '/organization');
-  return [runwayModel];
+  return [runwayModel, runwayVideoModel];
 }
 
 async function download(url: unknown, expected: UpscaleReview, swapped: boolean, signal: AbortSignal) {

@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { videoUpscaleBase, videoUpscaleProtocol, videoUpscaleSpec } from '../../shared/video-upscale.ts';
-import type { ModelDescriptor, ProviderConfig, VideoOrder } from '../../shared/types.ts';
+import { videoUpscaleBase, videoUpscaleProtocol, videoUpscaleSpec, type VideoChannelReceipt } from '../../shared/video-upscale.ts';
+import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import { readBoundedResponse } from '../projects/prism-templates.ts';
 import { compatibleFetch, compatHeaders } from './compatible.ts';
@@ -10,7 +10,7 @@ import { acceptedVideo, submitVideoOnce, type VideoLookup, type VideoSubmissions
 
 const version = { 'X-Runway-Version': '2024-11-06' };
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(id);
-type Source = NonNullable<NonNullable<VideoOrder['compatible']>['source']>;
+type Source = NonNullable<VideoChannelReceipt['source']>;
 type Spec = { resolution?: string; outscale?: number };
 type Job = { id: string; status?: string; output?: unknown; polling_url?: unknown; unsigned_urls?: unknown };
 type Options = VideoGenerationRequest & { providerId: string; model: string; descriptor: ModelDescriptor;
@@ -111,7 +111,7 @@ export async function upscaleVideo(opts: Options, tasks: VideoSubmissions) {
   const body = JSON.stringify(runway ? { model: opts.model, videoUri: uri, resolution: opts.resolution!.toLowerCase() }
     : { model: opts.model, input_references: [{ type: 'video_url', video_url: { url: uri } }], upscale_factor: opts.outscale });
   let wrongRegion = false;
-  const id = await submitVideoOnce(tasks, { ...opts, signal, baseUrl: base }, protocol, body, async rejected => {
+  const id = await submitVideoOnce(tasks, { ...opts, signal, baseUrl: new URL(opts.baseUrl).href }, protocol, body, async rejected => {
     try {
       signal.throwIfAborted();
       await opts.beforeDispatch?.(undefined, { durationSec: source.durationSec, resolution: opts.resolution });

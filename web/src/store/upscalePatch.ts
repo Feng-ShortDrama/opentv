@@ -10,7 +10,10 @@ export function upscalePatch(existingNode: CanvasNode, dataPatch: Partial<Canvas
     if (existingNode.type === 'video' && videoUpscaleProtocol(dataPatch.model)) {
       const flux = dataPatch.model === fluxVideo;
       return { ...dataPatch, mode: 'upscale', batchCount: 1, durationSec: undefined, generateAudio: false,
-        resolution: flux ? undefined : '720p', outscale: flux ? 2 : undefined };
+        resolution: flux ? undefined : '720p', outscale: flux ? dataPatch.outscale ?? 2 : undefined };
+    }
+    if (existingNode.type === 'video' && videoUpscaleProtocol(existingNode.data.model)) {
+      dataPatch = { ...dataPatch, outscale: undefined };
     }
     if (dataPatch.model === runwayModelId) {
       dataPatch = { ...dataPatch, batchCount: 1, resolution: undefined, outscale: dataPatch.outscale ?? 2 };

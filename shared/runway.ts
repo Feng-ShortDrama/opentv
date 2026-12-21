@@ -1,3 +1,4 @@
+import { magnificVideo, videoUpscaleCapabilities } from './video-upscale.ts';
 import { runwayModelId } from './runway-id.ts';
 import type { CanvasNodeData, ModelDescriptor } from './types.ts';
 
@@ -11,6 +12,14 @@ export const runwayModel: ModelDescriptor = {
   providerId: runwayProviderId, providerKind: 'runway', costTier: 'standard',
   categories: ['IMAGE-UPSCALE'], supportedModes: ['upscale'], supportsReferenceImages: true,
   capabilities: { outscales: [2, 4, 8, 16] },
+};
+
+const protocol = 'runway-video-upscale';
+export const runwayVideoModel: ModelDescriptor = {
+  id: magnificVideo, name: 'Magnific Creative', displayName: 'Runway · Magnific Creative',
+  providerId: runwayProviderId, providerKind: 'runway', costTier: 'standard', modality: 'video',
+  compatible: { source: 'known', protocol, declared: { protocol }, audioControl: 'unsupported' },
+  categories: ['VIDEO-UPSCALE'], supportedModes: ['upscale'], capabilities: videoUpscaleCapabilities(magnificVideo, { protocol }),
 };
 
 export function usesRunway(data: Pick<CanvasNodeData, 'model' | 'providerId'>) {

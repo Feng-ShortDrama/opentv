@@ -1,3 +1,4 @@
+import { runwayProviderId, runwayUrl } from '../../shared/runway.ts';
 import { createHash } from 'node:crypto';
 import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { isIP, BlockList } from 'node:net';
@@ -79,7 +80,8 @@ export async function reviewVideoUpscale(provider: ProviderConfig | undefined, d
   const protocol = videoUpscaleProtocol(data.model);
   const base = protocol && videoUpscaleBase(provider?.baseUrl ?? '', protocol);
   if (!protocol || !base || !provider?.enabled || !provider.apiKey?.trim() || provider.id !== data.providerId ||
-      provider.kind !== 'openai-compatible' || descriptor?.compatible?.protocol !== protocol ||
+      (provider.kind !== 'openai-compatible' && !(provider.kind === 'runway' && provider.id === runwayProviderId &&
+        provider.baseUrl === runwayUrl && protocol === 'runway-video-upscale')) || descriptor?.compatible?.protocol !== protocol ||
       descriptor.id !== data.model || descriptor.providerId !== provider.id || descriptor.available === false ||
       descriptor.compatible.declared.maxInputVideos === 0 || descriptor.capabilities?.maxInputVideos !== 1 ||
       !descriptor.supportedModes?.includes('upscale') || (data.batchCount ?? 1) !== 1 || data.mode !== 'upscale' ||

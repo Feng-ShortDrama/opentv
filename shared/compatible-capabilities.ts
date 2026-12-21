@@ -135,7 +135,7 @@ export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclar
     supportsAudioOutput: flag(caps.audio_output, caps.supportsAudioOutput),
     audioControl: audioControl(caps.audio_control, caps.audioControl),
     maxInputImages: references ? Math.min(images ?? references, references) : images,
-    maxInputVideos: limit(caps.max_input_videos ?? caps.maxInputVideos ?? row.max_input_videos ?? row.maxInputVideos),
+    maxInputVideos: compatibleInputLimit(limit(caps.max_input_videos ?? caps.maxInputVideos), limit(row.max_input_videos ?? row.maxInputVideos)),
   };
 }
 
@@ -229,6 +229,7 @@ function mergeDeclaration(manual?: ModelDescriptor, row?: CompatibleModelDeclara
   const videos = compatibleInputLimit(caps?.maxInputVideos, declared?.maxInputVideos);
   return {
     protocol: declared?.protocol ?? row?.protocol,
+    upscaleRange: row?.upscaleRange,
     modality: manual?.modality ?? row?.modality,
     available: flag(manual?.available, declared?.available, row?.available),
     supportedModes: modes?.map(token),

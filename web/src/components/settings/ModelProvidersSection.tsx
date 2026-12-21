@@ -18,7 +18,7 @@ import { isModelAvailable } from '@shared/model-capabilities';
 import { formatLocalApiError, formatProviderTestFailureMessage } from '@shared/provider-errors';
 import type { ModelCatalogWarning, ModelDescriptor, ModelModality, ProviderConfig, ProviderKind, ProviderTestInput } from '@shared/types';
 import { api } from '../../api/client';
-import { modelKey } from '../../platform/models';
+import { canBeDefault, modelKey } from '../../platform/models';
 import { useI18n } from '../../store/useI18n';
 import { planLabel, useAppStore } from '../../store/useAppStore';
 import { isArkProvider, isManualCompatibleModel, sameCompatibleGateway } from '@shared/compatible-provider';
@@ -992,7 +992,7 @@ export function ModelProvidersSection() {
                               {typeLabel}
                             </Button>
                           ) : <span className="otv-sc-pill">{typeLabel}</span>}
-                          {m.providerKind === 'runway' ? null : isDefault ? (
+                          {!canBeDefault(m) ? null : isDefault ? (
                             <span className="otv-sc-default-btn" data-default="true">
                               <RiCheckLine size={12} aria-hidden="true" />
                               {isZh ? '默认' : 'Default'}

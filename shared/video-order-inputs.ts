@@ -40,7 +40,8 @@ export function videoOrderInputKey(project: ProjectInputs, canvas: CanvasDocumen
   if (protocol) {
     // Keep signed URLs out of receipts. The server separately binds the full URL to confirmation.
     let link = 0;
-    for (const char of node.data.videoUpscaleUrl ?? '') link = Math.imul(link ^ char.charCodeAt(0), 16777619) >>> 0;
+    const url = protocol === 'openrouter-video-upscale' && typeof node.data.videoUpscaleUrl === 'string' ? node.data.videoUpscaleUrl : '';
+    for (const char of url) link = Math.imul(link ^ char.charCodeAt(0), 16777619) >>> 0;
     return JSON.stringify([node.data.providerId, protocol, model, mode, resolution, node.data.outscale, 'source', media, link]);
   }
   return JSON.stringify([

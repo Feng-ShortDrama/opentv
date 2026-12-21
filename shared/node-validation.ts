@@ -758,8 +758,12 @@ export function validateResolvedNodeInputs(
         node.data.model,
         input.directImageCount > 0,
       );
+      const compatible = compatibleVideoModel(input.models, node.data.model, node.data.providerId);
+      if (videoMode === 'upscale' && compatible?.compatible && !compatible.supportedModes?.includes('upscale')) {
+        return makeIssue('video_upscale_unsupported', videoMode);
+      }
       if (videoUpscaleProtocol(node.data.model)) {
-        const code = upscaleInputIssue(input, videoMode, compatibleVideoModel(input.models, node.data.model, node.data.providerId));
+        const code = upscaleInputIssue(input, videoMode, compatible);
         return code ? makeIssue(code, videoMode) : null;
       }
       if (videoMode === 'text-to-video') {

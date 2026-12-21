@@ -72,7 +72,7 @@ export interface VideoOrder {
   id: string;
   /** Each item in a batch has its own order but shares the execution receipt. */
   jobId?: string;
-  compatible?: { providerId: string; protocol: 'ark-video' | 'agnes-video' | 'openai-videos' | 'runway-video' | import('./video-upscale.ts').UpscaleProtocol; source?: { width: number; height: number; durationSec: number } };
+  compatible?: import('./video-upscale.ts').VideoChannelReceipt;
   taskUrl?: string;
   waitTimedOut?: boolean | 'needs_reconciliation';
   taskId: string;
@@ -359,7 +359,6 @@ export interface AdaptProductionSettings {
 }
 
 export interface CanvasNodeData extends Record<string, unknown> {
-  videoUpscaleUrl?: string;
   label: string;
   nodeType: NodeType;
   status: NodeStatus;
@@ -373,6 +372,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   aspectRatio?: AspectRatio;
   resolution?: string;
   outscale?: number;
+  videoUpscaleUrl?: string;
   durationSec?: number;
   generateAudio?: boolean;
   batchCount?: number;
