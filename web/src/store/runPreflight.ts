@@ -172,7 +172,7 @@ export async function reviewBeforeRun(
     // into this one review. Reused shots do not submit a new request.
     const states = new Map(review.rows.map(row => [row.id, row.state]));
     const targets = doc.nodes.filter(n => states.has(n.id) && states.get(n.id) !== 'reuse');
-    const notices = videoSettingChanges(targets.filter(n => states.get(n.id) === 'run'), specs);
+    const notices = videoSettingChanges(targets.filter(n => states.get(n.id) === 'run'), specs, initial);
     const warning = regenerationWarning(doc.id, targets);
     if (warning) notices.push(warning);
     store.getState().runReview?.finish();

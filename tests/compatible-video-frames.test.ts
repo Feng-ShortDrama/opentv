@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { compatibleCatalog, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
 import { modelMatchesMediaMode } from '../shared/model-capabilities.ts';
-import { explicitFrameIssue, resolveFirstLastFrameEntries, validateCanvasNodeInputs } from '../shared/node-validation.ts';
+import { evaluateCanvasNodeAvailability, videoSettingChanges } from '../web/src/components/canvas/nodeModelAvailability.ts';
+import { reviewRow } from '../shared/run-review.ts';
+import { collectConsumedNodeMediaRefs, explicitFrameIssue, resolveFirstLastFrameEntries, validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { generateCompatibleVideo } from '../server/providers/compatible-video.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
@@ -25,6 +27,7 @@ test('only the exact Runway host and dual-frame models get the positioned image 
   for (const id of [model, 'veo3.1_fast']) {
     const [entry] = compatibleCatalog(channel, readCompatibleCatalog([{ id }]));
     assert.equal(entry.compatible?.protocol, 'runway-video');
+    assert.equal(entry.compatible?.audioControl, 'unsupported');
     assert.deepEqual(entry.supportedModes, [mode]);
     assert.equal(modelMatchesMediaMode(entry, 'video', mode), true);
     assert.equal(modelMatchesMediaMode(entry, 'video', 'reference-to-video'), false);
@@ -158,4 +161,124 @@ test('uncertain POST and poll failures never replay a paid submission', async t 
   await assert.rejects(run('second'), /Unknown Runway/);
   await assert.rejects(run('second'), /Unknown Runway/);
   assert.equal(posts, 2);
+});
+
+async function frameCase(t: TestContext, durationSec?: number) {
+  const root = await mkdtemp(path.join(tmpdir(), 'frame-review-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const service = new ProviderService(path.join(root, 'config.json'));
+  const { providerId, baseUrl } = channel;
+  await service.upsertProvider({ id: 'opendesign-account', enabled: false });
+  await service.upsertProvider({ id: providerId, kind: 'openai-compatible', baseUrl, apiKey: options.apiKey,
+    customModels: [{ ...descriptor, compatible: undefined, aliases: ['Film'] }] });
+  const { project, canvas } = await store.createProject({ name: 'Frame check', aspectRatio: '16:9' });
+  const start = await store.saveAssetBuffer(project.id, { buffer: first, filename: 'start.png', kind: 'image', role: 'first_frame' });
+  const end = await store.saveAssetBuffer(project.id, { buffer: last, filename: 'end.png', kind: 'image', role: 'end_frame' });
+  const { node } = await store.addNode(project.id, canvas.id, { type: 'video', data: {
+    providerId, model, mode, durationSec, prompt: 'Clouds', inputAssets: [start, end],
+  } });
+  const submitted: Array<{ promptText: string; duration: number; promptImage: unknown[] }> = [];
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/models')) return new Response(null, { status: 404 });
+    calls.push(url);
+    if (init.method === 'POST') {
+      submitted.push(JSON.parse(String(init.body)));
+      return Response.json({ id: 'clip' });
+    }
+    if (url.endsWith('/tasks/clip')) return Response.json({ id: 'clip', status: 'SUCCEEDED', output: ['https://cdn.example/clip'] });
+    return new Response(VALID_MP4_BUFFER);
+  });
+  const adapter = createWorkflowProviderAdapter(service);
+  const executor = new WorkflowExecutor(store, adapter);
+  return { store, service, project, canvas, node, adapter, executor, submitted, calls };
+}
+
+test('locked character images stay out of first-last-frame runs while their prompt remains', async t => {
+  const { store, project, canvas, node, executor, submitted } = await frameCase(t, 8);
+  const hero = await store.saveAssetBuffer(project.id, { buffer: makeValidPng(4, 5, 6), filename: 'hero.png', kind: 'image' });
+  const entities = [{ id: 'hero', kind: 'character' as const, name: 'Hero', description: '', visualPrompt: 'blue coat',
+    refAssetPath: hero.relativePath }];
+  await store.updateProject(project.id, { entities });
+  await store.updateCanvas(project.id, canvas.id, { consistencyLock: { locked: true, characterIds: ['hero'] } });
+  const locked = await store.getCanvas(project.id, canvas.id);
+  await executor.runWorkflow(project.id, canvas.id, { all: true });
+  assert.equal(submitted.length, 1);
+  assert.match(submitted[0].promptText, /blue coat/);
+  assert.equal(submitted[0].promptImage.length, 2);
+  assert.deepEqual(collectConsumedNodeMediaRefs(locked, node, { entities }).map(ref => ref.relativePath),
+    node.data.inputAssets!.map(ref => ref.relativePath));
+});
+
+test('an interrupted lookup body retries only the accepted Runway task', async t => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(url);
+    if (init.method === 'POST') return Response.json({ id: 'clip' });
+    if (calls.length === 2) return new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError('terminated', { cause: new Error('reset') })); },
+    }));
+    return Response.json({ id: 'clip', status: 'FAILED' });
+  });
+  await assert.rejects(generateCompatibleVideo(options, new Map()), /generation failed/);
+  assert.deepEqual(calls, ['image_to_video', 'tasks/clip', 'tasks/clip'].map(path => channel.baseUrl + path));
+});
+
+test('canvas checks frame roles for uniquely resolved video IDs, prefixes and aliases', async t => {
+  const { canvas, node } = await frameCase(t, 8);
+  const runway = { ...descriptor, aliases: ['Film'] };
+  const other = { ...descriptor, providerId: 'other', compatible: undefined };
+  const invalid = (id: string, models: (typeof descriptor)[] = [runway], providerId?: string) => validateCanvasNodeInputs(canvas, {
+    ...node, data: { ...node.data, providerId, model: id, inputAssets: node.data.inputAssets!.map(ref => ({ ...ref, role: 'reference' })) },
+  }, { models })?.code;
+  for (const id of [channel.providerId + '/' + model, model, 'FiLM']) {
+    assert.equal(invalid(id), 'video_flf_missing_frames', id);
+  }
+  assert.equal(invalid('FILM', [runway], channel.providerId), 'video_flf_missing_frames');
+  assert.equal(invalid(model, [runway, other]), undefined);
+  assert.equal(invalid(model, [runway, { ...other, providerKind: 'openai-compatible', available: false }]), 'video_flf_missing_frames');
+  assert.equal(invalid('film', [runway, { ...other, id: 'film' }]), undefined);
+  assert.equal(invalid(channel.providerId + '/' + model, [runway, other], 'other'), undefined);
+});
+
+test('Runway uses the displayed four seconds and preflights unsupported node and project ratios', async t => {
+  const { service, project, canvas, node, store, adapter, executor, submitted, calls } = await frameCase(t);
+  const models = await service.listModels({ providerId: channel.providerId });
+  const providers = await service.listProviders();
+  for (const aspectRatio of ['1:1', 'auto'] as const) {
+    const invalid = { ...node, data: { ...node.data, aspectRatio, durationSec: 8 } };
+    assert.equal(reviewRow(canvas, invalid, models, new Set([node.id])).state, 'blocked');
+    await assert.rejects(adapter.validateMediaBindings([invalid]), /aspect ratio/);
+  }
+  assert.equal(reviewRow(canvas, node, models, new Set([node.id]), '1:1').state, 'blocked');
+  await store.updateProject(project.id, { aspectRatio: '1:1' });
+  await assert.rejects(executor.runWorkflow(project.id, canvas.id, { all: true }), /aspect ratio/);
+  assert.deepEqual(calls, []);
+  await store.updateProject(project.id, { aspectRatio: '16:9' });
+  for (const catalog of [models, []]) {
+    const result = evaluateCanvasNodeAvailability({ node, models: catalog, providers, accountStatus: null,
+      modelsLoaded: !!catalog.length, modelWarnings: [], forExecution: true, isZh: false });
+    assert.equal(result.ready, true);
+    assert.ok(result.videoSpec);
+    assert.equal(result.videoSpec.durationSec, 4);
+    assert.deepEqual(videoSettingChanges([node], { [node.id]: result.videoSpec }, { models: catalog, providers }), []);
+  }
+  const result = await executor.runNode(project.id, canvas.id, node.id, {
+    expectedVideoSpecs: { [node.id]: { durationSec: 4, resolution: '720p' } },
+  });
+  assert.equal(submitted[0].duration, 4);
+  assert.equal(result.node.data.takeHistory?.at(-1)?.durationSec, 4);
+});
+
+test('Runway closes non-success submission, lookup and download response bodies', async t => {
+  const cancelled: number[] = [];
+  let failAt = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const stage = init.method === 'POST' ? 0 : url.endsWith('/tasks/clip') ? 1 : 2;
+    if (stage === failAt) return new Response(new ReadableStream({ cancel() { cancelled.push(stage); } }), { status: 403 });
+    return Response.json({ id: 'clip', status: 'SUCCEEDED', output: ['https://cdn.example/out'] });
+  });
+  for (; failAt < 3; failAt++) await assert.rejects(generateCompatibleVideo(options, new Map()), /HTTP 403/);
+  assert.deepEqual(cancelled, [0, 1, 2]);
 });

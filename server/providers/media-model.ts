@@ -1,14 +1,10 @@
 import { localH3Model } from './local-video-models.ts';
 import { isArkProvider } from '../../shared/compatible-provider.ts';
-import { matchOpenDesignModel } from '../../shared/model-capabilities.ts';
+import type { MediaRequest } from '../../shared/media-model.ts';
 import { findCuratedModel } from '../../shared/model-presets.ts';
-import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
+import type { ProviderConfig } from '../../shared/types.ts';
 
-export interface MediaRequest {
-  model: string;
-  providerId?: string;
-  prefix?: string;
-}
+export { matchMedia, type MediaRequest } from '../../shared/media-model.ts';
 
 export function mediaRequest(providers: ProviderConfig[], modality: string, model?: string, providerId?: string): MediaRequest | undefined {
   const compatible = (id: string) => isArkProvider(id, '') || providers.some(p => p.kind === 'openai-compatible' && p.id === id);
@@ -25,33 +21,6 @@ export function mediaRequest(providers: ProviderConfig[], modality: string, mode
     if (findCuratedModel(raw)?.modality === modality || /^(local\/|opendesign:|fal:|wavespeed:)/.test(raw)) return;
   }
   return { model: raw, providerId, prefix };
-}
-
-export function matchMedia(models: ModelDescriptor[], modality: string, request: MediaRequest, incomplete = false, account: ModelDescriptor[] = []) {
-  const { model, providerId, prefix } = request;
-  if (!providerId && incomplete) return { model, providerId, entry: undefined, conflict: false };
-  const candidates = models.filter(entry => entry.modality === modality && (!providerId || entry.providerId === providerId));
-  // A keyless compatible endpoint can serve text and images, but cannot own a video job.
-  const eligible = (entries: ModelDescriptor[]) => {
-    if (modality !== 'video' || providerId || entries.length < 2) return entries;
-    return entries.filter(entry => entry.providerKind !== 'openai-compatible' || entry.available !== false);
-  };
-  const exact = candidates.filter(entry => entry.id === model);
-  if (!exact.length && prefix && !models.some(item => item.id === model && (!providerId || item.providerId === providerId))) {
-    const bare = model.slice(prefix.length + 1);
-    const entry = candidates.find(item => item.providerId === prefix && item.id === bare);
-    return { entry, model: bare, providerId: prefix, conflict: !bare || Boolean(providerId && providerId !== prefix) };
-  }
-  const matches = exact.length ? exact : candidates.filter(entry => entry.aliases?.some(alias => alias.toLowerCase() === model.toLowerCase()));
-  const routes = eligible(matches);
-  let entry = routes.length === 1 ? routes[0] : undefined;
-  if (!matches.length && !prefix && account.length) {
-    entry = account.find(item => item.modality === modality && item.id === `opendesign:${model}`);
-    if (!entry && modality === 'audio' && model === 'elevenlabs/v3/text-to-speech') {
-      entry = matchOpenDesignModel(model, model, modality, account);
-    }
-  }
-  return { entry, model: entry?.id ?? model, providerId: entry?.providerId ?? providerId, conflict: false };
 }
 
 export function missingMediaModel(providerId: string | undefined, modality: string, model: string) {

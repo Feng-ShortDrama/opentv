@@ -61,10 +61,12 @@ async function framePayload(opts: Options) {
 async function task(response: Response, signal: AbortSignal, rejected?: () => void) {
   if (!response.ok) {
     if (isSubmissionRejected(response.status)) rejected?.();
+    await response.body?.cancel();
     throw new Error(`Runway task failed (HTTP ${response.status}).`);
   }
-  const job = await response.json().catch(() => {
+  const job = await response.json().catch(error => {
     signal.throwIfAborted();
+    if (error instanceof TypeError && error.cause) throw error;
     throw new Error('Invalid Runway task response.');
   });
   if (typeof job?.id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(job.id)) throw new Error('Invalid Runway task ID.');
@@ -100,7 +102,10 @@ export async function generateRunwayVideo(opts: Options, tasks: VideoSubmissions
       const response = await compatibleFetch(url.href, {
         redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
       });
-      if (!response.ok) throw new Error(`Runway download failed (HTTP ${response.status}).`);
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(`Runway download failed (HTTP ${response.status}).`);
+      }
       const buffer = await readBoundedResponse(response, 256 * 1024 * 1024);
       await validateMp4Buffer(buffer, ffmpeg, signal);
       return { predictionId: id, outputs: [{ buffer, mimeType: 'video/mp4' }] };

@@ -1,3 +1,4 @@
+import { compatibleVideoModel } from './media-model.ts';
 import { explicitFrameIssue, resolveFirstLastFrameEntries } from './video-frames.ts';
 export { explicitFrameIssue, resolveFirstLastFrameEntries } from './video-frames.ts';
 import { BRAND } from './brand.ts';
@@ -1220,8 +1221,8 @@ export function collectConsumedNodeMediaRefs(
     if (videoMode === 'first-last-frame' && lastFrame && !lastFrame.planned) {
       push('image', lastFrame.key, lastFrame.label, lastFrame.sourceProjectId);
     }
-    for (const img of consistencyImageEntries) {
-      push('image', img.key, img.label, img.sourceProjectId);
+    if (videoMode !== 'first-last-frame') {
+      for (const img of consistencyImageEntries) push('image', img.key, img.label, img.sourceProjectId);
     }
     for (const img of imageEntries) {
       if (!img.planned) push('image', img.key, img.label, img.sourceProjectId);
@@ -1396,10 +1397,8 @@ export function validateCanvasNodeInputs(
   const videoMode = effectiveNode.type === 'video'
     ? resolveCanvasVideoMode(canvas, effectiveNode, imageEntries.length > 0) : undefined;
 
-  if (videoMode === 'first-last-frame' && options.models?.some(model =>
-      model.compatible?.protocol === 'runway-video' && model.providerId === effectiveNode.data.providerId &&
-      (effectiveNode.data.model === model.id || effectiveNode.data.model === model.providerId + '/' + model.id ||
-        model.aliases?.includes(effectiveNode.data.model ?? '')))) {
+  if (videoMode === 'first-last-frame' &&
+      compatibleVideoModel(options.models, effectiveNode.data.model, effectiveNode.data.providerId)?.compatible?.protocol === 'runway-video') {
     const code = explicitFrameIssue(imageEntries);
     if (code) return { nodeId: effectiveNode.id, nodeType: effectiveNode.type, code, mode: videoMode,
       message: validationMessage(code, options.locale ?? 'zh-CN') };

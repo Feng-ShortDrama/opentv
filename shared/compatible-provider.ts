@@ -8,14 +8,7 @@ export function isManualCompatibleModel(model: ModelDescriptor): boolean {
   return !model.compatible || model.compatible.source === 'manual';
 }
 
-// This comparison only scopes model overrides. Credentials stay bound to the full URL.
-export function sameCompatibleGateway(previous = '', next = ''): boolean {
-  const a = URL.parse(previous);
-  const b = URL.parse(next);
-  return !!a && !!b && ['https:', 'http:'].includes(a.protocol) &&
-    a.protocol === b.protocol && a.hostname === b.hostname &&
-    !a.username && !a.password && !b.username && !b.password && a.search === b.search && a.hash === b.hash;
-}
+export { sameCompatibleGateway, runwayFrameCapabilities, unsupportedRunwayRatio } from './compatible-declarations.ts';
 
 const seedanceId = /^(?:doubao-)?seedance(?:[-.]|$)/i;
 
@@ -35,13 +28,6 @@ export function requiresCompatibleKey(id: string, baseUrl = ''): boolean {
 
 function isRunwayEndpoint(baseUrl: string) {
   return baseUrl.trim().replace(/\/+$/, '') === 'https://api.dev.runwayml.com/v1';
-}
-
-export function runwayFrameCapabilities() {
-  return {
-    maxInputImages: 2, aspectRatios: ['16:9', '9:16'], resolutions: ['720p', '1080p'],
-    durations: [4, 6, 8], defaultResolution: '720p',
-  };
 }
 
 function isAgnesEndpoint(baseUrl: string): boolean {

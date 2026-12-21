@@ -210,6 +210,7 @@ export interface ImageGenerationRequest {
 
 export interface VideoGenerationRequest {
   useModelResolution?: boolean;
+  useModelDuration?: boolean;
   beforeDispatch?: BeforeVideoDispatch;
   onDispatchRejected?: () => void;
   onTerminalError?: (error: unknown) => void;
@@ -3503,9 +3504,9 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         const checkVideoSpecs = rawModel && modeLower !== 'upscale' && (data.durationSec !== undefined || data.resolution);
         const inputs = context.videoInputs;
         if (type === 'video' && (checkVideoSpecs || (checkCompatible &&
-            (inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
+            (context.mode === 'first-last-frame' || inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
           const { model, provider } = await resolveBinding();
-          if (context.mode === 'first-last-frame' && provider.kind === 'openai-compatible') assertCompatibleFrameMode(model, context.frameIssue);
+          if (context.mode === 'first-last-frame' && provider.kind === 'openai-compatible') assertCompatibleFrameMode(model, context.frameIssue, data.aspectRatio ?? context.aspectRatio);
           if (inputs) checkCompatibleLimits(model, inputs);
           // Account requests validate the confirmed settings against the final gateway payload.
           if (checkVideoSpecs && provider.kind !== 'opendesign-account' && videoChoices(data, model).length) {
@@ -3676,15 +3677,10 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       }
     },
     async generateVideo(input: Pick<VideoGenerationRequest,
-      'beforeDispatch' | 'useModelResolution' | 'onDispatchRejected' | 'onTerminalError' |
-      'onQueueState' | 'requiredProviderId' | 'onReceipt' | 'frameIssue'> & {
+      'beforeDispatch' | 'useModelDuration' | 'useModelResolution' | 'onDispatchRejected' | 'onTerminalError' |
+      'onQueueState' | 'requiredProviderId' | 'onReceipt' | 'frameIssue' | 'model' | 'providerId' | 'prompt' | 'aspectRatio' | 'resolution'> & {
       onProgress?: (progress: number, message?: string) => void;
-      model?: string;
-      providerId?: string;
-      prompt: string;
       negativePrompt?: string;
-      aspectRatio?: string;
-      resolution?: string;
       durationSec?: number;
       generateAudio?: boolean;
       firstFramePath?: string;
@@ -3707,6 +3703,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       const vidStartedAt = Date.now();
       const res = await service.generateVideo({
         useModelResolution: input.useModelResolution,
+        useModelDuration: input.useModelDuration,
         beforeDispatch: input.beforeDispatch,
         onDispatchRejected: input.onDispatchRejected,
         onTerminalError: input.onTerminalError,

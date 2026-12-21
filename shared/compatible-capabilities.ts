@@ -49,7 +49,7 @@ function audioControl(...values: unknown[]): VideoAudioCapability | undefined {
 }
 
 function resolveAudioControl(id: string, { protocol, declared }: CompatibleModelInfo): VideoAudioCapability {
-  if (declared.supportsAudioOutput === false) return 'unsupported';
+  if (protocol === 'runway-video' || declared.supportsAudioOutput === false) return 'unsupported';
   if (protocol === 'ark-video') {
     if (/^(?:doubao-)?seedance[-.]1[-.]0(?:-|$)/i.test(id)) return 'unsupported';
     if (declared.audioControl) return declared.audioControl;

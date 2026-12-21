@@ -186,6 +186,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
   generateVideo(input: {
     beforeDispatch?: BeforeVideoDispatch;
     useModelResolution?: boolean;
+    useModelDuration?: boolean;
     onDispatchRejected?: () => void;
     onTerminalError?: (error: unknown) => void;
     onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
@@ -1282,12 +1283,14 @@ export class WorkflowExecutor {
     );
     const canvasNodesById = new Map(canvas.nodes.map((n) => [n.id, n]));
 
+    const framesOnly = node.type === 'video' && resolveCanvasVideoMode(canvas, node, true) === 'first-last-frame';
     for (const charId of lock.characterIds ?? []) {
       const entity = entitiesById.get(charId);
       if (entity) {
         if (entity.visualPrompt?.trim()) {
           promptSnippets.push(`${entity.name}: ${entity.visualPrompt.trim()}`);
         }
+        if (framesOnly) continue;
         await pushAssetPath(entity.refAssetPath, entity.name);
         if (entity.refNodeId) {
           const refNode = canvasNodesById.get(entity.refNodeId);
@@ -1717,13 +1720,7 @@ export class WorkflowExecutor {
         : rawAudioTracks;
     const audioTracks = [...alignedAudioTracks, ...plannedAudioTracks];
 
-    const consistency = await this.resolveConsistencyContext(
-      project,
-      canvas,
-      node,
-      plannedUpstreamNodeIds,
-      canAccessProject,
-    );
+    const consistency = await this.resolveConsistencyContext(project, canvas, node, plannedUpstreamNodeIds, canAccessProject);
     for (const [abs, meta] of consistency.pathMeta) {
       if (!pathMeta.has(abs)) pathMeta.set(abs, meta);
     }
@@ -1841,6 +1838,7 @@ export class WorkflowExecutor {
       return {
         videoInputs: { image: firstFramePath, lastImage: lastFramePath, referenceImages, video },
         mode: isExtend && canonicalizeVideoMode(node.data.mode) !== 'video-extend' ? 'video-to-video' : videoMode,
+        aspectRatio: node.data.aspectRatio ?? project.aspectRatio ?? '9:16',
         frameIssue: videoMode === 'first-last-frame' ? upstream.frameIssue : undefined,
         hasFirstFrame: Boolean(firstFramePath),
         hasLastFrame: Boolean(lastFramePath),
@@ -2911,6 +2909,7 @@ export class WorkflowExecutor {
             aspectRatio,
             resolution: resolvedTakeResolution,
             useModelResolution: effectiveNode.data.resolution === undefined,
+            useModelDuration: effectiveNode.data.durationSec === undefined,
             durationSec,
             generateAudio: effectiveNode.data.generateAudio ?? false,
             frameIssue: validationContext.frameIssue,

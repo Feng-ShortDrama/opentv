@@ -1,3 +1,5 @@
+import { unsupportedRunwayRatio } from './compatible-provider.ts';
+import { compatibleVideoModel } from './media-model.ts';
 import { getAllowedDurations, getAllowedResolutions, isModelAvailable } from './model-capabilities.ts';
 import { findCuratedModel } from './model-presets.ts';
 import { validateCanvasNodeInputs } from './node-validation.ts';
@@ -30,6 +32,10 @@ export interface RunConfirmation {
 export function reviewModel(node: CanvasNode, models: readonly ModelDescriptor[]) {
   const id = node.data.model;
   if (!id) return;
+  if (node.type === 'video') {
+    const video = compatibleVideoModel(models, id, node.data.providerId);
+    if (video?.compatible?.protocol === 'runway-video') return video;
+  }
   const preset = findCuratedModel(id);
   const matches = (m: ModelDescriptor) => m.modality === node.type &&
     (!node.data.providerId || node.data.providerId === m.providerId);
@@ -53,9 +59,13 @@ export function videoChoices(data: CanvasNode['data'], model?: ModelDescriptor):
     })));
 }
 
-export function reviewRow(canvas: CanvasDocument, node: CanvasNode, models: readonly ModelDescriptor[], targets: Set<string>): RunRow {
+export function reviewRow(canvas: CanvasDocument, node: CanvasNode, models: readonly ModelDescriptor[], targets: Set<string>, projectRatio?: string): RunRow {
   const row: RunRow = { id: node.id, label: node.data.label || (typeof node.data.title === 'string' && node.data.title) || node.id, state: 'run', choices: [] };
   const model = reviewModel(node, models);
+  const ratio = node.data.aspectRatio ?? projectRatio;
+  if (unsupportedRunwayRatio(model, ratio)) {
+    return { ...row, state: 'blocked', reason: 'spec', current: ratio };
+  }
   // A single account video already has a confirmation for its resolved gateway defaults.
   const singleAccountVideo = targets.size === 1 && model?.providerKind === 'opendesign-account';
   const choices = node.type === 'video' && !singleAccountVideo ? videoChoices(node.data, model) : [];
