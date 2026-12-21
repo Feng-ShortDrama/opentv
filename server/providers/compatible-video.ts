@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readBoundedResponse } from '../projects/prism-templates.ts';
 import { lookupVideoJob } from './video-lookup.ts';
-import { isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
+import { acceptedVideo, forgetFailedVideo, videoChannelHash, type VideoLookup, isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
 import { compatibleVideoProtocol, compatibleVideoResolution } from '../../shared/compatible-provider.ts';
-import type { ModelDescriptor } from '../../shared/types.ts';
+import type { VideoOrderUpdate } from './media-recovery.ts';
+import type { ModelDescriptor, VideoOrder, ProviderConfig } from '../../shared/types.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
-import { compatibleErrorDetail, compatibleFetch, compatHeaders, generateArkVideo, readCompatibleImage } from './compatible.ts';
-import { MissingProviderCredentialsError } from './errors.ts';
+import { compatibleErrorDetail, compatibleFetch, compatHeaders, generateArkVideo, lookupArkVideo, readCompatibleImage } from './compatible.ts';
+import { MissingProviderCredentialsError, VideoRecoveryAccessError } from './errors.ts';
 import { readErrorBody } from './error-body.ts';
 import type { VideoGenerationRequest } from './store.ts';
 
@@ -88,7 +89,15 @@ async function videoPayload(opts: Options) {
   return form;
 }
 
-async function readJob(response: Response, opts: Options, rejected?: () => void): Promise<Job> {
+const terminalStatuses = new Set(['failed', 'cancelled', 'canceled', 'expired']);
+
+function terminalFailure(job: Job, opts: Pick<Options, 'apiKey' | 'onTerminalError'>): never {
+  const error = new Error(`Compatible video failed. ${compatibleErrorDetail(job, opts.apiKey)}`);
+  opts.onTerminalError?.(error);
+  throw error;
+}
+
+async function readJob(response: Response, opts: Pick<Options, 'signal' | 'apiKey'>, rejected?: () => void): Promise<Job> {
   if (!response.ok) {
     const detail = compatibleErrorDetail(await readErrorBody(response), opts.apiKey);
     if (isSubmissionRejected(response.status)) rejected?.();
@@ -100,11 +109,6 @@ async function readJob(response: Response, opts: Options, rejected?: () => void)
     throw new Error('Invalid compatible video response.');
   }) as Job;
   if (!job || typeof job !== 'object') throw new Error('Invalid compatible video response.');
-  if (job.error || ['failed', 'cancelled', 'canceled', 'expired'].includes(job.status ?? '')) {
-    const error = new Error(`Compatible video failed. ${compatibleErrorDetail(job, opts.apiKey)}`);
-    opts.onTerminalError?.(error);
-    throw error;
-  }
   return job;
 }
 
@@ -175,12 +179,30 @@ export async function generateOpenAIVideo(opts: Options, tasks: VideoSubmissions
       method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
     }), opts, rejected);
     const id = job.id;
-    if (typeof id !== 'string' || !id.trim() || id === '.' || id === '..') throw new Error('Missing or invalid video job ID.');
+    if (typeof id !== 'string' || !id.trim() || id === '.' || id === '..') {
+      if (job.error || terminalStatuses.has(job.status ?? '')) terminalFailure(job, opts);
+      throw new Error('Missing or invalid video job ID.');
+    }
     return id;
   });
+  return acceptedVideo(opts, tasks, 'openai-videos', id, signal, context => lookupOpenAIVideo(context, id, ffmpeg, job));
+}
+
+async function lookupOpenAIVideo(opts: VideoLookup, id: string, ffmpeg: string, job?: Job) {
+  const { signal } = opts;
+  const url = opts.baseUrl.trim().replace(/\/+$/, '') + '/videos';
   const statusUrl = url + '/' + encodeURIComponent(id);
-  while (job?.status !== 'completed') {
+  for (;;) {
     if (job) {
+      if (job.id !== undefined && job.id !== id) throw new Error('Mismatched compatible video job ID.');
+      if (terminalStatuses.has(job.status ?? '')) {
+        await opts.update('failed');
+        if (opts.once) return;
+        terminalFailure(job, opts);
+      }
+      if (job.error) throw new Error(`Compatible video failed. ${compatibleErrorDetail(job, opts.apiKey)}`);
+      if (job.status === 'completed') break;
+      if (opts.once) return;
       if (job.status !== 'queued' && job.status !== 'in_progress') throw new Error('Unknown compatible video job status.');
       await opts.onProgress?.(job.status);
       if (typeof job.progress === 'number' && Number.isFinite(job.progress)) {
@@ -188,10 +210,42 @@ export async function generateOpenAIVideo(opts: Options, tasks: VideoSubmissions
       }
       await delay(3000, undefined, { signal });
     }
-    job = await lookupVideoJob(statusUrl, opts.apiKey, signal, 3000, 60_000, response => readJob(response, opts));
-    if (job.id !== undefined && job.id !== id) throw new Error('Mismatched compatible video job ID.');
+    job = await lookupVideoJob(statusUrl, opts.apiKey, signal, 3000, 60_000, response => readJob(response, opts), opts.once);
   }
+  await opts.update('succeeded');
   const buffer = await download(statusUrl + '/content', opts.apiKey, signal);
   await validateMp4Buffer(buffer, ffmpeg, signal);
-  return { predictionId: id, outputs: [{ buffer, mimeType: 'video/mp4' }] };
+  return buffer;
+}
+
+// A recovery is a single status check, never catalog resolution or a new submission.
+// Signed URLs expire, so Agnes and Ark fetch a fresh URL even for settled tasks.
+export async function recoverCompatibleVideo(
+  order: VideoOrder, provider: ProviderConfig | undefined, tasks: VideoSubmissions, update: VideoOrderUpdate, signal?: AbortSignal,
+) {
+  const { compatible, taskId, take } = order;
+  const model = take.modelId;
+  if (!compatible || !provider?.enabled || provider.id !== compatible.providerId || provider.kind !== 'openai-compatible' || !provider.baseUrl || !provider.apiKey?.trim() ||
+      !model || provider.id !== take.providerId || compatibleVideoProtocol(provider.id, provider.baseUrl, model) !== compatible.protocol ||
+      videoChannelHash(provider.id, compatible.protocol, provider.baseUrl, provider.apiKey) !== order.accountHash ||
+      typeof taskId !== 'string' || !taskId.trim() || taskId === '.' || taskId === '..') {
+    throw new VideoRecoveryAccessError(403);
+  }
+  const { ffmpeg } = await resolveMediaBinaries();
+  if (!ffmpeg) throw new Error('Install FFmpeg before generating compatible videos.');
+  signal?.throwIfAborted();
+  const opts: VideoLookup = {
+    baseUrl: provider.baseUrl, apiKey: provider.apiKey, model, signal: signal ?? new AbortController().signal,
+    once: true,
+    update: async status => {
+      if (status === 'failed') forgetFailedVideo(tasks, order.accountHash, taskId);
+      if (order.status !== status) await update(status);
+    },
+  };
+  if (compatible.protocol === 'ark-video') return lookupArkVideo(opts, taskId, ffmpeg);
+  if (compatible.protocol === 'agnes-video') {
+    const { lookupAgnesVideo } = await import('./agnes-video.ts');
+    return lookupAgnesVideo(opts, taskId, ffmpeg);
+  }
+  return lookupOpenAIVideo(opts, taskId, ffmpeg, order.status === 'succeeded' ? { status: 'completed' } : undefined);
 }

@@ -2,6 +2,21 @@ import type { CompatibleProtocol, ModelDescriptor, ModelModality, ProviderConfig
 
 export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api', 'volcengine-ark']);
 
+// Older hand-written entries predate compatible metadata. All other stored
+// descriptors are snapshots unless the user explicitly declared them.
+export function isManualCompatibleModel(model: ModelDescriptor): boolean {
+  return !model.compatible || model.compatible.source === 'manual';
+}
+
+// This comparison only scopes model overrides. Credentials stay bound to the full URL.
+export function sameCompatibleGateway(previous = '', next = ''): boolean {
+  const a = URL.parse(previous);
+  const b = URL.parse(next);
+  return !!a && !!b && ['https:', 'http:'].includes(a.protocol) &&
+    a.protocol === b.protocol && a.hostname === b.hostname &&
+    !a.username && !a.password && !b.username && !b.password && a.search === b.search && a.hash === b.hash;
+}
+
 const seedanceId = /^(?:doubao-)?seedance(?:[-.]|$)/i;
 
 export function isSeedanceModel(model: string): boolean {
@@ -58,7 +73,7 @@ export function compatibleVideoResolution(model?: ModelDescriptor, provider?: Pr
   const id = raw.startsWith(provider.id + '/') ? raw.slice(provider.id.length + 1) : raw;
   const manual = provider.customModels?.find(m => m.id === id || m.aliases?.some(a => a.toLowerCase() === id.toLowerCase()));
   return agnesVideoFeatures(provider.baseUrl, manual?.id ?? id)?.capabilities.defaultResolution ??
-    manual?.capabilities?.defaultResolution;
+    (manual && isManualCompatibleModel(manual) ? manual.capabilities?.defaultResolution : undefined);
 }
 
 export function permitsOpenAIVideo(id: string, declared?: CompatibleProtocol) {

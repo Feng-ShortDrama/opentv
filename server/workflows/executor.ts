@@ -62,8 +62,8 @@ import {
   VideoSubmissionUnknownError,
   type BeforeVideoDispatch,
   type VideoQueueStateEvent,
-  type VideoReceipt,
 } from '../providers/opendesign.ts';
+import type { VideoReceipt, VideoOrderUpdate } from '../providers/media-recovery.ts';
 import { getOpenDesignVideoQueue } from '../providers/opendesign-video-queue.ts';
 import { castVoices, compatibleVoice, speechVoices } from '../../shared/speech-voices.ts';
 import { emitEvent, type WorkflowOutcome } from '../events.ts';
@@ -179,7 +179,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     imageEdited?: boolean;
   }>;
 
-  recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<Buffer | undefined>;
+  recoverVideo?(order: VideoOrder, update: VideoOrderUpdate, signal?: AbortSignal): Promise<Buffer | undefined>;
   isOpenDesignVideo?(node: CanvasNode, signal?: AbortSignal): Promise<boolean>;
   generateVideo(input: {
     beforeDispatch?: BeforeVideoDispatch;
@@ -2108,7 +2108,7 @@ export class WorkflowExecutor {
       order.actualCostUsd = cost;
       order.take.costUsd = cost ?? order.take.costUsd;
       await this.recordVideoOrder(projectId, order);
-    });
+    }, signal);
     if (!buffer) {
       if (order.status === 'failed') {
         const canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'error', {
@@ -2329,9 +2329,9 @@ export class WorkflowExecutor {
     let supersededOrder: VideoOrder | undefined; // Marked once the new order is accepted, with or without a receipt.
     const markSuperseded = async () => { if (supersededOrder) await this.recordVideoOrder(project.id, { ...supersededOrder, supersededBy: jobId }); supersededOrder = undefined; };
     let videoMetadataSource: NodeTake['outputMetadataSource'];
-    const setVideoOrder = (order: VideoOrder) => {
+    const setVideoOrder = async (order: VideoOrder) => {
+      await this.recordVideoOrder(project.id, order);
       videoOrder = order;
-      return this.recordVideoOrder(project.id, order);
     };
     let releaseStitchCommit: (() => void) | undefined;
     const onParentAbort = () => controller.abort(options.signal?.reason);
@@ -2409,7 +2409,7 @@ export class WorkflowExecutor {
           const { taskId, workspaceId, status, actualCostUsd } = order;
           job = this.upsertJob({ ...job, videoTask: { taskId, workspaceId, status, actualCostUsd } });
           const result = await this.restoreVideoOrder(latest, order, revision, controller.signal);
-          if (result.status === 'failed' && switched && !guarded) { // Final: submit the changed settings once.
+          if (result.status === 'failed' && switched && !guarded && !order.compatible) { // Final: submit the changed settings once.
             job = this.upsertJob({ ...job, videoTask: undefined });
             recovering = false;
             break recheck;
@@ -2894,7 +2894,7 @@ export class WorkflowExecutor {
               const { taskId, workspaceId, status, actualCostUsd } = task;
               trace.videoReceipt(event);
               const take = {
-                id: `take-${orderId}`, createdAt: startedAt, modelId, providerId: 'opendesign-account',
+                id: `take-${orderId}`, createdAt: startedAt, modelId, providerId: task.compatible?.providerId ?? 'opendesign-account',
                 prompt: combinedPrompt, aspectRatio, durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution,
                 mode: validationContext.mode, costUsd: actualCostUsd ?? estimatedCostUsd,
               };

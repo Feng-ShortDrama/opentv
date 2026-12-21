@@ -1,5 +1,5 @@
 import { arkImageFeatures, standardImageFeatures } from './ark-image.ts';
-import { agnesVideoFeatures, arkVideoModes, compatibleVideoProtocol, isArkProvider, permitsOpenAIVideo } from './compatible-provider.ts';
+import { agnesVideoFeatures, arkVideoModes, compatibleVideoProtocol, isArkProvider, isManualCompatibleModel, permitsOpenAIVideo } from './compatible-provider.ts';
 import { canonicalizeImageMode, canonicalizeVideoMode } from './model-capabilities.ts';
 import { compatibleProtocols } from './model-types.ts';
 import type { CompatibleModelDeclaration, CompatibleModelInfo, ModelDescriptor, ModelModality, VideoAudioCapability } from './types.ts';
@@ -120,6 +120,9 @@ export function readCompatibleCatalog(data: readonly unknown[]) {
     if (!prior) rows.set(key, declaration);
     else {
       if (declaration.available === false) prior.available = false;
+      if (declaration.supportsReferenceImages === false) prior.supportsReferenceImages = false;
+      prior.maxInputImages = compatibleInputLimit(prior.maxInputImages, declaration.maxInputImages);
+      prior.maxInputVideos = compatibleInputLimit(prior.maxInputVideos, declaration.maxInputVideos);
       if (declaration.supportsAudioOutput === false) prior.supportsAudioOutput = false;
       if (declaration.audioControl) prior.audioControl = audioControl(prior.audioControl, declaration.audioControl);
     }
@@ -158,12 +161,21 @@ function classify(id: string, knownVideo: boolean, manual?: ModelDescriptor, row
   return ['text', 'fallback'];
 }
 
+function manualProtocol(model?: ModelDescriptor) {
+  return model?.compatible?.source === 'manual' ? model.compatible.declared?.protocol : undefined;
+}
+
 function mergeDeclaration(manual?: ModelDescriptor, row?: CompatibleModelDeclaration): CompatibleModelDeclaration {
   const caps = manual?.capabilities;
   const declared = manual?.compatible?.declared;
-  const modes = manual?.supportedModes?.length ? manual.supportedModes : declared?.supportedModes ?? row?.supportedModes;
-  const images = limit(caps?.maxInputImages) ?? limit(declared?.maxInputImages);
-  const videos = limit(caps?.maxInputVideos) ?? limit(declared?.maxInputVideos);
+  // An explicit edit protocol describes the alias even when /models only returns an ID.
+  // Keep sender support separate and honor explicit mode restrictions from the gateway.
+  const protocol = manualProtocol(manual);
+  const edit = protocol === 'openai-images-edit' || protocol === 'openai-images-edit-json';
+  const modes = manual?.supportedModes?.length ? manual.supportedModes : declared?.supportedModes ?? row?.supportedModes ??
+    (edit ? ['text-to-image', 'image-to-image'] : undefined);
+  const images = compatibleInputLimit(caps?.maxInputImages, declared?.maxInputImages);
+  const videos = compatibleInputLimit(caps?.maxInputVideos, declared?.maxInputVideos);
   return {
     protocol: declared?.protocol ?? row?.protocol,
     modality: manual?.modality ?? row?.modality,
@@ -184,14 +196,19 @@ function mergeDeclaration(manual?: ModelDescriptor, row?: CompatibleModelDeclara
 }
 
 function resolveModel(
-  { providerId, baseUrl }: Channel, ark: boolean, id: string, manual?: ModelDescriptor, row?: CompatibleModelDeclaration,
+  { providerId, baseUrl }: Channel, ark: boolean, id: string, saved?: ModelDescriptor, row?: CompatibleModelDeclaration,
 ): ModelDescriptor {
+  const manual = saved && isManualCompatibleModel(saved) ? saved : undefined;
   const video = compatibleVideoProtocol(providerId, baseUrl, id);
-  const [modality, source] = classify(id, video === 'ark-video' || video === 'agnes-video', manual, row);
+  const [inferred, source] = classify(id, video === 'ark-video' || video === 'agnes-video', manual, row);
+  // Keep an opaque ID in its last known section when discovery is unavailable.
+  // This hint must never upgrade the source to a manual or live protocol claim.
+  const modality = source === 'fallback' && saved?.modality ? saved.modality : inferred;
   const declared = mergeDeclaration(manual, row);
   const info: CompatibleModelInfo = { source, declared, protocol: 'unsupported' };
   const model: ModelDescriptor & { supportedModes: string[] } = {
-    name: id, displayName: id, costTier: 'standard', ...manual, id, providerId, providerKind: 'openai-compatible',
+    name: saved?.name || id, displayName: saved?.displayName || id, costTier: saved?.costTier ?? 'standard',
+    aliases: saved?.aliases, ...manual, id, providerId, providerKind: 'openai-compatible',
     modality, compatible: info, categories: [], supportedModes: [],
     supportsReferenceImages: false, supportsFirstLastFrame: false, supportsAudioOutput: false,
     capabilities: {
@@ -208,7 +225,7 @@ function resolveModel(
     const modes = requested?.map(canonicalizeImageMode);
     const standard = !ark && standardImageFeatures(id, {
       ...declared, maxInputImages: Math.min(declared.maxInputImages ?? 16, row?.maxInputImages ?? 16),
-    }, Boolean(manual?.compatible?.declared?.protocol));
+    }, Boolean(manualProtocol(manual)));
     if (standard) info.protocol = standard.protocol;
     const features = standard || arkImageFeatures(id, {
       ...model, supportedModes: undefined, supportsReferenceImages: declared.supportsReferenceImages,
@@ -288,15 +305,17 @@ function resolveModel(
     const voices = /^tts-1(?:-hd)?$/.test(id) ? standardVoices
       : /^gpt-4o-mini-tts(?:-2025-12-15)?$/.test(id) ? miniVoices : undefined;
     // A gateway task or name alone must never activate the speech sender.
-    const speech = declared.protocol === 'openai-speech' ||
-      manual?.categories?.includes('TEXT-TO-SPEECH') || manual?.supportedModes?.some(mode => audioTask(mode) === 'speech');
+    const protocol = manualProtocol(manual);
+    const savedSpeech = manual?.categories?.includes('TEXT-TO-SPEECH') ||
+      manual?.supportedModes?.some(mode => audioTask(mode) === 'speech');
+    const speech = row?.protocol === 'openai-speech' || protocol === 'openai-speech' || protocol === 'speech' || savedSpeech;
     const incompatible = nonSpeech.test(id) || /(?:^|[-_/])(?:music|bgm|sfx|sound[-_]effects|speech[-_]to[-_]text)(?:[-_./]|$)/i.test(id);
     const permitsSpeech = (claim?: CompatibleModelDeclaration) =>
       (!claim?.modality || claim.modality === 'audio') &&
       (!claim?.protocol || claim.protocol === 'openai-speech' || claim.protocol === 'speech') &&
       (!claim?.audioTask || claim.audioTask === 'speech') &&
       (!claim?.supportedModes?.length || claim.supportedModes.some(mode => audioTask(mode) === 'speech'));
-    if (!ark && !incompatible && (voices || speech) && row?.supportsAudioOutput !== false &&
+    if (!ark && !incompatible && (voices || speech) && declared.supportsAudioOutput !== false &&
         permitsSpeech(declared) && permitsSpeech(row)) {
       info.protocol = 'openai-speech';
       model.supportedModes = ['text-to-speech'];
@@ -331,7 +350,9 @@ export function compatibleCatalog(channel: Channel, rows: ReadonlyMap<string, Co
   const custom = new Map<string, ModelDescriptor>();
   for (const model of channel.customModels ?? []) {
     const id = model.id?.trim();
-    if (id && custom.get(id)?.available !== false) custom.set(id, model);
+    const prior = custom.get(id);
+    if (prior && isManualCompatibleModel(prior) && (prior.available === false || !isManualCompatibleModel(model))) continue;
+    if (id) custom.set(id, model);
   }
   const ids = new Set([...custom.keys(), ...rows.keys()]);
   const ark = isArkProvider(channel.providerId, channel.baseUrl);

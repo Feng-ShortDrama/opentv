@@ -146,7 +146,7 @@ test('video nodes keep the first frame and ordered reference images distinct', a
     assert.equal(new Headers(init.headers).has('content-type'), false);
     const req = new Request(url, init);
     forms.push(await req.formData());
-    return Response.json({ id: 'movie', status: 'completed' });
+    return Response.json({ id: 'movie-' + forms.length, status: 'completed' });
   });
   const store = new ProjectStore(root);
   const { project, canvas } = await store.createProject({ name: 'Input modes' });
@@ -470,4 +470,21 @@ test('compatible video sends only declared audio switches and rejects malformed 
   await assert.rejects(service.generateVideo({ ...request, model: 'switch', generateAudio: 'false' as never }), /boolean/);
   assert.equal(dispatched, 11);
   assert.equal(bodies.length, 11);
+});
+
+test('a 200 response with no job ID reports sanitized terminal details and stops the queue', async t => {
+  const replies = [
+    { error: { code: 'ModelNotOpen', message: 'Denied ' + options.apiKey + ' https://studio.example/error?private' } },
+    { status: 'failed', message: 'Task rejected' },
+  ];
+  t.mock.method(globalThis, 'fetch', async () => Response.json(replies.shift()));
+  for (const expected of [/Compatible video failed\. ModelNotOpen Denied/, /Compatible video failed\. Task rejected/]) {
+    const terminal: unknown[] = [];
+    await assert.rejects(generateOpenAIVideo({ ...options, onTerminalError: error => terminal.push(error) }), (error: Error) => {
+      assert.match(error.message, expected);
+      assert.doesNotMatch(error.message, /mock-video-credential|private/);
+      assert.deepEqual(terminal, [error]);
+      return true;
+    });
+  }
 });

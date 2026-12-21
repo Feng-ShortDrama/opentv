@@ -17,7 +17,7 @@ import {
 } from '../../shared/ui-preferences.ts';
 import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
-import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
+import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey, sameCompatibleGateway } from '../../shared/compatible-provider.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
 import { editInputs } from './compatible-image.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -74,6 +74,7 @@ import type {
   ProviderSaveInput,
   ProviderTestInput,
   ProviderTestResult,
+  VideoOrder,
   UserSettingsConfig,
 } from '../../shared/types.ts';
 import {
@@ -111,7 +112,8 @@ import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
-import { generateCompatibleVideo } from './compatible-video.ts';
+import type { VideoReceipt, VideoOrderUpdate } from './media-recovery.ts';
+import { generateCompatibleVideo, recoverCompatibleVideo } from './compatible-video.ts';
 import { canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, endpointChanged, isConfigured, localFallback, pinnedCompatibleVideo, sanitizeProviderForClient, withDefaultKey } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
 import { localFailure } from './local-diagnostics.ts';
@@ -127,7 +129,7 @@ import {
   clearOpenDesignCaches, withWorkflowAccount, hasWorkflowAccount,
   generateOpenDesignAudio, generateOpenDesignImage, generateOpenDesignText, generateOpenDesignVideo,
   validateOpenDesignSpeechVoice, recoverOpenDesignVideo,
-  type BeforeVideoDispatch, type VideoQueueStateEvent, type VideoReceipt,
+  type BeforeVideoDispatch, type VideoQueueStateEvent,
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
   getAgentLinkProfile as getOpenDesignAgentLinkProfile,
@@ -1060,18 +1062,18 @@ export class ProviderService {
                   : 'openai-compatible');
 
       const nextBaseUrl = (input.baseUrl ?? prev?.baseUrl)?.trim() || undefined;
-      if ((prev?.apiKey?.trim() || hasEncryptedKey(stored)) && prev && input.apiKey === undefined &&
-        (kind !== prev.kind || nextBaseUrl !== (prev.baseUrl?.trim() || undefined))) {
+      const rebound = prev && (kind !== prev.kind || nextBaseUrl !== (prev.baseUrl?.trim() || undefined));
+      if (rebound && (prev?.apiKey?.trim() || hasEncryptedKey(stored)) && input.apiKey === undefined) {
         throw new MissingProviderCredentialsError(
           'Re-enter the API Key for the new Base URL or provider type. 更改地址或供应商类型后，请重新填写 API Key。',
         );
       }
-
       const nextApiKey = input.apiKey !== undefined ? input.apiKey.trim() : stored?.apiKey;
-
+      const resetModels = rebound && (prev.kind === 'openai-compatible' || kind === 'openai-compatible') &&
+        (kind !== prev.kind || !sameCompatibleGateway(prev.baseUrl, nextBaseUrl));
+      const customModels = resetModels ? undefined : input.customModels ?? prev?.customModels;
       const next: ProviderConfig = {
-        id,
-        kind,
+        id, kind,
         name: input.name?.trim() || prev?.name || id,
         enabled: input.enabled ?? prev?.enabled ?? true,
         ...(nextBaseUrl ? { baseUrl: nextBaseUrl } : {}),
@@ -1080,11 +1082,10 @@ export class ProviderService {
         ...(input.defaultImageModel !== undefined ? { defaultImageModel: input.defaultImageModel } : prev?.defaultImageModel ? { defaultImageModel: prev.defaultImageModel } : {}),
         ...(input.defaultVideoModel !== undefined ? { defaultVideoModel: input.defaultVideoModel } : prev?.defaultVideoModel ? { defaultVideoModel: prev.defaultVideoModel } : {}),
         ...(input.defaultAudioModel !== undefined ? { defaultAudioModel: input.defaultAudioModel } : prev?.defaultAudioModel ? { defaultAudioModel: prev.defaultAudioModel } : {}),
-        ...(input.customModels !== undefined ? { customModels: input.customModels } : prev?.customModels ? { customModels: prev.customModels } : {}),
+        ...(customModels && { customModels }),
         ...(input.notes !== undefined ? { notes: input.notes } : prev?.notes ? { notes: prev.notes } : {}),
         updatedAt: new Date().toISOString(),
       };
-
       if (hasEncryptedKey(stored) && input.apiKey === undefined) {
         existingList[idx] = { ...stored, ...next };
       } else if (idx >= 0) existingList[idx] = next;
@@ -1313,7 +1314,8 @@ export class ProviderService {
         if (!input.catalogOnly) return testCompatibleConnection({ providerId: id, baseUrl, apiKey });
         let failed = false;
         models = await listCompatibleModels({
-          providerId: id, baseUrl, apiKey, customModels: provider.customModels, preview: true,
+          providerId: id, baseUrl, apiKey, preview: true,
+          customModels: !changed || sameCompatibleGateway(provider.baseUrl, baseUrl) ? provider.customModels : undefined,
           onCatalogFailure: (error) => {
             failed = true;
             if (error !== undefined) catalogError = error;
@@ -2945,7 +2947,14 @@ export class ProviderService {
     throw new Error(`Provider "${provider.id}" does not support image generation.`);
   }
 
-  async recoverVideo(order: Parameters<typeof recoverOpenDesignVideo>[0], update: Parameters<typeof recoverOpenDesignVideo>[2]) {
+  async recoverVideo(order: VideoOrder, update: VideoOrderUpdate, signal?: AbortSignal) {
+    if (order.compatible) {
+      const providers = await this.loadInternalProviders(true);
+      const provider = providers.find(p => p.id === order.compatible?.providerId);
+      if (provider?.credentialError === 'KEYCHAIN_UNAVAILABLE') throw new KeychainUnavailableError();
+      checkSavedKey(providers, order.compatible.providerId);
+      return recoverCompatibleVideo(order, provider, this.compatibleVideoTasks, update, signal);
+    }
     return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
   }
 
@@ -2979,11 +2988,7 @@ export class ProviderService {
 
     if (req.image) await validateProviderMediaInput(req.image, 'image', { signal: req.signal });
     if (req.lastImage) await validateProviderMediaInput(req.lastImage, 'image', { signal: req.signal });
-    if (req.referenceImages?.length) {
-      for (const ref of req.referenceImages) {
-        await validateProviderMediaInput(ref, 'image', { signal: req.signal });
-      }
-    }
+    for (const ref of req.referenceImages ?? []) await validateProviderMediaInput(ref, 'image', { signal: req.signal });
     if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
@@ -2992,13 +2997,8 @@ export class ProviderService {
       const result = await generateCompatibleVideo({
         ...req, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
       }, this.compatibleVideoTasks);
-      return {
-        modelId: model.id,
-        providerId: provider.id,
-        predictionId: result.predictionId,
-        estimatedCostUsd: 0,
-        outputs: await saveOutputIfRequested(result.outputs, req.saveToPath),
-      };
+      const outputs = await saveOutputIfRequested(result.outputs, req.saveToPath);
+      return { modelId: model.id, providerId: provider.id, predictionId: result.predictionId, estimatedCostUsd: 0, outputs };
     }
 
     if (provider.kind !== 'opendesign-account') {

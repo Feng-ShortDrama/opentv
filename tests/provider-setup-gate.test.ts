@@ -511,3 +511,44 @@ test('prefixed native video IDs stay ready before the pinned catalog loads', () 
     assert.equal(needsProviderSetupForNode(node, SIGNED_OUT, [provider], true), true);
   }
 });
+
+for (const [baseUrl, id, protocol] of [
+  ['https://studio.example/v1', 'clip', 'openai-videos'],
+  ['https://api.agnes-ai.cn/v1', 'agnes-video-2.5', 'agnes-video'],
+] as const) {
+  test(`automatic protocol on a saved ${protocol} video stays ready before and after catalog sync`, () => {
+    const model: ModelDescriptor = {
+      id, name: id, displayName: id, modality: 'video', providerId: 'studio',
+      providerKind: 'openai-compatible', categories: [], costTier: 'standard',
+      compatible: { source: 'manual', protocol: 'unsupported', declared: { maxInputImages: 1 } },
+    };
+    const provider: ProviderConfig = { id: 'studio', name: 'Studio', kind: 'openai-compatible', baseUrl,
+      enabled: true, hasApiKey: true, customModels: [model] };
+    const node = makeNode('video', 'video', { providerId: provider.id, model: id });
+    const blocked = (models?: ModelDescriptor[]) => needsProviderSetupForNode(node, SIGNED_OUT, [provider], true, models);
+    assert.equal(blocked(), false);
+    assert.equal(needsProviderSetupForWorkflow([node], undefined, SIGNED_IN, [provider], true), false);
+    assert.equal(blocked([{ ...model, compatible: { source: 'catalog', protocol, declared: {} } }]), false);
+    assert.equal(blocked([{ ...model, available: false }]), true);
+    assert.equal(blocked([{ ...model, compatible: { source: 'catalog', protocol: 'unsupported', declared: {} } }]), true);
+    model.compatible!.declared.protocol = protocol === 'openai-videos' ? 'agnes-video' : 'openai-videos';
+    assert.equal(blocked(), true);
+    // Hand-written overrides may predate the nested declaration.
+    Object.assign(model, { compatible: { source: 'manual', protocol: 'unsupported' } });
+    assert.equal(blocked(), false);
+  });
+}
+
+test('a cached video result neither blocks a live model nor authorizes an unlisted generic sender', () => {
+  const model: ModelDescriptor = {
+    id: 'clip', name: 'clip', displayName: 'clip', modality: 'video', providerId: 'studio',
+    providerKind: 'openai-compatible', categories: [], costTier: 'standard',
+    compatible: { source: 'catalog', protocol: 'openai-videos', declared: {} },
+  };
+  const provider: ProviderConfig = { id: 'studio', name: 'Studio', kind: 'openai-compatible', baseUrl: 'https://studio.example/v1',
+    enabled: true, hasApiKey: true, customModels: [model] };
+  const node = makeNode('video', 'video', { providerId: provider.id, model: model.id });
+  assert.equal(needsProviderSetupForNode(node, SIGNED_OUT, [provider], true), true);
+  provider.customModels = [{ ...model, available: false }];
+  assert.equal(needsProviderSetupForNode(node, SIGNED_OUT, [provider], true, [model]), false);
+});

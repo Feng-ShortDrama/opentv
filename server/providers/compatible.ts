@@ -1,6 +1,6 @@
 import { readSpeechResponse, validateSpeechInput } from './compatible-speech.ts';
 import { speechVoiceState } from '../../shared/speech-voices.ts';
-import { isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
+import { acceptedVideo, type VideoLookup, isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import { dispatcher, initializeCompatibleProxy, proxyOptions } from './compatible-proxy.ts';
 export { configureCompatibleProxy } from './compatible-proxy.ts';
@@ -567,14 +567,16 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
 
   const out: Array<{ buffer: Buffer; mimeType: string }> = [];
   for (const item of items.slice(0, 4)) {
-    if (typeof item.b64_json === 'string') {
-      const buffer = Buffer.from(item.b64_json, 'base64');
+    const base64 = typeof item?.b64_json === 'string' ? item.b64_json.trim() : '';
+    if (base64) {
+      const buffer = Buffer.from(base64, 'base64');
       out.push({ buffer, mimeType: buffer[0] === 0xff && buffer[1] === 0xd8 ? 'image/jpeg' : 'image/png' });
-    } else if (typeof item.url === 'string') {
-      const downloaded = await downloadMediaOutput(item.url, { signal: opts.signal });
+    } else if (typeof item?.url === 'string' && item.url.trim()) {
+      const downloaded = await downloadMediaOutput(item.url.trim(), { signal: opts.signal });
       out.push({ buffer: downloaded.buffer, mimeType: downloaded.mimeType });
     }
   }
+  if (!out.length) throw new Error('Compatible endpoint returned no images');
   return out;
 }
 
@@ -617,6 +619,20 @@ async function arkVideoContent(opts: ArkVideoOptions) {
   ];
 }
 
+async function arkTaskRequest(opts: Pick<VideoLookup, 'baseUrl' | 'signal' | 'apiKey'>, endpoint: string, body?: Record<string, unknown>, rejected?: () => void): Promise<ArkTask> {
+  const response = await requestCompatibleApi(opts, endpoint, body);
+  if (isSubmissionRejected(response.status)) rejected?.();
+  const task = (response.ok ? await response.json().catch(() => {
+    throw new Error('Ark returned invalid video task JSON.');
+  }) : await readErrorBody(response)) as ArkTask | undefined;
+  if (!response.ok || (body && task?.error)) {
+    const reason = response.ok ? '' : ` (HTTP ${response.status})`;
+    throw new Error(`Ark video ${body ? 'submission' : 'generation'} failed${reason} ${compatibleErrorDetail(task, opts.apiKey)}`);
+  }
+  if (!task) throw new Error('Ark returned an empty video task response.');
+  return task;
+}
+
 export async function generateArkVideo(opts: ArkVideoOptions, accepted: VideoSubmissions) {
   const tasks = '/contents/generations/tasks';
   const timeout = AbortSignal.timeout(20 * 60_000);
@@ -624,19 +640,6 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: VideoSub
   signal.throwIfAborted();
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) throw new Error('Install FFmpeg before generating Ark videos.');
-  const taskRequest = async (endpoint: string, body?: Record<string, unknown>, rejected?: () => void): Promise<ArkTask> => {
-    const response = await requestCompatibleApi({ ...opts, signal }, endpoint, body);
-    if (isSubmissionRejected(response.status)) rejected?.();
-    const task = (response.ok ? await response.json().catch(() => {
-      throw new Error('Ark returned invalid video task JSON.');
-    }) : await readErrorBody(response)) as ArkTask | undefined;
-    if (!response.ok || task?.error) {
-      const reason = response.ok ? '' : ` (HTTP ${response.status})`;
-      throw new Error(`Ark video ${body ? 'submission' : 'generation'} failed${reason} ${compatibleErrorDetail(task, opts.apiKey)}`);
-    }
-    if (!task) throw new Error('Ark returned an empty video task response.');
-    return task;
-  };
   const payload = {
     model: opts.model,
     content: await arkVideoContent(opts),
@@ -647,17 +650,33 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: VideoSub
     seed: opts.extraParams?.seed,
   };
   const submit = async (rejected: () => void) => {
-    const { id } = await taskRequest(tasks, payload, rejected);
-    if (typeof id !== 'string' || !id.trim()) throw new Error('Ark did not return a video task ID.');
+    const { id } = await arkTaskRequest({ ...opts, signal }, tasks, payload, rejected);
+    if (typeof id !== 'string' || !id.trim() || id === '.' || id === '..') throw new Error('Ark did not return a video task ID.');
     return id;
   };
   signal.throwIfAborted();
   await opts.beforeDispatch?.();
   signal.throwIfAborted();
   const id = await submitVideoOnce(accepted, opts, 'ark-video', JSON.stringify(payload), submit);
+  return acceptedVideo(opts, accepted, 'ark-video', id, signal, context => lookupArkVideo(context, id, ffmpeg));
+}
+
+export async function lookupArkVideo(opts: VideoLookup, id: string, ffmpeg: string) {
+  const { signal } = opts;
   for (;;) {
-    const task = await taskRequest(`${tasks}/${encodeURIComponent(id)}`);
+    const task = await arkTaskRequest(opts, `/contents/generations/tasks/${encodeURIComponent(id)}`);
+    if (task.id !== undefined && task.id !== id) throw new Error('Mismatched Ark video task ID.');
+    if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status ?? '')) {
+      await opts.update('failed');
+      if (opts.once) return;
+      const error = new Error(task.error ? `Ark video generation failed ${compatibleErrorDetail(task, opts.apiKey)}`
+        : `Ark video task did not complete (${task.status}).`);
+      opts.onTerminalError?.(error);
+      throw error;
+    }
+    if (task.error) throw new Error(`Ark video generation failed ${compatibleErrorDetail(task, opts.apiKey)}`);
     if (task.status === 'succeeded') {
+      await opts.update('succeeded');
       const url = URL.parse(task.content?.video_url ?? '');
       if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
         throw new Error('Ark task succeeded without a valid video_url.');
@@ -666,12 +685,10 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: VideoSub
       if (!response.ok) throw new Error(`Ark video download failed (HTTP ${response.status}).`);
       const buffer = Buffer.from(await response.arrayBuffer());
       await validateMp4Buffer(buffer, ffmpeg, signal);
-      return { predictionId: id, outputs: [{ buffer, mimeType: 'video/mp4' }] };
+      return buffer;
     }
-    if (task.status !== 'queued' && task.status !== 'running') {
-      const status = ['failed', 'expired', 'cancelled'].find(value => value === task.status);
-      throw new Error(`Ark video task did not complete (${status ?? 'unknown status'}).`);
-    }
+    if (opts.once) return;
+    if (task.status !== 'queued' && task.status !== 'running') throw new Error('Ark video task did not complete (unknown status).');
     await opts.onProgress?.(task.status);
     await delay(3000, undefined, { signal });
   }

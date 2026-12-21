@@ -109,9 +109,9 @@ test('manual model types take priority even if the ID is unchanged after a sync'
   await setup(t);
   const options = { providerId, apiKey: key, baseUrl: cn };
   const [row] = await listCompatibleModels(options);
-  const [text] = await listCompatibleModels({ ...options, customModels: [{ ...row, modality: 'text' }] });
+  const [text] = await listCompatibleModels({ ...options, customModels: [{ ...row, compatible: undefined, modality: 'text' }] });
   assert.equal(text.modality, 'text');
-  const [video] = await listCompatibleModels({ ...options, customModels: [{ ...row, modality: 'video' }] });
+  const [video] = await listCompatibleModels({ ...options, customModels: [{ ...row, compatible: undefined, modality: 'video' }] });
   assert.equal(video.modality, 'video');
 });
 

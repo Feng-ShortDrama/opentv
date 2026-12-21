@@ -16,6 +16,8 @@ export class MissingProviderCredentialsError extends Error {
   }
 }
 
+export class FailedVideoOrderReplayError extends Error {}
+
 export class VideoRecoveryAccessError extends Error {
   readonly status: 401 | 403;
 
