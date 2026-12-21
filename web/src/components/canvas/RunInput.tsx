@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Button } from 'open-design-ui/button';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
+import { classifyDroppedFile } from '@shared/asset-drop';
 import { validateCanvasNodeInputs, type NodeValidationReasonCode } from '@shared/node-validation';
 import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
@@ -19,7 +20,7 @@ export function useRunInput(nodeId: string, code: NodeValidationReasonCode | und
   const active = runInputTarget(workflow ? issue?.code : local?.code === code ? code : undefined);
 
   useEffect(() => {
-    if (focus?.nodeId === nodeId && focus.canvas === useAppStore.getState().getActiveCanvas()) {
+    if (focus?.nodeId === nodeId && useAppStore.getState().stillOnCanvas(focus.canvas)) {
       setLocal({ code: focus.code });
     }
   }, [focus, nodeId]);
@@ -49,7 +50,9 @@ export function FrameInput({ nodeId, role, action, request }: {
     const state = useAppStore.getState();
     const { activeProjectId, activeCanvasId } = state;
     if (!activeProjectId || !activeCanvasId || pending) return;
-    if (!file.type.startsWith('image/')) return state.pushToast(copy.chooseFrameImage, 'warning');
+    if (classifyDroppedFile(file.name, file.type)?.assetKind !== 'image') {
+      return state.pushToast(copy.chooseFrameImage, 'warning');
+    }
     setPending(true);
     try {
       const asset = await state.uploadAsset(activeProjectId, file, { role });

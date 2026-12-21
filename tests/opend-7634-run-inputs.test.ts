@@ -4,13 +4,50 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import type { HTTPRequest, Page } from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import { compatibleCatalog, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
 import { makeValidPng } from './fixtures/media.ts';
 import { browserTestConfig, resolveChromeBinary } from './helpers/browser.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
-for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict', 'explicit']) {
+async function runWhileSaving(page: Page, canvasId: string) {
+  const saving = (r: HTTPRequest) => r.method() === 'PUT' && r.url().endsWith('/canvases/' + canvasId);
+  const preflight = (r: HTTPRequest) => r.url().includes('/runPreflight-');
+  await page.setRequestInterception(true);
+  const intercept = (r: HTTPRequest) => {
+    if (!saving(r) && !preflight(r)) void r.continue();
+  };
+  page.on('request', intercept);
+  const put = page.waitForRequest(saving);
+  await page.locator('.otv-dock-prompt-input').click();
+  await page.keyboard.type('R');
+  const pending = await put;
+  const validating = page.waitForRequest(preflight);
+  await page.locator('.otv-node-actions button:first-child').click();
+  const module = await validating;
+  // Finish the real PUT after runNode captures the document but before validation resumes.
+  await pending.continue();
+  assert.equal(await page.evaluate(() =>
+    (window as Window & { flushCanvasSaves?: () => Promise<boolean> }).flushCanvasSaves?.()), true);
+  await module.continue();
+  page.off('request', intercept);
+  await page.setRequestInterception(false);
+}
+
+async function selectUntypedWebp(page: Page) {
+  await page.$eval('input[type=file]:has(+ [data-run-input="first_frame"])', async input => {
+    const canvas = document.createElement('canvas');
+    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/webp'));
+    if (blob?.type !== 'image/webp') throw new Error('Expected WebP support');
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], 'frame.webp'));
+    (input as HTMLInputElement).files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict', 'explicit', 'autosave', 'empty-mime']) {
   test(`OPEND-7634: repair blocked ${scenario} input without submitting`, async t => {
     const executablePath = resolveChromeBinary();
     if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
@@ -51,7 +88,8 @@ for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict', 'exp
         id: 'shot', type, position: { x: 0, y: 0 },
         data: {
           label: 'Shot 1', nodeType: type, status: 'idle', aspectRatio: '16:9', inputAssets,
-          mode: type === 'image' ? 'text-to-image' : scenario === 'first' ? 'image-to-video' : 'first-last-frame',
+          mode: type === 'image' ? 'text-to-image' :
+            ['first', 'autosave', 'empty-mime'].includes(scenario) ? 'image-to-video' : 'first-last-frame',
           ...(scenario === 'conflict' ? { model: 'sand-ai/magi-2/image-to-video' } : {}),
           ...(scenario === 'explicit' ? { model, providerId } : {}),
         },
@@ -66,10 +104,11 @@ for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict', 'exp
     const runs: string[] = [];
     page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/run')) runs.push(r.url()); });
     await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id + '?lang=' + locale, { waitUntil: 'networkidle2' });
-    if (scenario === 'first' || scenario === 'conflict' || scenario === 'last-only' || scenario === 'explicit') {
+    if (scenario !== 'prompt' && scenario !== 'both') {
       await page.locator('.otv-node-eyebrow-title').click();
+      if (scenario === 'autosave') await runWhileSaving(page, canvas.id);
       if (scenario === 'last-only') await page.locator('.otv-node-actions button:first-child').click();
-      if (scenario === 'first' || scenario === 'explicit') await page.locator('[data-testid="dock-run-btn"]:enabled').click();
+      if (['first', 'explicit', 'empty-mime'].includes(scenario)) await page.locator('[data-testid="dock-run-btn"]:enabled').click();
     } else {
       await page.locator('.otv-bar-run-btn:enabled').click();
       await page.waitForSelector('.otv-workflow-errors');
@@ -101,12 +140,16 @@ for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict', 'exp
       assert.equal((await page.$$('.otv-dock-ref-thumb')).length, 3);
     } else {
       await checkFocus('first_frame');
-      const file = join(home, 'frame.png');
-      await writeFile(file, makeValidPng());
-      const [chooser] = await Promise.all([page.waitForFileChooser(), page.locator('[data-run-input="first_frame"]').click()]);
       const saved = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/canvases/' + canvas.id)
         && !!r.request().postData()?.includes('first_frame') && r.ok());
-      await chooser.accept([file]);
+      if (scenario === 'empty-mime') {
+        await selectUntypedWebp(page);
+      } else {
+        const file = join(home, 'frame.png');
+        await writeFile(file, makeValidPng());
+        const [chooser] = await Promise.all([page.waitForFileChooser(), page.locator('[data-run-input="first_frame"]').click()]);
+        await chooser.accept([file]);
+      }
       await saved;
       const data = (await studio.store.getCanvas(project.id, canvas.id)).nodes[0].data;
       assert.deepEqual(data.inputAssets?.map(a => a.role),

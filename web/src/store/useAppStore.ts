@@ -908,6 +908,7 @@ export interface AppState extends ConfirmationState {
     opts?: { silentError?: boolean },
   ) => Promise<{ ok: boolean; activeCanvasId: string | null; cancelled?: boolean; error?: string }>;
   getActiveCanvas: () => CanvasDocument | undefined;
+  stillOnCanvas: WorkflowActionContext['stillOnCanvas'];
   getActiveProject: () => ProjectMetadata | undefined;
 
   setNodes: (nodes: CanvasNode[], persist?: boolean, recordHistory?: boolean) => void;
@@ -1355,10 +1356,8 @@ function createAppStore(
     return false;
   }
 
-  function stillOnCanvas(doc?: CanvasDocument) {
-    if (signal.aborted || !doc) return false;
-    return matchesSavedCanvas(acknowledged, doc, store.getState().getActiveCanvas());
-  }
+  const stillOnCanvas = (doc?: CanvasDocument) =>
+    !!doc && !signal.aborted && matchesSavedCanvas(acknowledged, doc, store.getState().getActiveCanvas());
 
   async function runExpandedWorkflow(nodeId?: string) {
     const canvas = store.getState().getActiveCanvas();
@@ -2404,6 +2403,7 @@ function createAppStore(
     }
   },
 
+  stillOnCanvas,
   getActiveCanvas: () => {
     const { activeProjectId, activeCanvasId, canvases } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;

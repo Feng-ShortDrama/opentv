@@ -97,13 +97,15 @@ export async function runNode(
       mediaHealth,
     });
     if (validationIssue && !(needsReview && validationIssue.code === 'image_reference_model_conflict')) {
+      if (!stillOnCanvas(currentCanvas)) return;
       trackUiClick('canvas_run', 'run_blocked', {
         option_value: validationIssue.code || 'validation',
         trigger: 'run_node',
         work_id: activeProjectId,
       });
-      if (currentCanvas && runInputTarget(validationIssue.code)) {
-        set({ focusNodeId: nodeId, runInputFocus: { canvas: currentCanvas, nodeId, code: validationIssue.code } });
+      const canvas = get().getActiveCanvas();
+      if (canvas && runInputTarget(validationIssue.code)) {
+        set({ focusNodeId: nodeId, runInputFocus: { canvas, nodeId, code: validationIssue.code } });
       }
       get().pushToast(validationIssue.message, 'warning');
       return;
