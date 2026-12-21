@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { getAllowedResolutions, reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
 import { estimateModelSeconds } from '../shared/model-presentation.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -118,7 +119,7 @@ test('rejects unsupported controls and cancelled runs before claiming dispatch',
   let dispatched = 0;
   const beforeDispatch = async () => { dispatched++; };
   for (const input of [
-    { duration: 3 }, { duration: 13 }, { resolution: '1280x720' }, { model: flash, resolution: '1080p' },
+    { aspectRatio: '16:9', resolution: '1K' }, { duration: 3 }, { duration: 13 }, { resolution: '1280x720' }, { model: flash, resolution: '1080p' },
     { model: preview, resolution: '720p' }, { aspectRatio: '7:3' }, { prompt: '' },
     { extraParams: { seed: 1.5 } }, { extraParams: { negative_prompt: 'fog' } }, { generateAudio: true },
   ]) {
@@ -224,4 +225,22 @@ test('Preview resolves omitted canvas resolution to 1080p before submission', as
   assert.equal((calls[0].body as { size: string }).size, '1080P');
   const saved = (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === node.id)!;
   assert.equal(saved.data.resolution, '1080p');
+});
+
+test('Agnes 2.5 accepts 1K only for square clips through the picker, preflight and sender', async t => {
+  const { service, root, calls } = await setup(t, cn, [queued(), done(), new Response(mp4)]);
+  const [regular, fast, previewModel] = await service.listModels({ providerId });
+  assert.ok(getAllowedResolutions('video', regular, '1:1').includes('1K'));
+  for (const entry of [fast, previewModel]) assert.ok(!getAllowedResolutions('video', entry, '1:1').includes('1K'));
+  const square = { aspectRatio: '1:1' as const, resolution: '1K', durationSec: 5 };
+  assert.equal(reconcileNodeParamsForModel('video', square, regular).resolution, undefined);
+  assert.equal(reconcileNodeParamsForModel('video', { ...square, aspectRatio: '16:9' }, regular).resolution, '720p');
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'Square' });
+  const { node } = await store.addNode(project.id, canvas.id, { type: 'video', data: {
+    model, providerId, prompt: 'Waves', mode: 'text-to-video', ...square,
+  } });
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  await executor.runNode(project.id, canvas.id, node.id, { requiredProviderId: providerId });
+  assert.equal((calls[0].body as { size: string }).size, '1K');
 });

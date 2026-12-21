@@ -25,6 +25,12 @@ function isAgnesEndpoint(baseUrl: string): boolean {
     url.pathname.replace(/\/+$/, '') === '/v1');
 }
 
+export function agnesVideoResolutions(model: string, ratio?: string) {
+  if (model === 'agnes-video-3.0-preview') return ['1080p'];
+  if (model === 'agnes-video-2.5-flash') return ['720p'];
+  return ratio === '1:1' ? ['720p', '1080p', '1K', '2K'] : ['720p', '1080p', '2K'];
+}
+
 export function agnesVideoFeatures(baseUrl: string, model: string) {
   const preview = model === 'agnes-video-3.0-preview';
   const flash = model === 'agnes-video-2.5-flash';
@@ -35,7 +41,7 @@ export function agnesVideoFeatures(baseUrl: string, model: string) {
     supportedModes: ['text-to-video'],
     capabilities: {
       aspectRatios: preview ? ['16:9'] : ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
-      resolutions: preview ? ['1080p'] : flash ? ['720p'] : ['720p', '1080p', '2K'],
+      resolutions: agnesVideoResolutions(model),
       durations: preview ? [5] : [4, 5, 6, 7, 8, 9, 10, 11, 12],
       defaultDuration: 5,
       defaultResolution: preview ? '1080p' : '720p',

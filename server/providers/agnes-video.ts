@@ -1,6 +1,6 @@
 import { isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
 import { setTimeout as delay } from 'node:timers/promises';
-import { agnesVideoFeatures } from '../../shared/compatible-provider.ts';
+import { agnesVideoFeatures, agnesVideoResolutions } from '../../shared/compatible-provider.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { readBoundedResponse } from '../projects/prism-templates.ts';
@@ -20,8 +20,8 @@ function videoPayload(opts: Options) {
   const seconds = opts.duration ?? caps.defaultDuration;
   const size = (opts.resolution ?? caps.resolutions[0]).toUpperCase();
   const ratio = !opts.aspectRatio || opts.aspectRatio === 'auto' ? '16:9' : opts.aspectRatio;
-  const square = opts.model === 'agnes-video-2.5' && size === '1K' && ratio === '1:1';
-  if (!caps.durations.includes(seconds) || (!square && !caps.resolutions.some(r => r.toUpperCase() === size)) ||
+  const resolutions = agnesVideoResolutions(opts.model, ratio);
+  if (!caps.durations.includes(seconds) || !resolutions.some(r => r.toUpperCase() === size) ||
       !caps.aspectRatios.includes(ratio)) {
     throw new Error('Unsupported Agnes video duration, resolution or aspect ratio.');
   }

@@ -1,4 +1,4 @@
-import { requiresCompatibleKey } from './compatible-provider.ts';
+import { agnesVideoResolutions, requiresCompatibleKey } from './compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
 import { atlasUpscaler } from './atlas-upscaler.ts';
 import { canUseBuiltInVoice, speechSelection, type SpeechData } from './speech-selection.ts';
@@ -141,6 +141,7 @@ export function getAllowedResolutions(
     return [...DEFAULT_IMAGE_RESOLUTIONS];
   }
   if (nodeType === 'video') {
+    if (model?.compatible?.protocol === 'agnes-video') return agnesVideoResolutions(model.id, aspectRatio);
     if (model?.capabilities?.resolutions?.length) {
       return Array.from(new Set(model.capabilities.resolutions));
     }
@@ -289,15 +290,13 @@ export function reconcileNodeParamsForModel(
     patch.generateAudio = false;
   }
   if (caps?.resolutions?.length) {
-    const allowedRes = getAllowedResolutions('video', model);
+    const allowedRes = getAllowedResolutions('video', model, effectiveRatio);
     const matchedRes = findResolutionMatch(allowedRes, current.resolution);
     if (matchedRes) {
       if (current.resolution !== matchedRes) patch.resolution = matchedRes;
     } else {
       const nextRes = findResolutionMatch(allowedRes, caps.defaultResolution) ?? allowedRes[0];
-      if (nextRes && current.resolution !== nextRes) {
-        patch.resolution = nextRes;
-      }
+      if (nextRes && current.resolution !== nextRes) patch.resolution = nextRes;
     }
   }
 
