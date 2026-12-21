@@ -2,6 +2,7 @@ import { toAssetRef } from '../projects/asset-paths.ts';
 import type { NodeModelBindingInput, NodeModelBindingResult } from '../providers/store.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
 import { localizeTemplateInputs } from './template-inputs.ts';
+import { isOpenDesignVideoTake } from '../../shared/video-take.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { resolveInputAsset, unresolvedInputReason, type ProjectAccess } from '../projects/source-access.ts';
 import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprints } from './run-review.ts';
@@ -68,11 +69,7 @@ import type { VideoReceipt, VideoOrderUpdate } from '../providers/media-recovery
 import { getOpenDesignVideoQueue } from '../providers/opendesign-video-queue.ts';
 import { castVoices, compatibleVoice, speechVoices } from '../../shared/speech-voices.ts';
 import { emitEvent, type WorkflowOutcome } from '../events.ts';
-import {
-  buildEditorSrt,
-  ffmpegMedia,
-  type MediaProbeResult,
-} from '../media/ffmpeg.ts';
+import { buildEditorSrt, ffmpegMedia, type MediaProbeResult } from '../media/ffmpeg.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
 import { assertValidMediaInputs, type MediaInputCheckItem } from '../media/validate-media.ts';
 import {
@@ -3508,7 +3505,7 @@ export class WorkflowExecutor {
           ...(enrichedOutputs.assets ? { outputAssets: enrichedOutputs.assets } : {}),
           ...(nextTakeHistory ? { takeHistory: nextTakeHistory } : {}),
           ...(chosen.textContent !== undefined ? { outputText: chosen.textContent } : {}),
-          ...(chosen.costUsd !== undefined || (existing.type === 'video' && chosen.providerId === 'opendesign-account') ? { lastCostUsd: chosen.costUsd } : {}),
+          ...(chosen.costUsd !== undefined || (existing.type === 'video' && isOpenDesignVideoTake(chosen)) ? { lastCostUsd: chosen.costUsd } : {}),
           ...(chosen.durationMs !== undefined ? { lastDurationMs: chosen.durationMs } : {}),
         };
         // Selecting a visual result must not replace the next run's settings.

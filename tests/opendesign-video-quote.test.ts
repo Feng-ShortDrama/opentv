@@ -37,3 +37,26 @@ test('token video dock displays exact AMR quotes, clears unavailable quotes and 
   await page.waitForFunction(() => document.querySelector('.otv-dock-cost')?.textContent === '费用未知（以实际扣费为准）');
   assert.equal(state.videoSubmissions.length, 0);
 });
+
+test('legacy account retakes show both unknown and settled zero costs in the dock', async t => {
+  const executablePath = resolveChromeBinary();
+  if (!executablePath || !existsSync(new URL('../web/dist/index.html', import.meta.url))) return t.skip('Requires build and Chrome');
+  const { runtime, studio, url } = await createTv104Fixture(t);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
+  const { project, canvas } = await studio.store.createProject({ name: 'Legacy retakes' });
+  const take = { createdAt: new Date().toISOString(), prompt: 'waves', modelId: 'opendesign:magi-2' };
+  await studio.store.addNode(project.id, canvas.id, {
+    id: 'clip', type: 'video', position: { x: 240, y: 180 },
+    data: { label: 'Clip', model: take.modelId, prompt: take.prompt, mode: 'text-to-video',
+      lastCostUsd: 0.32, activeTakeIndex: 0, takeHistory: [{ ...take, id: 'unknown' }, { ...take, id: 'free', costUsd: 0 }] },
+  });
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage();
+  await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
+  await page.waitForSelector('.react-flow__node[data-id="clip"]');
+  await page.$eval('.react-flow__node[data-id="clip"]', el => (el as HTMLElement).click());
+  await page.locator('[data-testid="dock-params-btn"]').click();
+  assert.match(await page.$eval('.otv-spec-panel', panel => panel.textContent ?? ''), /费用未知（以实际扣费为准）/);
+  await page.locator('.otv-spec-panel .otv-node-takes button:nth-child(2)').click();
+  await page.waitForFunction(() => document.querySelector('.otv-spec-panel')?.textContent?.includes('$0.0000'));
+});

@@ -180,3 +180,32 @@ test('agent approval marks automatic aspect token video as unknown without inven
   assert.deepEqual(detail.videoAudio, [{ id: 'clip', enabled: false, unknownCost: true }]);
   assert.doesNotMatch(detail.description, /\$/);
 });
+
+for (const path of ['executor', 'MCP']) {
+  test(path + ' recognizes legacy OpenDesign video takes only when the provider is missing', async t => {
+    const { studio } = await createTv104Fixture(t);
+    const { project, canvas } = await studio.store.createProject({ name: 'Legacy video' });
+    const take = { createdAt: new Date().toISOString(), prompt: 'waves', modelId: 'opendesign:' + model };
+    await studio.store.addNode(project.id, canvas.id, {
+      id: 'clip', type: 'video', data: { label: 'Clip', lastCostUsd: 0.32, activeTakeIndex: 0,
+        takeHistory: [{ ...take, id: 'paid', costUsd: 0.32 }, { ...take, id: 'other', providerId: 'custom' },
+          { ...take, id: 'retake' }] },
+    });
+    const deps = createDefaultMcpDeps({ projectsRoot: studio.store.projectsRoot, configPath: studio.providers.configPath });
+    const select = async (activeTakeIndex: number) => {
+      if (path === 'executor') {
+        await studio.executor.selectNodeTake(project.id, canvas.id, 'clip', activeTakeIndex);
+      } else {
+        const result = await callOpenTvMcpTool('opentv_update_node', {
+          projectId: project.id, canvasId: canvas.id, nodeId: 'clip', activeTakeIndex,
+        }, deps);
+        assert.notEqual(result.isError, true);
+      }
+      const saved = (await studio.store.getCanvas(project.id, canvas.id)).nodes[0].data;
+      assert.equal(saved.activeTakeIndex, activeTakeIndex);
+      return saved.lastCostUsd;
+    };
+    assert.equal(await select(1), 0.32);
+    assert.equal(await select(2), undefined);
+  });
+}

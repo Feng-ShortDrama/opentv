@@ -1,5 +1,6 @@
 import { mutationMessage, publicSnapshot, toolFailure } from './tool-failure.ts';
 import type { McpRetryAction } from '../tracking-inputs.ts';
+import { isOpenDesignVideoTake } from '../../shared/video-take.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
 import { spawn } from 'node:child_process';
@@ -1686,9 +1687,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             ) {
               takePatch.durationSec = chosen.durationSec;
             }
-            if (chosen.costUsd !== undefined || (existing.type === 'video' && chosen.providerId === 'opendesign-account')) {
+            if (chosen.costUsd !== undefined || (existing.type === 'video' && isOpenDesignVideoTake(chosen)))
               takePatch.lastCostUsd = chosen.costUsd;
-            }
             if (chosen.durationMs !== undefined) {
               takePatch.lastDurationMs = chosen.durationMs;
             }

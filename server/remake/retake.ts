@@ -27,10 +27,10 @@ interface RetakeOptions {
   tracking?: { caller?: TrackingCaller; ctx?: RequestTrackingContext; chatId?: string; turnId?: string };
 }
 
-function appendTake(node: CanvasNode, ref: AssetRef, prompt: string, costUsd?: number) {
+function appendTake(node: CanvasNode, ref: AssetRef, prompt: string, costUsd: number | undefined, providerId?: string) {
   const take: NodeTake = {
     id: 'take-' + randomUUID(), createdAt: new Date().toISOString(), prompt, costUsd,
-    modelId: node.data.model, providerId: node.data.providerId, durationSec: ref.durationSec,
+    modelId: node.data.model, providerId, durationSec: ref.durationSec,
     aspectRatio: node.data.aspectRatio, resolution: node.data.resolution, outputAssets: [ref],
   };
   const history = [...(node.data.takeHistory ?? []), take];
@@ -183,7 +183,7 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
     }));
     const ending = await noteEnding(canvas, video.id, replacement, clip.path, reviewVideo, signal);
     await check();
-    appendTake(newVideo, replacement, prompt, cost);
+    appendTake(newVideo, replacement, prompt, cost, result.providerId ?? 'opendesign-account');
     newVideo.data.adaptContinuity = ending;
     appendTake(newEditor, final, '', 0);
     newEditor.data.adaptFilmReview = { ...checked, assetId: final.id, retake: { shotNumber, outcome: 'accepted' } };

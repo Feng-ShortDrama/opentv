@@ -3,6 +3,7 @@ import RiInformationLine from 'open-design-ui/icons/information-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Slider } from 'open-design-ui/slider';
+import { isOpenDesignVideoTake } from '@shared/video-take';
 import { getModelPresentation } from '@shared/model-presentation';
 import type { AspectRatio, CanvasNode, ModelDescriptor, NodeTake } from '@shared/types';
 import { useI18n } from '../../store/useI18n';
@@ -116,7 +117,7 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
   const ticks = useMemo(() => durationTicks(allowedDurations), [allowedDurations]);
 
   const { app, usage } = useI18n();
-  const accountTake = takes[currentTake]?.providerId === 'opendesign-account';
+  const accountTake = isOpenDesignVideoTake(takes[currentTake]);
   const audioCap = effectiveModel ? getModelPresentation(effectiveModel).audioCapability : 'unknown';
   const fixedAudio = effectiveModel?.providerKind === 'openai-compatible' && audioCap !== 'toggle';
   const effectiveAudioOn = audioCap === 'always-on' ? true : audioCap === 'unsupported' ? false : Boolean(node.data.generateAudio);
