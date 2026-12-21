@@ -17,7 +17,7 @@ import {
 } from '../../shared/ui-preferences.ts';
 import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
-import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
+import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey, sameCompatibleGateway } from '../../shared/compatible-provider.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
 import { editInputs } from './compatible-image.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -1096,8 +1096,9 @@ export class ProviderService {
         );
       }
       const nextApiKey = input.apiKey !== undefined ? input.apiKey.trim() : stored?.apiKey;
-      const customModels = rebound && (prev.kind === 'openai-compatible' || kind === 'openai-compatible')
-        ? undefined : input.customModels ?? prev?.customModels;
+      const resetModels = rebound && (prev.kind === 'openai-compatible' || kind === 'openai-compatible') &&
+        (kind !== prev.kind || !sameCompatibleGateway(prev.baseUrl, nextBaseUrl));
+      const customModels = resetModels ? undefined : input.customModels ?? prev?.customModels;
       const next: ProviderConfig = {
         id, kind,
         name: input.name?.trim() || prev?.name || id,
@@ -1340,7 +1341,8 @@ export class ProviderService {
         if (!input.catalogOnly) return testCompatibleConnection({ providerId: id, baseUrl, apiKey });
         let failed = false;
         models = await listCompatibleModels({
-          providerId: id, baseUrl, apiKey, customModels: changed ? undefined : provider.customModels, preview: true,
+          providerId: id, baseUrl, apiKey, preview: true,
+          customModels: !changed || sameCompatibleGateway(provider.baseUrl, baseUrl) ? provider.customModels : undefined,
           onCatalogFailure: (error) => {
             failed = true;
             if (error !== undefined) catalogError = error;

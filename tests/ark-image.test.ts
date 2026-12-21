@@ -87,7 +87,7 @@ test('OPEND-7193/7194 invalid inputs never become a billable text request, inclu
   await assert.rejects(service.generateImage({ ...request, model: version45, resolution: '1K' }), /1K/);
   await assert.rejects(service.generateImage({ ...request, aspectRatio: '0:0' }), /0:0/);
   const [flash] = await service.listModels({ providerId, modality: 'image' });
-  await service.upsertProvider({ id: providerId, customModels: [{ ...flash, supportsReferenceImages: false }] });
+  await service.upsertProvider({ id: providerId, customModels: [{ ...flash, compatible: undefined, supportsReferenceImages: false }] });
   await assert.rejects(service.generateImage(edit), /does not support/);
   const id = 'studio/editorial-image';
   await service.upsertProvider({ id: 'relay', baseUrl: 'https://proxy.example/v1', customModels: [{ ...flash, id, aliases: ['studio'] }] });

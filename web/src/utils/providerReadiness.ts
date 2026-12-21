@@ -1,5 +1,5 @@
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
-import { compatibleVideoProtocol, permitsOpenAIVideo, isArkProvider, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
+import { compatibleVideoProtocol, permitsOpenAIVideo, isArkProvider, isManualCompatibleModel, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
 import { isLocalCodingAgentModel } from '../../../shared/local-agent-models.ts';
 
 const LOCAL_ONLY_NODE_TYPES = new Set<CanvasNode['type']>([
@@ -71,7 +71,7 @@ function isCompatibleVideoReady(
     return model.modality === 'video' && model.available !== false && protocol !== 'unsupported' &&
       info?.declared?.available !== false && (!expected || expected === protocol);
   };
-  const manual = provider.customModels?.filter(matches) ?? [];
+  const manual = provider.customModels?.filter(model => isManualCompatibleModel(model) && matches(model)) ?? [];
   if (nodeModel && manual.length && !manual.some(available)) return false;
   const catalog = models?.filter(model => model.providerId === provider.id);
   if (catalog?.length) return catalog.some(model => matches(model) && available(model));

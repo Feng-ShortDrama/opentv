@@ -23,9 +23,9 @@ test('a locked compatible route needs explicit video metadata or a manual video 
   const { model } = await locked('clip');
   assert.deepEqual(model.supportedModes, ['text-to-video']);
   assert.equal((await locked('image-video')).model.modality, 'video');
-  await service.upsertProvider({ id, customModels: [{ ...model, id: 'manual', aliases: ['studio'] }] });
+  await service.upsertProvider({ id, customModels: [{ ...model, compatible: undefined, id: 'manual', aliases: ['studio'] }] });
   assert.equal((await locked('studio')).model.id, 'manual');
-  await service.upsertProvider({ id, customModels: [{ ...model, id: 'manual', modality: 'text' }] });
+  await service.upsertProvider({ id, customModels: [{ ...model, compatible: undefined, id: 'manual', modality: 'text' }] });
   await assert.rejects(locked('manual'), /does not support video/);
   assert.deepEqual([...new Set(calls)], [baseUrl + '/models']);
 });

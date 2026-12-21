@@ -101,7 +101,7 @@ test('OPEND-7187 explicitly rejected ASR cannot use the channel default, omitted
   const { service, runtime, session, projectStore, project, calls } = await graph(context);
   await service.upsertProvider({ id: 'voice', baseUrl: 'https://voice.example', defaultAudioModel: 'tts-1' });
   const [speech] = await service.listModels({ providerId: 'voice' });
-  await service.upsertProvider({ id: 'voice', customModels: [{ ...speech,
+  await service.upsertProvider({ id: 'voice', customModels: [{ ...speech, compatible: { ...speech.compatible!, source: 'manual' },
     capabilities: { defaultVoice: 'custom-nova' } }] });
   const data = { type: 'audio', providerId: 'voice', prompt: 'rain' };
   const result = await runtime.executeNativeTool(session, 'batch_build_workflow', { nodes: [
@@ -350,7 +350,7 @@ test('OPEND-7178 a full relay ID starting with the Ark provider survives creatio
   await service.upsertProvider({ id: 'relay', baseUrl: 'https://voice.example' });
   const [descriptor] = await service.listModels({ providerId: 'relay', modality: 'audio' });
   const full = `${providerId}/doubao-tts`;
-  await service.upsertProvider({ id: 'relay', customModels: [{ ...descriptor, id: full }] });
+  await service.upsertProvider({ id: 'relay', customModels: [{ ...descriptor, id: full, compatible: { ...descriptor.compatible!, source: 'manual' } }] });
   await runtime.executeNativeTool(session, 'add_node', { type: 'audio', model: full });
   await projectStore.addNode(project.id, canvas.id, { type: 'audio', data: { model: full } });
   const reopened = await runtime.executeNativeTool(session, 'get_project_snapshot', {}) as { canvas: typeof canvas };
@@ -439,12 +439,12 @@ test('Ark catalog keeps Seedance in video, Seedream in image and Doubao Seed in 
       assert.equal(reconcileNodeParamsForModel('video', { mode, aspectRatio }, models[0]).aspectRatio, undefined);
     }
   }
-  const custom = { ...models[0], supportedModes: undefined, capabilities: { aspectRatios: ['1:1'] } };
+  const custom = { ...models[0], compatible: undefined, supportedModes: undefined, capabilities: { aspectRatios: ['1:1'] } };
   await service.upsertProvider({ id: providerId, customModels: [custom] });
   const [configured] = await service.listModels({ providerId });
   assert.deepEqual(getAllowedAspectRatios('video', configured), ['1:1']);
   assert.deepEqual(configured.supportedModes, models[0].supportedModes);
-  await service.upsertProvider({ id: providerId, customModels: [{ ...models[0], modality: 'text' }] });
+  await service.upsertProvider({ id: providerId, customModels: [{ ...models[0], compatible: undefined, modality: 'text' }] });
   assert.equal((await service.listModels({ providerId }))[0].modality, 'text');
 });
 
@@ -723,7 +723,7 @@ test('compatible input limits reject excess images and disabled video inputs bef
   const { service, calls } = await setup(context);
   const catalog = await service.listModels({ providerId });
   const customModels = catalog.filter(m => m.id === model || m.id === image).map(m => ({
-    ...m, capabilities: undefined, compatible: { ...m.compatible!, declared: { maxInputImages: 1, maxInputVideos: 0 } },
+    ...m, capabilities: undefined, compatible: { ...m.compatible!, source: 'manual' as const, declared: { maxInputImages: 1, maxInputVideos: 0 } },
   }));
   await service.upsertProvider({ id: providerId, customModels });
   let dispatches = 0;

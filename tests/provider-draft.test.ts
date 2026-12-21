@@ -440,11 +440,31 @@ test('compatible model declarations survive same-address saves and stay off repl
   const preview = await api.providers.testProvider('relay', { ...replacement, catalogOnly: true });
   assert.deepEqual(preview.models?.map(m => [m.id, m.modality]), [['studio', 'text']]);
   assert.deepEqual((await reopen())?.customModels, customModels);
-  assert.equal((await api.save({ id: 'relay', ...replacement })).status, 200);
+  assert.equal((await api.save({ id: 'relay', ...replacement, customModels })).status, 200);
   assert.equal((await reopen())?.customModels, undefined);
   assert.equal((await catalog())?.modality, 'text');
   assert.equal((await api.save({ id: 'relay', expectedKind: 'openai-compatible',
     expectedBaseUrl: 'https://saved.invalid', customModels })).status, 400);
   assert.equal((await reopen())?.customModels, undefined);
   assert.ok(calls.length && calls.every(url => url.endsWith('/models')));
+});
+
+test('path and port edits retain overrides for preview and save but still require fresh credentials', async t => {
+  const api = await fixture(t);
+  const customModels = [{ id: 'studio', modality: 'image' }];
+  assert.equal((await api.save({ id: 'relay', customModels })).status, 200);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{ id: 'studio' }] }));
+  for (const baseUrl of ['https://saved.invalid/v2', 'https://saved.invalid:8443/v2']) {
+    assert.equal((await api.save({ id: 'relay', baseUrl })).status, 400);
+    const draft = { baseUrl, apiKey: 'fixture' };
+    const preview = await api.providers.testProvider('relay', { ...draft, catalogOnly: true });
+    assert.deepEqual(preview.models?.map(m => [m.id, m.modality]), [['studio', 'image']]);
+    assert.equal((await api.save({ id: 'relay', ...draft })).status, 200);
+    assert.deepEqual((await api.providers.listProviders()).find(p => p.id === 'relay')?.customModels, customModels);
+  }
+  for (const baseUrl of ['http://saved.invalid:8443/v2', 'https://saved.invalid:8443/v2?tenant=other',
+    'https://saved.invalid.other/v2']) {
+    const preview = await api.providers.testProvider('relay', { baseUrl, apiKey: 'fixture', catalogOnly: true });
+    assert.deepEqual(preview.models?.map(m => [m.id, m.modality]), [['studio', 'text']]);
+  }
 });

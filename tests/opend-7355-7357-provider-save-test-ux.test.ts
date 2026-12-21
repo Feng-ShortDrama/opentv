@@ -248,6 +248,97 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
     }
   });
 
+  it('promotes only the fields confirmed in the editor and distinguishes path edits from gateway changes', async t => {
+    const chromePath = resolveChromePath();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) return t.skip('Requires web/dist and Chrome');
+    const baseUrl = 'https://studio.example/v1';
+    const snapshots = (['catalog', 'name', 'known', 'fallback'] as const).map(source => ({
+      id: source, modality: 'image', supportedModes: ['text-to-image'], categories: ['TEXT-TO-IMAGE'],
+      available: false, disabledReason: 'Old restriction', unavailableReason: 'Old restriction',
+      capabilities: { supportsImageEdits: false, maxInputImages: 0 },
+      compatible: { source, protocol: 'images', declared: { protocol: 'openai-images-edit-json', available: false,
+        supportedModes: ['text-to-image'], supportsImageEdits: false, maxInputImages: 0 } },
+    }));
+    const { server } = await createProviderFixture(t, [
+      { id: 'studio', name: 'Studio', kind: 'openai-compatible', enabled: false, baseUrl, customModels: [
+        ...snapshots,
+        { id: 'tts-1', modality: 'audio', supportsAudioOutput: false },
+        { id: 'my-i2v-video', modality: 'video', available: false, disabledReason: 'Stale mode',
+          capabilities: { maxInputImages: 0, maxInputVideos: 0 },
+          compatible: { source: 'name', protocol: 'unsupported', declared: {} } },
+      ] },
+    ]);
+    const { url } = await server.listen(0, '127.0.0.1');
+    const browser = await launchBrowser(t, { executablePath: chromePath, headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1100, height: 800 });
+    await server.providers.updateUserSettings({ locale: 'en-US' });
+    await page.goto(url + '/settings/providers', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => [...document.querySelectorAll('.otv-sc-list-item')].some(el => el.textContent?.includes('Studio')));
+    await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('.otv-sc-list-item')]
+      .find(el => el.textContent?.includes('Studio'))!.click());
+    const click = async (id: string) => (await page.waitForSelector(`[data-testid="${id}"]:not(:disabled)`, { visible: true }))!.click();
+    const editor = '[data-testid="model-declaration"]';
+    for (const { id } of snapshots) {
+      await click('declare-model');
+      await page.type(editor + ' input[list]', id);
+      assert.equal(await page.$eval('[data-testid="declaration-protocol"]', el => el.getAttribute('data-value')), '', id);
+      assert.equal(await page.$eval(editor + ' input[inputmode]', el => (el as HTMLInputElement).value), '', id);
+      if (id !== 'catalog') {
+        await click('declaration-protocol');
+        const option = 'declaration-protocol-option-openai-images-edit';
+        await page.waitForSelector(`[data-testid="${option}"]`);
+        assert.match(await page.$eval(`[data-testid="${option}"]`, el => el.textContent!), /openai-images-edit.+multipart/i);
+        await click(option);
+      }
+      await click('save-declaration');
+      await page.waitForSelector(editor, { hidden: true });
+    }
+    for (const id of ['tts-1', 'my-i2v-video']) {
+      await click('declare-model');
+      await page.type(editor + ' input[list]', id);
+      await click('save-declaration');
+      await page.waitForSelector(editor, { hidden: true });
+    }
+    const customModels = (await server.providers.listProviders()).find(p => p.id === 'studio')!.customModels!;
+    assert.equal(customModels.length, snapshots.length + 2);
+    for (const row of customModels) {
+      if (row.id === 'tts-1') {
+        assert.equal(row.compatible?.declared.supportsAudioOutput, false);
+        continue;
+      }
+      if (row.id === 'my-i2v-video') {
+        assert.deepEqual(row.compatible, { source: 'manual', protocol: 'openai-videos', declared: { modality: 'video' } });
+        assert.deepEqual([row.available, row.disabledReason, row.capabilities], [undefined, undefined, undefined]);
+        continue;
+      }
+      const edit = row.id !== 'catalog';
+      assert.equal(row.compatible?.source, 'manual');
+      assert.deepEqual(row.compatible?.declared, edit
+        ? { modality: 'image', protocol: 'openai-images-edit', supportsImageEdits: true } : { modality: 'image' });
+      assert.deepEqual(row.categories, []);
+      for (const key of ['available', 'disabledReason', 'unavailableReason', 'capabilities', 'supportedModes'] as const) {
+        assert.equal(row[key], undefined, row.id + ': ' + key);
+      }
+      const [model] = compatibleCatalog({ providerId: 'studio', baseUrl, customModels: [row] }, new Map());
+      assert.equal(model.capabilities?.supportsImageEdits, edit);
+      assert.notEqual(model.available, false);
+    }
+    // A missing credential must be diagnosed from the current provider, not the old snapshot.
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [] }));
+    await server.providers.upsertProvider({ id: 'openai', enabled: true, customModels });
+    const listed = await server.providers.listModels({ providerId: 'openai' });
+    const current = listed.find(m => m.id === 'name')!;
+    assert.match(current.disabledReason!, /API key/i);
+    assert.match(current.unavailableReason!, /API key/i);
+    for (const [address, warning] of [['https://studio.example:8888/v2', /review/i], ['https://other.example/v1', /removes/i]] as const) {
+      await page.$eval('input[placeholder="https://api.example.com/v1"]', el => (el as HTMLInputElement).select());
+      await page.keyboard.type(address);
+      assert.match(await page.$eval('[role="alert"].otv-sc-connection', el => el.textContent!), warning);
+    }
+    await page.close();
+  });
+
   it('OPEND-7355 & OPEND-7357 browser E2E: fast provider save with loading state, friendly test error, and non-overlapping settings toasts', async (t) => {
     const chromePath = resolveChromePath();
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
@@ -355,7 +446,7 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
       await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('.otv-sc-list-item')]
         .find(el => el.textContent?.includes('Empty URL'))!.click());
       await page.waitForSelector('[data-testid="declare-model"]');
-      const needsUrl = await page.$eval('[data-testid="declare-model"]', el => (el as HTMLButtonElement).disabled);
+      assert.ok(await page.$('[data-testid="declare-model"]:disabled'));
 
       // 1. OPEND-7357: Click "测试连接" on stopped local-video provider
       await page.evaluate(() => {
@@ -683,7 +774,7 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
       assert.equal(voice.compatible?.protocol, 'openai-speech');
       assert.deepEqual(voice.supportedModes, ['text-to-speech']);
       for (const [id, protocol] of [['still', 'openai-images-edit-json'], ['sound', 'elevenlabs-sfx'],
-        ['narrator', 'openai-speech'], ['clip', 'agnes-video'], ['snapshot', '']]) {
+        ['narrator', 'openai-speech'], ['clip', 'agnes-video'], ['snapshot', 'openai-images-edit']]) {
         await click('declare-model');
         await page.type(alias, id);
         const limits = await page.$$eval(limit, fields => fields.map(field => (field as HTMLInputElement).value));
@@ -701,8 +792,8 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
       const snapshot = catalog.find(row => row.id === 'snapshot')!;
       const promoted = customModels.find(row => row.id === 'snapshot')!;
       assert.deepEqual([promoted.disabledReason, promoted.unavailableReason], [undefined, undefined]);
-      assert.deepEqual({ needsUrl, editable: snapshot.capabilities?.supportsImageEdits, available: snapshot.available !== false },
-        { needsUrl: true, editable: true, available: true });
+      assert.equal(snapshot.capabilities?.supportsImageEdits, true);
+      assert.notEqual(snapshot.available, false);
       for (const row of customModels) {
         assert.equal(row.supportedModes, undefined);
         assert.equal(row.compatible?.declared.supportedModes, undefined);

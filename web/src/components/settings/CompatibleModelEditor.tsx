@@ -1,17 +1,17 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from 'open-design-ui/button';
-import { compatibleVideoProtocol } from '@shared/compatible-provider';
+import { compatibleVideoProtocol, isManualCompatibleModel } from '@shared/compatible-provider';
 import { compatibleInputLimit, readCompatibleDeclaration } from '@shared/compatible-capabilities';
 import type { CompatibleModelDeclaration, CompatibleProtocol, ModelDescriptor, ModelModality, ProviderConfig } from '@shared/types';
 import { useI18n } from '../../store/useI18n';
 import { SelectDropdown } from '../common/SelectDropdown';
 
-const protocols: Record<ModelModality, CompatibleProtocol[]> = {
+const protocols = {
   text: ['chat-completions'],
   image: ['images', 'openai-images-edit', 'openai-images-edit-json'],
   video: ['openai-videos', 'agnes-video'],
   audio: ['openai-speech', 'elevenlabs-music', 'elevenlabs-sfx', 'openai-transcription'],
-};
+} as const satisfies Record<ModelModality, readonly CompatibleProtocol[]>;
 
 const audioTasks: Partial<Record<CompatibleProtocol, CompatibleModelDeclaration['audioTask']>> = {
   'openai-speech': 'speech', 'elevenlabs-music': 'music', 'elevenlabs-sfx': 'sound-effects',
@@ -55,15 +55,16 @@ export function CompatibleModelEditor(props: Props) {
 function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Props & { id: string }) {
   const { app, modelDeclaration: t } = useI18n();
   const saved = provider.customModels ?? [];
-  const old = saved.find(row => row.id?.trim() === id);
+  const entry = saved.find(row => row.id?.trim() === id);
+  const old = entry && isManualCompatibleModel(entry) ? entry : undefined;
   const prior = old?.compatible?.declared ?? readCompatibleDeclaration(old);
-  const snapshot = old?.compatible?.source === 'catalog';
-  const [type, setType] = useState<ModelModality>(old?.modality ?? models.find(m => m.id === id)?.modality ?? 'text');
+  const [type, setType] = useState<ModelModality>(
+    old?.modality ?? models.find(m => m.id === id)?.modality ?? entry?.modality ?? 'text');
   const [protocol, setProtocol] = useState<CompatibleProtocol | undefined>(prior.protocol);
   const showImages = type === 'image' || type === 'video';
   const showVideos = type === 'video';
   const initialLimit = (key: 'maxInputImages' | 'maxInputVideos') =>
-    String(compatibleInputLimit(snapshot ? undefined : old?.capabilities?.[key], prior[key]) ?? '');
+    String(compatibleInputLimit(old?.capabilities?.[key], prior[key]) ?? '');
   const [images, setImages] = useState(() => showImages ? initialLimit('maxInputImages') : '');
   const [videos, setVideos] = useState(() => showVideos ? initialLimit('maxInputVideos') : '');
   const limit = (label: string, value: string, change: (v: string) => void) => (
@@ -77,13 +78,16 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
   const submit = () => {
     const sameType = old?.modality === type;
     // Legacy custom entries predate compatible metadata and carry modes directly on the row.
-    const sameProtocol = sameType && (!old.compatible || old.compatible.source === 'manual') && protocol === prior.protocol;
+    const sameProtocol = sameType && protocol === prior.protocol;
     const automatic = type === 'video' ? compatibleVideoProtocol(provider.id, provider.baseUrl ?? '', id) : 'unsupported';
     const declared: CompatibleModelDeclaration = {
       ...(sameProtocol ? prior : { available: prior.available }), modality: type, protocol,
       maxInputImages: showImages && images ? Number(images) : undefined,
       maxInputVideos: showVideos && videos ? Number(videos) : undefined,
     };
+    if (sameProtocol && !old.compatible && old.supportsAudioOutput !== undefined) {
+      declared.supportsAudioOutput = old.supportsAudioOutput;
+    }
     if (type === 'image' && !sameProtocol) {
       declared.supportsImageEdits = protocol ? protocol !== 'images' : undefined;
     }
@@ -100,8 +104,8 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
       }
     }
     const row: ModelDescriptor = {
-      ...(sameType ? old : {}), id, name: old?.name || id, displayName: old?.displayName || id,
-      aliases: old?.aliases, costTier: old?.costTier ?? 'standard', available: snapshot ? prior.available : old?.available,
+      ...(sameType ? old : {}), id, name: entry?.name || id, displayName: entry?.displayName || id,
+      aliases: entry?.aliases, costTier: entry?.costTier ?? 'standard', available: old?.available,
       providerId: provider.id, providerKind: provider.kind, modality: type,
       capabilities, categories: sameProtocol ? old.categories ?? [] : [],
       supportedModes: sameProtocol ? old.supportedModes : undefined,
@@ -138,7 +142,9 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
         <div className="otv-sc-field">
           <span className="otv-sc-field-label">{t.protocol}</span>
           <SelectDropdown ariaLabel={t.protocol} testId="declaration-protocol" value={protocol ?? ''} disabled={busy}
-            options={[{ value: '', label: t.auto }, ...protocols[type].map(value => ({ value, label: value }))]}
+            options={[{ value: '', label: t.auto }, ...protocols[type].map(value => ({
+              value, shortLabel: value, label: value + ' · ' + t.protocols[value],
+            }))]}
             onValueChange={value => setProtocol(value ? value as CompatibleProtocol : undefined)} />
         </div>
         {showImages && limit(t.images, images, setImages)}
@@ -146,7 +152,7 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
       </div>
       <div className="otv-sc-connection">{invalid ? t.invalid : t.hint}</div>
       <div className="otv-sc-row-actions" style={{ justifyContent: 'flex-end' }}>
-        {old && <Button type="button" variant="secondary" size="sm" disabled={busy}
+        {entry && <Button type="button" variant="secondary" size="sm" disabled={busy}
           data-testid="remove-declaration" onClick={() => onSave(others)}>{t.remove}</Button>}
         <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onClose}>{app.cancel}</Button>
         <Button type="button" variant="primary" size="sm" disabled={!id || busy || invalid}

@@ -527,6 +527,7 @@ for (const [baseUrl, id, protocol] of [
     const node = makeNode('video', 'video', { providerId: provider.id, model: id });
     const blocked = (models?: ModelDescriptor[]) => needsProviderSetupForNode(node, SIGNED_OUT, [provider], true, models);
     assert.equal(blocked(), false);
+    assert.equal(needsProviderSetupForWorkflow([node], undefined, SIGNED_IN, [provider], true), false);
     assert.equal(blocked([{ ...model, compatible: { source: 'catalog', protocol, declared: {} } }]), false);
     assert.equal(blocked([{ ...model, available: false }]), true);
     assert.equal(blocked([{ ...model, compatible: { source: 'catalog', protocol: 'unsupported', declared: {} } }]), true);
@@ -537,3 +538,17 @@ for (const [baseUrl, id, protocol] of [
     assert.equal(blocked(), false);
   });
 }
+
+test('a cached video result neither blocks a live model nor authorizes an unlisted generic sender', () => {
+  const model: ModelDescriptor = {
+    id: 'clip', name: 'clip', displayName: 'clip', modality: 'video', providerId: 'studio',
+    providerKind: 'openai-compatible', categories: [], costTier: 'standard',
+    compatible: { source: 'catalog', protocol: 'openai-videos', declared: {} },
+  };
+  const provider: ProviderConfig = { id: 'studio', name: 'Studio', kind: 'openai-compatible', baseUrl: 'https://studio.example/v1',
+    enabled: true, hasApiKey: true, customModels: [model] };
+  const node = makeNode('video', 'video', { providerId: provider.id, model: model.id });
+  assert.equal(needsProviderSetupForNode(node, SIGNED_OUT, [provider], true), true);
+  provider.customModels = [{ ...model, available: false }];
+  assert.equal(needsProviderSetupForNode(node, SIGNED_OUT, [provider], true, [model]), false);
+});

@@ -168,7 +168,7 @@ test('manual and catalog audio declarations override a derived false but respect
   const id = 'clip';
   const [resolved] = compatibleCatalog(relay, readCompatibleCatalog([{ id, type: 'video' }]));
   const legacy = { ...resolved, compatible: { ...resolved.compatible!, audioControl: undefined } };
-  const toggle = { ...legacy, compatible: { ...legacy.compatible, declared: { audioControl: 'toggle' as const } } };
+  const toggle = { ...legacy, compatible: { ...legacy.compatible, source: 'manual' as const, declared: { audioControl: 'toggle' as const } } };
   const rows = readCompatibleCatalog([{ id, type: 'video', capabilities: { audio_control: 'toggle' } }]);
   const [manualToggle] = compatibleCatalog({ ...relay, customModels: [toggle] }, new Map());
   const [catalogToggle] = compatibleCatalog({ ...relay, customModels: [legacy] }, rows);
@@ -178,7 +178,7 @@ test('manual and catalog audio declarations override a derived false but respect
   }
   for (const disabled of [
     manual(id, 'video', { supportsAudioOutput: false }),
-    { ...resolved, compatible: { ...resolved.compatible!, declared: { supportsAudioOutput: false } } },
+    { ...resolved, compatible: { ...resolved.compatible!, source: 'manual' as const, declared: { supportsAudioOutput: false } } },
   ]) {
     const [saved] = compatibleCatalog({ ...relay, customModels: [disabled] }, rows);
     assert.equal(saved.compatible?.audioControl, 'unsupported');
@@ -274,3 +274,46 @@ test('a saved speech catalog snapshot loses its derived modes when the gateway w
     assert.equal(legacy.compatible?.protocol, 'openai-speech');
   }
 });
+
+test('manual limits use the tighter valid value across old and nested fields', () => {
+  const customModels = [manual('studio', 'video', {
+    capabilities: { maxInputImages: 8, maxInputVideos: 3 },
+    compatible: { source: 'manual', protocol: 'openai-videos', declared: { maxInputImages: 2, maxInputVideos: 0 } },
+  })];
+  const [model] = compatibleCatalog({ ...relay, customModels }, new Map());
+  assert.equal(model.compatible?.declared.maxInputImages, 2);
+  assert.equal(model.compatible?.declared.maxInputVideos, 0);
+});
+
+test('legacy audio output denials veto known speech models and explicit live speech', () => {
+  const customModels = [manual('tts-1', 'audio', { supportsAudioOutput: false })];
+  for (const rows of [new Map(), readCompatibleCatalog([{ id: 'tts-1', protocol: 'openai-speech' }])]) {
+    const [model] = compatibleCatalog({ ...relay, customModels }, rows);
+    assert.equal(model.compatible?.declared.supportsAudioOutput, false);
+    assert.equal(isModelAvailable(model), false);
+  }
+});
+
+for (const source of ['catalog', 'name', 'known', 'fallback'] as const) {
+  test(`stored ${source} results cannot grant speech or override current gateway capabilities`, () => {
+    const [voice] = compatibleCatalog(relay, readCompatibleCatalog([{ id: 'studio', protocol: 'openai-speech' }]));
+    const snapshot = { ...voice, compatible: { ...voice.compatible!, source } };
+    const channel = { ...relay, customModels: [snapshot] };
+    for (const rows of [new Map(), readCompatibleCatalog([{ id: 'studio', type: 'audio' }])]) {
+      const [withdrawn] = compatibleCatalog(channel, rows);
+      assert.equal(withdrawn.compatible?.declared.protocol, undefined);
+      assert.equal(withdrawn.compatible?.protocol, 'unsupported');
+      assert.equal(isModelAvailable(withdrawn), false);
+    }
+    const stale = { ...snapshot, available: false, disabledReason: 'obsolete', unavailableReason: 'obsolete',
+      compatible: { ...snapshot.compatible, declared: { ...snapshot.compatible.declared, available: false, maxInputImages: 0 } } };
+    const [current] = compatibleCatalog({ ...relay, customModels: [stale] },
+      readCompatibleCatalog([{ id: 'studio', type: 'video', capabilities: { max_reference_images: 3 } }]));
+    assert.equal(current.compatible?.source, 'catalog');
+    assert.equal(current.compatible?.protocol, 'openai-videos');
+    assert.equal(current.capabilities?.maxInputImages, 3);
+    assert.deepEqual(current.supportedModes, ['text-to-video', 'reference-to-video']);
+    assert.equal(isModelAvailable(current), true);
+    assert.deepEqual([current.disabledReason, current.unavailableReason], [undefined, undefined]);
+  });
+}
