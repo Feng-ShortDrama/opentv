@@ -445,20 +445,23 @@ test('OPEND-7745: dock renders concurrency-free waivers, discounted exact=false 
   await expectCost(null);
 });
 
-test('OPEND-7632: a 402 reuses the scoped dock quote, prices the full batch and drops a stale estimate', async t => {
-  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires Chrome and npm run build');
+async function openBalanceCard(t: TestContext, credits: number, batchCount: number) {
+  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+    t.skip('Requires Chrome and npm run build');
+    return;
+  }
   const { fixture, studio, url, estimates, setEstimateHandler } = await createPricingEstimateFixture(t);
   const { project, canvas } = await studio.store.createProject({ name: 'Studio' });
   await studio.store.addNode(project.id, canvas.id, {
     id: 'clip', type: 'video', position: { x: 240, y: 180 },
     data: {
-      label: 'Studio', nodeType: 'video', status: 'error', errorCode: 'insufficient_balance',
+      batchCount, label: 'Studio', nodeType: 'video', status: 'error', errorCode: 'insufficient_balance',
       model: 'opendesign:seedance-2.6', providerId: 'opendesign-account', mode: 'text-to-video',
       prompt: 'Pan across the skyline at dusk', resolution: '1080p', aspectRatio: '16:9', durationSec: 4,
     },
   });
   setEstimateHandler(body => ({
-    model: body.model, workspace_id: 'ws_plus', credits: 2001, exact: true, waiver_applied: false,
+    model: body.model, workspace_id: 'ws_plus', credits, exact: true, waiver_applied: false,
     quote_expires_at: new Date(Date.now() + 600_000).toISOString(),
   }));
   const browser = await fixture.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
@@ -474,20 +477,43 @@ test('OPEND-7632: a 402 reuses the scoped dock quote, prices the full batch and 
   const expectCost = (label: string) => page.waitForFunction(
     text => document.querySelector('.otv-dock-cost')?.textContent === text, {}, label,
   );
-  await expectCost('~$0.2001');
-  assert.match(await errorText(), /Estimated per run: \$0\.2001/);
+  await page.waitForFunction(() => document.querySelector('.otv-node-error-strip')?.textContent?.includes('$'));
+  return { page, studio, estimates, setEstimateHandler, errorText, expectCost };
+}
+
+for (const [credits, count, expectedCard, expectedDock] of [
+  [2025, 2, 'Estimated: $0.20 each · $0.41 total for 2', '~$0.41'],
+  [99, 1, 'Estimated per run: < $0.01', '< $0.01'],
+  [50, 2, 'Estimated: < $0.01 each · $0.01 total for 2', '~$0.01'],
+  [1, 4, 'Estimated: < $0.01 each · < $0.01 total for 4', '< $0.01'],
+] as const) {
+  test(`OPEND-7632: format the 402 quote after multiplying credits (${credits} × ${count})`, async t => {
+    const card = await openBalanceCard(t, credits, count);
+    if (!card) return;
+    const text = await card.errorText();
+    assert.ok(text.includes(expectedCard), text);
+    assert.equal(await card.page.$eval('.otv-dock-cost', el => el.textContent), expectedDock);
+  });
+}
+
+test('OPEND-7632: a 402 reuses the scoped dock quote, prices the full batch and drops a stale estimate', async t => {
+  const card = await openBalanceCard(t, 2001, 1);
+  if (!card) return;
+  const { page, studio, estimates, setEstimateHandler, errorText, expectCost } = card;
+  assert.match(await errorText(), /Estimated per run: \$0\.20(?!\d)/);
+  await expectCost('~$0.20');
   await page.locator('[data-testid="dock-params-btn"]').click();
   await page.locator('button.otv-seg-btn:not(.otv-chip)::-p-text(2)').click();
-  await expectCost('~$0.4002');
-  assert.match(await errorText(), /\$0\.2001 each · \$0\.4002 total for 2/);
+  await expectCost('~$0.40');
+  assert.match(await errorText(), /\$0\.20 each · \$0\.40 total for 2/);
   assert.equal(estimates.filter(body => body.model === 'seedance-2.6').length, 1);
   setEstimateHandler(body => ({
     model: body.model, workspace_id: 'ws_plus', credits: 5000, exact: true, waiver_applied: false,
     quote_expires_at: new Date(Date.now() + 1500).toISOString(),
   }));
   await page.locator('button.otv-chip::-p-text(5s)').click();
-  assert.doesNotMatch(await errorText(), /0\.2001|0\.4002/);
-  await expectCost('~$1.000');
+  assert.doesNotMatch(await errorText(), /\$0\.20|\$0\.40/);
+  await expectCost('~$1.00');
   assert.match(await errorText(), /\$0\.50 each · \$1\.00 total for 2/);
   setEstimateHandler(() => ({ credits: 2001, exact: true }));
   await page.waitForFunction(() => !document.querySelector('.otv-node-error-strip')?.textContent?.includes('$'));
@@ -500,7 +526,11 @@ test('OPEND-7632: a 402 reuses the scoped dock quote, prices the full batch and 
   t.mock.method(studio.providers, 'generateVideo', async () => {
     throw new OpenDesignMediaError('video', 402, 'Required credits: 395.', undefined, undefined, download ? 'download' : 'submit');
   });
+  // Canvas events can show the amount before the job poll releases the run button.
+  const rejected = page.waitForResponse(async response =>
+    new URL(response.url()).pathname.startsWith('/api/jobs/') && (await response.json()).job?.status === 'error');
   await page.click(run);
+  await rejected;
   await page.waitForFunction(() => document.querySelector('.otv-node-error-strip')?.textContent?.includes('395 credits'));
   assert.doesNotMatch(await errorText(), /790|\$/);
   download = true;

@@ -36,10 +36,13 @@ export function usePublishDockPrice(nodeId: string, quote?: {
   }, [publish, nodeId, quote]);
 }
 
-function dollars(credits: number) {
-  return (credits / CREDITS_PER_USD).toLocaleString('en-US', {
-    style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 4,
-  });
+const creditsPerCent = CREDITS_PER_USD / 100;
+const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+
+export function formatQuoteCredits(credits: number, prefix = '') {
+  if (credits < creditsPerCent) return '< $0.01';
+  const cents = Math.round(credits / creditsPerCent);
+  return prefix + usd.format(cents / 100);
 }
 
 export function NodeBalanceCost({ node }: { node: CanvasNode }) {
@@ -53,8 +56,8 @@ export function NodeBalanceCost({ node }: { node: CanvasNode }) {
   if (!price || price.nodeId !== node.id || price.scope !== scope || price.until <= Date.now()) return null;
   const count = node.data.batchCount ?? 1;
   if (!Number.isSafeInteger(count) || count < 1 || count > 4 || !Number.isSafeInteger(price.credits * count)) return null;
-  const unit = dollars(price.credits);
+  const unit = formatQuoteCredits(price.credits);
   return <span>{count > 1
-    ? workspace.estimatedBatch(unit, dollars(price.credits * count), count)
+    ? workspace.estimatedBatch(unit, formatQuoteCredits(price.credits * count), count)
     : workspace.estimatedRun(unit)}</span>;
 }

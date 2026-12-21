@@ -7,7 +7,7 @@ import { useI18n } from '@/store/useI18n';
 import { tvMembership } from '@/i18n/tvMembership';
 import { apiFetch } from '@/api/transport';
 import { useAppStore } from '@/store/useAppStore';
-import { usePublishDockPrice } from './NodeBalanceCost';
+import { formatQuoteCredits, usePublishDockPrice } from './NodeBalanceCost';
 import { canQuoteAudioModel } from './nodeModelAvailability';
 
 function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, canvas?: CanvasDocument) {
@@ -122,11 +122,11 @@ export function useDockCostLabel({
   if (cloud && node.type === 'video' && model?.priceUnit === '1m-tokens' && !online) return usage.unknownCost;
   // Never fall back to catalog per-output-second rates when a cloud video-conditioned node has no live estimate.
   if (cloud && !lite && !online && isVideoConditionedEstimate(node, canvas)) return '';
+  if (online?.credits) return formatQuoteCredits(online.credits * count, '~');
   const unitCost = model
     ? online?.costUsd ?? quoteModelGenerationCostUsd(model, { durationSec, resolution, charCount: promptLength })
     : modelId && computeEstimatedCostUsd(modelId, { durationSec });
   const cost = unitCost ? unitCost * count : 0;
-  if (online?.credits && (online.credits * count) % 10) return `~$${cost.toFixed(4)}`;
   if (cost) return `~$${cost < 0.001 ? Number(cost.toPrecision(3)) : cost.toFixed(3)}`;
   return '';
 }
