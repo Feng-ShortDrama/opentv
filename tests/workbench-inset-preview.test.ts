@@ -280,8 +280,6 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
     await seedCaptions(fixture);
     await openCanvas();
     const readNodes = async () => (await handle.store.getCanvas(project.id, canvas.id)).nodes;
-    const original = await readNodes();
-    assert.equal(original[0].data.editorTimeline?.clips.length, 1);
     await page.locator(editorCard + ' .otv-node-eyebrow-title').click();
     await page.waitForSelector(editorCard + '.selected');
     for (const control of [openEditor, '[data-testid="dock-open-video-editor-btn"]']) {
@@ -295,6 +293,8 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
     await page.waitForSelector(workbench, { visible: true });
     await page.keyboard.press('Escape');
     await page.waitForSelector(workbench, { hidden: true });
+    const original = await readNodes();
+    assert.equal(original[0].data.editorTimeline?.clips.length, 1);
     const saved = () => page.waitForResponse(response =>
       response.request().method() === 'PUT' && response.url().endsWith('/canvases/' + canvas.id) && response.ok(),
     );
