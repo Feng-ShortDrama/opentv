@@ -9,9 +9,7 @@ import {
   templateReferenceCount,
 } from '../../shared/account-models.ts';
 import { isArkProvider, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
-import { imageAspectRatio } from '../../shared/image-ratios.ts';
-import { compatibleImageCount } from '../../shared/compatible-image-inputs.ts';
-import { compatibleFailure, compatibleFailureCopy, compatibleFailureMessage, type CompatibleFailure } from '../../shared/compatible-failure.ts';
+import type { CompatibleFailure } from '../../shared/compatible-failure.ts';
 import {
   canonicalizeAudioRequest,
   getSpeechVoices,
@@ -95,7 +93,11 @@ export async function loadGraphModels(
           (modality === 'text' ? w.code === 'text_catalog_failed' : w.code === 'media_catalog_failed')) &&
         (!w.modality || w.modality === modality),
     );
-  const select = await loadMedia(service, providers, inputs, loadAccountCatalog ? models : undefined);
+  // Load report-only checks with the graph snapshot to keep report() synchronous during mutations.
+  const [select, { compatibleBlock }] = await Promise.all([
+    loadMedia(service, providers, inputs, loadAccountCatalog ? models : undefined),
+    import('./compatible-report.ts'),
+  ]);
   const defaults = account ? (await service.getUserSettings()).defaultModels : undefined;
 
   function bind(type: NodeType, data: Partial<CanvasNodeData>, allowAlternative = true, allowUnsupportedExternal = false) {
@@ -219,17 +221,10 @@ export async function loadGraphModels(
         const isArkAudio = type === 'audio' && isArkProvider(targetProviderId ?? '', targetProvider?.baseUrl ?? '');
         // An unavailable namesake on a relay must leave bare image/video nodes to the account catalog.
         const useAccountReport = account && type !== 'audio' && !request.providerId && !request.prefix && !isModelAvailable(media.entry);
-        if (!useAccountReport && !isArkAudio && targetProvider?.kind === 'openai-compatible' &&
-            (type === 'image' || type === 'video' || type === 'audio')) {
-          const failure = compatibleFailure({
-            provider: targetProvider, model: media.entry, modality: type, data, warnings,
-            images: compatibleImageCount(node, canvas), catalogError: media.catalogError,
-          });
-          if (failure?.code === 'missing_source') continue;
-          if (failure) {
-            const reason = (['en-US', 'zh-CN'] as const)
-              .map(locale => compatibleFailureMessage(failure, compatibleFailureCopy[locale], targetProvider.name?.trim() || targetProvider.id)).join(' ');
-            blockedNodes.push({ nodeId: id, label: data.label, modality: type, failure, reason });
+        if (!useAccountReport && !isArkAudio && targetProvider?.kind === 'openai-compatible') {
+          const issue = compatibleBlock(node, canvas, targetProvider, media.entry, warnings, media.catalogError, project);
+          if (issue) {
+            blockedNodes.push(issue);
             continue;
           }
           // A retained key-only disable may have cleared since discovery.

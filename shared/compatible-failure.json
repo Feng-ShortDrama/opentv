@@ -1,8 +1,5 @@
 {
   "zh-CN": {
-    "unconfirmed": "尚未确认当前模型支持参考图编辑。请在设置中确认编辑协议。",
-    "missing_endpoint": "当前渠道没有可用于此任务的接口。",
-    "editing_unsupported": "当前模型不支持参考图编辑。",
     "missing_source": "请上传或连接原图。",
     "disabled": "{name} 渠道或所选模型已停用，请在设置中检查。",
     "missing_key": "请在设置中配置 {name} API Key。",
@@ -13,9 +10,6 @@
     "single_image": "当前模型最多支持 1 张输入图片。"
   },
   "en-US": {
-    "unconfirmed": "Reference image editing is unconfirmed for this model. Check the editing protocol in Settings.",
-    "missing_endpoint": "This provider has no available endpoint for this task.",
-    "editing_unsupported": "This model does not support reference image editing.",
     "missing_source": "Upload or connect a source image.",
     "disabled": "{name} or the selected model is disabled. Check Settings.",
     "missing_key": "Configure the {name} API key in Settings.",

@@ -1,4 +1,5 @@
 import { arkImageFeatures, compatibleImageSpec } from './ark-image.ts';
+import { editCopy, editFailure } from './compatible-edit.ts';
 import copy from './compatible-failure.json' with { type: 'json' };
 import { compatibleVideoProtocol, isArkProvider, requiresCompatibleKey } from './compatible-provider.ts';
 import { canonicalizeAudioRequest, canonicalizeImageMode, canonicalizeVideoMode } from './model-capabilities.ts';
@@ -10,26 +11,16 @@ export type CompatibleFailure =
   | { code: 'unconfirmed' | 'missing_endpoint' | 'editing_unsupported' | 'missing_source'
       | 'disabled' | 'missing_key' | 'stale_catalog' | 'unsupported_spec' };
 
-export const compatibleFailureCopy = { ...copy, 'ja-JP': copy['en-US'], 'ko-KR': copy['en-US'] };
+export const compatibleFailureCopy = {
+  'en-US': { ...editCopy['en-US'], ...copy['en-US'] },
+  'zh-CN': { ...editCopy['zh-CN'], ...copy['zh-CN'] },
+};
 
-export function compatibleFailureMessage(failure: CompatibleFailure, messages: typeof copy['en-US'], name = '') {
+export function compatibleFailureMessage(failure: CompatibleFailure, messages: typeof compatibleFailureCopy['en-US'], name = '') {
   if (failure.code === 'image_limit') return failure.limit === 1 ? messages.single_image
     : messages.image_limit.replace('{limit}', String(failure.limit));
   if (failure.code === 'unsupported_scale') return messages.unsupported_scale.replace('{scale}', String(failure.scale));
   return messages[failure.code].replace('{name}', () => name);
-}
-
-// Only the resolved protocol is authoritative. An unknown alias can claim edits
-// in /models without having a sender configured for it.
-export function editFailure(model: ModelDescriptor): CompatibleFailure {
-  const info = model.compatible;
-  const declared = info?.declared;
-  if (declared?.supportsImageEdits === false || declared?.supportsReferenceImages === false ||
-      declared?.maxInputImages === 0 || info?.protocol === 'ark-images') return { code: 'editing_unsupported' };
-  if (info?.source === 'manual' || info?.source === 'known' || info?.protocol?.startsWith('openai-images-edit')) {
-    return { code: 'missing_endpoint' };
-  }
-  return { code: 'unconfirmed' };
 }
 
 // These messages are produced by catalog discovery before a key is saved.

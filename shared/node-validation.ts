@@ -6,7 +6,7 @@ import { BRAND } from './brand.ts';
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
 import { hasAnySelectedPreset } from './node-presets.ts';
 import { getFrameReferenceConflictModel, isModelAvailable, matchOpenDesignModel, modelMatchesMediaMode } from './model-capabilities.ts';
-import { compatibleFailureCopy, compatibleFailureMessage, editFailure } from './compatible-failure.ts';
+import { editCopy, editFailure } from './compatible-edit.ts';
 import { isSeedanceModel } from './compatible-provider.ts';
 import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscaleSpec } from './model-presets.ts';
 import {
@@ -404,7 +404,7 @@ export function imageReferenceModelError(
 ): string | undefined {
   if (model.modality !== 'image' || normalizeImageMode(mode, model.id) === 'upscale') return;
   const textOnly = model.supportedModes?.length === 1 && model.supportedModes[0] === 'text-to-image' && !model.supportsReferenceImages;
-  if (model.compatible && (textOnly || model.capabilities?.supportsImageEdits === false)) return compatibleFailureMessage(editFailure(model), compatibleFailureCopy[locale]);
+  if (model.compatible && (textOnly || model.capabilities?.supportsImageEdits === false)) return editCopy[locale][editFailure(model).code];
   if (textOnly) return validationMessage('image_reference_model_conflict', locale);
 }
 
