@@ -21,7 +21,13 @@ async function openCanvas(t: TestContext, scene: 'stage3d' | 'preview' | 'pair' 
   }) : undefined;
   await store.addNode(project.id, canvas.id, {
     id: 'first', type: scene === 'stage3d' ? 'stage3d' : 'editor', position: { x: 100, y: 160 },
-    data: { label: 'First', ...(output && { outputAssets: [output], status: 'completed' }) },
+    data: { label: 'First', ...(output && {
+      outputAssets: [output], status: 'completed', editorTimeline: {
+        aspectRatio: '16:9', fps: 24, resolution: '720p', subtitles: [], burnSubtitles: false,
+        clips: [{ id: 'clip', track: 'video', kind: 'video', assetPath: output.relativePath,
+          label: 'Preview', startSec: 0, durationSec: 1 }],
+      },
+    }) },
   });
   if (scene === 'pair') {
     await store.addNode(project.id, canvas.id, {
@@ -41,10 +47,12 @@ async function openCanvas(t: TestContext, scene: 'stage3d' | 'preview' | 'pair' 
   }
   const expectPreserved = async () => {
     const ids = scene === 'pair' ? ['first', 'second'] : ['first'];
+    assert.equal(await page.evaluate(() =>
+      (window as Window & { flushCanvasSaves?: () => Promise<boolean> }).flushCanvasSaves?.()), true);
     const selected = await page.$$eval('.react-flow__node.selected', nodes =>
       nodes.map(n => n.getAttribute('data-id')).sort());
-    assert.deepEqual(selected, ids);
     assert.deepEqual((await store.getCanvas(project.id, canvas.id)).nodes.map(n => n.id), ids);
+    assert.deepEqual(selected, ids);
   };
   return { page, first, expectPreserved };
 }
@@ -151,4 +159,115 @@ test('video editor deletion keys preserve the canvas selection rectangle', async
   await page.waitForSelector(workbench, { hidden: true });
   await expectPreserved();
   assert.ok(await page.$(selection), 'The box selection must remain active');
+});
+
+test('Delete and Backspace on a focused canvas subbar button leave the node intact', async t => {
+  const fixture = await openCanvas(t, 'editor');
+  if (!fixture) return;
+  const { page, expectPreserved } = fixture;
+  const button = '[data-testid="canvas-subbar-more-btn"]';
+  await page.focus(button);
+  assert.ok(await page.$eval(button, el => el === document.activeElement));
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Backspace');
+  await expectPreserved();
+});
+
+test('file preview protects the selected node when focus returns to the document', async t => {
+  const fixture = await openCanvas(t, 'editor');
+  if (!fixture) return;
+  const { page, expectPreserved } = fixture;
+  await page.$eval('[data-testid="agent-file-input"]', input => {
+    const files = new DataTransfer();
+    files.items.add(new File(['Notes'], 'notes.txt', { type: 'text/plain' }));
+    (input as HTMLInputElement).files = files.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.locator('.otv-att-chip-main').click();
+  await page.waitForSelector('.otv-file-modal', { visible: true });
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  assert.ok(await page.evaluate(() => document.activeElement === document.body));
+  await expectPreserved();
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Backspace');
+  await expectPreserved();
+});
+
+test('an open agent model picker protects the selection even with focus on the canvas', async t => {
+  const fixture = await openCanvas(t, 'editor');
+  if (!fixture) return;
+  const { page, first, expectPreserved } = fixture;
+  await page.locator('[data-testid="agent-composer-model-picker"]').click();
+  const picker = '.otv-picker-popover[role="dialog"]';
+  await page.waitForSelector(picker, { visible: true });
+  await page.focus(first);
+  assert.ok(await page.$eval(first, el => el === document.activeElement));
+  await expectPreserved();
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Backspace');
+  assert.ok(await page.$(picker));
+  await expectPreserved();
+});
+
+test('previewing a cut protects the selected clip from Delete and Backspace', async t => {
+  const fixture = await openCanvas(t, 'preview');
+  if (!fixture) return;
+  const { page, first, expectPreserved } = fixture;
+  await page.locator(first + ' [data-testid="open-video-editor-btn"]').click();
+  await page.locator('.otv-ve-clip-video').click();
+  const selected = '.otv-ve-clip-video.is-selected';
+  await page.waitForSelector(selected);
+  await page.locator('::-p-aria(Preview Cut[role="button"])').click();
+  await page.waitForSelector('video.otv-lightbox-media', { visible: true });
+  assert.ok(await page.$(selected));
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Backspace');
+  assert.ok(await page.$('.otv-ve-clip-video'), 'The clip behind the media preview must not be deleted');
+  assert.ok(await page.$(selected), 'The clip behind the media preview must remain selected');
+  await expectPreserved();
+});
+
+test('focused canvas comboboxes, sliders and tabs keep their deletion keys', async t => {
+  const fixture = await openCanvas(t, 'editor');
+  if (!fixture) return;
+  const { page, expectPreserved } = fixture;
+  for (const role of ['combobox', 'slider', 'tab']) {
+    const widget = await page.evaluateHandle(name => {
+      const el = document.createElement('div');
+      el.setAttribute('role', name);
+      el.tabIndex = 0;
+      document.querySelector('.react-flow')!.append(el);
+      el.focus();
+      return el;
+    }, role);
+    assert.ok(await widget.evaluate(el => el === document.activeElement), role);
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('Backspace');
+    await expectPreserved();
+    await widget.evaluate(el => el.remove());
+  }
+});
+
+test('only visible dialogs block deletion when focus is on the canvas', async t => {
+  const fixture = await openCanvas(t, 'editor');
+  if (!fixture) return;
+  const { page, first, expectPreserved } = fixture;
+  await page.focus(first);
+  for (const kind of ['aria-modal', 'alertdialog', 'dialog']) {
+    const overlay = await page.evaluateHandle((name): HTMLElement => {
+      const el = document.createElement(name === 'dialog' ? 'dialog' : 'div');
+      if (el instanceof HTMLDialogElement) el.open = true;
+      else if (name === 'aria-modal') el.setAttribute(name, 'true');
+      else el.setAttribute('role', name);
+      document.body.append(el);
+      return el;
+    }, kind);
+    assert.ok(await page.$eval(first, el => el === document.activeElement));
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('Backspace');
+    await expectPreserved();
+    await overlay.evaluate(el => { el.style.visibility = 'hidden'; });
+  }
+  await page.keyboard.press('Delete');
+  await page.waitForSelector(first, { hidden: true });
 });

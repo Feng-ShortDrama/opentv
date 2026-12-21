@@ -3,16 +3,19 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { compatibleCatalog, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
 import { buildWorkspacePath } from '../web/src/router/paths.ts';
 import { makeValidPng } from './fixtures/media.ts';
 import { createServer } from './fixtures/server.ts';
 import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
 
-test('Runway review explains how to fix an unsupported aspect ratio without offering a different model', async t => {
+async function openReviewFixture(t: TestContext) {
   const executablePath = resolveChromeBinary();
-  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires Chrome and built web/dist');
+  if (!executablePath || !existsSync('web/dist/index.html')) {
+    t.skip('Requires Chrome and built web/dist');
+    return;
+  }
   const home = await mkdtemp(path.join(tmpdir(), 'runway-review-'));
   const env = t.mock.property(process, 'env');
   env.env = { PATH: env.env.PATH, SystemRoot: env.env.SystemRoot, NODE_TEST_CONTEXT: env.env.NODE_TEST_CONTEXT,
@@ -42,6 +45,13 @@ test('Runway review explains how to fix an unsupported aspect ratio without offe
   } });
   const { url } = await studio.listen(0, '127.0.0.1');
   const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
+  return { browser, url, project, canvas, store, submit };
+}
+
+test('Runway review explains how to fix an unsupported aspect ratio without offering a different model', async t => {
+  const fixture = await openReviewFixture(t);
+  if (!fixture) return;
+  const { browser, url, project, canvas, submit } = fixture;
   for (const [locale, hint] of [['zh-CN', /画幅比.*16:9.*9:16/], ['en-US', /aspect ratio.*16:9.*9:16/i]] as const) {
     const page = await browser.newPage();
     await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id) + '?lang=' + locale);
@@ -53,5 +63,34 @@ test('Runway review explains how to fix an unsupported aspect ratio without offe
     assert.ok(await page.$eval('[data-testid="review-run"]', el => (el as HTMLButtonElement).disabled));
     await page.close();
   }
+  assert.equal(submit.mock.callCount(), 0);
+});
+
+test('run review protects the selected node from Delete and Backspace', async t => {
+  const fixture = await openReviewFixture(t);
+  if (!fixture) return;
+  const { browser, url, project, canvas, store, submit } = fixture;
+  // Keep the unsupported video settings untouched while selecting a different node.
+  const { node } = await store.addNode(project.id, canvas.id, {
+    type: 'text', position: { x: 700, y: 100 }, data: { label: 'Notes', prompt: 'Waves' },
+  });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(12_000);
+  await page.setViewport({ width: 1600, height: 960 });
+  await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id));
+  await page.locator('.react-flow__node[data-id="' + node.id + '"] .otv-node-eyebrow-title').click();
+  const selected = '.react-flow__node.selected[data-id="' + node.id + '"]';
+  await page.waitForSelector(selected);
+  await page.locator('.otv-bar-run-btn').click();
+  const cancel = '[data-testid="review-cancel"]';
+  await page.waitForSelector(cancel, { visible: true });
+  await page.focus(cancel);
+  assert.ok(await page.$(selected));
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Backspace');
+  assert.equal(await page.evaluate(() =>
+    (window as Window & { flushCanvasSaves?: () => Promise<boolean> }).flushCanvasSaves?.()), true);
+  assert.equal((await store.getCanvas(project.id, canvas.id)).nodes.length, 2);
+  assert.ok(await page.$(selected));
   assert.equal(submit.mock.callCount(), 0);
 });

@@ -105,6 +105,7 @@ import {
 import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
+import { canDeleteCanvasSelection, isCanvasControl } from './canvasDeletion';
 import { RunReviewDialog } from './RunReviewDialog';
 import { resolveUnsupportedMediaFallback, templateReferenceCount } from '@shared/account-models';
 import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
@@ -2028,13 +2029,7 @@ const CanvasInner: React.FC = () => {
         onDrop={handleCanvasDrop}
         onKeyDown={(event) => {
           if (event.key !== 'Delete' && event.key !== 'Backspace') return;
-          // React Flow listens on document even when a control already handled the key.
-          const target = event.target;
-          const control = target instanceof Element && target.closest(
-            'button, a[href], video[controls], audio[controls], [role="button"], [role="textbox"], ' +
-            '[role="menuitem"], [role="option"], [role="dialog"]',
-          );
-          if (isEditableTarget(target) || control) event.stopPropagation();
+          if (isCanvasControl(event.target)) event.stopPropagation();
         }}
         onDoubleClick={(e) => {
           const el = e.target as HTMLElement;
@@ -2105,7 +2100,7 @@ const CanvasInner: React.FC = () => {
           connectionDragThreshold={5}
           deleteKeyCode={checkingDraft ? null : ['Backspace', 'Delete']}
           // Keep listening for keyup when Enter opens the editor so the next canvas shortcut works.
-          onBeforeDelete={async () => !isModalOpen() && !useAppStore.getState().confirmation}
+          onBeforeDelete={async () => canDeleteCanvasSelection(stageRef.current, useAppStore.getState())}
           onPaneClick={(e) => {
             dismissCanvasMenus();
             selectNode(null);
