@@ -32,7 +32,7 @@ import {
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
 import type { WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
-import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
+import { checkBrowserLoginOnce, loginFailure, pollBrowserLogin, shareLogin } from './login-poll';
 declare const __OPENTV_MOUNTED__: boolean;
 const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 import { readLastAgentSelection, writeLastAgentSelection, type RememberedAgentSelection } from '../utils/agentSelectionMemory';
@@ -786,7 +786,7 @@ export interface AppState extends ConfirmationState {
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   loginPolling: boolean;
-  loginNotice?: 'starting' | 'pending' | LoginError;
+  loginNotice?: 'starting' | 'pending' | 'create_failed' | LoginError;
   cancelLogin: (restart?: boolean) => Promise<void>;
   dismissLoginNotice: () => void;
   retryLogin: () => Promise<boolean>;
@@ -1619,7 +1619,7 @@ function createAppStore(
           set({ accountStatus: status, billing: summary, loginNotice: 'pending' });
         },
         onIncomplete: ({ summary, ...status }) => {
-          set(state => ({ ...accountUpdate(state, status), billing: summary, loginIncomplete: true, loginNotice: status.loginError ?? 'runtime' }));
+          set(state => ({ ...accountUpdate(state, status), billing: summary, loginIncomplete: true, loginNotice: loginFailure(status) }));
         },
         onSignedIn: async ({ summary, ...status }) => {
           set(state => ({ ...accountUpdate(state, status), billing: summary }));
@@ -3888,7 +3888,7 @@ function createAppStore(
     if (restart) await get().loginOpenDesign({ hookId: lastLoginHook });
   },
 
-  loginOpenDesign: async (opts) => {
+  loginOpenDesign: shareLogin<Parameters<AppState['loginOpenDesign']>[0]>(get, async (opts) => {
     if (!capabilities.auth?.login) return false;
     const localLogin = !mountedBuild && get().standalone;
     const hookId: OpenTvHookId = opts?.hookId ?? 'settings_account_signin';
@@ -3939,13 +3939,13 @@ function createAppStore(
         void get().refreshModels();
       }
       if (localLogin && (accountStatus.loginError || accountStatus.error || !accountStatus.connectorInstalled)) {
-        set({ loginNotice: accountStatus.loginError ?? (accountStatus.connectorInstalled ? 'runtime' : 'vela_binary_missing'), loginIncomplete: true });
+        set({ loginNotice: loginFailure(accountStatus), loginIncomplete: true });
         return false;
       }
       startLoginPoll(accountStatus, attempt);
     }
     return started;
-  },
+  }),
 
   logoutOpenDesign: async () => {
     if (!capabilities.auth?.logout) return;
