@@ -2030,10 +2030,11 @@ const CanvasInner: React.FC = () => {
           if (event.key !== 'Delete' && event.key !== 'Backspace') return;
           // React Flow listens on document even when a control already handled the key.
           const target = event.target;
-          if (isEditableTarget(target) || (target instanceof Element &&
-            target.closest('button, [role="button"], [role="textbox"]'))) {
-            event.stopPropagation();
-          }
+          const control = target instanceof Element && target.closest(
+            'button, a[href], video[controls], audio[controls], [role="button"], [role="textbox"], ' +
+            '[role="menuitem"], [role="option"], [role="dialog"]',
+          );
+          if (isEditableTarget(target) || control) event.stopPropagation();
         }}
         onDoubleClick={(e) => {
           const el = e.target as HTMLElement;
@@ -2104,7 +2105,7 @@ const CanvasInner: React.FC = () => {
           connectionDragThreshold={5}
           deleteKeyCode={checkingDraft ? null : ['Backspace', 'Delete']}
           // Keep listening for keyup when Enter opens the editor so the next canvas shortcut works.
-          onBeforeDelete={async () => useAppStore.getState().modal?.kind !== 'video-editor'}
+          onBeforeDelete={async () => !isModalOpen() && !useAppStore.getState().confirmation}
           onPaneClick={(e) => {
             dismissCanvasMenus();
             selectNode(null);
