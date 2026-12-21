@@ -1,7 +1,8 @@
 import { compatibleImageCount } from '../../../../shared/compatible-image-inputs.ts';
 import { customGptSize } from '../../../../shared/image-ratios.ts';
 import {
-  canonicalizeImageMode, getAllowedAspectRatios, getAllowedDurations, getAllowedResolutions, reconcileNodeParamsForModel,
+  canonicalizeImageMode, findResolutionMatch, getAllowedAspectRatios, getAllowedDurations, getAllowedResolutions,
+  reconcileNodeParamsForModel,
 } from '../../../../shared/model-capabilities.ts';
 import type { CanvasDocument, CanvasNode, ModelDescriptor, StoryEntity } from '../../../../shared/types.ts';
 
@@ -21,10 +22,17 @@ export function dockSpecChoices(node: CanvasNode, model?: ModelDescriptor, canva
 }
 
 export function reconcileDockSelection(node: CanvasNode, model?: ModelDescriptor, effectiveModel?: ModelDescriptor,
-  canvas?: CanvasDocument, entities?: StoryEntity[]) {
-  const { data } = node;
-  const { specMode } = dockSpecChoices(node, model, canvas, entities);
-  const patch = reconcileNodeParamsForModel(node.type, { ...data, mode: specMode }, model);
+  data = node.data, canvas?: CanvasDocument, entities?: StoryEntity[]) {
+  const { specMode, allowedResolutions } = dockSpecChoices({ ...node, data }, model, canvas, entities);
+  const params = { ...data, mode: specMode };
+  // Only an explicit model or ratio change can replace a stale tier. Loading or attaching a source keeps it visible.
+  const changed = model?.id !== effectiveModel?.id || model?.providerId !== effectiveModel?.providerId ||
+    data.aspectRatio !== node.data.aspectRatio;
+  if (node.type === 'image' && model?.capabilities?.strictImageSize && changed && allowedResolutions.length &&
+      !findResolutionMatch(allowedResolutions, data.resolution)) {
+    params.resolution = undefined;
+  }
+  const patch = reconcileNodeParamsForModel(node.type, params, model);
   // Keep saved settings visible until the user switches models, chooses replacements or confirms a run.
   if (node.type === 'video' && model?.providerKind === 'opendesign-account' && model.id === effectiveModel?.id) {
     if (data.durationSec !== undefined) delete patch.durationSec;

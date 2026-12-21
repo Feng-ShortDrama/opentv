@@ -202,11 +202,42 @@ test('switching models selects the target edit tier immediately when references 
       model: target.id, providerId: target.providerId },
   };
   assert.equal(reconcileDockSelection(node, target, previous).resolution, '1K');
+  node.data.resolution = '1K';
+  assert.deepEqual(reconcileDockSelection(node, target, previous), {});
   node.data.inputAssets = [{ id: 'ref', kind: 'image', relativePath: 'a.png', name: 'a.png', createdAt: '' }];
+  assert.deepEqual(reconcileDockSelection(node, target, target), {});
+  assert.equal(reconcileDockSelection(node, target, { ...target, providerId: 'other' }).resolution, '2K');
+  assert.equal(reconcileDockSelection(node, target, previous, { ...node.data, resolution: undefined }).resolution, '2K');
   const patch = reconcileDockSelection(node, target, previous);
   assert.deepEqual(patch, { resolution: '2K' });
   assert.deepEqual(compatibleImageSpec(relay.providerId, relay.baseUrl, target, { ...node.data, ...patch }, 1),
     { edit: 'multipart', size: '2816x1584' });
+});
+
+test('changing a fixed or auto ratio replaces only an incompatible tier on the same model', () => {
+  const [entry] = compatibleCatalog(relay, readCompatibleCatalog([{ id: model, capabilities: { profiles: {
+    generations: { profiles: [
+      { aspect_ratio: '1:1', resolution: '1K' }, { aspect_ratio: '16:9', resolution: '2K' },
+      { aspect_ratio: '9:16', resolution: '1K' }, { aspect_ratio: '9:16', resolution: '2K' },
+    ] },
+    edits: { profiles: [{ aspect_ratio: '16:9', resolution: '4K' }] },
+  } } }]));
+  const node: CanvasNode = {
+    id: 'shot', type: 'image', position: { x: 0, y: 0 },
+    data: { nodeType: 'image', status: 'idle', label: 'shot', mode: 'text-to-image',
+      model: entry.id, providerId: entry.providerId, aspectRatio: '1:1', resolution: '1K' },
+  };
+  const select = (aspectRatio: CanvasNode['data']['aspectRatio']) =>
+    reconcileDockSelection(node, entry, entry, { ...node.data, aspectRatio });
+  assert.deepEqual(select('16:9'), { resolution: '2K' });
+  node.data.aspectRatio = 'auto';
+  assert.deepEqual(select('16:9'), { resolution: '2K' });
+  node.data.resolution = '2K';
+  assert.deepEqual(select('9:16'), {});
+  node.data.inputAssets = [{ id: 'ref', kind: 'image', relativePath: 'a.png', name: 'a.png', createdAt: '' }];
+  assert.deepEqual(select('16:9'), { resolution: '4K' });
+  node.data.aspectRatio = '16:9';
+  assert.deepEqual(select('16:9'), {});
 });
 
 test('GPT defaults are normalized and stale tiers fall back only when no resolution was requested', () => {

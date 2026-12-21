@@ -1127,7 +1127,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   });
 
   function reconcileDockParams(data: CanvasNode['data'], model?: ModelDescriptor) {
-    return reconcileDockSelection({ ...node, data }, model, effectiveModel, canvas, activeProjectEntities);
+    return reconcileDockSelection(node, model, effectiveModel, data, canvas, activeProjectEntities);
   }
 
   useEffect(() => {
