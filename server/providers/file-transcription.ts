@@ -31,7 +31,8 @@ function transcriptionModels(data: unknown[], custom: ModelDescriptor[], dedicat
       supported.add(id);
     }
   }
-  for (const model of custom.filter(isManualCompatibleModel)) {
+  for (const model of custom) {
+    if (!model || typeof model.id !== 'string' || !isManualCompatibleModel(model)) continue;
     const id = model.id.trim();
     const claim = model.compatible?.declared ?? readCompatibleDeclaration(model);
     if (model.available === false || model.modality !== 'audio' || !permits(claim) ||

@@ -21,6 +21,7 @@ export default function FileTranscription({ onClose, onInsert }: { onClose: () =
   const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
   const [providerId, setProviderId] = useState('');
+  const [attempt, setAttempt] = useState(0);
   const [target, setTarget] = useState<TranscriptionTarget | null>();
   const [model, setModel] = useState('');
   const [error, setError] = useState('');
@@ -38,13 +39,21 @@ export default function FileTranscription({ onClose, onInsert }: { onClose: () =
       if (!controller.signal.aborted) setTarget(null);
     });
     return () => controller.abort();
-  }, [providerId]);
+  }, [providerId, attempt]);
 
   const choice = target?.models.find(item => item.id === model);
   const loading = !!providerId && target === undefined;
   const selected = providers.find(p => p.id === providerId);
   const stale = target && (!selected || target.name !== selected.name || target.host !== transcriptionBase(selected)?.host);
+  const models = stale ? undefined : target?.models;
   const ready = file && target && choice && !stale;
+  function retryDiscovery() {
+    if (stale) void useAppStore.getState().refreshProviders();
+    setTarget(undefined);
+    setModel('');
+    setAttempt(previous => previous + 1);
+  }
+
   async function submit() {
     if (!ready || pending.current) return;
     const controller = new AbortController();
@@ -117,11 +126,15 @@ export default function FileTranscription({ onClose, onInsert }: { onClose: () =
         </div>
         <div className="otv-form-stack">
           {t.model}
-          <SelectDropdown value={model} options={target?.models.map(m => ({ value: m.id, label: m.id })) ?? []}
-            testId="transcription-model" ariaLabel={t.model} disabled={busy || !target?.models.length}
+          <SelectDropdown value={stale ? '' : model} options={models?.map(m => ({ value: m.id, label: m.id })) ?? []}
+            testId="transcription-model" ariaLabel={t.model} disabled={busy || !models?.length}
             placeholder={loading ? app.loading : t.selectModel} onValueChange={setModel} />
-          {(target === null || stale) && <span role="alert">{t.unavailable}</span>}
-          {target?.models.length === 0 && <span role="status">{t.empty}</span>}
+          {(target === null || stale) && <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
+            <span role="alert">{t.unavailable}</span>
+            <Button type="button" variant="secondary" size="sm" data-testid="transcription-retry"
+              disabled={busy || !channels.some(channel => channel.value === providerId)} onClick={retryDiscovery}>{t.retry}</Button>
+          </div>}
+          {models?.length === 0 && <span role="status">{t.empty}</span>}
         </div>
         {ready && <div role="status" style={{
           background: 'var(--otv-inset)', borderRadius: 'var(--otv-radius-sm)', padding: 'var(--od-space-12)',

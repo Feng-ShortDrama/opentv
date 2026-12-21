@@ -90,6 +90,22 @@ test('conflicting output or task metadata still vetoes a transcription alias reg
   }
 });
 
+test('malformed persisted custom model IDs do not interrupt discovery or confirmation', async t => {
+  const { service, posts } = await fixture(t);
+  const customModels = [{ ...alias, id: undefined }, { ...alias, id: 42 }, alias] as ModelDescriptor[];
+  await service.upsertProvider({ id: providerId, customModels });
+  const reopened = new ProviderService(service.configPath);
+  const { models } = await transcriptionTarget(reopened, providerId, signal);
+  assert.deepEqual(models.map(m => m.id), [model, alias.id]);
+  await reopened.upsertProvider({ id: providerId, customModels: [null, ...customModels] as ModelDescriptor[] });
+  const refreshed = await transcriptionTarget(reopened, providerId, signal);
+  assert.deepEqual(refreshed.models.map(m => m.id), [model, alias.id]);
+  await transcribeFile(reopened, audio(), {
+    ...refreshed, model: alias.id, binding: refreshed.models[1].binding, kind: 'audio', count: 1,
+  }, signal, async () => {});
+  assert.equal(posts.length, 1);
+});
+
 test('legacy mode spellings and empty catalog modes preserve only supported transcription choices', async t => {
   const { service, upstream } = await fixture(t);
   await service.upsertProvider({ id: providerId, customModels: [
