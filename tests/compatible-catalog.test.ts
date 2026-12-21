@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compatibleCatalog, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
+import { listCompatibleModels } from '../server/providers/compatible.ts';
 import { compatibleImageSpec } from '../shared/ark-image.ts';
 import { isModelAvailable, modelMatchesMediaMode, openDesignModelSupportsRequest } from '../shared/model-capabilities.ts';
 import type { ModelDescriptor, ModelModality } from '../shared/types.ts';
@@ -317,3 +318,18 @@ for (const source of ['catalog', 'name', 'known', 'fallback'] as const) {
     assert.deepEqual([current.disabledReason, current.unavailableReason], [undefined, undefined]);
   });
 }
+
+test('nested Agnes IDs on a relay require an explicit OpenAI video protocol', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [
+    { id: 'vendor/agnes-video-2.5', type: 'video' },
+    { id: 'vendor/agnes-video-2.5-flash', type: 'video', protocol: 'openai-videos' },
+  ] }));
+  const rows = await listCompatibleModels({ ...relay, apiKey: 'mock', preview: true });
+  assert.deepEqual(rows.map(isModelAvailable), [false, true]);
+  const customModels = [manual(rows[0].id, 'video'), manual(rows[1].id, 'video', {
+    compatible: { source: 'manual', protocol: 'openai-videos', declared: { protocol: 'openai-videos' } },
+  })];
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+  const saved = await listCompatibleModels({ ...relay, customModels, apiKey: 'mock', preview: true });
+  assert.deepEqual(saved.map(isModelAvailable), [false, true]);
+});

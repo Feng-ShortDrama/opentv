@@ -3,7 +3,9 @@ import { submitVideoOnce, type VideoSubmissions } from '../server/providers/vide
 import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nodeModelAvailability.ts';
 import { reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
 import { estimateModelSeconds, getVideoAudioCapability } from '../shared/model-presentation.ts';
-import { listCompatibleModels } from '../server/providers/compatible.ts';
+import { compatibleCatalog, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
+import { generateAgnesVideo } from '../server/providers/agnes-video.ts';
+import { generateArkVideo, listCompatibleModels } from '../server/providers/compatible.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -487,4 +489,144 @@ test('a 200 response with no job ID reports sanitized terminal details and stops
       return true;
     });
   }
+});
+
+test('status redirects close their response without following the target or retrying the lookup', async t => {
+  let calls = 0;
+  let cancelled = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    if (++calls > 1) throw new Error('unexpected second lookup');
+    if (init.redirect === 'error') throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
+    return new Response(new ReadableStream({ cancel() { cancelled++; } }), {
+      status: 307, headers: { location: 'https://another.invalid' },
+    });
+  });
+  await assert.rejects(lookupVideoJob('https://studio.invalid/videos/id', undefined, AbortSignal.timeout(1000), 1, 100, async () => 'ok'), /307/);
+  assert.equal(calls, 1);
+  assert.equal(cancelled, 1);
+});
+
+test('status lookups stop on certificate and protocol failures', async t => {
+  const errors = [
+    ...['CERT_HAS_EXPIRED', 'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_TLS_CERT_ALTNAME_INVALID']
+      .map(code => Object.assign(new Error(), { code })),
+    new Error('unexpected redirect'), new Error('bad port'),
+  ];
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    const cause = errors[calls++];
+    if (!cause) throw new Error('unexpected second lookup');
+    throw new TypeError('fetch failed', { cause });
+  });
+  for (const cause of errors) {
+    await assert.rejects(lookupVideoJob(options.baseUrl, undefined, AbortSignal.timeout(1000), 1, 100, async () => 'ok'),
+      (error: unknown) => error instanceof TypeError && error.cause === cause);
+  }
+  assert.equal(calls, errors.length);
+});
+
+test('a concurrent submission waiter can cancel without stopping the original order', async () => {
+  const tasks: VideoSubmissions = new Map();
+  const order = Promise.withResolvers<string>();
+  const controller = new AbortController();
+  let posts = 0;
+  const run = (signal?: AbortSignal) => submitVideoOnce(tasks, { ...options, idempotencyKey: 'pending', signal },
+    'openai-videos', 'body', async () => { posts++; return order.promise; });
+  const first = run();
+  const second = run(controller.signal);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  controller.abort();
+  order.resolve('receipt');
+  await assert.rejects(second, { name: 'AbortError' });
+  assert.equal(await first, 'receipt');
+  assert.equal(posts, 1);
+});
+
+test('all waiting callers learn of a definite submission rejection', async () => {
+  const tasks: VideoSubmissions = new Map();
+  const release = Promise.withResolvers<void>();
+  const notices: number[] = [];
+  let posts = 0;
+  const run = (caller: number) => submitVideoOnce(tasks,
+    { ...options, idempotencyKey: 'denied', onDispatchRejected: () => notices.push(caller) }, 'openai-videos', 'body',
+    async rejected => { posts++; await release.promise; rejected(); throw new Error('denied'); });
+  const pending = Promise.all([assert.rejects(run(1), /denied/), assert.rejects(run(2), /denied/)]);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  release.resolve();
+  await pending;
+  assert.equal(posts, 1);
+  assert.deepEqual(notices.sort(), [1, 2]);
+});
+
+test('a timed-out submission body reports TimeoutError and retains the unknown receipt', async t => {
+  const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => originalTimeout(ms === 60_000 ? 5 : ms));
+  const tasks: VideoSubmissions = new Map();
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    calls++;
+    return new Response(new ReadableStream({
+      start(controller) {
+        const timer = setTimeout(() => controller.close(), 500);
+        init.signal?.addEventListener('abort', () => { clearTimeout(timer); controller.error(new Error('body closed')); }, { once: true });
+      },
+    }));
+  });
+  const submit = () => generateOpenAIVideo({ ...options, idempotencyKey: 'timeout' }, tasks);
+  await assert.rejects(submit(), { name: 'TimeoutError' });
+  await assert.rejects(submit(), /outcome unknown/);
+  assert.equal(calls, 1);
+});
+
+for (const [name, generate, baseUrl, modelId, timeoutMs] of [
+  ['Agnes', generateAgnesVideo, 'https://api.agnes-ai.cn/v1', 'agnes-video-3.0-preview', 180_000],
+  ['Ark', generateArkVideo, 'https://ark.cn-beijing.volces.com/api/v3', 'doubao-seedance-1-5-pro-251215', 60_000],
+] as const) {
+  test(name + ' preserves a submission body timeout and blocks a duplicate order', async t => {
+    const deadline = new AbortController();
+    const original = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === timeoutMs ? deadline.signal : original(ms));
+    let posts = 0;
+    t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+      assert.equal(init.method, 'POST');
+      posts++;
+      return new Response(new ReadableStream({
+        pull(controller) {
+          deadline.abort(new DOMException('Request timed out', 'TimeoutError'));
+          assert.ok(init.signal?.aborted);
+          controller.error(new Error('body closed'));
+        },
+      }));
+    });
+    const tasks: VideoSubmissions = new Map();
+    const [descriptor] = compatibleCatalog({ providerId, baseUrl }, readCompatibleCatalog([{ id: modelId, type: 'video' }]));
+    const request = { ...options, baseUrl, model: modelId, descriptor, idempotencyKey: 'order' };
+    const submit = () => generate(request, tasks);
+    await assert.rejects(submit(), { name: 'TimeoutError' });
+    await assert.rejects(submit(), /outcome unknown/);
+    assert.equal(posts, 1);
+  });
+}
+
+test('video lookups retry only transient network codes and fully transient aggregates', async t => {
+  const network = (code: string) => Object.assign(new Error(), { code });
+  const transient = ['ECONNABORTED', 'EHOSTUNREACH', 'UND_ERR_CLOSED'].map(network);
+  const failures: Error[] = [...transient, new AggregateError(transient)];
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    assert.equal(init.method ?? 'GET', 'GET');
+    calls++;
+    const cause = failures.shift();
+    if (cause) throw new TypeError('fetch failed', { cause });
+    return Response.json({});
+  });
+  const lookup = () => lookupVideoJob(options.baseUrl, undefined, AbortSignal.timeout(5000), 1, 1000, async r => r.status);
+  assert.equal(await lookup(), 200);
+  assert.equal(calls, 5);
+  for (const cause of [new AggregateError([]), new AggregateError([...transient, network('CERT_HAS_EXPIRED')]),
+    new AggregateError([null]), Object.assign(new AggregateError(transient), { code: 'ERR_SSL_WRONG_VERSION_NUMBER' })]) {
+    failures.push(cause);
+    await assert.rejects(lookup(), (error: unknown) => error instanceof TypeError && error.cause === cause);
+  }
+  assert.equal(calls, 9);
 });
