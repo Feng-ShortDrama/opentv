@@ -70,6 +70,8 @@ export function compatibleImageSpec(
   const required = mode === 'upscale' ? mode : count || mode === 'image-to-image' ? 'image-to-image' : 'text-to-image';
   if (count !== undefined && (!Number.isInteger(count) || count < 0)) return { error: 'Invalid image count.' };
   if (params.outscale !== undefined) return { error: 'This image endpoint does not support a fixed upscale factor.' };
+  const background = params.background ?? params.imageBackground;
+  if (background && !['transparent', 'opaque', 'auto'].includes(background)) return { error: 'Invalid image background.' };
   const aspect = params.aspectRatio?.trim() || 'auto';
   const ratio = aspect === 'adaptive' ? 'auto' : aspect;
   if (!ark) {
@@ -90,12 +92,10 @@ export function compatibleImageSpec(
       return { error: `${model} does not support ${required} on this endpoint.` };
     }
     const editing = required === 'image-to-image';
-    if (editing && count === 0) return { inputError: 'Image editing requires a source image.' };
     if (editing && count !== undefined && count > max) return { error: `${model} supports at most ${max} images.` };
-    const background = params.background ?? params.imageBackground;
-    if (background && !['transparent', 'opaque', 'auto'].includes(background)) return { error: 'Invalid image background.' };
     const output = customGptSize(model) ? gptImageSize(model, descriptor?.capabilities, editing, ratio, params.resolution) : {};
     if (output.error) return output;
+    if (editing && count === 0) return { inputError: 'Image editing requires a source image.' };
     return {
       ...(editing && { edit }), ...output,
       ...(standardGptImage(model) && (background === 'transparent' || background === 'opaque') && {

@@ -61,3 +61,51 @@ test('GPT Auto hides the next tier and preserves the submitted take in both loca
     await page.close();
   }
 });
+
+test('image scenarios reconcile a newly selected edit mode and use its allowed framing', async t => {
+  const executablePath = resolveChromeBinary();
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires build and Chrome');
+  const { runtime, studio, apiUrl, url } = await createTv104Fixture(t);
+  const model = 'gpt-image-2';
+  const providerId = 'relay';
+  await studio.providers.upsertProvider({
+    id: providerId, kind: 'openai-compatible', enabled: true, baseUrl: apiUrl + '/relay',
+    customModels: [{ id: model, providerId, providerKind: 'openai-compatible', name: model, displayName: model,
+      modality: 'image', categories: ['TEXT-TO-IMAGE'], costTier: 'standard', capabilities: {
+        imageProfiles: [{ aspectRatio: '1:1', resolution: '1K' }],
+        imageEditProfiles: [{ aspectRatio: '1:1', resolution: '2K' }, { aspectRatio: '16:9', resolution: '4K' }],
+      } }],
+  });
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const screenshots = browserTestConfig.screenshots;
+  if (screenshots) await mkdir(screenshots, { recursive: true });
+  const selections = [];
+  for (const [locale, scenario] of [['zh-CN', '画面推演 - 3秒后'], ['en-US', 'Blocking Storyboard']] as const) {
+    await studio.providers.updateUserSettings({ locale });
+    const { project, canvas } = await studio.store.createProject({ name: 'Image scenarios' });
+    await studio.store.addNode(project.id, canvas.id, {
+      id: 'shot', type: 'image', position: { x: 240, y: 160 },
+      data: { model, providerId, prompt: 'Sunlight', aspectRatio: '1:1', resolution: '1K' },
+    });
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1440, height: 960 });
+    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+    const node = '.react-flow__node[data-id="shot"]';
+    await page.waitForSelector(node);
+    await page.$eval(node, el => (el as HTMLElement).click());
+    await page.locator('[data-testid="dock-image-scenarios-btn"]').click();
+    await page.waitForSelector('.otv-scenario-item');
+    await page.$$eval('.otv-scenario-item', (items, label) =>
+      (items.find(item => item.textContent === label) as HTMLElement).click(), scenario);
+    await page.waitForSelector('[data-testid="dock-active-scenario-pill"]');
+    const params = '[data-testid="dock-params-btn"]';
+    selections.push(await page.$eval(params, el => el.textContent?.split(' · ').slice(0, 2)));
+    if (screenshots) {
+      await page.locator(params).click();
+      await page.waitForSelector('.otv-ratio-tile');
+      await page.screenshot({ path: path.join(screenshots, `${locale}-scenario.png`) });
+    }
+    await page.close();
+  }
+  assert.deepEqual(selections, [['1:1', '2K'], ['16:9', '4K']]);
+});

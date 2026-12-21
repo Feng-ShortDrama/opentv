@@ -309,6 +309,7 @@ export interface MediaAssetBuffer {
 
 export interface MediaGenerationResult {
   imageEdited?: boolean;
+  imageSizeOmitted?: boolean;
   voiceId?: string;
   modelId: string;
   providerId: string;
@@ -2907,10 +2908,10 @@ export class ProviderService {
       });
       const outputs = await saveOutputIfRequested(imgs, req.saveToPath);
       return {
-        imageEdited: Boolean(req.referenceImages?.length), modelId: model.id,
-        providerId: provider.id,
-        estimatedCostUsd: 0,
-        outputs,
+        imageEdited: Boolean(req.referenceImages?.length),
+        ...(model.capabilities?.omitSizeOnAuto && req.aspectRatio === 'auto' && { imageSizeOmitted: true }),
+        modelId: model.id, providerId: provider.id,
+        estimatedCostUsd: 0, outputs,
       };
     }
 
@@ -3654,13 +3655,12 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       });
       return {
         outputs: res.outputs.map((o) => ({
-          buffer: o.buffer,
-          mimeType: o.mimeType,
-          url: o.sourceUrl,
+          buffer: o.buffer, mimeType: o.mimeType, url: o.sourceUrl,
         })),
         model: res.modelId,
         providerId: res.providerId,
         imageEdited: res.imageEdited,
+        imageSizeOmitted: res.imageSizeOmitted,
         costUsd: res.estimatedCostUsd,
       };
     },

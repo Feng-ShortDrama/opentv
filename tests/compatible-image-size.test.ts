@@ -256,3 +256,30 @@ test('GPT defaults are normalized and stale tiers fall back only when no resolut
   assert.equal(spec(0).size, '1280x720');
   assert.match(spec(1, '4K').error!, /4K/);
 });
+
+test('an unconnected edit still reports invalid edit framing, tier and background before missing input', () => {
+  const [entry] = compatibleCatalog(relay, readCompatibleCatalog([{ id: model, capabilities: { profiles: {
+    generations: { profiles: [{ aspect_ratio: '1:1', resolution: '1K' }] },
+    edits: { profiles: [{ aspect_ratio: '16:9', resolution: '2K' }] },
+  } } }]));
+  const check = (aspectRatio: string, resolution: string, background?: string) =>
+    compatibleImageSpec(relay.providerId, relay.baseUrl, entry, { mode: 'image-to-image', aspectRatio, resolution, background }, 0);
+  assert.match(check('1:1', '1K').error ?? '', /1:1 1K for edits/);
+  assert.match(check('16:9', '1K').error ?? '', /16:9 1K for edits/);
+  assert.match(check('16:9', '2K', 'invalid').error ?? '', /Invalid image background/);
+  assert.deepEqual(check('16:9', '2K'), { inputError: 'Image editing requires a source image.' });
+});
+
+test('Ark rejects invalid request and saved backgrounds before dispatch', async t => {
+  const calls = mockImages(t);
+  const id = 'doubao-seedream-5-0-pro';
+  const invalid = { imageBackground: 'invalid' };
+  assert.match(compatibleImageSpec(ark.providerId, ark.baseUrl, id, { background: 'invalid' }, 0).error ?? '',
+    /Invalid image background/);
+  let dispatched = false;
+  await assert.rejects(generateCompatibleImage({
+    ...request, ...ark, model: id, ...invalid, beforeDispatch: async () => { dispatched = true; },
+  }), /Invalid image background/);
+  assert.equal(dispatched, false);
+  assert.equal(calls.length, 0);
+});

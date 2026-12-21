@@ -271,3 +271,26 @@ test('MCP readiness, canvas and execution use project framing for omitted image 
   await assert.rejects(executor.runNode(project.id, canvas.id, node.id), /16:9 1K/);
   assert.deepEqual(calls, []);
 });
+
+test('Auto records no unsent resolution on any GPT Image take and keeps the editable node tier', async t => {
+  const { store, executor, calls } = await setup(t);
+  const { project, canvas } = await store.createProject({ name: 'Auto batch' });
+  const ids = [project.id, canvas.id] as const;
+  for (const aspectRatio of ['auto', '16:9'] as const) {
+    const { node } = await store.addNode(...ids, { type: 'image', data: {
+      model, providerId, prompt, aspectRatio, resolution: '1K', batchCount: 2,
+    } });
+    await executor.runNode(...ids, node.id);
+    const saved = (await store.getCanvas(...ids)).nodes.find(item => item.id === node.id)!.data;
+    assert.equal(saved.resolution, '1K');
+    assert.equal(saved.takeHistory?.length, 2);
+    assert.equal(calls.length, 2);
+    for (const call of calls.splice(0)) {
+      assert.equal((await call.json()).size, aspectRatio === 'auto' ? undefined : '1280x720');
+    }
+    for (const take of saved.takeHistory!) {
+      assert.equal(take.aspectRatio, aspectRatio);
+      assert.equal(take.resolution, aspectRatio === 'auto' ? undefined : '1K');
+    }
+  }
+});
