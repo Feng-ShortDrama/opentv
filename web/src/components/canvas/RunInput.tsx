@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Button } from 'open-design-ui/button';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { validateCanvasNodeInputs, type NodeValidationReasonCode } from '@shared/node-validation';
-import { useAppStore } from '@/store/useAppStore';
+import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { runInputTarget } from '@/store/runInputTarget';
 import type { PromptMentionEditorHandle } from './PromptMentionEditor';
@@ -48,7 +48,7 @@ export function FrameInput({ nodeId, role, action, request }: {
   const upload = async (file: File) => {
     const state = useAppStore.getState();
     const { activeProjectId, activeCanvasId } = state;
-    if (!activeProjectId || pending) return;
+    if (!activeProjectId || !activeCanvasId || pending) return;
     if (!file.type.startsWith('image/')) return state.pushToast(copy.chooseFrameImage, 'warning');
     setPending(true);
     try {
@@ -60,7 +60,11 @@ export function FrameInput({ nodeId, role, action, request }: {
       // A planned upstream frame only exists in workflow validation.
       const errors = current.workflowErrors;
       const issue = errors?.issues[errors.index];
-      const code = issue?.nodeId === nodeId ? issue.code : validateCanvasNodeInputs(canvas, node)?.code;
+      const code = issue?.nodeId === nodeId ? issue.code : validateCanvasNodeInputs(canvas, node, {
+        models: current.models,
+        entities: current.getActiveProject()?.entities,
+        mediaHealth: current.canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)],
+      })?.code;
       if (runInputTarget(code) !== role) return;
       if (asset.kind !== 'image') return current.pushToast(copy.chooseFrameImage, 'warning');
       const inputAssets = [...(node.data.inputAssets ?? []), { ...asset, role }];

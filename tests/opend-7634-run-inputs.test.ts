@@ -5,11 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createServer } from '../server/index.ts';
+import { compatibleCatalog, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
 import { makeValidPng } from './fixtures/media.ts';
 import { browserTestConfig, resolveChromeBinary } from './helpers/browser.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
-for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict']) {
+for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict', 'explicit']) {
   test(`OPEND-7634: repair blocked ${scenario} input without submitting`, async t => {
     const executablePath = resolveChromeBinary();
     if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
@@ -23,9 +24,22 @@ for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict']) {
     fixture.trackStudio(studio);
     const { project, canvas } = await studio.store.createProject({ name: 'Storyboard' });
     const type = scenario === 'prompt' ? 'image' : 'video';
+    const providerId = 'custom-runway';
+    const model = 'veo3.1';
     const inputAssets = scenario === 'conflict' ? await Promise.all([10, 80, 150].map(color =>
       studio.store.saveAssetBuffer(project.id, { filename: color + '.png', buffer: makeValidPng(color, 120, 150), kind: 'image' })
     )) : [];
+    if (scenario === 'explicit') {
+      const baseUrl = 'https://api.dev.runwayml.com/v1';
+      const models = compatibleCatalog({ providerId, baseUrl }, readCompatibleCatalog([{ id: model }]));
+      t.mock.method(studio.providers, 'listProviders', async () => [
+        { id: providerId, kind: 'openai-compatible', name: 'Runway', enabled: true, hasApiKey: true, baseUrl },
+      ]);
+      t.mock.method(studio.providers, 'listModelsWithWarnings', async () => ({ models, warnings: [] }));
+      inputAssets.push(await studio.store.saveAssetBuffer(project.id, {
+        filename: 'ref.png', buffer: makeValidPng(100, 50, 60), kind: 'image', role: 'reference',
+      }));
+    }
     if (scenario === 'last-only') {
       const last = await studio.store.saveAssetBuffer(project.id, {
         filename: 'end.png', buffer: makeValidPng(10, 10, 40), kind: 'image',
@@ -39,6 +53,7 @@ for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict']) {
           label: 'Shot 1', nodeType: type, status: 'idle', aspectRatio: '16:9', inputAssets,
           mode: type === 'image' ? 'text-to-image' : scenario === 'first' ? 'image-to-video' : 'first-last-frame',
           ...(scenario === 'conflict' ? { model: 'sand-ai/magi-2/image-to-video' } : {}),
+          ...(scenario === 'explicit' ? { model, providerId } : {}),
         },
       }], edges: [],
     });
@@ -51,10 +66,10 @@ for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict']) {
     const runs: string[] = [];
     page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/run')) runs.push(r.url()); });
     await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id + '?lang=' + locale, { waitUntil: 'networkidle2' });
-    if (scenario === 'first' || scenario === 'conflict' || scenario === 'last-only') {
+    if (scenario === 'first' || scenario === 'conflict' || scenario === 'last-only' || scenario === 'explicit') {
       await page.locator('.otv-node-eyebrow-title').click();
       if (scenario === 'last-only') await page.locator('.otv-node-actions button:first-child').click();
-      if (scenario === 'first') await page.locator('[data-testid="dock-run-btn"]:enabled').click();
+      if (scenario === 'first' || scenario === 'explicit') await page.locator('[data-testid="dock-run-btn"]:enabled').click();
     } else {
       await page.locator('.otv-bar-run-btn:enabled').click();
       await page.waitForSelector('.otv-workflow-errors');
@@ -95,8 +110,9 @@ for (const scenario of ['prompt', 'first', 'both', 'last-only', 'conflict']) {
       await saved;
       const data = (await studio.store.getCanvas(project.id, canvas.id)).nodes[0].data;
       assert.deepEqual(data.inputAssets?.map(a => a.role),
-        scenario === 'last-only' ? ['end_frame', 'first_frame'] : ['first_frame']);
-      if (scenario === 'both') await checkFocus('end_frame');
+        scenario === 'last-only' ? ['end_frame', 'first_frame'] :
+          scenario === 'explicit' ? ['reference', 'first_frame'] : ['first_frame']);
+      if (scenario === 'both' || scenario === 'explicit') await checkFocus('end_frame');
       else assert.equal(await page.$(highlighted), null);
     }
     assert.deepEqual(runs, []);
