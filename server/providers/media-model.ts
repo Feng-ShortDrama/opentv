@@ -2,7 +2,11 @@ import { localH3Model } from './local-video-models.ts';
 import { isArkProvider } from '../../shared/compatible-provider.ts';
 import type { MediaRequest } from '../../shared/media-model.ts';
 import { findCuratedModel } from '../../shared/model-presets.ts';
-import type { ProviderConfig } from '../../shared/types.ts';
+import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
+import { NodeValidationError } from '../../shared/node-validation.ts';
+import { ModelUnavailableError } from './errors.ts';
+import type { ProviderService } from './store.ts';
+import type { CanvasNode, ProviderConfig } from '../../shared/types.ts';
 
 export { matchMedia, type MediaRequest } from '../../shared/media-model.ts';
 
@@ -27,4 +31,25 @@ export function missingMediaModel(providerId: string | undefined, modality: stri
   const provider = providerId ? `Provider "${providerId}"` : 'The current catalog';
   if (modality === 'audio') return `${provider} has no available TTS model${model ? ` for "${model}"` : ''}. 当前渠道无法合成此配音，请选择支持 TTS 的可用模型。`;
   return `${provider} does not support ${modality} model "${model}". 请在对应渠道中选择可用模型。`;
+}
+
+// Pinned channels need no catalog lookup. An unqualified alias can also belong to AtlasCloud or OpenDesign.
+export async function usesCompatibleVideo(service: ProviderService, { data }: CanvasNode) {
+  if (data.providerId === 'opendesign-account' || data.providerId === 'atlascloud') return false;
+  if (!data.providerId && data.model?.trim().startsWith('opendesign:')) return false;
+  const providers = await service.listProviders();
+  const compatible = providers.filter(p => p.enabled && p.kind === 'openai-compatible');
+  if (data.providerId) return compatible.some(p => p.id === data.providerId);
+  const request = mediaRequest(providers, 'video', data.model);
+  if (!request || !compatible.length) return false;
+  const select = await service.mediaCatalog([request]);
+  return select('video', request).entry?.providerKind === 'openai-compatible';
+}
+
+export function videoBindingError(error: unknown, data: CanvasNode['data'], compatible: ProviderConfig[]): never {
+  if (error instanceof ModelUnavailableError && canonicalizeVideoMode(data.mode) === 'video-to-video' &&
+      compatible.some(p => p.id === data.providerId || (!data.providerId && data.model?.trim().startsWith(p.id + '/')))) {
+    throw new NodeValidationError(error.message);
+  }
+  throw error;
 }

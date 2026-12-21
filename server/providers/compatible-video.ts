@@ -169,10 +169,12 @@ async function videoImages(images: (string | Buffer)[], signal: AbortSignal, edi
 
 export async function validateCompatibleEdit(edit: NonNullable<ReturnType<typeof compatibleEditRequest>>,
   signal = new AbortController().signal) {
+  signal.throwIfAborted();
   await videoImages(edit.referenceImages, signal, true);
-  if (typeof edit.video === 'string' && edit.video.startsWith('__planned_video__:')) return;
   const { ffmpeg } = await resolveMediaBinaries();
+  signal.throwIfAborted();
   if (!ffmpeg) throw new NodeValidationError('Install FFmpeg before generating compatible videos.');
+  if (typeof edit.video === 'string' && edit.video.startsWith('__planned_video__:')) return;
   await sourceVideo(edit.video, ffmpeg, signal, edit.videoEditInputs?.sources);
 }
 

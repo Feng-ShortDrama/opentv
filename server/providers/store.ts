@@ -115,7 +115,7 @@ import type { FrameReviewRequest } from '../remake/keyframe-review.ts';
 import { READER } from '../remake/episode-video.ts';
 import type { TakeReviewer } from '../remake/take-observer.ts';
 import { estimateTextToMediaUsd } from './media-estimate.ts';
-import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
+import { matchMedia, mediaRequest, missingMediaModel, usesCompatibleVideo, videoBindingError, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
 import type { VideoOrderUpdate } from './media-recovery.ts';
@@ -230,6 +230,7 @@ export interface AudioGenerationRequest {
 }
 
 export interface ResolveModelContext extends NodeModelValidationContext {
+  nodeMode?: string;
   requireTextModel?: boolean;
   inferAudioMode?: boolean;
 }
@@ -1721,7 +1722,10 @@ export class ProviderService {
       if (conflict || !model || !provider) throw new ModelUnavailableError(rawId, reason);
       if (!isModelAvailable(model)) {
         const error = buildUnavailableModelError(model);
-        if (provider.kind === 'openai-compatible' && context?.videoEditInputs) throw new NodeValidationError(error.message);
+        if (provider.kind === 'openai-compatible' && fallbackModality === 'video' &&
+            (context?.videoEditInputs || canonicalizeVideoMode(context?.nodeMode ?? context?.mode) === 'video-to-video')) {
+          throw new NodeValidationError(error.message);
+        }
         throw error;
       }
       assertCompatibleAudioBinding(model, rawId, context);
@@ -3334,6 +3338,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
   };
   return {
     checksDispatch: true,
+    usesCompatibleVideo: (node: CanvasNode) => usesCompatibleVideo(service, node),
     withWorkflowAccount: <T>(run: () => Promise<T>) => service.withWorkflowAccount(undefined, run),
     listModels: service.listModels.bind(service),
     async preflightAdaptationMedia(nodes: CanvasNode[], signal?: AbortSignal) {
@@ -3426,7 +3431,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         }
         // Resolve aliases and provider defaults before probing the actual route.
         const resolveBinding = async () => {
-          const binding = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+          const binding = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal,
+            type === 'video' ? { ...context, nodeMode: data.mode ?? '' } : context);
           if (type === 'image' && context.hasReferenceImages) {
             assertImageReferenceSupport(binding.model, binding.provider, context.mode);
           }
@@ -3466,14 +3472,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         const inputs = context.videoInputs;
         if (type === 'video' && ((rawModel && checkVideoSpecs) || (checkCompatible &&
             (rawModel || data.providerId || inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
-          const { model, provider } = await resolveBinding().catch(error => {
-            // Disabled catalog rows can fail before the edit sender is selected.
-            if (error instanceof ModelUnavailableError && canonicalizeVideoMode(data.mode) === 'video-to-video' &&
-                compatibleProviders.some(p => p.id === data.providerId || (!data.providerId && rawModel.startsWith(p.id + '/')))) {
-              throw new NodeValidationError(error.message);
-            }
-            throw error;
-          });
+          const { model, provider } = await resolveBinding().catch(error => videoBindingError(error, data, compatibleProviders));
           if (provider.kind === 'openai-compatible') {
             const { assertCompatibleFrameMode, compatibleEditRequest, validateCompatibleEdit } = await import('./compatible-video.ts');
             const edit = compatibleEditRequest(model, {

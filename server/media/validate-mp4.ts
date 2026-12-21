@@ -8,7 +8,7 @@ export async function validateMp4File(file: string, ffmpeg: string, signal: Abor
   if (source) signal = AbortSignal.any([signal, AbortSignal.timeout(300_000)]);
   try {
     await execFileAsync(ffmpeg, [
-      '-v', 'error', '-xerror', '-abort_on', 'empty_output', '-f', 'mov', '-i', file, '-map', '0:v:0', '-f', 'null', '-',
+      '-v', 'error', '-xerror', '-abort_on', 'empty_output', '-f', 'mov', '-i', file, '-map', '0:V:0', '-f', 'null', '-',
     ], { signal, timeout: source ? undefined : 60_000 });
   } catch (cause) {
     signal.throwIfAborted();

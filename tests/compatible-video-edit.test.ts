@@ -7,7 +7,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { generateOpenAIVideo } from '../server/providers/compatible-video.ts';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { compatibleEditRequest, generateOpenAIVideo, validateCompatibleEdit } from '../server/providers/compatible-video.ts';
 import { collectConsumedNodeMediaRefs, mediaHealthKey, NodeValidationError, validateCanvasNodeMediaHealth } from '../shared/node-validation.ts';
 import { captureRunInputs } from '../server/workflows/run-review.ts';
 import { reviewModel, reviewRow, videoChoices } from '../shared/run-review.ts';
@@ -508,6 +509,7 @@ for (const scope of ['node', 'workflow']) {
     const { model: saved } = await studio.providers.resolveModel(model, 'video', providerId);
     await studio.providers.upsertProvider({ id: providerId, customModels: [
       { ...saved, id: 'disabled-edit', aliases: ['OfflineCut'], available: false },
+      { ...saved, id: 'disabled-video-extend', aliases: ['OfflineUpscaler'], available: false },
     ] });
     const { project, canvas } = await store.createProject({ name: 'Preflight' });
     const source = await store.saveAssetBuffer(project.id, { kind: 'video', buffer: video, filename: 'clip.mp4' });
@@ -522,6 +524,7 @@ for (const scope of ['node', 'workflow']) {
       { inputAssets: [source, { ...source, id: 'other' }] }, { inputAssets: [source, sound] },
       { model: 'disabled-edit' }, { inputAssets: [source, style, ...extraStyles] },
       { model: 'disabled-edit', providerId: undefined }, { model: 'oFfLiNeCuT', providerId: undefined },
+      { model: 'disabled-video-extend', providerId: undefined }, { model: 'oFfLiNeUpScAlEr', providerId: undefined },
       { inputAssets: [source, unsupported] },
       { seed: 3 }, { negativePrompt: 'rain' }, { model: 'studio/video-to-video', mode: 'image-to-video' },
     ]) {
@@ -549,7 +552,7 @@ function monitorDecodes(t: TestContext, file: string) {
   }).length;
 }
 
-for (const scope of ['service', 'workflow']) {
+for (const scope of ['service', 'workflow', 'unqualified workflow']) {
   test(scope + ' decodes the local edit source only once', async t => {
     const { root, service, posts } = await setup(t);
     const store = new ProjectStore(root);
@@ -560,7 +563,7 @@ for (const scope of ['service', 'workflow']) {
     if (scope === 'service') await service.generateVideo({ ...request, video: file });
     else {
       await store.addNode(project.id, canvas.id, { type: 'video', data: {
-        model, providerId, mode: request.mode, inputAssets: [source], prompt: request.prompt,
+        model, providerId: scope === 'workflow' ? providerId : undefined, mode: request.mode, inputAssets: [source], prompt: request.prompt,
       } });
       await new WorkflowExecutor(store, createWorkflowProviderAdapter(service)).runWorkflow(project.id, canvas.id, { all: true });
     }
@@ -664,3 +667,99 @@ test('edit preflight rejects remote sources and enforces individual and combined
   await assert.rejects(check('https://example.invalid/clip.mp4', []), { name: 'NodeValidationError', message: /local MP4/ });
   assert.deepEqual(calls, []);
 });
+
+test('a planned edit source still requires FFmpeg before paid upstream video generation', async t => {
+  const { service, calls, root } = await setup(t);
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'Missing decoder' });
+  const ids = [project.id, canvas.id] as const;
+  const { node: upstream } = await store.addNode(...ids, { type: 'video', data: {
+    model: 'generate', providerId, mode: 'text-to-video', prompt: 'Ocean',
+  } });
+  const { node: edit } = await store.addNode(...ids, { type: 'video', data: {
+    model, providerId, mode: request.mode, prompt: request.prompt,
+  } });
+  await store.connectNodes(...ids, { source: upstream.id, target: edit.id });
+  t.mock.property(process, 'env', { FFMPEG_PATH: path.join(root, 'ffmpeg'), PATH: root });
+  const stat = fs.promises.stat;
+  const lookup = t.mock.method(fs.promises, 'stat', async (file: string) => {
+    if (/^ffmpeg(?:\.exe)?$/i.test(path.basename(String(file)))) throw new Error('No decoder');
+    return stat(file);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { lookup.mock.restore(); syncBuiltinESMExports(); });
+  assert.equal((await resolveMediaBinaries()).ffmpeg, undefined);
+  const paid = t.mock.fn(async () => { throw new Error('Paid upstream ran'); });
+  const executor = new WorkflowExecutor(store, { ...createWorkflowProviderAdapter(service), generateVideo: paid });
+  await assert.rejects(executor.runWorkflow(...ids, { all: true }),
+    { name: 'NodeValidationError', message: /Install FFmpeg/ });
+  assert.equal(paid.mock.callCount(), 0);
+  assert.deepEqual(calls, []);
+});
+
+test('a cancelled planned edit stops before probing or dispatching', async t => {
+  const { service } = await setup(t);
+  const { model: descriptor } = await service.resolveModel(model, 'video', providerId);
+  const edit = compatibleEditRequest(descriptor, { ...request, video: '__planned_video__:shot' });
+  assert.ok(edit);
+  const signal = AbortSignal.abort();
+  await assert.rejects(validateCompatibleEdit(edit, signal), error => error === signal.reason);
+});
+
+test('an audio-only MP4 with attached cover art never uploads as an edit source', async t => {
+  const { service, root, calls } = await setup(t);
+  const file = path.join(root, 'cover.mp4');
+  const artwork = path.join(root, 'art.png');
+  const sound = path.join(root, 'sound.wav');
+  await writeFile(artwork, styles[0]);
+  await writeFile(sound, audio);
+  const { ffmpeg } = await resolveMediaBinaries();
+  assert.ok(ffmpeg);
+  childProcess.execFileSync(ffmpeg, ['-v', 'error', '-i', sound, '-i', artwork, '-map', '0:a', '-map', '1:v',
+    '-c:a', 'aac', '-c:v', 'copy', '-disposition:v:0', 'attached_pic', file]);
+  await assert.rejects(service.generateVideo({ ...request, video: file }),
+    { name: 'NodeValidationError', message: /decode the input video/ });
+  assert.deepEqual(calls, []);
+});
+
+for (const name of ['disabled-video-extend', 'disabled-upscaler']) {
+  test('an explicit edit of unpinned ' + name + ' is a validation failure', async t => {
+    const { service, root, calls } = await setup(t);
+    const { model: saved } = await service.resolveModel(model, 'video', providerId);
+    await service.upsertProvider({ id: providerId, customModels: [{ ...saved, id: name, available: false }] });
+    const store = new ProjectStore(root);
+    const { project, canvas } = await store.createProject({ name });
+    const source = await store.saveAssetBuffer(project.id, { kind: 'video', buffer: video, filename: 'clip.mp4' });
+    const { node } = await store.addNode(project.id, canvas.id, { type: 'video', data: {
+      model: name, mode: request.mode, prompt: request.prompt, inputAssets: [source],
+    } });
+    const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+    await assert.rejects(executor.runNode(project.id, canvas.id, node.id),
+      error => error instanceof NodeValidationError && error.message.includes(name));
+    assert.deepEqual(calls, []);
+  });
+}
+
+for (const [channel, id] of [['opendesign-account', 'opendesign:happywan'], ['atlascloud', 'studio/video-to-video']]) {
+  test(channel + ' reports invalid edit media with the node label before checking workflow bindings', async t => {
+    const { service, root, calls } = await setup(t);
+    const store = new ProjectStore(root);
+    const { project, canvas } = await store.createProject({ name: channel });
+    const ids = [project.id, canvas.id] as const;
+    const source = await store.saveAssetBuffer(project.id, { kind: 'video', buffer: video, filename: 'broken.mp4' });
+    await writeFile(path.join(project.rootDir, source.relativePath), video.subarray(0, 24));
+    await store.addNode(...ids, { type: 'video', data: {
+      model: 'generate', providerId, mode: 'text-to-video', prompt: 'Ocean',
+    } });
+    await store.addNode(...ids, { type: 'video', data: {
+      model: id, providerId: channel, label: 'Cut', mode: request.mode, prompt: request.prompt, inputAssets: [source],
+    } });
+    const adapter = createWorkflowProviderAdapter(service);
+    const bindings = t.mock.method(adapter, 'validateMediaBindings', async () => { throw new Error('Binding checked first'); });
+    const executor = new WorkflowExecutor(store, adapter);
+    await assert.rejects(executor.runWorkflow(...ids, { all: true }),
+      { name: 'NodeValidationError', message: /^节点「Cut」：/ });
+    assert.equal(bindings.mock.callCount(), 0);
+    assert.deepEqual(calls, []);
+  });
+}

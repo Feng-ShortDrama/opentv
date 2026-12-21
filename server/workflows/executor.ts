@@ -156,6 +156,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
   }>;
 
   recoverVideo?(order: VideoOrder, update: VideoOrderUpdate, signal?: AbortSignal): Promise<Buffer | undefined>;
+  usesCompatibleVideo?(node: CanvasNode): Promise<boolean>;
   isOpenDesignVideo?(node: CanvasNode, signal?: AbortSignal): Promise<boolean>;
   generateVideo(input: WorkflowVideoInput): Promise<{
     outputs: GeneratedMediaOutput[];
@@ -1923,7 +1924,9 @@ export class WorkflowExecutor {
       lastFramePath,
     );
     const context = this.buildModelValidationContext(effectiveNode, upstream, project, videoMode, firstFramePath, lastFramePath);
-    const deferred = canonicalizeVideoMode(effectiveNode.data.mode) === 'video-to-video' && videoMode === 'video-to-video'
+    const deferEditMedia = videoMode === 'video-to-video' && canonicalizeVideoMode(effectiveNode.data.mode) === 'video-to-video' &&
+      mediaItems.length > 0 && await this.providers.usesCompatibleVideo?.(effectiveNode);
+    const deferred = deferEditMedia
       ? mediaItems.filter(item => item.kind === 'video' ? !item.forcedReason : item.kind === 'image' &&
         !upstream.directImagePaths.includes(item.absPath) && !upstream.missingDirectImages.includes(item)) : [];
     if (deferred.length) context.providerChecks = deferred;
