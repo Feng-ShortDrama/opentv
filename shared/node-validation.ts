@@ -5,8 +5,8 @@ export { explicitFrameIssue, resolveFirstLastFrameEntries } from './video-frames
 import { BRAND } from './brand.ts';
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
 import { hasAnySelectedPreset } from './node-presets.ts';
-import { getFrameReferenceConflictModel, isModelAvailable, matchOpenDesignModel, modelMatchesMediaMode } from './model-capabilities.ts';
 import { editCopy, editFailure } from './compatible-edit.ts';
+import { canonicalizeVideoMode, getFrameReferenceConflictModel, isModelAvailable, matchOpenDesignModel, modelMatchesMediaMode } from './model-capabilities.ts';
 import { isSeedanceModel } from './compatible-provider.ts';
 import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscaleSpec } from './model-presets.ts';
 import {
@@ -955,6 +955,10 @@ export function connectedImageAssets(source: CanvasNode, targetType: NodeType, h
   }
 }
 
+export function isCompatibleVideoEdit(data: CanvasNodeData, model?: ModelDescriptor) {
+  return canonicalizeVideoMode(data.mode) === 'video-to-video' && model?.compatible?.protocol === 'openai-videos';
+}
+
 export function resolveCanvasVideoMode(canvas: CanvasDocument | undefined, node: CanvasNode, hasImage = false) {
   const { mode, model, inputAssets } = node.data;
   const seedance = isSeedanceModel(model ?? '');
@@ -1013,10 +1017,12 @@ export function collectConsumedNodeMediaRefs(
     plannedUpstreamNodeIds?: ReadonlySet<string>;
     entities?: readonly StoryEntity[];
     editImagesOnly?: boolean;
+    model?: ModelDescriptor;
   } = {},
 ): ConsumedMediaRef[] {
   const effectiveNode = applyNodeOverrides(node, options.overrides);
   if (!['image', 'video', 'editor'].includes(effectiveNode.type)) return [];
+
   const incomingEntries = getOrderedIncomingEntries(canvas, effectiveNode.id);
   if (canvas && effectiveNode.type === 'image' && options.editImagesOnly) {
     incomingEntries.sort((a, b) => canvas.nodes.indexOf(a.source) - canvas.nodes.indexOf(b.source));
@@ -1205,7 +1211,7 @@ export function collectConsumedNodeMediaRefs(
     if (videoMode === 'first-last-frame' && lastFrame && !lastFrame.planned) {
       push('image', lastFrame.key, lastFrame.label, lastFrame.sourceProjectId);
     }
-    if (videoMode !== 'first-last-frame') {
+    if (videoMode !== 'first-last-frame' && !isCompatibleVideoEdit(effectiveNode.data, options.model)) {
       for (const img of consistencyImageEntries) push('image', img.key, img.label, img.sourceProjectId);
     }
     for (const img of imageEntries) {
@@ -1227,16 +1233,19 @@ export function collectConsumedNodeMediaRefs(
   return consumed;
 }
 
+interface NodeValidationOptions {
+  overrides?: Record<string, unknown>;
+  locale?: NodeValidationLocale;
+  plannedUpstreamNodeIds?: ReadonlySet<string>;
+  entities?: readonly StoryEntity[];
+  models?: readonly ModelDescriptor[];
+  mediaHealth?: MediaHealthMap;
+}
+
 export function validateCanvasNodeMediaHealth(
   canvas: CanvasDocument | undefined,
   node: CanvasNode,
-  options: {
-    overrides?: Record<string, unknown>;
-    locale?: NodeValidationLocale;
-    plannedUpstreamNodeIds?: ReadonlySet<string>;
-    entities?: readonly StoryEntity[];
-    mediaHealth?: MediaHealthMap;
-  } = {},
+  options: NodeValidationOptions = {},
 ): NodeValidationIssue | null {
   const health = options.mediaHealth;
   if (!health) return null;
@@ -1244,6 +1253,7 @@ export function validateCanvasNodeMediaHealth(
   const consumed = collectConsumedNodeMediaRefs(canvas, effectiveNode, {
     plannedUpstreamNodeIds: options.plannedUpstreamNodeIds,
     entities: options.entities,
+    model: compatibleVideoModel(options.models, effectiveNode.data.model, effectiveNode.data.providerId),
   });
   if (consumed.length === 0) return null;
 
@@ -1359,14 +1369,7 @@ export function canvasMediaInputs(
 export function validateCanvasNodeInputs(
   canvas: CanvasDocument | undefined,
   node: CanvasNode,
-  options: {
-    overrides?: Record<string, unknown>;
-    locale?: NodeValidationLocale;
-    plannedUpstreamNodeIds?: ReadonlySet<string>;
-    entities?: readonly StoryEntity[];
-    models?: readonly ModelDescriptor[];
-    mediaHealth?: MediaHealthMap;
-  } = {},
+  options: NodeValidationOptions = {},
 ): NodeValidationIssue | null {
   const effectiveNode = applyNodeOverrides(node, options.overrides);
   const conflict = lipsyncInputConflict(canvas, effectiveNode, options.locale, options.plannedUpstreamNodeIds);
@@ -1416,12 +1419,7 @@ export function validateCanvasNodeInputs(
   );
   if (resolvedIssue) return resolvedIssue;
 
-  return validateCanvasNodeMediaHealth(canvas, effectiveNode, {
-    locale: options.locale,
-    plannedUpstreamNodeIds: options.plannedUpstreamNodeIds,
-    entities: options.entities,
-    mediaHealth: options.mediaHealth,
-  });
+  return validateCanvasNodeMediaHealth(canvas, effectiveNode, { ...options, overrides: undefined });
 }
 
 export function formatWorkflowValidationIssue(

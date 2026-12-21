@@ -19,7 +19,7 @@ function modality(value: unknown): ModelModality | undefined {
   switch (token(value)) {
     case 'llm': case 'chat': case 'text': return 'text';
     case 'image': case 'text-to-image': case 'image-to-image': return 'image';
-    case 'video': case 'text-to-video': case 'image-to-video': return 'video';
+    case 'video': case 'text-to-video': case 'image-to-video': case 'video-to-video': return 'video';
     case 'audio': return 'audio';
     default: return audioTask(value) ? 'audio' : undefined;
   }
@@ -129,6 +129,8 @@ export function readCompatibleDeclaration(value: unknown): CompatibleModelDeclar
     supportsFirstLastFrame: flag(caps.first_last_frame, caps.supportsFirstLastFrame),
     supportsReferenceImages: flag(caps.reference_images, caps.supportsReferenceImages,
       references === undefined ? undefined : references > 0),
+    supportsVideoEdits: protocol && protocol !== 'openai-videos' ? false : flag(caps.video_edits, caps.supportsVideoEdits),
+    supportsVideoEditImages: flag(caps.edit_reference_images, caps.supportsVideoEditImages),
     supportsAudioOutput: flag(caps.audio_output, caps.supportsAudioOutput),
     audioControl: audioControl(caps.audio_control, caps.audioControl),
     maxInputImages: references ? Math.min(images ?? references, references) : images,
@@ -151,6 +153,8 @@ export function readCompatibleCatalog(data: readonly unknown[]) {
     if (!prior) rows.set(key, declaration);
     else {
       if (declaration.available === false) prior.available = false;
+      if (declaration.supportsVideoEdits === false) prior.supportsVideoEdits = false;
+      if (declaration.supportsVideoEditImages === false) prior.supportsVideoEditImages = false;
       if (declaration.supportsReferenceImages === false) prior.supportsReferenceImages = false;
       prior.maxInputImages = compatibleInputLimit(prior.maxInputImages, declaration.maxInputImages);
       prior.maxInputVideos = compatibleInputLimit(prior.maxInputVideos, declaration.maxInputVideos);
@@ -227,6 +231,8 @@ function mergeDeclaration(manual?: ModelDescriptor, row?: CompatibleModelDeclara
     supportsImageEdits: flag(caps?.supportsImageEdits, declared?.supportsImageEdits, row?.supportsImageEdits),
     supportsFirstFrame: flag(caps?.supportsFirstFrame, declared?.supportsFirstFrame, row?.supportsFirstFrame),
     supportsFirstLastFrame: flag(manual?.supportsFirstLastFrame, declared?.supportsFirstLastFrame, row?.supportsFirstLastFrame),
+    supportsVideoEdits: flag(declared?.supportsVideoEdits, row?.supportsVideoEdits),
+    supportsVideoEditImages: flag(declared?.supportsVideoEditImages, row?.supportsVideoEditImages),
     supportsReferenceImages: flag(manual?.supportsReferenceImages, declared?.supportsReferenceImages, row?.supportsReferenceImages),
     // Resolved descriptors also use false for unknown audio. Only raw manual entries declare it at the top level.
     supportsAudioOutput: flag(manual?.compatible ? undefined : manual?.supportsAudioOutput,
@@ -336,10 +342,19 @@ function resolveModel(
         (declared.supportsFirstFrame || !!modes);
       const refs = max !== 0 && declared.supportsReferenceImages !== false && permits('reference-to-video') &&
         (declared.supportsReferenceImages || !!modes);
+      // A video input limit alone says nothing about the /videos/edits route.
+      const edit = modes?.includes('video-to-video') === true && declared.supportsVideoEdits !== false &&
+        declared.maxInputVideos !== 0 &&
+        (!row?.supportedModes || row.supportedModes.some(mode => canonicalizeVideoMode(mode) === 'video-to-video'));
+      const styles = edit && declared.supportsVideoEditImages === true && declared.supportsReferenceImages !== false && max !== 0;
+      if (edit) model.supportedModes.push('video-to-video');
       if (first) model.supportedModes.push('image-to-video');
       if (refs) model.supportedModes.push('reference-to-video');
-      model.supportsReferenceImages = refs;
-      model.capabilities = { ...model.capabilities, supportsFirstFrame: first, maxInputImages: refs ? max ?? 1 : first ? 1 : 0 };
+      model.supportsReferenceImages = refs || styles;
+      model.capabilities = {
+        ...model.capabilities, supportsFirstFrame: first, maxInputVideos: edit ? 1 : 0,
+        maxInputImages: refs || styles ? max ?? 1 : first ? 1 : 0,
+      };
     }
   } else if (modality === 'audio' && declared.protocol === 'elevenlabs-music') {
     // A saved declaration must not widen a speech-only catalog.

@@ -63,16 +63,31 @@ export function isSubmissionRejected(status: number) {
   return status >= 400 && status < 500 && status !== 408 && status !== 409;
 }
 
-async function fingerprint(payload: string | FormData) {
-  const hash = createHash('sha256');
-  if (typeof payload === 'string') return hash.update(payload).digest('hex');
-  // Multipart boundaries vary across retries. Hash the ordered fields and file bytes instead.
-  for (const [field, value] of payload) {
-    const digest = typeof value === 'string' ? value
-      : createHash('sha256').update(new Uint8Array(await value.arrayBuffer())).digest('hex');
-    hash.update(JSON.stringify([field, typeof value, digest]));
+// Hash the original bytes while building the form. Multipart boundaries vary across retries.
+export function videoForm() {
+  const body = new FormData();
+  const parts: string[][] = [];
+  function append(field: string, value: string | Buffer, filename?: string, type?: string) {
+    if (typeof value === 'string') {
+      body.append(field, value);
+      parts.push([field, 'text', value]);
+    } else {
+      const view = value.buffer instanceof ArrayBuffer
+        ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array(value);
+      body.append(field, new Blob([view], { type }), filename);
+      parts.push([field, 'file', createHash('sha256').update(view).digest('hex')]);
+    }
   }
-  return hash.digest('hex');
+  async function appendFile(field: string, file: Blob, filename: string, signal: AbortSignal) {
+    const hash = createHash('sha256');
+    for await (const chunk of file.stream()) {
+      signal.throwIfAborted();
+      hash.update(chunk);
+    }
+    body.append(field, file, filename);
+    parts.push([field, 'file', hash.digest('hex')]);
+  }
+  return { append, appendFile, payload: () => ({ body, identity: JSON.stringify(parts) }) };
 }
 
 async function waitForSubmission(id: Promise<string>, signal?: AbortSignal) {
@@ -92,14 +107,14 @@ export async function submitVideoOnce(
   tasks: VideoSubmissions,
   opts: { baseUrl: string; providerId?: string; apiKey?: string; idempotencyKey?: string; signal?: AbortSignal; onDispatchRejected?: () => void },
   protocol: Protocol,
-  payload: string | FormData,
+  payload: string,
   submit: (rejected: () => void) => Promise<string>,
 ): Promise<string> {
   if (!opts.idempotencyKey) return submit(() => opts.onDispatchRejected?.());
   const key = createHash('sha256').update(JSON.stringify([
     opts.providerId, opts.baseUrl.trim().replace(/\/+$/, ''), opts.apiKey?.trim(), opts.idempotencyKey,
   ])).digest('hex');
-  const signature = protocol + ':' + await fingerprint(payload);
+  const signature = protocol + ':' + createHash('sha256').update(payload).digest('hex');
   opts.signal?.throwIfAborted();
   const previous = tasks.get(key);
   if (previous) {

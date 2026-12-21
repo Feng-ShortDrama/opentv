@@ -165,15 +165,16 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     () => ({ id, type: nodeType, position: { x: 0, y: 0 }, data }),
     [id, nodeType, data],
   );
+  const models = useAppStore(s => s.models);
   const modelAvailability = useNodeRunAvailability(nodeSnapshot);
   const mediaIssue = useMemo(
     () =>
       validateCanvasNodeMediaHealth(activeCanvas, nodeSnapshot, {
         locale,
         entities: activeEntities,
-        mediaHealth: canvasMediaHealth,
+        models, mediaHealth: canvasMediaHealth,
       }),
-    [activeCanvas, nodeSnapshot, locale, activeEntities, canvasMediaHealth],
+    [activeCanvas, nodeSnapshot, locale, activeEntities, models, canvasMediaHealth],
   );
   const runDisabledReason = !modelAvailability.ready
     ? modelAvailability.reason

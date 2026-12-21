@@ -1,5 +1,8 @@
 import { usesRunway } from '../../shared/runway.ts';
+import type { ProviderGatewayLike } from './executor.ts';
+import { assertValidMediaInputs, type MediaInputCheckItem } from '../media/validate-media.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
+import type { NodeModelValidationContext as InputContext } from './image-inputs.ts';
 import type { CanvasNode } from '../../shared/types.ts';
 import type { ExecutionOptions } from './execution-guard.ts';
 
@@ -35,4 +38,36 @@ export function requireUpscaleReview(node: CanvasNode, options: ExecutionOptions
   if (node.type === 'image' && usesRunway(node.data) && (!options.upscales?.has(node.id) || (node.data.batchCount ?? 1) !== 1)) {
     throw new NodeValidationError('Review the Runway upscale before running.');
   }
+}
+
+export interface GeneratedMediaOutput {
+  buffer: Buffer;
+  filename?: string;
+  mimeType?: string;
+  url?: string;
+}
+
+export interface NodeModelValidationContext extends InputContext {
+  videoEditInputs?: VideoEditInputs;
+  lockChecks?: MediaInputCheckItem[];
+}
+
+export interface VideoEditInputs {
+  videos: number;
+  audio: boolean;
+  styles: string[];
+  missingStyle: boolean;
+}
+
+// Lock-only files are optional on compatible edits. Defer their health checks until the normal binding is known.
+export async function validateBindings(gateway: ProviderGatewayLike, nodes: CanvasNode[], signal: AbortSignal | undefined,
+  contexts: ReadonlyMap<string, NodeModelValidationContext>, workflowPreflight = false) {
+  const bindings = await gateway.validateMediaBindings?.(nodes, signal, contexts, workflowPreflight);
+  for (const [id, context] of contexts) {
+    const edit = bindings?.get(id);
+    if (context.lockChecks?.length && !edit) {
+      await assertValidMediaInputs(context.lockChecks, { signal });
+    }
+  }
+  return bindings;
 }

@@ -1182,9 +1182,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       validateCanvasNodeMediaHealth(canvas, node, {
         locale,
         entities: activeProjectEntities,
-        mediaHealth: canvasMediaHealth,
+        models, mediaHealth: canvasMediaHealth,
       }),
-    [canvas, node, locale, activeProjectEntities, canvasMediaHealth],
+    [canvas, node, locale, activeProjectEntities, models, canvasMediaHealth],
   );
   const isAudioNode = node.type === 'audio';
   const audioMode =
@@ -3373,7 +3373,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         const stillInvalid = validateCanvasNodeMediaHealth(canvas, node, {
                           locale,
                           entities: activeProjectEntities,
-                          mediaHealth: nextHealth,
+                          models, mediaHealth: nextHealth,
                         });
                         if (stillInvalid) {
                           pushToast(stillInvalid.message, 'warning');

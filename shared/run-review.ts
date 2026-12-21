@@ -3,7 +3,7 @@ import { compatibleVideoModel } from './media-model.ts';
 import { usesRunway, type UpscaleReview } from './runway.ts';
 import { getAllowedDurations, getAllowedResolutions, isModelAvailable } from './model-capabilities.ts';
 import { findCuratedModel } from './model-presets.ts';
-import { validateCanvasNodeInputs } from './node-validation.ts';
+import { isCompatibleVideoEdit, validateCanvasNodeInputs } from './node-validation.ts';
 import type { CanvasDocument, CanvasNode, ModelDescriptor } from './types.ts';
 
 export interface RunChoice {
@@ -38,7 +38,7 @@ export function reviewModel(node: CanvasNode, models: readonly ModelDescriptor[]
   const id = node.data.model;
   if (node.type === 'video') {
     const video = compatibleVideoModel(models, id, node.data.providerId);
-    if (video?.compatible?.protocol === 'runway-video') return video;
+    if (video?.compatible?.protocol === 'runway-video' || isCompatibleVideoEdit(node.data, video)) return video;
   }
   if (!id) return;
   const preset = findCuratedModel(id);
@@ -50,7 +50,7 @@ export function reviewModel(node: CanvasNode, models: readonly ModelDescriptor[]
 
 export function videoChoices(data: CanvasNode['data'], model?: ModelDescriptor): RunChoice[] {
   const caps = model?.capabilities;
-  if (!caps || data.mode === 'upscale') return [];
+  if (!caps || data.mode === 'upscale' || isCompatibleVideoEdit(data, model)) return [];
   const { durationSec, resolution } = data;
   const durations = caps.durations?.length ? getAllowedDurations(model) : [];
   const resolutions = caps.resolutions?.length ? getAllowedResolutions('video', model, data.aspectRatio) : [];

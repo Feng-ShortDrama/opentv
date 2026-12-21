@@ -23,7 +23,8 @@ async function fileDigest(store: ProjectStore, projectId: string, relativePath: 
 // Exclude execution state and the available versions. Editing the request, its incoming
 // connections or the selected upstream take must invalidate the previous result.
 export async function captureRunInputs(store: ProjectStore, project: ProjectMetadata, canvas: CanvasDocument, node: CanvasNode,
-  canAccessProject: ProjectAccess | undefined, plannedUpstreamNodeIds?: ReadonlySet<string>) {
+  canAccessProject: ProjectAccess | undefined, plannedUpstreamNodeIds?: ReadonlySet<string>,
+  model?: ModelDescriptor) {
   const { status, stale, staleSince, staleReason, errorMessage, errorCode, takeHistory, activeTakeIndex,
     lastJobId, lastCostUsd, lastDurationMs, outputAssets, outputText, ...inputs } = node.data;
   const incoming = canvas.edges.filter(edge => edge.target === node.id).map(edge => {
@@ -32,7 +33,7 @@ export async function captureRunInputs(store: ProjectStore, project: ProjectMeta
   });
   canvas = await localizeTemplateInputs(store, project, canvas, node, plannedUpstreamNodeIds, canAccessProject);
   const files: string[] = [];
-  for (const ref of collectConsumedNodeMediaRefs(canvas, node, { entities: project.entities, plannedUpstreamNodeIds })) {
+  for (const ref of collectConsumedNodeMediaRefs(canvas, node, { entities: project.entities, plannedUpstreamNodeIds, model })) {
     try {
       files.push(await fileDigest(store, ref.sourceProjectId || project.id, ref.relativePath, canAccessProject));
     } catch {
@@ -90,7 +91,8 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
         !take?.inputFingerprint || !assets?.length || !['image', 'video'].includes(node.type) ||
         take.modelId !== node.data.model || (node.data.providerId && take.providerId !== node.data.providerId)) continue;
     try {
-      const input = fingerprint(await captureRunInputs(store, project, canvas, node, canAccessProject));
+      const input = fingerprint(await captureRunInputs(store, project, canvas, node, canAccessProject,
+        undefined, reviewModel(node, models)));
       if (take.inputFingerprint !== (await takeFingerprints(store, projectId, input, assets, canAccessProject)).inputFingerprint) continue;
       for (const ref of assets) {
         if (ref.kind !== 'image' && ref.kind !== 'video') throw new Error('Unexpected take output');
@@ -133,7 +135,8 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
       const file = await resolveInputAsset(store, refs[0].sourceProjectId || projectId, refs[0].relativePath, canAccessProject);
       rows[i].upscale = await providers.reviewRunway([projectId, canvasId, node.id], file, model, providerId, outscale);
     }
-    const input = verified.get(node.id) ?? fingerprint(await captureRunInputs(store, project, canvas, node, canAccessProject, planned));
+    const input = verified.get(node.id) ?? fingerprint(await captureRunInputs(store, project, canvas, node, canAccessProject,
+      planned, model));
     const alternatives = rows[i].choices.flatMap(choice => choice.model
       ? models.filter(m => m.id === choice.model && m.providerId === model?.providerId)
         .map(m => [m.id, m.supportedModes, m.capabilities])

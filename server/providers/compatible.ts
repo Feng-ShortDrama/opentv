@@ -231,15 +231,16 @@ export async function listCompatibleModels(opts: CatalogRequest & {
           : protocol === 'elevenlabs-music' ? 'Music generation requires an API key.' : 'Sound effects require an API key.';
       }
     }
+    const selected = compatibleVideoModel(models, opts.defaultVideoModel, opts.providerId);
+    if (selected?.compatible?.protocol === 'runway-video' || selected?.compatible?.protocol === 'openai-videos') {
+      selected.compatible.providerDefault = true;
+    }
     return models;
   }
   // Runway has no OpenAI model discovery. Its manual catalog is complete.
   if (isRunwayEndpoint(opts.baseUrl)) {
     opts.signal?.throwIfAborted();
-    const models = resolve(new Map());
-    const selected = compatibleVideoModel(models, opts.defaultVideoModel, opts.providerId);
-    if (selected?.compatible?.protocol === 'runway-video') selected.compatible.providerDefault = true;
-    return models;
+    return resolve(new Map());
   }
   const key = catalogKey(opts);
   // A probe can restore discovery before an aggregate cache entry expires.

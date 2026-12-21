@@ -9,6 +9,7 @@ import {
 import { compatibleCanvasBlock } from './compatibleModelAdvice.ts';
 import type { ModelAlternative } from '../../../../shared/model-alternatives.ts';
 import type { CompatibleFailure } from '../../../../shared/compatible-failure.ts';
+import { compatibleVideoModel } from '../../../../shared/media-model.ts';
 import {
   compatibleMediaFallback, compatibleVideoResolution,
   isArkMediaModel, isArkProvider,
@@ -32,8 +33,7 @@ import {
   connectedImageAssets,
   normalizeAudioMode,
   normalizeImageMode,
-  normalizeVideoMode,
-  resolveCanvasVideoMode,
+  isCompatibleVideoEdit, normalizeVideoMode, resolveCanvasVideoMode,
 } from '../../../../shared/node-validation.ts';
 import type {
   AccountStatus,
@@ -1010,7 +1010,6 @@ export function evaluateCanvasNodeAvailability(params: Omit<EvaluateNodeModelAva
     providers,
     accountStatus,
   });
-
   const result = evaluateNodeModelAvailability({
     ...params,
     nodeModality,
@@ -1020,7 +1019,8 @@ export function evaluateCanvasNodeAvailability(params: Omit<EvaluateNodeModelAva
     textModels,
     selectedTextModelId,
   });
-  if (params.forExecution && result.ready && node.type === 'video') {
+  if (params.forExecution && result.ready && node.type === 'video' &&
+      !isCompatibleVideoEdit(node.data, compatibleVideoModel(models, node.data.model, node.data.providerId))) {
     let model = mappedOpenDesignModel ?? currentModel;
     if (!modelId?.trim() && (nodeUsesOpenDesignAccount(node, accountStatus, providers) ||
         node.data.providerId === 'opendesign-account')) {
