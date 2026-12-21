@@ -10,6 +10,7 @@ import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import { api, ApiError, JobCancelledError } from '../api/client';
 import { selectTextModels } from '../platform/models';
 import { trackUiClick } from '../tracking/tracert';
+import { runInputTarget } from './runInputTarget';
 import type { WorkflowErrors } from './runPreflight';
 import { canvasKey, linkBilling, type AppState } from './useAppStore';
 import { formatUserError } from '../utils/errorDisplay';
@@ -96,11 +97,16 @@ export async function runNode(
       mediaHealth,
     });
     if (validationIssue && !(needsReview && validationIssue.code === 'image_reference_model_conflict')) {
+      if (!stillOnCanvas(currentCanvas)) return;
       trackUiClick('canvas_run', 'run_blocked', {
         option_value: validationIssue.code || 'validation',
         trigger: 'run_node',
         work_id: activeProjectId,
       });
+      const canvas = get().getActiveCanvas();
+      if (canvas && runInputTarget(validationIssue.code)) {
+        set({ focusNodeId: nodeId, runInputFocus: { canvas, nodeId, code: validationIssue.code } });
+      }
       get().pushToast(validationIssue.message, 'warning');
       return;
     }

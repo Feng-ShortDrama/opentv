@@ -198,9 +198,10 @@ export async function generateOpenAIVideo(opts: Options, tasks: VideoSubmissions
   signal.throwIfAborted();
   let job: Job | undefined;
   const id = await submitVideoOnce(tasks, opts, 'openai-videos', body, async rejected => {
+    const submitSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
     job = await readJob(await compatibleFetch(url, {
-      method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
-    }), opts, rejected);
+      method: 'POST', headers, body, redirect: 'error', signal: submitSignal,
+    }), { ...opts, signal: submitSignal }, rejected);
     const id = job.id;
     if (typeof id !== 'string' || !id.trim() || id === '.' || id === '..') {
       if (job.error || terminalStatuses.has(job.status ?? '')) terminalFailure(job, opts);

@@ -123,7 +123,7 @@ import { clearUploadPreviewUrl } from '../utils/uploadPreviewCache';
 import { sanitizeUserErrorMessage } from '@shared/media-limit';
 import { linkBilling, parseLinkBilling } from '../utils/linkBilling';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
-import type { WorkflowErrors } from './runPreflight';
+import type { WorkflowErrors, RunInputFocus } from './runPreflight';
 import type { WorkflowActionContext } from './workflowActions';
 export type { ThemeMode };
 export type { HomeTab, ViewMode };
@@ -806,6 +806,7 @@ export interface AppState extends ConfirmationState {
   activeSessionId: Record<string, string>;
   agentTasks: AgentTaskSummary[];
   focusNodeId: string | null;
+  runInputFocus?: RunInputFocus;
   workflowErrors?: WorkflowErrors;
   locateWorkflowError: (next?: boolean) => void;
   dismissWorkflowErrors: () => void;
@@ -907,6 +908,7 @@ export interface AppState extends ConfirmationState {
     opts?: { silentError?: boolean },
   ) => Promise<{ ok: boolean; activeCanvasId: string | null; cancelled?: boolean; error?: string }>;
   getActiveCanvas: () => CanvasDocument | undefined;
+  stillOnCanvas: WorkflowActionContext['stillOnCanvas'];
   getActiveProject: () => ProjectMetadata | undefined;
 
   setNodes: (nodes: CanvasNode[], persist?: boolean, recordHistory?: boolean) => void;
@@ -1354,10 +1356,8 @@ function createAppStore(
     return false;
   }
 
-  function stillOnCanvas(doc?: CanvasDocument) {
-    if (signal.aborted || !doc) return false;
-    return matchesSavedCanvas(acknowledged, doc, store.getState().getActiveCanvas());
-  }
+  const stillOnCanvas = (doc?: CanvasDocument) =>
+    !!doc && !signal.aborted && matchesSavedCanvas(acknowledged, doc, store.getState().getActiveCanvas());
 
   async function runExpandedWorkflow(nodeId?: string) {
     const canvas = store.getState().getActiveCanvas();
@@ -2403,6 +2403,7 @@ function createAppStore(
     }
   },
 
+  stillOnCanvas,
   getActiveCanvas: () => {
     const { activeProjectId, activeCanvasId, canvases } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
@@ -4606,8 +4607,7 @@ function createAppStore(
     navigateApp(buildWorkspacePath(projectId, get().viewMode, targetCanvasId));
   },
 
-  requestFocusNode: (nodeId) => set({ focusNodeId: nodeId }),
-
+  requestFocusNode: (nodeId) => set({ focusNodeId: nodeId, runInputFocus: undefined }),
   locateWorkflowError: (next = false) => {
     const errors = get().workflowErrors;
     if (!errors) return;

@@ -108,16 +108,17 @@ export async function generateAgnesVideo(opts: Options, accepted: VideoSubmissio
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) throw new Error('Install FFmpeg before generating Agnes videos.');
   const submit = async (rejected: () => void) => {
+    const submitSignal = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
     const response = await compatibleFetch(new URL('/v1/videos', opts.baseUrl).href, {
       method: 'POST', redirect: 'error', headers: compatHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
-      body: JSON.stringify(payload), signal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]),
+      body: JSON.stringify(payload), signal: submitSignal,
     });
     if (!response.ok) {
       if (isSubmissionRejected(response.status)) rejected();
       await response.body?.cancel();
       throw new Error(`Agnes video submission failed (HTTP ${response.status}).`);
     }
-    const id = (await readJob(response, signal)).video_id;
+    const id = (await readJob(response, submitSignal)).video_id;
     if (typeof id !== 'string' || !id.trim()) throw new Error('Agnes did not return a video_id.');
     return id;
   };
