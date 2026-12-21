@@ -315,6 +315,52 @@ for (const restart of [false, true]) for (const stillPending of [false, true]) {
   });
 }
 
+for (const outcome of ['cancelled', 'network_error'] as const) {
+  test(`OPEND-7633: a restarted poll cannot outlive cancellation (${outcome})`, async t => {
+    const { store, timers, apiUrl } = await storeFixture(t);
+    const state = store.useAppStore.getState;
+    const pending = { ...signedOut, loginPending: true, loginId: 'old', authUrl: 'https://open-design.ai/mock' };
+    const cancel = Promise.withResolvers<Response>();
+    const poll = Promise.withResolvers<Response>();
+    const recovery = Promise.withResolvers<Response>();
+    let checks = 0;
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      if (url === apiUrl('/account/login')) return Response.json({ account: pending });
+      if (url === apiUrl('/account/login/cancel')) return cancel.promise;
+      if (url.startsWith(apiUrl('/account/status'))) {
+        if (++checks === 1) return Response.json({ account: pending });
+        return checks === 2 ? poll.promise : recovery.promise;
+      }
+      if (url.startsWith(apiUrl('/models'))) return Response.json({ models: [] });
+      throw new Error('Unexpected request');
+    });
+    assert.equal(await state().loginOpenDesign(), true);
+    const cancelling = state().cancelLogin();
+    assert.equal(state().loginPolling, false);
+    await state().refreshAccount(true, { skipModels: true });
+    assert.equal(state().loginPolling, true);
+    const polling = timers.pop()!();
+    assert.equal(checks, 2);
+
+    if (outcome === 'cancelled') cancel.resolve(Response.json({}));
+    else cancel.reject(new TypeError('offline'));
+    await cancelling;
+    assert.equal(state().loginNotice, outcome);
+    assert.equal(state().loginPolling, false);
+    if (outcome === 'network_error') {
+      assert.equal(checks, 3);
+      recovery.resolve(Response.json({ account: signedOut }));
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    poll.resolve(Response.json({ account: pending }));
+    await polling;
+    assert.equal(state().loginNotice, outcome);
+    assert.equal(loginInProgress(state()), false);
+    assert.equal(state().accountStatus.loginId, undefined);
+    assert.equal(state().accountStatus.authUrl, undefined);
+  });
+}
+
 test('OPEND-7633: a refresh superseding the sign-in snapshot releases the busy state', async t => {
   const { store, apiUrl, storage } = await storeFixture(t);
   const state = store.useAppStore.getState;
