@@ -703,7 +703,7 @@ function makeDefaultNodeData(
     if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = mode;
-    Object.assign(base, reconcileNodeParamsForModel('image', base, picked));
+    Object.assign(base, reconcileNodeParamsForModel('image', base, picked, 'select'));
   } else if (nodeType === 'video') {
     const mode = requestedMode || 'image-to-video';
     base.mode = mode;

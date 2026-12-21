@@ -463,7 +463,7 @@ function buildRemixDirectorNode(template: WorkflowTemplate): CanvasNode {
   };
 }
 
-async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?: ProviderService) {
+async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?: ProviderService, aspectRatio = template.aspectRatio) {
   if (template.nodes.length === 0) {
     const directorNode = buildRemixDirectorNode(template);
     const routing = providers ? await loadGraphModels(providers, [{ ...directorNode.data, type: directorNode.type }]) : undefined;
@@ -505,7 +505,7 @@ async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?
     }));
 
   const { nodes: laidOutNodes } = ensureNonOverlappingLayout(nodes, edges);
-  return { nodes: laidOutNodes, edges, ...routing?.report(laidOutNodes, { nodes: laidOutNodes, edges }) };
+  return { nodes: laidOutNodes, edges, ...routing?.report(laidOutNodes, { nodes: laidOutNodes, edges }, { aspectRatio }) };
 }
 
 export interface ListTemplatesOptions {
@@ -805,7 +805,7 @@ export class TemplateStore {
       }
       return { canvas, template };
     }
-    const { nodes, edges, ...report } = await cloneAndRemapTemplateGraph(template, opts.providers);
+    const { nodes, edges, ...report } = await cloneAndRemapTemplateGraph(template, opts.providers, (await projectStore.getProject(projectId)).aspectRatio);
     opts.signal?.throwIfAborted();
     opts.onPersist?.();
     const canvas = await projectStore.createCanvas(projectId, {

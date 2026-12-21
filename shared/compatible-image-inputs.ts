@@ -4,7 +4,7 @@ import type { AssetRef, CanvasDocument, CanvasNode, StoryEntity } from './types.
 // With no graph, an empty node may still have upstream inputs. In a new
 // graph, count one planned output for each connected, unrendered image.
 export function compatibleImageCount(
-  node: CanvasNode, canvas?: Pick<CanvasDocument, 'nodes' | 'edges' | 'consistencyLock'>,
+  node: Pick<CanvasNode, 'id' | 'data'>, canvas?: Pick<CanvasDocument, 'nodes' | 'edges' | 'consistencyLock'>,
   planned?: ReadonlySet<string>, entities?: readonly StoryEntity[],
 ) {
   const sources = new Set<string>();

@@ -1461,15 +1461,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         ...(args.presets !== undefined ? { presets: args.presets } : {}),
       };
       if ('presets' in dataPatch) dataPatch.presets = normalizeNodeStylePresets(dataPatch.presets);
+      const project = nodeType === 'image' ? await deps.projectStore.getProject(String(args.projectId)) : undefined;
       const routing = await bindNewNodeModel(deps.providers, nodeType, dataPatch, {
         autoSelectVoice: args.autoSelectVoice, signal: deps.signal,
       });
       const { canvas, node } = await deps.projectStore.addNode(
-        String(args.projectId),
-        args.canvasId,
+        String(args.projectId), args.canvasId,
         {
-          id: args.id,
-          type: nodeType,
+          id: args.id, type: nodeType,
           position: args.position,
           data: dataPatch,
         },
@@ -1487,7 +1486,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         canvasId: canvas.id,
         canvasRevision: canvas.revision,
         nodeCount: canvas.nodes.length,
-        ...routing?.report([node], canvas),
+        ...routing?.report([node], canvas, project),
       };
     },
   },
@@ -1941,6 +1940,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     handler: async (args, deps) => {
       const projectId = String(args.projectId);
       const rawNodes = args.nodes as Array<Record<string, any>>;
+      const project = rawNodes.some(node => node.type === 'image') ? await deps.projectStore.getProject(projectId) : undefined;
       const routing = await loadGraphModels(deps.providers, rawNodes.map(node => ({ ...node.data, ...node })));
       const edges = (args.edges ?? []) as Array<Partial<CanvasEdge> & { sourceKey?: string; targetKey?: string }>;
       const normalizedEdges = edges.map(edge => ({
@@ -2184,7 +2184,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         addedNodeCount: meta.addedNodes.length,
         addedEdgeCount: meta.addedEdges.length,
         addedNodes: meta.addedNodes,
-        ...routing?.report(meta.addedNodes, updated),
+        ...routing?.report(meta.addedNodes, updated, project),
         addedEdges: meta.addedEdges,
         idMap: Object.fromEntries(meta.aliasToNodeId.entries()),
       };

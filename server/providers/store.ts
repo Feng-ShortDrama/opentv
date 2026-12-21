@@ -21,7 +21,6 @@ import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey, sameCompatibleGateway } from '../../shared/compatible-provider.ts';
 import { isMusicTrack, supportsCompatibleMusic } from './compatible-music.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
-import { editInputs } from './compatible-image.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -309,6 +308,7 @@ export interface MediaAssetBuffer {
 
 export interface MediaGenerationResult {
   imageEdited?: boolean;
+  imageSizeOmitted?: boolean;
   voiceId?: string;
   modelId: string;
   providerId: string;
@@ -2907,10 +2907,10 @@ export class ProviderService {
       });
       const outputs = await saveOutputIfRequested(imgs, req.saveToPath);
       return {
-        imageEdited: Boolean(req.referenceImages?.length), modelId: model.id,
-        providerId: provider.id,
-        estimatedCostUsd: 0,
-        outputs,
+        imageEdited: Boolean(req.referenceImages?.length),
+        ...(model.capabilities?.omitSizeOnAuto && req.aspectRatio === 'auto' && { imageSizeOmitted: true }),
+        modelId: model.id, providerId: provider.id,
+        estimatedCostUsd: 0, outputs,
       };
     }
 
@@ -3512,7 +3512,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
               { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio }, paths?.length);
             if (error) throw new ModelUnavailableError(binding.model.id, error);
             const existing = paths?.filter(path => !path.startsWith('__planned_image__:')) ?? [];
-            if (edit) await editInputs(existing, edit === 'json', signal);
+            if (edit) await (await import('./compatible-image.ts')).editInputs(existing, edit === 'json', signal);
             else for (const path of existing) await arkImageInput(path, true);
           }
           continue;
@@ -3654,13 +3654,12 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       });
       return {
         outputs: res.outputs.map((o) => ({
-          buffer: o.buffer,
-          mimeType: o.mimeType,
-          url: o.sourceUrl,
+          buffer: o.buffer, mimeType: o.mimeType, url: o.sourceUrl,
         })),
         model: res.modelId,
         providerId: res.providerId,
         imageEdited: res.imageEdited,
+        imageSizeOmitted: res.imageSizeOmitted,
         costUsd: res.estimatedCostUsd,
       };
     },

@@ -12,7 +12,7 @@ import { generateCompatibleImage } from '../server/providers/compatible.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import { compatibleImageSpec } from '../shared/ark-image.ts';
-import type { ModelDescriptor } from '../shared/types.ts';
+import type { CanvasNode, ModelDescriptor } from '../shared/types.ts';
 import { makeValidJpeg, makeValidPng } from './fixtures/media.ts';
 
 const model = 'gpt-image-2';
@@ -101,7 +101,7 @@ test('explicit negatives and channel scope override names and protocol, with no 
   for (const descriptor of [
     { ...known, available: false }, { ...known, providerId: 'another' }, { ...known, supportsReferenceImages: false },
     { ...known, capabilities: { maxInputImages: 0 } }, { ...known, capabilities: { supportsImageEdits: false } },
-    { ...alias, id: 'my-gpt-image-2' }, { ...alias, id: 'gpt-image-2.6' },
+    { ...alias, id: 'my-gpt-image-2' }, { ...alias, id: 'gpt-image-2.6-custom' },
   ]) assert.ok(compatibleImageSpec(providerId, baseUrl, descriptor, {}, 1).error);
   assert.ok(compatibleImageSpec('ark', baseUrl, model, {}, 1).error);
   assert.ok(compatibleImageSpec(providerId, baseUrl, model, { mode: 'upscale' }, 1).error);
@@ -130,7 +130,7 @@ test('invalid or missing inputs, oversize batches, cancellation and failed autho
 
 test('MCP edits send direct then locked images, workflow preflight also counts planned inputs', async t => {
   const { service, store, executor, calls } = await setup(t);
-  const { project, canvas } = await store.createProject({ name: 'Edit' });
+  const { project, canvas } = await store.createProject({ name: 'Edit', aspectRatio: '9:16' });
   const ids = [project.id, canvas.id] as const;
   const refs = await Promise.all([png, jpeg, makeValidPng(50)].map((buffer, i) =>
     store.saveAssetBuffer(project.id, { buffer, filename: i === 1 ? 'b.jpg' : 'a.png', kind: 'image' })));
@@ -140,7 +140,8 @@ test('MCP edits send direct then locked images, workflow preflight also counts p
   const tool = OPENTV_MCP_TOOL_MAP.get('opentv_run_node')!;
   await tool.handler({ projectId: project.id, nodeId: node.id }, { projectStore: store, executor, providers: service });
   const form = await calls[0].formData();
-  assert.deepEqual([...form.keys()], ['model', 'prompt', 'image[]', 'image[]', 'image[]']);
+  assert.deepEqual([...form.keys()], ['model', 'prompt', 'size', 'image[]', 'image[]', 'image[]']);
+  assert.equal(form.get('size'), '720x1280');
   const files = form.getAll('image[]') as File[];
   assert.deepEqual(await Promise.all(files.map(async f => Buffer.from(await f.arrayBuffer()))), [png, jpeg, makeValidPng(50)]);
   await service.upsertProvider({ id: providerId, customModels: [{ ...alias, id: model, capabilities: { maxInputImages: 3 } }] });
@@ -242,4 +243,54 @@ test('blank base64 fields fall back to a trimmed URL without another edit reques
   const outputs = await generateCompatibleImage({ ...request, apiKey: 'fixture', referenceImages: [jpeg] });
   assert.deepEqual(outputs, [png, png].map(buffer => ({ buffer, mimeType: 'image/png' })));
   assert.deepEqual(calls, [baseUrl + '/images/edits', url, url]);
+});
+
+test('MCP readiness, canvas and execution use project framing for omitted image ratios', async t => {
+  const { store, service, executor, calls } = await setup(t, [{ ...alias, id: model, capabilities: {
+    imageProfiles: [{ aspectRatio: '16:9', resolution: '2K' }, { aspectRatio: '9:16', resolution: '1K' }],
+  } }]);
+  const { project, canvas } = await store.createProject({ name: 'Landscape', aspectRatio: '16:9' });
+  const deps = { projectStore: store, executor, providers: service };
+  const input = { type: 'image', model, providerId, prompt, resolution: '1K' };
+  const ids = { projectId: project.id, canvasId: canvas.id };
+  type Report = { blockedNodes?: { reason: string }[] };
+  const { node, blockedNodes } = await OPENTV_MCP_TOOL_MAP.get('opentv_add_node')!.handler({ ...ids, ...input }, deps) as Report & { node: CanvasNode };
+  assert.equal(node.data.aspectRatio, undefined);
+  const models = await service.listModels({ providerId, modality: 'image' });
+  const providers = await service.listProviders();
+  const ready = (projectAspectRatio?: typeof project.aspectRatio) => evaluateCanvasNodeAvailability({
+    node, canvas, models, providers, accountStatus: null, modelsLoaded: true, modelWarnings: [], isZh: false,
+    forExecution: true, projectAspectRatio,
+  }).ready;
+  assert.equal(ready(), true);
+  assert.equal(ready('auto'), true);
+  assert.equal(ready(project.aspectRatio), false);
+  assert.match(blockedNodes?.[0].reason ?? '', /16:9 1K/);
+  const graph = await OPENTV_MCP_TOOL_MAP.get('opentv_batch_build_workflow')!.handler({ ...ids, nodes: [input] }, deps) as Report;
+  assert.match(graph.blockedNodes?.[0].reason ?? '', /16:9 1K/);
+  await assert.rejects(executor.runNode(project.id, canvas.id, node.id), /16:9 1K/);
+  assert.deepEqual(calls, []);
+});
+
+test('Auto records no unsent resolution on any GPT Image take and keeps the editable node tier', async t => {
+  const { store, executor, calls } = await setup(t);
+  const { project, canvas } = await store.createProject({ name: 'Auto batch' });
+  const ids = [project.id, canvas.id] as const;
+  for (const aspectRatio of ['auto', '16:9'] as const) {
+    const { node } = await store.addNode(...ids, { type: 'image', data: {
+      model, providerId, prompt, aspectRatio, resolution: '1K', batchCount: 2,
+    } });
+    await executor.runNode(...ids, node.id);
+    const saved = (await store.getCanvas(...ids)).nodes.find(item => item.id === node.id)!.data;
+    assert.equal(saved.resolution, '1K');
+    assert.equal(saved.takeHistory?.length, 2);
+    assert.equal(calls.length, 2);
+    for (const call of calls.splice(0)) {
+      assert.equal((await call.json()).size, aspectRatio === 'auto' ? undefined : '1280x720');
+    }
+    for (const take of saved.takeHistory!) {
+      assert.equal(take.aspectRatio, aspectRatio);
+      assert.equal(take.resolution, aspectRatio === 'auto' ? undefined : '1K');
+    }
+  }
 });

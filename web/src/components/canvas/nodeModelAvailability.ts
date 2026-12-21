@@ -5,6 +5,7 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../../../shared/account-models.ts';
+import { imageAspectRatio } from '../../../../shared/image-ratios.ts';
 import { compatibleImageCount } from '../../../../shared/compatible-image-inputs.ts';
 import { compatibleImageSpec } from '../../../../shared/ark-image.ts';
 import {
@@ -77,6 +78,7 @@ export type NodeModelAvailability =
 
 export interface EvaluateNodeModelAvailabilityInput {
   canvas?: CanvasDocument;
+  projectAspectRatio?: CanvasNode['data']['aspectRatio'];
   plannedNodeIds?: ReadonlySet<string>;
   entities?: readonly StoryEntity[];
   node: CanvasNode;
@@ -572,7 +574,8 @@ export function evaluateNodeModelAvailability(
   const channel = providers.find((item) => item.id === node.data.providerId);
   if (node.type === 'image' && currentModel?.providerKind === 'openai-compatible' && isModelAvailable(currentModel)) {
     const baseUrl = providers.find(item => item.id === currentModel.providerId)?.baseUrl ?? '';
-    const { error } = compatibleImageSpec(currentModel.providerId, baseUrl, currentModel, node.data,
+    const { error } = compatibleImageSpec(currentModel.providerId, baseUrl, currentModel,
+      { ...node.data, aspectRatio: imageAspectRatio(node.data.aspectRatio, input.projectAspectRatio) },
       compatibleImageCount(node, input.canvas, input.plannedNodeIds, currentModel.supportsReferenceImages ? input.entities : undefined));
     if (error) return { ready: false, catalogState, kind: 'model_disabled', reason: error };
   }
@@ -992,24 +995,10 @@ export function confirmVideoSettings(nodes: CanvasNode[], specs: ExpectedVideoSp
   return confirm([message, ...changes].join('\n'));
 }
 
-export function evaluateCanvasNodeAvailability(params: {
-  canvas?: CanvasDocument;
-  plannedNodeIds?: ReadonlySet<string>;
-  entities?: readonly StoryEntity[];
+export function evaluateCanvasNodeAvailability(params: Omit<EvaluateNodeModelAvailabilityInput,
+  'nodeModality' | 'modelId' | 'currentModel' | 'mappedOpenDesignModel'> & {
   preferredVideoModelId?: string;
   forExecution?: boolean;
-  node: CanvasNode;
-  models: readonly ModelDescriptor[];
-  textModels?: readonly ModelDescriptor[];
-  selectedTextModelId?: string;
-  localAgents?: readonly LocalAgentInfo[];
-  providers: readonly ProviderConfig[];
-  accountStatus: AccountStatus | null | undefined;
-  standalone?: boolean;
-  modelsLoaded: boolean;
-  modelsStatus?: CatalogLoadStatus;
-  modelWarnings: readonly ModelCatalogWarning[];
-  isZh: boolean;
 }): NodeModelAvailability {
   const { node, models, textModels, selectedTextModelId, providers, accountStatus } = params;
   const nodeModality = getModalityForNode(node.type);

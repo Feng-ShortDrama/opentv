@@ -72,6 +72,7 @@ export async function evaluateNodesForRun(
       node,
       canvas,
       plannedNodeIds,
+      projectAspectRatio: initial.getActiveProject()?.aspectRatio,
       entities: canvas?.consistencyLock?.locked ? initial.getActiveProject()?.entities : undefined,
       preferredVideoModelId: userSettings.defaultModels?.video,
       models,

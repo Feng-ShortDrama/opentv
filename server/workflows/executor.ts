@@ -1,4 +1,5 @@
 import { usesRunway, type UpscaleReview } from '../../shared/runway.ts';
+import { imageAspectRatio } from '../../shared/image-ratios.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
 import type { NodeModelBindingInput, NodeModelBindingResult } from '../providers/store.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
@@ -171,6 +172,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     providerId?: string;
     costUsd?: number;
     imageEdited?: boolean;
+    imageSizeOmitted?: boolean;
   }>;
 
   recoverVideo?(order: VideoOrder, update: VideoOrderUpdate, signal?: AbortSignal): Promise<Buffer | undefined>;
@@ -1812,10 +1814,9 @@ export class WorkflowExecutor {
       return {
         mode: node.data.mode || imageMode,
         hasReferenceImages: imagePaths.length > 0,
-        imagePaths,
-        consistencyImagePaths,
+        imagePaths, consistencyImagePaths,
         missingImageInput: upstream.missingImageInput,
-        aspectRatio: node.data.aspectRatio ?? project.aspectRatio ?? '9:16',
+        aspectRatio: imageAspectRatio(node.data.aspectRatio, project.aspectRatio),
       };
     }
     if (node.type === 'video') {
@@ -2687,6 +2688,7 @@ export class WorkflowExecutor {
                 });
           usedModel = res.model || requestedModel;
           usedProviderId = res.providerId || usedProviderId;
+          resolvedTakeResolution = res.imageSizeOmitted ? undefined : effectiveNode.data.resolution;
           if (typeof res.costUsd === 'number') {
             totalImageCost += res.costUsd;
             hasProviderCost = true;
@@ -2740,7 +2742,7 @@ export class WorkflowExecutor {
               modelId: usedModel,
               providerId: usedProviderId,
               ...(aspectRatio !== undefined ? { aspectRatio } : {}),
-              ...(effectiveNode.data.resolution !== undefined ? { resolution: effectiveNode.data.resolution } : {}),
+              ...(resolvedTakeResolution !== undefined ? { resolution: resolvedTakeResolution } : {}),
               prompt: combinedPrompt,
               costUsd: res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { count: batchRefs.length }) : 0),
               outputAssets: batchRefs,
@@ -3220,9 +3222,7 @@ export class WorkflowExecutor {
         ...(isVisualNode && resolvedTakeAspectRatio !== undefined
           ? { aspectRatio: resolvedTakeAspectRatio }
           : {}),
-        ...(isVisualNode && resolvedTakeResolution !== undefined
-          ? { resolution: resolvedTakeResolution }
-          : {}),
+        ...(isVisualNode && resolvedTakeResolution !== undefined ? { resolution: resolvedTakeResolution } : {}),
         ...(effectiveNode.type === 'image' || effectiveNode.type === 'video'
           ? {
               mode: validationContext.mode,

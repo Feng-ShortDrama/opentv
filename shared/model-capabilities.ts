@@ -56,32 +56,22 @@ export function getActiveImageProfiles(
 ): { profiles: ModelOutputProfile[]; defaultProfile?: ModelOutputProfile } {
   const caps = model?.capabilities;
   if (!caps) return { profiles: [] };
-  const isEdit = mode === 'image-to-image' || mode === 'edit' || mode === 'multi_ref_i2i';
-  if (isEdit && caps.imageEditProfiles?.length) {
+  const edit = canonicalizeImageMode(mode) === 'image-to-image';
+  if (edit && (caps.strictImageSize || caps.imageEditProfiles?.length)) {
     return {
-      profiles: caps.imageEditProfiles,
-      defaultProfile: caps.defaultImageEditProfile ?? caps.defaultImageProfile,
+      profiles: caps.imageEditProfiles ?? [],
+      defaultProfile: caps.defaultImageEditProfile ?? (caps.strictImageSize ? undefined : caps.defaultImageProfile),
     };
   }
-  if (caps.imageProfiles?.length) {
-    return {
-      profiles: caps.imageProfiles,
-      defaultProfile: caps.defaultImageProfile,
-    };
-  }
-  return { profiles: [] };
+  return caps.strictImageSize || caps.imageProfiles?.length
+    ? { profiles: caps.imageProfiles ?? [], defaultProfile: caps.defaultImageProfile }
+    : { profiles: [] };
 }
 
 function sortAspectRatios(ratios: string[]): string[] {
-  const unique = Array.from(new Set(ratios.filter(Boolean)));
-  return unique.sort((a, b) => {
-    const ia = COMMON_ASPECT_ORDER.indexOf(a);
-    const ib = COMMON_ASPECT_ORDER.indexOf(b);
-    if (ia !== -1 && ib !== -1) return ia - ib;
-    if (ia !== -1) return -1;
-    if (ib !== -1) return 1;
-    return a.localeCompare(b);
-  });
+  const unique = new Set(ratios.filter(Boolean));
+  const common = COMMON_ASPECT_ORDER.filter(ratio => unique.delete(ratio));
+  return [...common, ...Array.from(unique).sort((a, b) => a.localeCompare(b))];
 }
 
 export function getAllowedAspectRatios(
@@ -96,18 +86,10 @@ export function getAllowedAspectRatios(
       const ratios = profiles.map((p) => p.aspectRatio);
       return sortAspectRatios(['auto', ...ratios]);
     }
-    if (model?.capabilities?.aspectRatios?.length) {
-      const mapped = model.capabilities.aspectRatios.map((r) => (r === 'adaptive' ? 'auto' : r));
-      return sortAspectRatios(mapped);
-    }
-    return [...DEFAULT_ASPECT_RATIOS];
   }
-  if (nodeType === 'video') {
-    if (model?.capabilities?.aspectRatios?.length) {
-      const mapped = model.capabilities.aspectRatios.map((r) => (r === 'adaptive' ? 'auto' : r));
-      return sortAspectRatios(mapped);
-    }
-    return [...DEFAULT_ASPECT_RATIOS];
+  if (nodeType === 'image' || nodeType === 'video') {
+    const ratios = model?.capabilities?.aspectRatios;
+    if (ratios?.length) return sortAspectRatios(ratios.map(r => r === 'adaptive' ? 'auto' : r));
   }
   return [...DEFAULT_ASPECT_RATIOS];
 }
@@ -219,6 +201,7 @@ export function reconcileNodeParamsForModel(
   nodeType: NodeType,
   current: NodeModelParams & Pick<CanvasNodeData, 'mode'>,
   model?: ModelDescriptor,
+  intent: 'restore' | 'select' = 'restore',
 ): NodeModelParams {
   const patch: NodeModelParams = {};
   if (nodeType === 'audio' && model) {
@@ -232,12 +215,9 @@ export function reconcileNodeParamsForModel(
   if (atlasUpscaler(model) || model?.providerKind === 'runway') return patch;
 
   const caps = model?.capabilities;
-  if (nodeType === 'image' && caps?.strictImageSize && (
-    (current.resolution && !caps.resolutions?.includes(current.resolution.toUpperCase())) ||
-    (current.aspectRatio && !caps.aspectRatios?.includes(current.aspectRatio))
-  )) {
-    return patch;
-  }
+  // Restoring a saved strict request must never silently change the intended output.
+  const strict = nodeType === 'image' && caps?.strictImageSize;
+  if (strict && intent === 'restore') return patch;
   const allowedRatios = getAllowedAspectRatios(nodeType, model, current.mode);
 
   let effectiveRatio: string | undefined = current.aspectRatio;
@@ -247,12 +227,14 @@ export function reconcileNodeParamsForModel(
         ? getActiveImageProfiles(model, current.mode).defaultProfile?.aspectRatio ?? caps?.defaultAspectRatio
         : caps?.defaultAspectRatio;
     const defRatio = defRatioRaw === 'adaptive' ? 'auto' : defRatioRaw;
-    const nextRatio = (defRatio && allowedRatios.includes(defRatio) ? defRatio : allowedRatios[0]) as AspectRatio;
+    const fixed = strict && allowedRatios.find(ratio => ratio !== 'auto');
+    const nextRatio = (defRatio && allowedRatios.includes(defRatio) ? defRatio : fixed || allowedRatios[0]) as AspectRatio;
     patch.aspectRatio = nextRatio;
     effectiveRatio = nextRatio;
   }
 
   if (nodeType === 'image') {
+    if (caps?.omitSizeOnAuto && effectiveRatio === 'auto') return patch;
     const { profiles, defaultProfile } = getActiveImageProfiles(model, current.mode);
     const allowedRes = getAllowedResolutions('image', model, effectiveRatio, current.mode);
     const normalizedCurrent = normalizeImageResolution(current.resolution);
@@ -270,8 +252,9 @@ export function reconcileNodeParamsForModel(
         isVideoResolution(current.resolution) ||
         !current.resolution)
     ) {
+      const profileMatches = !strict || defaultProfile?.aspectRatio === effectiveRatio;
       const preferredDefault =
-        findResolutionMatch(allowedRes, defaultProfile?.resolution) ??
+        findResolutionMatch(allowedRes, profileMatches ? defaultProfile?.resolution : undefined) ??
         findResolutionMatch(allowedRes, caps?.defaultResolution) ??
         allowedRes[0];
       if (preferredDefault && current.resolution !== preferredDefault) {
