@@ -58,7 +58,7 @@ function requestCompatibleApi(
     method: body ? 'POST' : 'GET',
     headers: compatHeaders(opts.apiKey, body ? { 'Content-Type': 'application/json' } : { Accept: 'application/json' }),
     body: body ? JSON.stringify(body) : undefined,
-    redirect: endpoint === '/models' ? 'follow' : 'error',
+    redirect: endpoint === '/models' && !opts.apiKey ? 'follow' : 'error',
     signal: opts.signal,
   });
 }
@@ -538,6 +538,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
   const { error, inputError, edit, ...output } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
   if (error || inputError) throw new Error(error ?? inputError);
   const prompt = refs.length && !opts.prompt.trim() ? 'Enhance details while preserving the original subject and composition.' : opts.prompt;
+  if (opts.resolvedMask && (!edit || !refs.length || !opts.resolvedMask.path)) throw new Error('A mask requires an image edit.');
   if (edit) {
     const endpoint = URL.parse(baseUrl);
     if (!endpoint || !['https:', 'http:'].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
@@ -546,7 +547,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
     }
     const { editBody, editInputs, editResults } = await import('./compatible-image.ts');
     const json = edit === 'json';
-    const images = await editInputs(refs, json, opts.signal);
+    const images = await editInputs(refs, json, opts.signal, opts.resolvedMask?.path);
     const body = editBody(images, json, { model: opts.model, prompt, ...output, n: opts.n });
     opts.signal?.throwIfAborted();
     await opts.beforeDispatch?.();
@@ -569,7 +570,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
   opts.signal?.throwIfAborted();
   const res = await compatibleFetch(`${baseUrl}/images/generations`, {
     method: 'POST',
-    redirect: images.length ? 'error' : 'follow',
+    redirect: images.length || opts.apiKey ? 'error' : 'follow',
     headers: compatHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       model: opts.model,

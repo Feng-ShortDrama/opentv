@@ -1,3 +1,5 @@
+import { PNG } from 'pngjs';
+import { maskDestination } from '../shared/image-mask.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -10,7 +12,7 @@ import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nod
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { generateCompatibleImage } from '../server/providers/compatible.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
-import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
+import { collectConsumedNodeMediaRefs, validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import { compatibleImageSpec } from '../shared/ark-image.ts';
 import type { CanvasNode, ModelDescriptor } from '../shared/types.ts';
 import { makeValidJpeg, makeValidPng } from './fixtures/media.ts';
@@ -42,7 +44,10 @@ async function setup(t: TestContext, customModels: ModelDescriptor[] = [], catal
   const calls: Request[] = [];
   const events: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === endpoint + '/models') return Response.json({ data: catalog });
+    if (url === endpoint + '/models') {
+      assert.equal(init.redirect, 'error');
+      return Response.json({ data: catalog });
+    }
     calls.push(new Request(url, init));
     events.push('post');
     return Response.json(result);
@@ -63,6 +68,7 @@ test('bare GPT Image supports editing without a paid probe and keeps zero refere
   assert.deepEqual(events, []);
   await service.generateImage({ ...request, beforeDispatch });
   assert.equal(calls[0].url, endpoint + '/images/generations');
+  assert.equal(calls[0].redirect, 'error');
   assert.deepEqual(await calls[0].json(), { model, prompt });
   const file = path.join(root, 'private-name.png');
   await writeFile(file, png);
@@ -293,4 +299,128 @@ test('Auto records no unsent resolution on any GPT Image take and keeps the edit
       assert.equal(take.resolution, aspectRatio === 'auto' ? undefined : '1K');
     }
   }
+});
+
+function maskPng(width = 1) {
+  const mask = new PNG({ width, height: 1 });
+  mask.data.fill(0);
+  return PNG.sync.write(mask);
+}
+
+async function maskFixture(t: TestContext, json = false) {
+  const ctx = await setup(t, json ? [jsonModel] : [{ ...alias, id: model, capabilities: { maxInputImages: 2 } }]);
+  const { store, service } = ctx;
+  const { project, canvas } = await store.createProject({ name: 'Masked edit' });
+  const ids = [project.id, canvas.id] as const;
+  const [source, reference, mask] = await Promise.all([png, jpeg, maskPng()].map((buffer, i) =>
+    store.saveAssetBuffer(project.id, { buffer, filename: i === 1 ? 'b.jpg' : 'a.png', kind: 'image' })));
+  const selected = json ? alias.id : model;
+  const entry = (await service.listModels({ providerId, modality: 'image' })).find(m => m.id === selected)!;
+  const provider = (await service.listProviders()).find(p => p.id === providerId)!;
+  const { route } = maskDestination(provider, entry)!;
+  const imageMask = { relativePath: mask.relativePath, source: source.relativePath, imageCount: 2, route };
+  const { node } = await store.addNode(...ids, { type: 'image', data: { model: selected, providerId, prompt,
+    mode: 'image-to-image', inputAssets: [source, reference], imageMask } });
+  const resolvedMask = { path: await store.resolveAssetAbsolutePath(project.id, mask.relativePath), route };
+  return { ...ctx, entry, provider, resolvedMask, ids, node, imageMask, source, reference };
+}
+
+test('masked canvas edit binds first image and preserves prompt and references at the model limit', async t => {
+  const { executor, calls, ids, node, endpoint, entry } = await maskFixture(t);
+  assert.equal(entry.capabilities?.maxInputImages, 2);
+  await executor.runNode(...ids, node.id);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, endpoint + '/images/edits');
+  assert.equal(calls[0].redirect, 'error');
+  const form = await calls[0].formData();
+  assert.equal(form.get('prompt'), prompt);
+  assert.deepEqual([...form.keys()], ['model', 'prompt', 'image[]', 'image[]', 'mask']);
+  const files = [...form.getAll('image[]'), form.get('mask')] as File[];
+  assert.deepEqual(await Promise.all(files.map(async file => Buffer.from(await file.arrayBuffer()))), [png, jpeg, maskPng()]);
+  assert.equal(files[2].type, 'image/png');
+  assert.equal(files[2].name, 'mask.png');
+});
+
+test('JSON protocol uses a separate inline mask without an upload or extra reference', async t => {
+  const { executor, calls, ids, node } = await maskFixture(t, true);
+  await executor.runNode(...ids, node.id);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await calls[0].json(), { model: alias.id, prompt,
+    images: [{ image_url: 'data:image/png;base64,' + png.toString('base64') },
+      { image_url: 'data:image/jpeg;base64,' + jpeg.toString('base64') }],
+    mask: { image_url: 'data:image/png;base64,' + maskPng().toString('base64') } });
+});
+
+test('missing, opaque, malformed, oversized, non-PNG and wrong-size masks stop before billing', async t => {
+  const { service, resolvedMask, events, beforeDispatch } = await maskFixture(t);
+  const edit = { ...request, resolvedMask, referenceImages: [png], mode: 'image-to-image', beforeDispatch };
+  await assert.rejects(service.generateImage({ ...edit, referenceImages: [] }));
+  for (const bytes of [png, jpeg, maskPng(2), maskPng().subarray(0, 40), Buffer.alloc(4 * 1024 * 1024)]) {
+    await writeFile(resolvedMask.path, bytes);
+    await assert.rejects(service.generateImage(edit));
+  }
+  await rm(resolvedMask.path);
+  await assert.rejects(service.generateImage(edit));
+  assert.deepEqual(events, []);
+});
+
+test('stale source, count, destination and disabled edit capability never send the mask or fall back', async t => {
+  const { executor, ids, node, imageMask, reference, source, calls, service, provider, entry, resolvedMask, beforeDispatch, events } = await maskFixture(t);
+  assert.equal(maskDestination(provider, { ...entry, capabilities: { supportsImageEdits: false } }), undefined);
+  for (const overrides of [{ inputAssets: [reference, source] }, { inputAssets: [source] }, { mode: 'text-to-image' },
+    { imageMask: { ...imageMask, relativePath: '../mask.png' } }, { imageMask: { ...imageMask, route: 'stale' } }]) {
+    await assert.rejects(executor.runNode(...ids, node.id, { overrides }));
+  }
+  await service.upsertProvider({ id: providerId, name: 'Other' });
+  await assert.rejects(service.generateImage({ ...request, beforeDispatch, referenceImages: [png], resolvedMask }), /destination/);
+  await assert.rejects(executor.runWorkflow(...ids, { all: true }), /destination/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(events, []);
+});
+
+test('each masked edit checks dispatch once and stops on redirects, 404, 5xx or timeout', async t => {
+  const { service, events, beforeDispatch, endpoint, resolvedMask } = await maskFixture(t);
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/models')) return Response.json({ data: [{ id: model }] });
+    assert.equal(url, endpoint + '/images/edits');
+    assert.equal(init.redirect, 'error');
+    events.push('post');
+    if (events.length === 8) throw new DOMException('timeout', 'TimeoutError');
+    return new Response('sensitive material', { status: [307, 404, 503][events.length / 2 - 1] });
+  });
+  for (let i = 1; i <= 4; i++) {
+    await assert.rejects(service.generateImage({ ...request, beforeDispatch, referenceImages: [png], resolvedMask }),
+      error => {
+        assert.doesNotMatch(String(error), /sensitive material/);
+        return true;
+      });
+    assert.deepEqual(events, Array(i).fill(['dispatch', 'post']).flat());
+  }
+});
+
+test('lightweight archives preserve the PNG without exporting the private channel binding', async t => {
+  const { store, ids, imageMask } = await maskFixture(t);
+  const { exportProjectZip } = await import('../server/projects/archive.ts');
+  const { default: JSZip } = await import('jszip');
+  const { buffer } = await exportProjectZip(store, ids[0], { mode: 'lightweight' });
+  const zip = await JSZip.loadAsync(buffer);
+  const file = Object.values(zip.files).find(entry => entry.name.endsWith(imageMask.relativePath));
+  assert.deepEqual(await file?.async('nodebuffer'), maskPng());
+  const canvas = await zip.file(/\.canvas\.json$/)[0].async('string');
+  assert.equal(JSON.parse(canvas).nodes[0].data.imageMask.route, '');
+  assert.doesNotMatch(canvas, /relay\.invalid/);
+});
+
+test('mask preview follows canvas input order, deduplicates and keeps locked images last', async t => {
+  const { node, store, ids, source, reference, imageMask } = await maskFixture(t);
+  const canvas = await store.getCanvas(...ids);
+  const upstream = [source, reference].map((asset, i) => ({
+    ...node, id: 'up' + i, position: { x: 0, y: 200 - i * 100 }, data: { ...node.data, outputAssets: [asset] },
+  }));
+  const graph = { ...canvas, nodes: [...upstream, node], edges: upstream.map(n => ({ id: n.id, source: n.id, target: node.id })).reverse(),
+    consistencyLock: { locked: true, characterIds: ['actor'] } };
+  const entities = [{ id: 'actor', kind: 'character' as const, name: 'Star', description: '', visualPrompt: '', refAssetPath: 'assets/star.png' }];
+  const images = collectConsumedNodeMediaRefs(graph, node, { editImagesOnly: true, entities });
+  assert.deepEqual(images.map(i => i.relativePath), [source.relativePath, reference.relativePath, entities[0].refAssetPath]);
+  assert.equal(collectConsumedNodeMediaRefs(graph, node, { entities }).at(-1)?.relativePath, imageMask.relativePath);
 });

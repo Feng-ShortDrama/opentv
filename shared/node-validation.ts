@@ -1034,18 +1034,15 @@ export function collectConsumedNodeMediaRefs(
     overrides?: Record<string, unknown>;
     plannedUpstreamNodeIds?: ReadonlySet<string>;
     entities?: readonly StoryEntity[];
+    editImagesOnly?: boolean;
   } = {},
 ): ConsumedMediaRef[] {
   const effectiveNode = applyNodeOverrides(node, options.overrides);
-  if (
-    effectiveNode.type !== 'image' &&
-    effectiveNode.type !== 'video' &&
-    effectiveNode.type !== 'editor'
-  ) {
-    return [];
-  }
-
+  if (!['image', 'video', 'editor'].includes(effectiveNode.type)) return [];
   const incomingEntries = getOrderedIncomingEntries(canvas, effectiveNode.id);
+  if (canvas && effectiveNode.type === 'image' && options.editImagesOnly) {
+    incomingEntries.sort((a, b) => canvas.nodes.indexOf(a.source) - canvas.nodes.indexOf(b.source));
+  }
   const planned = options.plannedUpstreamNodeIds;
   const imageEntries: Array<{
     key: string;
@@ -1193,6 +1190,8 @@ export function collectConsumedNodeMediaRefs(
         push('image', img.key, img.label, img.sourceProjectId);
       }
     }
+    const mask = effectiveNode.data.imageMask;
+    if (!options.editImagesOnly && mask?.relativePath) push('image', mask.relativePath, mediaBaseName(mask.relativePath));
     return consumed;
   }
 

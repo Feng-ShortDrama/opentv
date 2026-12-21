@@ -136,6 +136,7 @@ function checkCanvasAssets(
     const checkRef = (ref: AssetRef) => {
       if (!ref.sourceProjectId && !isExternalAssetUrl(ref.url)) check(ref.relativePath);
     };
+    check(data.imageMask?.relativePath);
     data.inputAssets?.forEach(checkRef);
     data.outputAssets?.forEach(checkRef);
     const stage = data.stage3d;
@@ -240,6 +241,7 @@ function collectCanvasReferencedPaths(canvas: CanvasDocument, out: Set<string>):
   };
   for (const node of canvas.nodes) {
     const data = node.data;
+    addIfSafe(data.imageMask?.relativePath);
     for (const ref of [...(data.inputAssets ?? []), ...(data.outputAssets ?? [])]) {
       if (!ref.sourceProjectId) addIfSafe(ref.relativePath);
     }
@@ -395,12 +397,9 @@ async function projectArchive(
       const inline = (ref: AssetRef) => inlineExternalRef(ref, {
         canvasId: normalized.id, canvasName: normalized.name, nodeId: node.id, nodeLabel: data.label,
       });
-      if (data.inputAssets) {
-        data.inputAssets = await Promise.all(data.inputAssets.map(inline));
-      }
-      if (data.outputAssets) {
-        data.outputAssets = await Promise.all(data.outputAssets.map(inline));
-      }
+      if (data.imageMask) data.imageMask = { ...data.imageMask, route: '' };
+      if (data.inputAssets) data.inputAssets = await Promise.all(data.inputAssets.map(inline));
+      if (data.outputAssets) data.outputAssets = await Promise.all(data.outputAssets.map(inline));
       if (data.editorTimeline?.clips) {
         const clips = await Promise.all(data.editorTimeline.clips.map(async (clip) => {
           if (!clip.sourceProjectId || !clip.assetPath) return clip;

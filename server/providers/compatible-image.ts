@@ -1,3 +1,5 @@
+import { maskByteLimit, maskPixelLimit } from '../../shared/image-mask.ts';
+import { probeImageBufferDimensions } from '../media/image-dimensions.ts';
 import { open } from 'node:fs/promises';
 import { downloadMediaOutput } from './atlascloud.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
@@ -43,7 +45,28 @@ async function readSource(path: string, signal?: AbortSignal) {
   }
 }
 
-export async function editInputs(refs: (string | Buffer)[], json: boolean, signal?: AbortSignal) {
+async function readMask(path: string, source: Buffer, total: number, signal?: AbortSignal) {
+  const bytes = await readSource(path, signal);
+  const size = probeImageBufferDimensions(source);
+  const mask = probeImageBufferDimensions(bytes);
+  if (bytes.length >= maskByteLimit || total + bytes.length > maxBatch ||
+      !size || !mask || size.width !== mask.width || size.height !== mask.height ||
+      mask.width * mask.height > maskPixelLimit || !bytes.toString('latin1', 0, 8).startsWith('\x89PNG\r\n\x1a\n')) {
+    throw new Error('Expected a PNG mask under 4 MiB matching the first image dimensions (up to 16 MP).');
+  }
+  const { PNG } = await import('pngjs');
+  try {
+    const { data } = PNG.sync.read(bytes);
+    for (let i = 3; i < data.length; i += 4) {
+      if (!data[i]) return bytes;
+    }
+  } catch {
+    throw new Error('Invalid PNG mask.');
+  }
+  throw new Error('The PNG mask needs transparent pixels.');
+}
+
+export async function editInputs(refs: (string | Buffer)[], json: boolean, signal?: AbortSignal, maskPath?: string) {
   const images = [];
   let total = 0;
   for (const input of refs) {
@@ -62,15 +85,22 @@ export async function editInputs(refs: (string | Buffer)[], json: boolean, signa
     if (bytes.length > maxFile || total > maxBatch) throw new Error('Image limit exceeded (30 MiB each, 50 MiB total).');
     images.push(await checkedImage(bytes, signal, data?.[1].toLowerCase()));
   }
-  return images;
+  if (!maskPath) return { images, mask: undefined };
+  const first = images[0];
+  if (!first || typeof first === 'string') throw new Error('A mask requires a local source image.');
+  return { images, mask: await readMask(maskPath, first.buffer, total, signal) };
 }
 
-export function editBody(images: Awaited<ReturnType<typeof editInputs>>, json: boolean,
+export function editBody({ images, mask }: Awaited<ReturnType<typeof editInputs>>, json: boolean,
   fields: { model: string; prompt: string; size?: string; n?: number; background?: 'transparent' | 'opaque'; output_format?: 'png' }) {
   if (json) {
-    return JSON.stringify({ ...fields, images: images.map(image => ({
-      image_url: typeof image === 'string' ? image : `data:${image.mimeType};base64,${image.buffer.toString('base64')}`,
-    })) });
+    return JSON.stringify({
+      ...fields,
+      images: images.map(image => ({
+        image_url: typeof image === 'string' ? image : `data:${image.mimeType};base64,${image.buffer.toString('base64')}`,
+      })),
+      ...(mask && { mask: { image_url: 'data:image/png;base64,' + mask.toString('base64') } }),
+    });
   }
   const form = new FormData();
   for (const [key, value] of Object.entries(fields)) {
@@ -81,6 +111,7 @@ export function editBody(images: Awaited<ReturnType<typeof editInputs>>, json: b
     const blob = new Blob([new Uint8Array(image.buffer)], { type: image.mimeType });
     form.append(images.length === 1 ? 'image' : 'image[]', blob, `image-${index + 1}.${image.mimeType.slice(6)}`);
   }
+  if (mask) form.set('mask', new Blob([new Uint8Array(mask)], { type: 'image/png' }), 'mask.png');
   return form;
 }
 

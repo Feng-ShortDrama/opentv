@@ -1,0 +1,98 @@
+import { answerAppConfirmation } from './helpers/app-confirmation.ts';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { PNG } from 'pngjs';
+import { createServer } from '../server/index.ts';
+import { browserTestConfig } from './helpers/browser.ts';
+import { manageOpenDesignFixture, reloadSavedCanvas } from './opendesign-fixture.ts';
+
+function scene(mask = false) {
+  const png = new PNG({ width: 200, height: 200 });
+  for (let i = 0; i < 40000; i++) {
+    const y = Math.floor(i / 200);
+    const sun = Math.hypot(i % 200 - 130, y - 66) < 38;
+    const color = sun ? [255, 213, 131] : y < 120 ? [194, 107, 99] : [42, 74, 90];
+    png.data.set(mask ? [225, 225, 225, sun ? 0 : 255] : [...color, 255], i * 4);
+  }
+  return PNG.sync.write(png);
+}
+
+const prompts = { 'zh-CN': '把太阳换成月亮', 'en-US': 'Replace the sun with a moon' };
+for (const locale of ['zh-CN', 'en-US'] as const) test('image mask upload, preview and clear in ' + locale, async t => {
+  const { executablePath, screenshots } = browserTestConfig;
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'mask-dock-'));
+  const fixture = manageOpenDesignFixture(t, home);
+  fixture.setEnvironment({ HOME: home, PATH: browserTestConfig.path, OPENTV_TELEMETRY: '0', TMPDIR: home });
+  const studio = await createServer({
+    projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, tracking: { spmA: null },
+  });
+  fixture.trackStudio(studio);
+  await studio.providers.updateUserSettings({ locale });
+  const model = 'gpt-image-2';
+  const providerId = 'studio';
+  await studio.providers.upsertProvider({ id: 'opendesign-account', enabled: false });
+  await studio.providers.upsertProvider({ id: providerId, name: 'Studio', baseUrl: 'https://studio.invalid/v1', apiKey: 'fixture' });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{ id: model }] }));
+  const { store } = studio;
+  const { project, canvas } = await store.createProject({ name: 'Sunrise' });
+  const asset = await store.saveAssetBuffer(project.id, { filename: 'sunrise.png', buffer: scene(), kind: 'image' });
+  const { node } = await store.addNode(project.id, canvas.id, {
+    type: 'image', position: { x: 160, y: 100 }, data: { label: 'Sunrise', model, providerId,
+      prompt: prompts[locale], mode: 'image-to-image', inputAssets: [asset] },
+  });
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await fixture.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(20_000);
+  await page.setViewport({ width: 1280, height: 860 });
+  await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id, { waitUntil: 'networkidle2' });
+  const selector = '.react-flow__node[data-id="' + node.id + '"]';
+  await page.waitForSelector(selector);
+  await page.$eval(selector, el => (el as HTMLElement).click());
+  await page.waitForSelector('.otv-param-dock');
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, locale + '-dock.png') });
+  const row = '.otv-image-mask';
+  const upload = await page.waitForSelector(row + ' input[type=file]');
+  assert.match(await page.$eval(row, el => el.textContent!), /Studio · studio.invalid/);
+  const saved = () => page.waitForResponse(res => res.url().endsWith('/canvases/' + canvas.id) &&
+    res.request().method() === 'PUT' && res.ok());
+  const file = path.join(home, 'mask.png');
+  await writeFile(file, scene(true));
+  const input = await upload!.toElement('input');
+  const attached = saved();
+  await input.uploadFile(file);
+  const preview = row + ' button img';
+  await page.waitForSelector(preview);
+  await page.waitForFunction(sel => (document.querySelector(sel) as HTMLImageElement)?.naturalWidth === 200, {}, preview);
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, locale + '-mask.png') });
+  assert.equal(await page.$$eval('.otv-dock-ref-thumb-clickable', els => els.length), 1);
+  await attached;
+  const readMask = async () => (await store.getCanvas(project.id, canvas.id)).nodes[0].data.imageMask;
+  assert.equal((await readMask())?.source, asset.relativePath);
+  await page.click(preview);
+  await page.waitForSelector('.otv-lightbox-stage img');
+  await page.keyboard.press('Escape');
+  await reloadSavedCanvas(page);
+  await page.setViewport({ width: 940, height: 780 });
+  await page.waitForSelector(selector);
+  await page.$eval(selector, el => (el as HTMLElement).click());
+  await page.waitForSelector(preview);
+  assert.ok(await page.$eval(row, el => el.scrollWidth <= el.clientWidth + 1));
+  await page.click('[data-testid="dock-run-btn"]');
+  await page.waitForSelector('[data-testid="app-confirmation"]');
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, locale + '-confirm.png') });
+  const disclosure = await answerAppConfirmation(page, 'cancel');
+  assert.match(disclosure, /Studio · studio.invalid/);
+  assert.match(disclosure, /1.*0.*1.*1/);
+  const cleared = saved();
+  await page.click(row + ' button:last-of-type');
+  await cleared;
+  assert.equal(await readMask(), undefined);
+  await page.waitForSelector(preview, { hidden: true });
+});

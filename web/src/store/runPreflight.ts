@@ -1,6 +1,8 @@
 import { getTranslations } from '../i18n';
 import { usesRunway } from '@shared/runway';
 import type { NodeValidationReasonCode } from '@shared/node-validation';
+import { maskDestination } from '@shared/image-mask';
+import { collectConsumedNodeMediaRefs, normalizeImageMode } from '@shared/node-validation';
 import type { StoreApi } from 'zustand';
 import type { RunConfirmation } from '@shared/run-review';
 import type { CanvasDocument, CanvasNode } from '@shared/types';
@@ -25,6 +27,26 @@ export { classifyNodeError } from '../utils/monetization';
 export { reviewRow } from '@shared/run-review';
 export { needsProviderSetupForNode, needsProviderSetupForWorkflow, setupProvider } from '../utils/providerReadiness';
 export { confirmVideoSettings };
+
+export function confirmImageMasks(state: AppState, canvas: CanvasDocument, nodes: CanvasNode[]) {
+  const t = getTranslations(state.locale).imageMask;
+  const summaries = [];
+  for (const node of nodes) {
+    const { imageMask, providerId, model, mode } = node.data;
+    if (!imageMask || node.type !== 'image') continue;
+    const destination = maskDestination(state.providers.find(p => p.id === providerId),
+      state.models.find(m => m.providerId === providerId && m.id === model && m.modality === 'image'));
+    const images = collectConsumedNodeMediaRefs(canvas, node, { entities: state.getActiveProject()?.entities, editImagesOnly: true });
+    if (!destination || normalizeImageMode(mode) !== 'image-to-image' || imageMask.route !== destination.route ||
+        imageMask.source !== images[0]?.relativePath || imageMask.sourceProjectId !== images[0]?.sourceProjectId ||
+        imageMask.imageCount !== images.length) {
+      state.pushToast(t.changed, 'warning');
+      return false;
+    }
+    summaries.push(`${destination.name} · ${destination.host}\n${t.summary(images.length - 1, 1)}`);
+  }
+  return state.requestConfirmation([t.confirm, ...summaries].join('\n\n'));
+}
 
 export async function evaluateNodesForRun(
   store: StoreApi<AppState>,

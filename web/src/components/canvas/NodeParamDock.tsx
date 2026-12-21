@@ -3,16 +3,13 @@ import { FrameInput, FrameConflict, useRunInput } from './RunInput';
 import { connectedSources, timelineSources } from '@shared/stitch-sources';
 import { timelineStitchOptions } from '../workbenches/videoeditor/timelinePreflight';
 import { connectedStitchHint, StitchNotice } from '../common/StitchNotice';
+import { DockImageMask } from './DockImageMask';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
-import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
 import { isArkVideoModel } from '@shared/compatible-provider';
 import { useNodeRunAvailability } from './useMissingAccountModel';
-import {
-  resolveMappedOpenDesignModel,
-  shouldShowCatalogErrorNotice,
-} from './nodeModelAvailability';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { resolveMappedOpenDesignModel, shouldShowCatalogErrorNotice } from './nodeModelAvailability';
+import React, { use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { animateSpinner } from '@/utils/animateSpinner';
 import RiAddLine from 'open-design-ui/icons/add-line';
@@ -1203,7 +1200,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     : voiceState.canUseBuiltIn && node.data.voiceSource === 'built-in' ? (isZh ? '内置音色' : 'Built-in voice')
     : voiceState.pendingVerification ? (isZh ? '音色待核验' : 'Voice pending')
     : voiceBlocked ? (isZh ? '选择音色' : 'Choose voice') : (isZh ? '模型默认' : 'Model default');
-  const isRunBlocked = voiceBlocked || !nodeModelCheck.ready || Boolean(conflict) || Boolean(invalidUpscale) || Boolean(mediaIssue);
+  const [maskBusy, setMaskBusy] = useState(false);
+  const isRunBlocked = maskBusy || voiceBlocked || !nodeModelCheck.ready || Boolean(conflict) || Boolean(invalidUpscale) || Boolean(mediaIssue);
   const showCatalogErrorNotice = shouldShowCatalogErrorNotice({
     node,
     availability: nodeModelCheck,
@@ -2567,9 +2565,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           </div>
         )}
 
-        {/* Reference actions and prompt editor */}
         <div className="otv-dock-body">
         <div className="otv-dock-composer-box">
+          {node.type === 'image' && <DockImageMask key={node.id} node={node} model={effectiveModel} busy={maskBusy} setBusy={setMaskBusy} />}
           <div className="otv-dock-top-strip">
           <div className="otv-dock-ref-slots">
             {(input.active === 'first_frame' || input.active === 'end_frame') && (
