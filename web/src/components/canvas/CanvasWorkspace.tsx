@@ -105,7 +105,7 @@ import {
 import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
-import { canDeleteCanvasSelection, isCanvasControl } from './canvasDeletion';
+import { canDeleteCanvasSelection, guardCanvasDeletion, isCanvasControl } from './canvasDeletion';
 import { RunReviewDialog } from './RunReviewDialog';
 import { resolveUnsupportedMediaFallback, templateReferenceCount } from '@shared/account-models';
 import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
@@ -295,6 +295,7 @@ const CanvasInner: React.FC = () => {
   const nodesInitialized = useNodesInitialized();
   const viewport = useViewport();
   const stageRef = useRef<HTMLDivElement>(null);
+  useEffect(() => guardCanvasDeletion(stageRef.current, useAppStore.getState), []);
   const spawnPickerRef = useRef<HTMLDivElement>(null);
   const spawnSearchInputRef = useRef<HTMLInputElement>(null);
   const spawnUploadInputRef = useRef<HTMLInputElement>(null);
@@ -2028,8 +2029,7 @@ const CanvasInner: React.FC = () => {
         onDragLeave={handleCanvasDragLeave}
         onDrop={handleCanvasDrop}
         onKeyDown={(event) => {
-          if (event.key !== 'Delete' && event.key !== 'Backspace') return;
-          if (isCanvasControl(event.target)) event.stopPropagation();
+          if ((event.key === 'Delete' || event.key === 'Backspace') && isCanvasControl(event.target)) event.stopPropagation();
         }}
         onDoubleClick={(e) => {
           const el = e.target as HTMLElement;

@@ -2,7 +2,7 @@ type ShortcutKey = Pick<KeyboardEvent,
   'key' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey' | 'repeat' | 'isComposing' | 'defaultPrevented'
 >;
 
-const overlaySelector = [
+export const shortcutOverlaySelector = [
   'dialog[open]', '[aria-modal="true"]', '[role="dialog"]', '[role="alertdialog"]',
   '[role="menu"]', '[role="listbox"]', '.otv-od-positioner', '.otv-picker-popover', '.otv-dock-popover',
 ].join(', ');
@@ -19,7 +19,7 @@ export function projectShortcut(
   const key = event.key.toLowerCase();
   if (key !== 'n' && key !== 'o') return null;
   // Some popovers stay mounted while hidden.
-  const overlays = Array.from(root.querySelectorAll(overlaySelector));
+  const overlays = Array.from(root.querySelectorAll(shortcutOverlaySelector));
   if (overlays.some((el) => el.checkVisibility({ visibilityProperty: true }))) return null;
   return key === 'n' ? 'new-project' : 'link-folder';
 }

@@ -511,7 +511,6 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
   const [dispatching, setDispatching] = useState(false);
   const [uploadingGlb, setUploadingGlb] = useState(false);
   const [promptExpanded, setPromptExpanded] = useState(false);
-  const portalContainer = use(PortalContainer);
   const consumeStagePrompt = useAppStore((s) => s.consumeStagePrompt);
   const draftKey = `${activeProjectId ?? ''}:${activeCanvasId ?? ''}:${node.id}`;
   // A queued acceptance can precede the canvas write. Hide only its original
@@ -823,21 +822,8 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
   );
 
   if (promptExpanded) {
-    return createPortal(
-      <div
-        className="otv-dock-expanded-backdrop nowheel"
-        data-testid="dock-expanded-backdrop"
-        onMouseDown={(e) => {
-          if (e.target === e.currentTarget) setPromptExpanded(false);
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {stage3dDockNode}
-      </div>,
-      portalContainer ?? document.body,
-    );
+    return <ExpandedPrompt onDismiss={() => setPromptExpanded(false)}>{stage3dDockNode}</ExpandedPrompt>;
   }
-
   return stage3dDockNode;
 };
 
@@ -4192,23 +4178,35 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   );
 
   if (promptExpanded && !embedded) {
-    return createPortal(
-      <div
-        className="otv-dock-expanded-backdrop nowheel"
-        data-testid="dock-expanded-backdrop"
-        onMouseDown={(e) => {
-          if (e.target === e.currentTarget) {
-            setOpenPop(null);
-            setPromptExpanded(false);
-          }
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
+    return (
+      <ExpandedPrompt onDismiss={() => {
+        setOpenPop(null);
+        setPromptExpanded(false);
+      }}>
         {dockNode}
-      </div>,
-      portalContainer ?? document.body,
+      </ExpandedPrompt>
     );
   }
-
   return dockNode;
 };
+
+function ExpandedPrompt({ children, onDismiss }: { children: React.ReactNode; onDismiss: () => void }) {
+  const backdrop = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    backdrop.current?.querySelector<HTMLElement>('.otv-dock-prompt-input, .otv-dock-textarea')?.focus();
+  }, []);
+  return createPortal(
+    <div
+      ref={backdrop}
+      role="dialog"
+      aria-modal="true"
+      className="otv-dock-expanded-backdrop nowheel"
+      data-testid="dock-expanded-backdrop"
+      onMouseDown={e => { if (e.target === e.currentTarget) onDismiss(); }}
+      onClick={e => e.stopPropagation()}
+    >
+      {children}
+    </div>,
+    use(PortalContainer) ?? document.body,
+  );
+}

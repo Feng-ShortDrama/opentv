@@ -94,3 +94,42 @@ test('run review protects the selected node from Delete and Backspace', async t 
   assert.ok(await page.$(selected));
   assert.equal(submit.mock.callCount(), 0);
 });
+
+test('run review keeps the canvas box selection and the default key behavior', async t => {
+  const fixture = await openReviewFixture(t);
+  if (!fixture) return;
+  const { browser, url, project, canvas, store, submit } = fixture;
+  await store.addNode(project.id, canvas.id, {
+    type: 'text', position: { x: 600, y: 150 }, data: { label: 'Notes', prompt: 'Waves' },
+  });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(12_000);
+  await page.setViewport({ width: 1600, height: 960 });
+  await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id));
+  await page.locator('.react-flow__node').hover();
+  const pane = await page.$eval('.react-flow__pane', el => el.getBoundingClientRect().toJSON());
+  // Start with the text node so selecting the video alone cannot reconcile its unsupported settings.
+  await page.mouse.move(pane.right - 80, pane.top + 65);
+  await page.mouse.down();
+  await page.mouse.move(pane.left + 60, pane.bottom - 100, { steps: 10 });
+  await page.mouse.up();
+  const box = '.react-flow__nodesselection-rect';
+  await page.waitForSelector(box);
+  assert.equal((await page.$$('.react-flow__node.selected')).length, 2);
+  await page.locator('.otv-bar-run-btn').click();
+  const cancel = '[data-testid="review-cancel"]';
+  await page.waitForSelector(cancel, { visible: true });
+  await page.focus(cancel);
+  assert.ok(await page.$(box), 'Opening review must preserve the box selection');
+  const keys = await page.evaluateHandle(() => {
+    const events: KeyboardEvent[] = [];
+    document.activeElement!.addEventListener('keydown', event => events.push(event as KeyboardEvent));
+    return events;
+  });
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Backspace');
+  assert.ok(await page.$(box), 'Deletion keys in review must preserve the box selection');
+  assert.deepEqual(await keys.evaluate(events => events.map(e => e.defaultPrevented)), [false, false]);
+  assert.equal((await page.$$('.react-flow__node.selected')).length, 2);
+  assert.equal(submit.mock.callCount(), 0);
+});
