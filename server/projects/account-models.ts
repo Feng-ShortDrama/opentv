@@ -217,7 +217,9 @@ export async function loadGraphModels(
         const targetProviderId = media.providerId ?? request.providerId;
         const targetProvider = providers.find(provider => provider.id === targetProviderId);
         const isArkAudio = type === 'audio' && isArkProvider(targetProviderId ?? '', targetProvider?.baseUrl ?? '');
-        if (!isArkAudio && targetProvider?.kind === 'openai-compatible' &&
+        // An unavailable namesake on a relay must leave bare image/video nodes to the account catalog.
+        const useAccountReport = account && type !== 'audio' && !request.providerId && !request.prefix && !isModelAvailable(media.entry);
+        if (!useAccountReport && !isArkAudio && targetProvider?.kind === 'openai-compatible' &&
             (type === 'image' || type === 'video' || type === 'audio')) {
           const failure = compatibleFailure({
             provider: targetProvider, model: media.entry, modality: type, data, warnings,
@@ -236,12 +238,8 @@ export async function loadGraphModels(
             continue;
           }
         }
-        if (!isModelAvailable(media.entry)) {
-          // For signed-in OpenDesign accounts with a bare (provider-less) template image/video model,
-          // let unresolved preset/template models fall through to the OpenDesign catalog guidance below.
-          if (account && type !== 'audio' && !request.providerId && !request.prefix) {
-            // fall through to account catalog reporting
-          } else {
+        if (!useAccountReport) {
+          if (!isModelAvailable(media.entry)) {
             blockedNodes.push({
               nodeId: id,
               label: data.label,
@@ -250,12 +248,9 @@ export async function loadGraphModels(
                 ? '请在模型供应商设置中启用火山方舟（Volcengine Ark）并配置 API Key。'
                 : missingMediaModel(media.providerId, type, media.model),
             });
-            continue;
+          } else if (type === 'audio' && media.entry) {
+            checkVoice(id, data, media.entry);
           }
-        } else if (type === 'audio' && media.entry) {
-          checkVoice(id, data, media.entry);
-          continue;
-        } else {
           continue;
         }
       }

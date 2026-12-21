@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { lockedProvider } from '../server/providers/desktop-secrets.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { compatibleCatalog, readCompatibleCatalog } from '../shared/compatible-capabilities.ts';
+import { compatibleFailure } from '../shared/compatible-failure.ts';
 import { matchMedia, type MediaRequest } from '../shared/media-model.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import type { CanvasNode, ModelDescriptor, ProviderConfig } from '../shared/types.ts';
@@ -105,20 +106,6 @@ test('the image limit is inclusive', async () => {
   params.node.data.inputAssets?.pop();
   assert.equal(evaluateCanvasNodeAvailability(params).ready, true);
   assert.equal(await report(params), undefined);
-});
-
-test('missing source precedes upscale factor without changing the canvas gate', async () => {
-  const params = request(claimed, 'upscale');
-  params.node.data.outscale = 3;
-  checkReason(params, /3×/, /3 倍/);
-  assert.deepEqual((await report(params))?.failure, { code: 'unsupported_scale', scale: 3 });
-  params.node.data.inputAssets = [];
-  checkReason(params, /source image/, /原图/);
-  assert.equal(await report(params), undefined);
-  const unwired = request(limited, 'image-to-image', 0);
-  assert.equal(evaluateCanvasNodeAvailability(unwired).ready, true);
-  assert.equal(await report(unwired), undefined);
-  assert.match(validateCanvasNodeInputs(unwired.canvas, unwired.node)!.code, /missing_source/);
 });
 
 test('unsupported protocols and disabled models still appear in reports without a source', async () => {
@@ -230,10 +217,11 @@ test('warnings only affect the matching provider and modality and preserve manua
 });
 
 const ark = { ...relay, id: 'volcengine-ark', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' };
+const [seedream, textOnly] = compatibleCatalog({ providerId: ark.id, baseUrl: ark.baseUrl },
+  readCompatibleCatalog([{ id: 'doubao-seedream-5-0-pro-260915' }, { id: 'doubao-seedream-3-0-t2i-250415' }]));
+
 test('Seedream upscale uses output dimensions unless explicit scales are declared', async () => {
-  const [entry] = compatibleCatalog({ providerId: ark.id, baseUrl: ark.baseUrl },
-    readCompatibleCatalog([{ id: 'doubao-seedream-5-0-pro-260915' }]));
-  const params = request(entry, 'upscale');
+  const params = request(seedream, 'upscale');
   params.providers = [ark];
   Object.assign(params.node.data, { outscale: 2, resolution: '2K' });
   assert.equal(await report(params), undefined);
@@ -268,4 +256,114 @@ test('project reports count reference images for compatible video only in refere
   assert.deepEqual((await report(params))?.failure, { code: 'image_limit', limit: 1 });
   params.node.data.mode = 'text-to-video';
   assert.equal(await report(params), undefined);
+});
+
+test('an unwired edit still reports an unsupported endpoint or explicit restriction', async () => {
+  for (const [model, provider, code] of [
+    [denied, relay, 'editing_unsupported'], [known, relay, 'missing_endpoint'], [textOnly, ark, 'editing_unsupported'],
+  ] as const) {
+    const params = request(model, 'image-to-image', 0);
+    params.providers = [provider];
+    assert.equal((await report(params))?.failure?.code, code);
+    if (code === 'missing_endpoint') checkReason(params, /endpoint/, /接口/);
+    else checkReason(params, /does not support reference image editing/, /不支持参考图编辑/);
+  }
+  const unwired = request(limited, 'image-to-image', 0);
+  assert.equal(evaluateCanvasNodeAvailability(unwired).ready, true);
+  assert.equal(await report(unwired), undefined);
+  assert.equal(compatibleFailure({
+    provider: relay, model: limited, modality: 'image', data: unwired.node.data, images: 0, warnings: [],
+  })?.code, 'missing_source');
+  assert.match(validateCanvasNodeInputs(unwired.canvas, unwired.node)!.code, /missing_source/);
+});
+
+for (const mode of ['image-to-image', 'upscale']) {
+  test('an unwired Seedream ' + mode + ' checks resolution before requesting an image', async () => {
+    const params = request(seedream, mode, 0);
+    params.providers = [ark];
+    params.node.data.resolution = '4K';
+    checkReason(params, /resolution/, /分辨率/);
+    assert.equal((await report(params))?.failure?.code, 'unsupported_spec');
+    params.node.data.resolution = '2K';
+    assert.equal(evaluateCanvasNodeAvailability(params).ready, true);
+    assert.equal(await report(params), undefined);
+    assert.match(validateCanvasNodeInputs(params.canvas, params.node)!.code, /missing_source/);
+  });
+}
+
+for (const refresh of ['global', 'provider']) {
+  test(refresh + ' refresh failures preserve known restrictions on retained catalog rows', async () => {
+    for (const [entry, count, code, en, zh] of [
+      [limited, 2, 'image_limit', /at most 1 input image/, /最多.*1 张/],
+      [denied, 1, 'editing_unsupported', /does not support reference image editing/, /不支持参考图编辑/],
+      [known, 1, 'missing_endpoint', /endpoint/, /接口/],
+      [disabled, 0, 'disabled', /disabled/, /已停用/],
+      [seedream, 1, 'unsupported_spec', /resolution/, /分辨率/],
+    ] as const) {
+      const params = request(entry, count ? 'image-to-image' : 'text-to-image', count);
+      if (entry === seedream) {
+        params.providers = [ark];
+        params.node.data.resolution = '4K';
+      }
+      if (refresh === 'global') params.modelsStatus = 'error';
+      else params.modelWarnings = [{ providerId: entry.providerId, code: 'provider_catalog_failed', message: 'offline' }];
+      checkReason(params, en, zh);
+      assert.equal((await report(params))?.failure?.code, code);
+    }
+  });
+}
+
+for (const [modality, id] of [['image', 'gpt-image-2'], ['video', 'sora-2']] as const) {
+  test('a disabled relay row cannot shadow the signed-in account for a bare ' + modality + ' model', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'compatible-account-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const service = new ProviderService(join(root, 'config.json'));
+    await service.upsertProvider({ id: account.id, enabled: true });
+    await service.upsertProvider({ id: relay.id, baseUrl: relay.baseUrl, apiKey: 'fixture' });
+    t.mock.method(service, 'getAccountStatus', async () => ({
+      mode: 'opendesign', signedIn: true, connectorInstalled: true, checkedAt: '2026-12-20T00:00:00.000Z',
+    }));
+    const cloud: ModelDescriptor = {
+      id: 'opendesign:' + id, providerId: account.id, providerKind: account.kind, name: id, displayName: id,
+      modality, categories: [modality === 'image' ? 'TEXT-TO-IMAGE' : 'TEXT-TO-VIDEO'], costTier: 'standard',
+    };
+    t.mock.method(service, 'listModelsWithWarnings', async () => ({ models: [cloud], warnings: [] }));
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{ id, modality, enabled: false }] }));
+    const params = request(cloud, 'text-to-' + modality, 0);
+    const { node, canvas } = params;
+    node.data.model = id;
+    delete node.data.providerId;
+    const graph = await loadGraphModels(service, [{ ...node.data, type: modality }]);
+    assert.ok(graph);
+    const issue = () => graph.report([node], canvas).blockedNodes?.[0];
+    assert.equal(issue(), undefined);
+    node.data.providerId = relay.id;
+    assert.equal(issue()?.failure?.code, 'disabled');
+    delete node.data.providerId;
+    node.data.model = relay.id + '/' + id;
+    assert.equal(issue()?.failure?.code, 'disabled');
+  });
+}
+
+test('an unsupported upscale endpoint takes priority over the default factor and missing source', async () => {
+  for (const count of [1, 0]) {
+    const params = request(limited, 'upscale', count);
+    params.node.data.outscale = 2;
+    checkReason(params, /endpoint/, /接口/);
+    assert.equal((await report(params))?.failure?.code, 'missing_endpoint');
+  }
+});
+
+test('only a supported upscale endpoint can report a one-image limit', async () => {
+  for (const [model, provider] of [[limited, relay], [textOnly, ark], [seedream, ark]] as const) {
+    const params = request(model, 'upscale', 2);
+    params.providers = [provider];
+    if (model === seedream) {
+      assert.deepEqual((await report(params))?.failure, { code: 'image_limit', limit: 1 });
+      checkReason(params, /at most 1 input image/, /最多.*1 张/);
+    } else {
+      assert.equal((await report(params))?.failure?.code, 'missing_endpoint');
+      checkReason(params, /endpoint/, /接口/);
+    }
+  }
 });

@@ -69,20 +69,19 @@ export function compatibleFailure(input: {
   if (!provider.enabled && !missingKey) return { code: 'disabled' };
   if (!baseUrl.trim()) return { code: 'missing_endpoint' };
   if (missingKey) return { code: 'missing_key' };
+  // Retained models can still explain a block more precisely than a discovery failure.
+  let catalogFailure: CompatibleFailure | undefined;
   if (info?.source !== 'manual' && (input.catalogError || warnings.some(w => w.providerId === id &&
       (!w.modality || w.modality === modality) && (w.code === 'provider_catalog_failed' || w.code === 'media_catalog_failed')))) {
     // Native video senders can resolve a pinned ID offline. Keep any cached row's restrictions.
     if (modality !== 'video' || data.providerId !== id || !data.model ||
-        !nativeVideo(provider, bareId(id, data.model), model)) return { code: 'stale_catalog' };
+        !nativeVideo(provider, bareId(id, data.model), model)) catalogFailure = { code: 'stale_catalog' };
   }
-  if (!model) return;
+  if (!model) return catalogFailure;
   if (info?.declared?.available === false) return { code: 'disabled' };
   if (info && (info.protocol === 'unsupported' || !model.supportedModes?.length)) return { code: 'missing_endpoint' };
   if (model.available === false && !(hasKey && isCompatibleKeyDisable(model.disabledReason))) return { code: 'disabled' };
   const mode = canonicalizeImageMode(data.mode);
-  if (modality === 'image' && images === 0 && (mode === 'image-to-image' || mode === 'upscale')) {
-    return { code: 'missing_source' };
-  }
   if (modality === 'image' && mode !== 'upscale' && (images || mode === 'image-to-image') &&
       info && !model.supportedModes?.includes('image-to-image')) return editFailure(model);
 
@@ -93,22 +92,25 @@ export function compatibleFailure(input: {
     if (info && requested && !model.supportedModes?.includes(requested)) return { code: 'missing_endpoint' };
     const limit = info?.declared?.maxInputImages;
     if (requested === 'reference-to-video' && images && limit && images > limit) return { code: 'image_limit', limit };
-    return;
+    return catalogFailure;
   }
   const ark = isArkProvider(id, baseUrl);
-  const scales = model.capabilities?.outscales;
-  if (mode === 'upscale' && data.outscale !== undefined && (!ark || scales?.length) && !scales?.includes(data.outscale)) {
-    return { code: 'unsupported_scale', scale: data.outscale };
-  }
+  const features = ark ? arkImageFeatures(model.id, model) : undefined;
+  if (mode === 'upscale' && !features?.supportedModes.includes('upscale')) return { code: 'missing_endpoint' };
+
   // Ignore only the stale credential flag. The sender still checks mode, image count and size.
   const entry = model.available === false ? { ...model, available: true } : model;
-  const { error } = compatibleImageSpec(id, baseUrl, entry, data, images);
-  if (!error) return;
-  const limit = mode === 'upscale' ? 1 : ark ? arkImageFeatures(model.id, model)?.capabilities.maxInputImages
+  const { error, inputError } = compatibleImageSpec(id, baseUrl, entry, data, images);
+  if (!error && inputError) return { code: 'missing_source' };
+  const scales = model.capabilities?.outscales;
+  if (mode === 'upscale' && data.outscale !== undefined && scales?.length && !scales.includes(data.outscale)) {
+    return { code: 'unsupported_scale', scale: data.outscale };
+  }
+  if (!error) return catalogFailure;
+  const limit = mode === 'upscale' ? 1 : ark ? features?.capabilities.maxInputImages
     : Math.min(16, model.capabilities?.maxInputImages ?? 16);
   if (images && limit && images > limit) return { code: 'image_limit', limit };
   if (!ark && mode !== 'upscale' && (images || mode === 'image-to-image')) return editFailure(model);
-  if (mode === 'upscale' && !ark) return { code: 'missing_endpoint' };
   const required = mode === 'upscale' ? mode : images || mode === 'image-to-image' ? 'image-to-image' : 'text-to-image';
   if (info && !model.supportedModes?.includes(required)) return { code: 'missing_endpoint' };
   return { code: 'unsupported_spec' };

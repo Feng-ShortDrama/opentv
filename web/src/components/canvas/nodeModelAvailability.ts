@@ -561,8 +561,7 @@ export function evaluateNodeModelAvailability(
     const { error } = compatibleImageSpec(currentModel.providerId, provider?.baseUrl ?? '', currentModel, data, images);
     if (error) {
       const reason = provider && compatibleBlockReason({
-        provider, model: currentModel, modality: 'image', data, images,
-        warnings: modelWarnings, catalogError: modelsStatus === 'error',
+        provider, model: currentModel, modality: 'image', data, images, warnings: [],
       }, isZh);
       return { ready: false, catalogState, kind: 'model_disabled', reason: reason ?? error };
     }
@@ -834,7 +833,7 @@ export function evaluateNodeModelAvailability(
     const reason = currentModelProvider?.kind === 'openai-compatible' && nodeModality !== 'text'
       ? compatibleBlockReason({
           provider: currentModelProvider, model: currentModel, modality: nodeModality, data: node.data,
-          warnings: modelWarnings, catalogError: modelsStatus === 'error',
+          warnings: [],
         }, isZh)
       : undefined;
     return {
