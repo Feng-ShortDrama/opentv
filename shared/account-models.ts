@@ -156,19 +156,21 @@ export function catalogBlocksFallback(
   modality: ModelModality, data: Partial<CanvasNodeData>, providers: readonly ProviderConfig[],
   warnings: readonly ModelCatalogWarning[],
 ) {
+  const pinned = data.model?.trim().startsWith('opendesign:') ? 'opendesign-account' : data.providerId?.trim();
   return warnings.some(w => {
     if (w.modality && w.modality !== modality) return false;
+    if (pinned && w.providerId && w.providerId !== pinned) return false;
     if (w.code !== 'provider_catalog_failed') return w.code === (modality === 'text' ? 'text_catalog_failed' : 'media_catalog_failed');
     const provider = providers.find(p => p.id === w.providerId);
     if (!provider) return true;
-    if (data.providerId === provider.id || data.model?.startsWith(provider.id + '/') ||
+    if (pinned === provider.id || data.model?.startsWith(provider.id + '/') ||
         data.takeHistory?.some(take => take.providerId === provider.id) ||
         provider.customModels?.some(m => m.id === data.model)) return true;
     if (!provider.enabled || provider.credentialError) return false;
     if (provider.kind === 'opendesign-account') return true;
     if (provider.kind === 'openai-compatible') {
       if (!provider.baseUrl?.trim()) return false;
-      if (!requiresCompatibleKey(provider.id, provider.baseUrl)) return true;
+      if (modality !== 'video' && !requiresCompatibleKey(provider.id, provider.baseUrl)) return true;
     }
     return Boolean(provider.hasApiKey || provider.apiKey?.trim());
   });

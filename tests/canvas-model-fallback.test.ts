@@ -450,3 +450,53 @@ test('unconfigured providers do not block unrelated fallback but cannot lose the
       { ...opts, allowAtlasCloudProvider: true }), undefined);
   }
 });
+
+async function templateWithFailedCatalog(channel: ProviderConfig, failedId = channel.id, atlas = ATLAS_NO_KEY) {
+  return loadGraphModels({
+    listProviders: async () => [OD_PROVIDER, atlas, channel],
+    getAccountStatus: async () => ({ signedIn: true }),
+    listModelsWithWarnings: async () => ({ models: OD_MODELS, warnings: [
+      { providerId: failedId, code: 'provider_catalog_failed', message: 'offline' },
+    ] }),
+    mediaCatalog: async () => () => ({}), getUserSettings: async () => ({}),
+  } as unknown as ProviderService, [], { allowFallbackOnly: true });
+}
+
+test('explicit account template pins still reconcile during unrelated relay failures', async () => {
+  const channel = { ...studio, hasApiKey: true };
+  const node: CanvasNode = { id: 'image', type: 'image', position: { x: 0, y: 0 },
+    data: { nodeType: 'image', label: 'Image', status: 'idle', model: 'opendesign:gpt-image-2.6-flare', resolution: '720p' } };
+  const canvas = { nodes: [node], edges: [] };
+  const failedAccount = await templateWithFailedCatalog(channel, OD_PROVIDER.id);
+  assert.equal(failedAccount?.bindTemplate(canvas), false);
+  assert.equal(node.data.providerId, undefined);
+  const graph = await templateWithFailedCatalog(channel);
+  assert.equal(graph?.bindTemplate(canvas), true);
+  assert.equal(node.data.providerId, OD_PROVIDER.id);
+  assert.equal(node.data.resolution, '1K');
+});
+
+test('explicit AtlasCloud template bindings ignore a different failed relay', async () => {
+  const atlas = { ...ATLAS_NO_KEY, hasApiKey: true };
+  const node: CanvasNode = { id: 'image', type: 'image', position: { x: 0, y: 0 },
+    data: { nodeType: 'image', label: 'Image', status: 'idle', model: 'libtv/image', providerId: atlas.id } };
+  const canvas = { nodes: [node], edges: [] };
+  const same = await templateWithFailedCatalog(studio, atlas.id, atlas);
+  assert.equal(same?.bindTemplate(canvas), false);
+  const other = await templateWithFailedCatalog(studio, studio.id, atlas);
+  assert.equal(other?.bindTemplate(canvas), true);
+  assert.equal(node.data.providerId, atlas.id);
+  assert.equal(node.data.model, FALLBACK_IMAGE_MODEL_PRESET);
+});
+
+test('bare video template fallback only waits for compatible providers with video credentials', async () => {
+  const node: CanvasNode = { id: 'clip', type: 'video', position: { x: 0, y: 0 },
+    data: { nodeType: 'video', label: 'Clip', status: 'idle', model: 'private-video' } };
+  const canvas = { nodes: [node], edges: [] };
+  const keyed = await templateWithFailedCatalog({ ...studio, hasApiKey: true });
+  assert.equal(keyed?.bindTemplate(canvas), false);
+  const keyless = await templateWithFailedCatalog(studio);
+  assert.equal(keyless?.bindTemplate(canvas), true);
+  assert.equal(node.data.providerId, OD_PROVIDER.id);
+  assert.equal(node.data.model, 'opendesign:happywan');
+});

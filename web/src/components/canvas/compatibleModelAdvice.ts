@@ -34,7 +34,7 @@ export function compatibleCanvasBlock(
   const reason = describeCompatibleFailure(advice, provider, isZh);
   // Preserve the existing disabled-model action, restricted to this channel.
   if (advice.failure.code === 'disabled' && !catalog.incomplete && provider.enabled) {
-    const same = models.filter(item => item.providerId === provider.id);
+    const same = models.filter(item => item.providerId === provider.id && item.modality === nodeModality);
     const [candidate] = findModelAlternatives({ ...request, data: { ...data, model: model.id, providerId: provider.id } },
       { ...catalog, models: same });
     return { ...advice, reason, suggestedModel: same.find(item => item.id === candidate?.id) };

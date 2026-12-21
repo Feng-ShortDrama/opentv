@@ -223,7 +223,7 @@ export async function loadGraphModels(
           const issue = compatibleBlock(node, canvas, targetProvider, media.entry, {
             models: snapshot?.models ?? models, providers, warnings: snapshot?.warnings ?? warnings,
             signedIn: signedIn || Boolean(snapshot?.models.some(item => item.providerKind === 'opendesign-account')),
-            incomplete: !canvas || Boolean(canvas.consistencyLock?.locked) || (!snapshot && !opts.allowFallbackOnly),
+            incomplete: !canvas || Boolean(canvas.consistencyLock?.locked && !project?.entities) || (!snapshot && !opts.allowFallbackOnly),
             preferredModelId: defaults?.[type as ModelModality],
           }, media.catalogError, planned, project);
           if (issue) {

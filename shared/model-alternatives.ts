@@ -1,7 +1,7 @@
 import { compatibleFailure, type CompatibleFailure } from './compatible-failure.ts';
 import { arkImageFeatures, compatibleImageSpec } from './ark-image.ts';
 import { atlasUpscaler } from './atlas-upscaler.ts';
-import { isArkProvider, requiresCompatibleKey } from './compatible-provider.ts';
+import { isArkProvider, requiresCompatibleKey, unsupportedRunwayRatio } from './compatible-provider.ts';
 import {
   canonicalizeAudioRequest, canonicalizeImageMode, canonicalizeVideoMode,
   findResolutionMatch, getAllowedAspectRatios, getAllowedDurations, getAllowedResolutions, isModelAvailable,
@@ -145,7 +145,10 @@ function matchesRequest(model: ModelDescriptor, provider: ProviderConfig, reques
     if (provider.kind === 'openai-compatible' &&
         compatibleImageSpec(provider.id, provider.baseUrl ?? '', model, data, images).error) return false;
   } else {
-    if (model.compatible?.protocol === 'openai-videos' && (data.seed !== undefined || data.negativePrompt)) return false;
+    const protocol = model.compatible?.protocol;
+    if ((protocol === 'openai-videos' || protocol === 'runway-video') && (data.seed !== undefined || data.negativePrompt)) return false;
+    if (protocol === 'runway-video' && (unsupportedRunwayRatio(model, data.aspectRatio) || (data.prompt?.length ?? 0) > 1000)) return false;
+    if (protocol === 'agnes-video' && (data.negativePrompt || (data.seed !== undefined && !Number.isSafeInteger(data.seed)))) return false;
     if (data.generateAudio && !model.supportsAudioOutput) return false;
     if (data.generateAudio === false && model.compatible?.audioControl === 'always-on') return false;
     if (data.durationSec && !getAllowedDurations(model).includes(data.durationSec)) return false;

@@ -549,3 +549,73 @@ test('a late aggregate request cannot restore a catalog superseded by a provider
   assert.equal(service.alternativeCatalog(), undefined);
   assert.ok((await service.listModelsWithWarnings()).models.some(m => m.id === id));
 });
+
+for (const [label, patch] of [
+  ['a zero seed', { seed: 0 }],
+  ['a negative prompt', { negativePrompt: 'fog' }],
+  ['automatic framing', { aspectRatio: 'auto' }],
+  ['a 1001-character prompt', { prompt: 'x'.repeat(1001) }],
+] as const) {
+  test('Runway video advice rejects ' + label, () => {
+    const channel = { ...relay, id: 'frames', baseUrl: 'https://api.dev.runwayml.com/v1', hasApiKey: true };
+    const [model] = compatibleCatalog({ providerId: channel.id, baseUrl: channel.baseUrl },
+      readCompatibleCatalog([{ id: 'veo3.1' }]));
+    assert.equal(model.compatible?.protocol, 'runway-video');
+    const options = { providers: [channel], models: [model], signedIn: false };
+    const valid: AlternativeRequest = { modality: 'video', firstFrame: true, lastFrame: true, images: 2,
+      data: { mode: 'first-last-frame', durationSec: 4, aspectRatio: '16:9', prompt: 'x'.repeat(1000) } };
+    assert.equal(findModelAlternatives(valid, options)[0]?.id, model.id);
+    assert.deepEqual(findModelAlternatives({ ...valid, data: { ...valid.data, ...patch } }, options), []);
+  });
+}
+
+for (const [label, patch] of [
+  ['a negative prompt', { negativePrompt: 'fog' }],
+  ['an unsafe seed', { seed: Number.MAX_SAFE_INTEGER + 1 }],
+] as const) {
+  test('Agnes video advice rejects ' + label, () => {
+    const channel = { ...relay, id: 'agnes', baseUrl: 'https://api.agnes-ai.cn/v1', hasApiKey: true };
+    const [model] = compatibleCatalog({ providerId: channel.id, baseUrl: channel.baseUrl },
+      readCompatibleCatalog([{ id: 'agnes-video-2.5' }]));
+    assert.equal(model.compatible?.protocol, 'agnes-video');
+    const options = { providers: [channel], models: [model], signedIn: false };
+    const valid: AlternativeRequest = { modality: 'video',
+      data: { mode: 'text-to-video', prompt: 'Lake', aspectRatio: 'auto', seed: Number.MAX_SAFE_INTEGER } };
+    assert.equal(findModelAlternatives(valid, options)[0]?.id, model.id);
+    assert.deepEqual(findModelAlternatives({ ...valid, data: { ...valid.data, ...patch } }, options), []);
+  });
+}
+
+test('locked graph reports can suggest video models when the project supplies entities', async () => {
+  const channel = { ...relay, hasApiKey: true };
+  const video: ModelDescriptor = { ...cloud, id: 'opendesign:happywan', modality: 'video', categories: ['TEXT-TO-VIDEO'] };
+  const node: CanvasNode = { ...imageNode, type: 'video', data: { ...imageNode.data,
+    nodeType: 'video', mode: 'text-to-video', providerId: channel.id, model: unsupported.id } };
+  const service = {
+    listProviders: async () => [channel, account], getAccountStatus: async () => ({ signedIn: true }),
+    getUserSettings: async () => ({}), listModelsWithWarnings: async () => ({ models: [video], warnings: [] }),
+    alternativeCatalog: () => ({ models: [video, unsupported], warnings: [] }),
+    mediaCatalog: async () => () => ({ model: unsupported.id, providerId: channel.id, entry: unsupported }),
+  } as unknown as ProviderService;
+  const graph = await loadGraphModels(service, [node.data]);
+  const canvas = { nodes: [node], edges: [], consistencyLock: { locked: true, characterIds: [] } };
+  assert.equal(graph?.report([node], canvas).blockedNodes?.[0].alternatives, undefined);
+  const blocked = graph?.report([node], canvas, { aspectRatio: '16:9', entities: [] }).blockedNodes?.[0];
+  assert.equal(blocked?.failure?.code, 'missing_endpoint');
+  assert.equal(blocked.alternatives?.[0].id, video.id);
+});
+
+test('disabled image suggestions keep the requested modality when a text model shares the same ID', () => {
+  const [image] = compatibleCatalog({ providerId: relay.id, baseUrl: relay.baseUrl! },
+    readCompatibleCatalog([{ id: 'gpt-image-2' }]));
+  const text: ModelDescriptor = { ...image, modality: 'text', displayName: 'Omni Text', categories: ['TEXT'],
+    compatible: { source: 'manual', protocol: 'chat-completions', declared: {} } };
+  const node = { ...imageNode, data: { ...imageNode.data, model: disabled.id, providerId: relay.id, mode: 'text-to-image' } };
+  const result = evaluateCanvasNodeAvailability({
+    node, models: [disabled, text, image], providers: [relay], accountStatus: null, modelsLoaded: true,
+    modelsStatus: 'ready', modelWarnings: [], isZh: false,
+  });
+  assert.equal(result.ready, false);
+  assert.equal(result.failure?.code, 'disabled');
+  assert.equal(result.suggestedModel, image);
+});
