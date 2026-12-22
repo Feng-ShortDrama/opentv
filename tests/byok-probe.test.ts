@@ -36,8 +36,18 @@ test('BYOK tests and previews read metadata only and never echo upstream errors'
     }
   }
   assert.ok(calls.every(call => /^GET .*\/models$/.test(call)));
-  t.mock.method(globalThis, 'fetch', async () => new Response('<html>sign in</html>'));
-  assert.equal((await service.testProvider('openai-compatible')).ok, false);
+  let response = '';
+  t.mock.method(globalThis, 'fetch', async () => new Response(response));
+  for (response of ['<html>private portal</html>', '{"private":broken}', '{"status":"ok"}', 'null']) {
+    for (const kind of kinds) {
+      for (const catalogOnly of [true, false]) {
+        const result = await service.testProvider(kind, { catalogOnly });
+        assert.equal(result.ok, false);
+        assert.equal(result.message, 'Invalid model catalog.', kind);
+        assert.doesNotMatch(JSON.stringify(result), /private|html|SyntaxError|Unexpected token/);
+      }
+    }
+  }
 });
 
 test('compatible probes retain only recognized error codes, even if the provider echoes private values', async t => {
@@ -46,11 +56,36 @@ test('compatible probes retain only recognized error codes, even if the provider
   const apiKey = 'fixture-private';
   let code = 'model_not_found';
   t.mock.method(globalThis, 'fetch', async () => Response.json({ error: { code, message: apiKey } }, { status: 400 }));
-  for (code of ['model_not_found', 'insufficient_quota', 'insufficient_balance', 'untrusted']) {
+  for (code of ['model_not_found', 'insufficient_quota', 'insufficient_balance', 'rate_limit_exceeded', 'content_policy_violation', 'untrusted']) {
     const result = await testCompatibleConnection({ baseUrl, apiKey });
     assert.equal(result.message, code === 'untrusted' ? 'Catalog HTTP 400' : code);
   }
   code = 'model_not_found';
   await assert.rejects(generateCompatibleText({ baseUrl, apiKey, model: 'fixture-model', messages: [] }),
     (error: Error) => error.message.includes(code) && !error.message.includes(apiKey));
+});
+
+test('plain and truncated chat errors retain a bounded, redacted diagnostic', async () => {
+  const { generateCompatibleText } = await import('../server/providers/compatible.ts');
+  const apiKey = 'fixture-private';
+  for (const body of [
+    'model_not_found ' + apiKey + ' Bearer private-value',
+    '{"error":{"code":"model_not_found","message":"' + apiKey + 'x'.repeat(5000),
+  ]) {
+    let cancelled = false;
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(body));
+        if (body.length < 4096) controller.close();
+      },
+      cancel() { cancelled = true; },
+    });
+    await assert.rejects(generateCompatibleText({ baseUrl: 'https://relay.invalid/v1', apiKey, model: 'fixture', messages: [] },
+      async () => new Response(stream, { status: 404 })), (error: Error) => {
+      assert.match(error.message, /model_not_found/);
+      assert.doesNotMatch(error.message, /fixture-private|private-value/);
+      return error.message.length < 460;
+    });
+    if (body.length > 4096) assert.ok(cancelled);
+  }
 });

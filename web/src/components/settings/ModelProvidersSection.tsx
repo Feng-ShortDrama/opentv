@@ -168,7 +168,7 @@ export function ModelProvidersSection() {
   const endpoint = draft?.baseUrl ?? activeProvider?.baseUrl ?? '';
   const recommendation = activeProvider && ['openai', 'gemini', 'deepseek', 'openrouter'].includes(activeProvider.id)
     ? suggestedModel(activeProvider.kind, endpoint) : undefined;
-  const hint = activeProvider && activeProvider.kind !== 'opendesign-account' && endpointHint(activeProvider.kind, endpoint, locale);
+  const hint = activeProvider && activeProvider.kind !== 'opendesign-account' ? endpointHint(activeProvider.kind, endpoint, locale) : undefined;
   const createHint = endpointHint(newKind, newBaseUrl, locale);
   const enableOnSave = Boolean(recommendation && !activeProvider?.enabled && !activeProvider?.hasApiKey && draft?.apiKey?.trim());
   const result = feedback?.id === activeProvider?.id ? feedback : undefined;
@@ -295,7 +295,7 @@ export function ModelProvidersSection() {
     const baseUrl = fields.baseUrl === undefined ? undefined : cleanEndpoint(fields.baseUrl);
     const draft = Boolean(apiKey || (baseUrl !== undefined && baseUrl !== (provider.baseUrl ?? '')));
     const media = kind === 'fal' || kind === 'wavespeed';
-    const preview = draft || (media && (!provider.enabled || id !== kind));
+    const preview = draft || ((media || kind === 'atlascloud') && (!provider.enabled || id !== kind));
     const current = ++requestId.current;
     setPending(action);
     setFeedback(undefined);
@@ -329,7 +329,7 @@ export function ModelProvidersSection() {
       const failureMessage = (kind === 'local-video' ? undefined : probeHint(response.message, endpoint, kind, locale)) ??
         formatProviderTestFailureMessage(response, { providerKind: kind, baseUrl: endpoint, isZh });
       setFeedback({
-        id, ok: response.ok, models: response.models, preview,
+        id, ok: response.ok, models: kind === 'atlascloud' && !preview ? undefined : response.models, preview,
         message: response.ok ? (action === 'sync' ? synced : connected) + count + previewHint : failureMessage,
       });
     } catch (error) {
@@ -615,7 +615,7 @@ export function ModelProvidersSection() {
                       />
                     </label>
                   </div>
-                  {createHint && <div role="alert" className="otv-sc-connection">{createHint}</div>}
+                  {createHint && <div role="alert" className="otv-sc-connection">{createHint.message}</div>}
                   <div className="otv-sc-row-actions" style={{ justifyContent: 'flex-end' }}>
                     <Button
                       type="button"
@@ -630,7 +630,7 @@ export function ModelProvidersSection() {
                       type="button"
                       variant="primary"
                       size="sm"
-                      disabled={creatingSubmitting || !!createHint}
+                      disabled={creatingSubmitting || createHint?.blocking}
                       loading={creatingSubmitting}
                       data-testid="create-provider-submit-btn"
                       onClick={() => void handleCreateProvider()}
@@ -723,7 +723,7 @@ export function ModelProvidersSection() {
                         type="button"
                         variant="secondary"
                         size="sm"
-                        disabled={!!pending || mutating || !!hint}
+                        disabled={!!pending || mutating || hint?.blocking}
                         loading={pending === 'test'}
                         icon={pending === 'test' ? undefined : <RiBroadcastLine size={13} aria-hidden="true" />}
                         onClick={() => void handleProviderAction(activeProvider, 'test')}
@@ -742,7 +742,7 @@ export function ModelProvidersSection() {
                         type="button"
                         variant="primary"
                         size="sm"
-                        disabled={mutating || !!hint || (activeProvider.credentialError === 'API_KEY_UNREADABLE' && !getDraft(activeProvider).apiKey?.trim())}
+                        disabled={mutating || hint?.blocking || (activeProvider.credentialError === 'API_KEY_UNREADABLE' && !getDraft(activeProvider).apiKey?.trim())}
                         loading={savingId === activeProvider.id}
                         onClick={() => void handleSaveProvider(activeProvider)}
                       >
@@ -816,7 +816,7 @@ export function ModelProvidersSection() {
                       </label>
                     </div>
 
-                    {hint && <div role="alert" className="otv-sc-connection">{hint}</div>}
+                    {hint && <div role="alert" className="otv-sc-connection">{hint.message}</div>}
                     {recommendation && (
                       <div className="otv-sc-connection">
                         OpenAI-Compatible · {copy.model} <strong>{recommendation}</strong>
@@ -864,7 +864,7 @@ export function ModelProvidersSection() {
                   type="button"
                   variant="secondary"
                   size="sm"
-                  disabled={!!pending || mutating || signedOut || !!hint}
+                  disabled={!!pending || mutating || signedOut || hint?.blocking}
                   loading={pending === 'sync'}
                   icon={pending === 'sync' ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
                   onClick={() => void handleProviderAction(activeProvider, 'sync')}
@@ -909,7 +909,7 @@ export function ModelProvidersSection() {
                       type="button"
                       variant="secondary"
                       size="xs"
-                      disabled={!!pending || mutating || !!hint}
+                      disabled={!!pending || mutating || hint?.blocking}
                       onClick={() => void handleProviderAction(activeProvider, 'sync')}
                     >
                       {pending === 'sync' ? (isZh ? '同步中…' : 'Syncing…') : (isZh ? '重试' : 'Retry')}

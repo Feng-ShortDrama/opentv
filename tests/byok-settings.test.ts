@@ -29,10 +29,10 @@ for (const locale of locales) {
   test('BYOK field and access diagnostics in ' + locale, () => {
     const copy = byok[locale];
     const url = 'https://api.openai.com';
-    assert.equal(endpointHint(kind, url, locale), copy.version);
-    assert.equal(endpointHint(kind, url + '/v1/chat/completions/', locale), copy.path);
-    assert.equal(endpointHint('fal', url + '/v1', locale), copy.protocol);
-    assert.equal(endpointHint(kind, 'ftp://example.invalid', locale), copy.invalid);
+    assert.equal(endpointHint(kind, url, locale)?.message, copy.version);
+    assert.equal(endpointHint(kind, url + '/v1/chat/completions/', locale)?.message, copy.path);
+    assert.equal(endpointHint('fal', url + '/v1', locale)?.message, copy.protocol);
+    assert.equal(endpointHint(kind, 'ftp://example.invalid', locale)?.message, copy.invalid);
     const hint = (message: string) => probeHint(message, url + '/v1', kind, locale);
     assert.equal(hint('Catalog HTTP 401'), copy.key);
     assert.equal(hint('Catalog HTTP 403'), copy.denied);
@@ -44,3 +44,29 @@ for (const locale of locales) {
     assert.equal(formatUserError('Compatible chat failed (HTTP 403)', locale), copy.denied);
   });
 }
+
+test('403 preserves billing, moderation and throttling diagnoses before key permissions', () => {
+  const show = (message: string) => formatUserError(message, 'en-US');
+  for (const prefix of ['Compatible image failed', 'AtlasCloud', 'Ark video submission failed']) {
+    for (const cause of ['content_policy_violation', 'OutputVideoSensitiveContentDetected', 'insufficient_balance', 'rate_limit_exceeded']) {
+      const expected = show(prefix + ': ' + cause);
+      assert.notEqual(expected, byok['en-US'].denied);
+      assert.equal(show(prefix + ' (HTTP 403): ' + cause), expected);
+    }
+  }
+  assert.equal(show('Compatible chat failed (HTTP 403): insufficient_quota'), byok['en-US'].balance);
+  const hint = (cause: string) => probeHint('Catalog HTTP 403: ' + cause, '', kind, 'en-US');
+  assert.equal(hint('insufficient_balance'), byok['en-US'].balance);
+  assert.equal(hint('rate_limit_exceeded'), show('rate_limit_exceeded'));
+  assert.equal(hint('content_policy_violation'), show('content_policy_violation'));
+  for (const model of ['openai/gpt-image-1', 'ark/model']) {
+    assert.equal(show('OpenDesign image submit HTTP 403: ' + model), show('OpenDesign image submit HTTP 403'));
+    assert.equal(show('OpenDesign image submit HTTP 403: ' + model + ' content_policy_violation'), show('content_policy_violation'));
+  }
+});
+
+test('DeepSeek beta and case-insensitive official hosts remain valid', () => {
+  assert.equal(endpointHint(kind, 'https://api.deepseek.com/beta', 'en-US'), undefined);
+  assert.equal(suggestedModel(kind, 'HTTPS://API.OPENAI.COM/v1/'), 'gpt-4.1-mini');
+  assert.equal(suggestedModel(kind, 'https://api.openai.com/V1'), undefined);
+});

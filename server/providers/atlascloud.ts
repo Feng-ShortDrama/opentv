@@ -300,7 +300,7 @@ export async function fetchAtlasCloudModels(options: {
       throw new Error(`AtlasCloud models API returned HTTP ${response.status}`);
     }
     const payload = (await response.json()) as { data?: unknown[] };
-    if (!Array.isArray(payload?.data)) throw new Error('AtlasCloud model catalog unavailable');
+    if (!Array.isArray(payload?.data)) throw new Error(options.preview ? 'Invalid model catalog.' : 'AtlasCloud model catalog unavailable');
     const rows = payload.data;
 
     // Rebuild map putting curated featured order first, then live catalog entries.

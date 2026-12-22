@@ -121,7 +121,8 @@ function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefin
       else if (opts.preview) {
         const body = await readErrorBody(res) as { error?: { code?: unknown } } | undefined;
         const code = body?.error?.code;
-        if (code === 'model_not_found' || code === 'insufficient_quota' || code === 'insufficient_balance') {
+        if (code === 'model_not_found' || code === 'insufficient_quota' || code === 'insufficient_balance' ||
+            code === 'rate_limit_exceeded' || code === 'content_policy_violation') {
           throw new Error(code);
         }
       }
@@ -393,7 +394,7 @@ export async function generateCompatibleText(opts: CompatibleTextOptions, reques
   currentGeneration()?.textResponse(response.status);
   if (!response.ok) {
     if (opts.httpError) throw opts.httpError(response.status, await readErrorBody(response));
-    const detail = compatibleErrorDetail(await readErrorBody(response), opts.apiKey);
+    const detail = compatibleErrorDetail(await readErrorBody(response, { allowText: true }), opts.apiKey);
     throw new Error(`Compatible chat failed (HTTP ${response.status}): ${detail}`);
   }
 

@@ -47,6 +47,7 @@ export async function listWaveSpeedModels(options: {
       return [];
     }
     const json = (await res.json()) as { code?: number; data?: any[] };
+    if (options.preview && !Array.isArray(json?.data)) throw new Error('Invalid model catalog.');
     const rows = Array.isArray(json?.data) ? json.data : [];
     const models: ModelDescriptor[] = [];
     for (const row of rows) {

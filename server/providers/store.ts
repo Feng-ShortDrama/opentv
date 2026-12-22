@@ -1323,7 +1323,7 @@ export class ProviderService {
         });
         if (failed) {
           if (catalogError !== undefined) throw catalogError;
-          return { ok: false, message: 'Failed to fetch the model catalog.' };
+          return { ok: false, message: 'Invalid model catalog.' };
         }
       } else if (provider.kind === 'fal') {
         models = await listFalModels({
@@ -1351,6 +1351,7 @@ export class ProviderService {
         latencyMs: Date.now() - started,
       };
     } catch (error) {
+      if (error instanceof SyntaxError) return { ok: false, message: 'Invalid model catalog.' };
       return buildProviderConnectionFailure(error, {
         providerKind: provider.kind,
         baseUrl: provider.kind === 'fal' ? falCatalogUrl(input.baseUrl?.trim() ?? provider.baseUrl) : input.baseUrl?.trim() || provider.baseUrl,

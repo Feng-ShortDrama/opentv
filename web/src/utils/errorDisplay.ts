@@ -76,6 +76,7 @@ function hasAuthExpired(input: unknown): boolean {
 }
 
 function detectByokProvider(raw: string): string | undefined {
+  if (/^OpenDesign\b/i.test(raw)) return;
   if (/atlas\s*cloud|atlascloud/i.test(raw)) return 'AtlasCloud';
   if (/wavespeed/i.test(raw)) return 'WaveSpeed';
   if (/volcengine|\bark\b/i.test(raw)) return 'Volcengine Ark';
@@ -240,9 +241,6 @@ export function formatUserError(
   }
 
   const byokProvider = detectByokProvider(raw);
-  if (byokProvider && /model[_ ]not[_ ]found|model.{0,100}does not exist|unknown model/i.test(raw)) return byok[locale].missing;
-  if (byokProvider && /HTTP 403\b/.test(raw) && !/tier[_ ]limit|plan[_ ]required|not[_ ]entitled/i.test(raw)) return byok[locale].denied;
-
   // 0. Provider configuration / connection test requirements (before generic BYOK / HTTP rules)
   if (/api\s*key\s+is\s+(required|missing|not\s+configured)/i.test(raw)) {
     if (byokProvider) {
@@ -272,6 +270,7 @@ export function formatUserError(
   }
 
   // 1. Billing / Credits / Quota (402)
+  if (byokProvider && /insufficient[_\s]*quota/i.test(raw)) return byok[locale].balance;
   if (/\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i.test(raw)) {
     if (byokProvider) {
       return isZh
@@ -285,15 +284,6 @@ export function formatUserError(
   if (/tier[_\s]*limit[_\s]*exceeded|plan[_\s]*required|not[_\s]*entitled/i.test(raw)) {
     return formatByErrorCode('tier_limit_exceeded', raw, isZh);
   }
-  if (
-    !byokProvider &&
-    (/link_forbidden/i.test(raw) || (/opendesign/i.test(raw) && /\bHTTP\s*403\b/i.test(raw)))
-  ) {
-    return isZh
-      ? '当前账号暂无权限执行此操作，请刷新账号状态或稍后重试'
-      : 'Your account does not have permission for this action. Refresh your account status or try again.';
-  }
-
   // 3. Auth / Not signed in / Session Expired (401)
   if (/opendesign\s+account\s+is\s+not\s+signed\s+in/i.test(raw)) {
     return isZh
@@ -413,6 +403,15 @@ export function formatUserError(
       : 'Content review failed. Edit the prompt or replace the reference image.';
   }
 
+  if (
+    !byokProvider &&
+    (/link_forbidden/i.test(raw) || (/opendesign/i.test(raw) && /\bHTTP\s*403\b/i.test(raw)))
+  ) {
+    return isZh
+      ? '当前账号暂无权限执行此操作，请刷新账号状态或稍后重试'
+      : 'Your account does not have permission for this action. Refresh your account status or try again.';
+  }
+
   // 15. Connector / Vela / OpenDesign Upload & Download
   if (/vela[\s-]*cli/i.test(raw) && /not\s+(found|installed)|ENOENT|missing/i.test(raw)) {
     return isZh
@@ -448,7 +447,9 @@ export function formatUserError(
 
   // 17. BYOK Provider Errors
   if (byokProvider) {
-    if (/\bHTTP\s*(401|403)\b|invalid\s*(api\s*)?key|unauthorized|authentication/i.test(raw)) {
+    if (/model[_ ]not[_ ]found|model.{0,100}does not exist|unknown model/i.test(raw)) return byok[locale].missing;
+    if (/\bHTTP\s*403\b/i.test(raw)) return byok[locale].denied;
+    if (/\bHTTP\s*401\b|invalid\s*(api\s*)?key|unauthorized|authentication/i.test(raw)) {
       return isZh
         ? `${byokProvider} API Key 无效或无权限，请在「设置 → 模型服务」核对`
         : `Invalid or unauthorized ${byokProvider} API key. Check Settings → Model Providers.`;

@@ -15,6 +15,8 @@ test('BYOK preset edits, probes and saves stay on the selected endpoint', async 
   const configPath = join(dir, 'config.json');
   await writeFile(configPath, JSON.stringify({ providers: [
     { id: 'openai', kind: 'openai-compatible', name: 'OpenAI', enabled: false, baseUrl: 'https://api.openai.com/v1' },
+    { id: 'atlascloud', name: 'Disabled Atlas', kind: 'atlascloud', enabled: false, apiKey: 'fixture' },
+    { id: 'custom-atlas', name: 'Custom Atlas', kind: 'atlascloud', enabled: true, apiKey: 'fixture', baseUrl: 'https://atlas.invalid' },
   ] }));
   const calls: string[] = [];
   let status = 403;
@@ -49,6 +51,11 @@ test('BYOK preset edits, probes and saves stay on the selected endpoint', async 
   await page.waitForSelector('.otv-sc-connection[role=alert]');
   assert.equal(await page.$eval('.otv-sc-detail-header button', el => (el as HTMLButtonElement).disabled), true);
   assert.equal(calls.length, 0);
+  await t.test('unrecognized preset paths warn without blocking save or test', async () => {
+    await page.locator(field).fill('https://api.deepseek.com/other');
+    await page.waitForSelector('.otv-sc-connection[role=alert]');
+    assert.equal((await page.$$('.otv-sc-detail-header button:disabled')).length, 0);
+  });
   await page.locator(field).fill('https://api.openai.com/v1/// ');
   await page.click('.otv-sc-input-wrap input[type=password]');
   assert.equal(await page.$eval(field, el => (el as HTMLInputElement).value), 'https://api.openai.com/v1');
@@ -71,4 +78,17 @@ test('BYOK preset edits, probes and saves stay on the selected endpoint', async 
   await page.locator(model).fill('unknown-id');
   await page.waitForFunction(() => document.body.innerText.includes('absent from the current list'));
   assert.ok(await page.$('[data-testid="save-declaration"]:enabled'));
+  for (const name of ['Disabled Atlas', 'Custom Atlas']) {
+    await t.test(name + ' only previews models', async () => {
+      await page.evaluate(label => Array.from(document.querySelectorAll<HTMLButtonElement>('.otv-sc-list-item'))
+        .find(item => item.textContent?.includes(label))!.click(), name);
+      await page.waitForFunction(label => document.querySelector('.otv-sc-detail-title')?.textContent?.includes(label), {}, name);
+      await page.click(probe);
+      await page.waitForSelector('.otv-go-success');
+      await page.waitForSelector('button.otv-sc-default-btn');
+      assert.equal((await page.$$('button.otv-sc-default-btn:enabled')).length, 0);
+      assert.equal(await page.$('.otv-sc-default-hint'), null);
+      assert.match(await page.$eval('.otv-go-success', el => el.textContent!), /Preview only/);
+    });
+  }
 });
