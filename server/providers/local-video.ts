@@ -27,6 +27,7 @@ import {
   testTelaConnection,
   validateHttpEndpointUrl,
 } from './h3-tela.ts';
+import { addComfyVideoOutput, type ComfyObjectInfo } from './comfy-video-output.ts';
 import { matchingComfyMime, readComfyHistoryEntry } from './comfy-output.ts';
 import { buildLocalVideoModels } from './local-video-models.ts';
 export { buildH3NcnnArgs, computeH3NcnnDimensions, hasH3NcnnWeights, resolveH3NcnnConfig };
@@ -462,7 +463,7 @@ async function buildComfyVideoWorkflow(opts: {
   if (custom) return custom;
 
   // Probe /object_info softly to adapt to FreeVideo custom nodes if registered
-  let objectInfoKeys: string[] = [];
+  let objectInfo: ComfyObjectInfo = {};
   try {
     const infoRes = await fetch(`${opts.baseUrl}/object_info`, {
       method: 'GET',
@@ -470,16 +471,16 @@ async function buildComfyVideoWorkflow(opts: {
       signal: withTimeout(opts.signal, 3_000),
     });
     if (infoRes.ok) {
-      const infoJson = (await infoRes.json().catch(() => null)) as Record<string, unknown> | null;
+      const infoJson = (await infoRes.json().catch(() => null)) as ComfyObjectInfo | null;
       if (infoJson && typeof infoJson === 'object') {
-        objectInfoKeys = Object.keys(infoJson);
+        objectInfo = infoJson;
       }
     }
   } catch {
     /* fail soft and use default workflow graph */
   }
 
-  const freeVideoNode = objectInfoKeys.find((k) =>
+  const freeVideoNode = Object.keys(objectInfo).find((k) =>
     /^(FreeVideoMiniMaxH3|FreeVideoGenerate|MiniMaxH3Generate)$/i.test(k),
   );
 
@@ -516,55 +517,23 @@ async function buildComfyVideoWorkflow(opts: {
     refNodeRefs.push([id, 0]);
   }
 
-  if (freeVideoNode) {
-    const genId = allocId();
-    const saveId = allocId();
-    workflow[genId] = {
-      class_type: freeVideoNode,
-      inputs: {
-        model: opts.model,
-        prompt: opts.prompt,
-        width: opts.width,
-        height: opts.height,
-        num_frames: opts.frames,
-        fps: opts.fps,
-        seed: opts.seed,
-        ...(firstFrameRef ? { first_frame: firstFrameRef } : {}),
-        ...(lastFrameRef ? { last_frame: lastFrameRef } : {}),
-        ...(refNodeRefs[0] ? { reference_image: refNodeRefs[0] } : {}),
-      },
+  const loaderId = freeVideoNode ? undefined : allocId();
+  if (loaderId) {
+    workflow[loaderId] = {
+      class_type: 'MiniMaxH3Loader',
+      inputs: { model_name: opts.model.includes('ref2va') ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va' },
     };
-    workflow[saveId] = {
-      class_type: objectInfoKeys.includes('SaveVideo') ? 'SaveVideo' : 'VHS_VideoCombine',
-      inputs: {
-        images: [genId, 0],
-        frame_rate: opts.fps,
-        format: 'video/h264-mp4',
-        filename_prefix: 'opentv_h3',
-      },
-    };
-    return workflow;
   }
-
-  // Standard ComfyUI MiniMax H3 workflow graph
-  const loaderId = allocId();
-  const samplerId = allocId();
-  const saveId = allocId();
-
-  workflow[loaderId] = {
-    class_type: 'MiniMaxH3Loader',
+  const id = allocId();
+  const type = freeVideoNode ?? 'MiniMaxH3Sampler';
+  workflow[id] = {
+    class_type: type,
     inputs: {
-      model_name: opts.model.includes('ref2va') ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va',
-    },
-  };
-  workflow[samplerId] = {
-    class_type: 'MiniMaxH3Sampler',
-    inputs: {
-      model: [loaderId, 0],
+      model: loaderId ? [loaderId, 0] : opts.model,
       prompt: opts.prompt,
       width: opts.width,
       height: opts.height,
-      frames: opts.frames,
+      [freeVideoNode ? 'num_frames' : 'frames']: opts.frames,
       fps: opts.fps,
       seed: opts.seed,
       ...(firstFrameRef ? { first_frame: firstFrameRef } : {}),
@@ -572,16 +541,7 @@ async function buildComfyVideoWorkflow(opts: {
       ...(refNodeRefs[0] ? { reference_image: refNodeRefs[0] } : {}),
     },
   };
-  workflow[saveId] = {
-    class_type: objectInfoKeys.includes('SaveVideo') ? 'SaveVideo' : 'VHS_VideoCombine',
-    inputs: {
-      images: [samplerId, 0],
-      frame_rate: opts.fps,
-      format: 'video/h264-mp4',
-      filename_prefix: 'opentv_h3',
-    },
-  };
-
+  addComfyVideoOutput(workflow, allocId, objectInfo, { id, type, fps: opts.fps });
   return workflow;
 }
 
