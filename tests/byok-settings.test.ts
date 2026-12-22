@@ -86,3 +86,24 @@ test('a root URL with trailing slashes still suggests /v1 on 404', () => {
   const copy = byok['en-US'];
   assert.equal(probeHint('Catalog HTTP 404', 'https://relay.invalid///', kind, 'en-US'), copy.version + ' ' + copy.unverified);
 });
+
+for (const locale of locales) {
+  test('root 404 guidance uses the official compatible base URL in ' + locale, () => {
+    const copy = byok[locale];
+    const hint = (url: string) => probeHint('Catalog HTTP 404', url, kind, locale);
+    for (const [host, path] of [
+      ['generativelanguage.googleapis.com', '/v1beta/openai'],
+      ['api.openai.com', '/v1'],
+      ['openrouter.ai', '/api/v1'],
+      ['api.deepseek.com', '/v1'],
+    ]) {
+      const base = 'https://' + host + path;
+      const message = hint('https://' + host.toUpperCase() + '///');
+      assert.ok(message && message.includes(base), message);
+      assert.ok(!message.includes(copy.version));
+      assert.ok(message.endsWith(copy.unverified));
+      assert.equal(hint(base), copy.unverified);
+    }
+    assert.equal(hint('https://generativelanguage.googleapis.com.invalid'), copy.version + ' ' + copy.unverified);
+  });
+}

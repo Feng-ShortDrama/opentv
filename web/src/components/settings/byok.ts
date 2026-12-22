@@ -13,7 +13,12 @@ const models = new Map([
   ['https://api.deepseek.com', 'deepseek-flash'],
 ]);
 
-const presetHosts = new Set(Array.from(models.keys(), base => new URL(base).hostname));
+// Root aliases are accepted inputs. Recommend the explicit API path on a 404.
+const presetBases = new Map<string, string>();
+for (const base of models.keys()) {
+  const url = new URL(base);
+  if (url.pathname !== '/') presetBases.set(url.hostname, base);
+}
 
 export function cleanEndpoint(raw: string) {
   const trimmed = raw.trim();
@@ -37,10 +42,10 @@ export function endpointHint(kind: ProviderKind, raw: string, locale: Locale) {
   const url = URL.parse(compatibleApiBase(cleanEndpoint(raw)));
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) return { message: t.invalid, blocking: true };
   const { hostname, pathname } = url;
-  if (/\/(?:models|chat\/completions|completions|images\/generations|responses|audio\/speech|v1\/v1)$/i.test(pathname)) return { message: t.path, blocking: presetHosts.has(hostname) };
+  if (/\/(?:models|chat\/completions|completions|images\/generations|responses|audio\/speech|v1\/v1)$/i.test(pathname)) return { message: t.path, blocking: presetBases.has(hostname) };
   const compatible = kind === 'openai-compatible';
   if (hostname === 'api.openai.com' && compatible && pathname === '/') return { message: t.version, blocking: true };
-  if (presetHosts.has(hostname)) {
+  if (presetBases.has(hostname)) {
     if (!compatible) return { message: t.protocol, blocking: true };
     if (hostname === 'api.deepseek.com' && pathname === '/beta') return;
     if (!models.has(cleanEndpoint(url.href))) return { message: t.protocol, blocking: false };
@@ -59,7 +64,13 @@ export function probeHint(message: string, raw: string, kind: ProviderKind, loca
   }
   if (/model_not_found/i.test(message)) return t.missing;
   if (/HTTP 403/.test(message)) return t.denied;
-  if (kind === 'openai-compatible' && /HTTP 404/.test(message) && URL.parse(cleanEndpoint(raw))?.pathname === '/' && !suggestedModel(kind, raw)) return t.version + ' ' + t.unverified;
+  if (kind === 'openai-compatible' && /HTTP 404/.test(message)) {
+    const url = URL.parse(cleanEndpoint(raw));
+    if (url?.pathname === '/') {
+      const base = presetBases.get(url.hostname);
+      return (base ? t.useBase.replace('{url}', base) : t.version) + ' ' + t.unverified;
+    }
+  }
   if (/HTTP (404|405|501)|returned 0 models|Failed to fetch the model catalog/.test(message)) return t.unverified;
   if (/Invalid model catalog|HTTP (400|415|422)/.test(message)) return t.protocol;
 }
