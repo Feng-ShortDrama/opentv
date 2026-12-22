@@ -112,7 +112,10 @@ export function imageState(root: string, canvasId: string, node: CanvasNode) {
     lookup: pending?.status === 'submitted' ? batch : undefined,
     // Preflight can proceed to the locked check, but never bypass an unknown submission.
     receiptJob: pending?.status === 'unknown' ? undefined : batch.jobId,
-    attached: batch.items.some(item => attached(node, item)?.length),
+    // A reconciled canvas can look complete after only the first take was saved.
+    needsRun: batch.items.some(item => item.status !== 'saved') ||
+      Boolean(node.data.stale && batch.items.some(item => attached(node, item)?.length)),
+    unknown: pending?.status === 'unknown',
   };
 }
 
@@ -185,7 +188,7 @@ export class ImageReservations {
   }
 }
 
-function unknown(cause?: unknown) {
+export function unknownImageOrder(cause?: unknown) {
   return new Error('The previous image may have been charged. Check workspace orders. Within 24 hours retry unchanged inputs manually, or edit the prompt to start a new order after checking.', { cause });
 }
 
@@ -214,7 +217,7 @@ export class ImageBatch {
     if (!lookup && !inputFingerprint) throw new Error('Cannot verify the image inputs.');
     const same = last && last.inputFingerprint === inputFingerprint && last.total === total;
     if (pending?.status === 'unknown' && last) {
-      if (!manual) throw unknown();
+      if (!manual) throw unknownImageOrder();
       if (!same && last.warnedFor !== inputFingerprint) {
         last.warnedFor = inputFingerprint;
         save(file, last);
@@ -270,7 +273,7 @@ export class ImageBatch {
   get canRelease() { return !this.batch.items.some(unresolved); }
 
   submissionError(cause: unknown) {
-    return this.current?.status === 'unknown' ? unknown(cause) : cause;
+    return this.current?.status === 'unknown' ? unknownImageOrder(cause) : cause;
   }
 
   get takeId() { return this.current && 'take-' + this.current.key; }
@@ -294,7 +297,7 @@ export class ImageBatch {
     };
     const checkTime = () => {
       const elapsed = Date.now() - (item.firstSubmittedAt ?? NaN);
-      if (!(elapsed >= 0 && elapsed < 86_400_000)) throw unknown();
+      if (!(elapsed >= 0 && elapsed < 86_400_000)) throw unknownImageOrder();
     };
     return {
       model: batch.model, taskId: item.taskId, uploaded: replay ? item.uploaded : undefined,
@@ -312,14 +315,14 @@ export class ImageBatch {
         const requestFingerprint = hash(body);
         if (replay || item.status === 'unknown') {
           checkTime();
-          if (item.endpoint !== endpoint || item.requestFingerprint !== requestFingerprint) throw unknown();
+          if (item.endpoint !== endpoint || item.requestFingerprint !== requestFingerprint) throw unknownImageOrder();
           return;
         }
         if (item.status !== 'unsubmitted') throw new Error('Image already submitted.');
         persist({ endpoint, uploaded, requestFingerprint, firstSubmittedAt: Date.now(), status: 'unknown' });
       },
       accepted: (taskId: string) => {
-        if (typeof taskId !== 'string' || !taskId.trim()) throw unknown();
+        if (typeof taskId !== 'string' || !taskId.trim()) throw unknownImageOrder();
         item.taskId = taskId;
         item.status = 'submitted';
         // The write-ahead key remains durable. Keep saving the paid result if the receipt write fails.
@@ -327,7 +330,7 @@ export class ImageBatch {
         this.retryReceipt();
       },
       failed: () => {
-        if (replay && !item.taskId) throw unknown();
+        if (replay && !item.taskId) throw unknownImageOrder();
         persist({ status: 'failed' });
       },
     };

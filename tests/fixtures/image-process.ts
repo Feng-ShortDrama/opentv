@@ -7,10 +7,13 @@ import { WorkflowExecutor } from '../../server/workflows/executor.ts';
 import { ImageBatch, ImageNodeBusyError } from '../../server/workflows/image-batches.ts';
 import { makeValidPng } from './media.ts';
 
-const [root, projectId, canvasId, nodeId, phase, route] = process.argv.slice(2);
+const [root, projectId, canvasId, nodeId, phase, route, idempotencyKey] = process.argv.slice(2);
 const store = new ProjectStore(root, {}, { OPENTV_MEDIA_BATCHES: '1' });
 const unexpected = async (): Promise<never> => { throw new Error('Unexpected provider'); };
 let slot = -1;
+const controller = new AbortController();
+const { signal } = controller;
+const record = (file: string, value: unknown) => appendFileSync(path.join(root, file), JSON.stringify(value) + '\n');
 
 function crash(point: string) {
   if (phase === point && slot === 1) process.exit(42);
@@ -20,6 +23,7 @@ const saveAsset = store.saveAssetBuffer.bind(store);
 store.saveAssetBuffer = async (...args) => {
   const asset = await saveAsset(...args);
   crash('file');
+  if (phase === 'cancel-final' && slot === 3) controller.abort();
   return asset;
 };
 
@@ -31,10 +35,18 @@ ImageBatch.prototype.committed = function (canvas) {
 };
 
 const executor = new WorkflowExecutor(store, {
-  async generateImage({ batchItem, beforeDispatch }) {
-    if (!batchItem) throw new Error('Missing image batch');
+  async generateImage({ batchItem, beforeDispatch, imagePaths, prompt }) {
+    if (prompt === 'downstream') {
+      record('downstream', imagePaths);
+      return { model: 'fixture', outputs: [{ buffer: makeValidPng(9), mimeType: 'image/png' }] };
+    }
+    assert.ok(batchItem);
     const key = batchItem.prepare({ accountHash: 'member', workspaceId: 'team' }, 'fixture');
     slot = Number(/-b(\d+)-r\d+$/.exec(key)![1]);
+    if (phase === 'cancel-before' && slot === 1) {
+      controller.abort();
+      signal.throwIfAborted();
+    }
     if (!batchItem.taskId) {
       await beforeDispatch?.();
       batchItem.dispatch('generate', JSON.stringify({ slot }), []);
@@ -47,22 +59,57 @@ const executor = new WorkflowExecutor(store, {
       }
       batchItem.accepted('task-' + slot);
       crash('accepted');
-    } else if (batchItem.taskId !== 'task-' + slot) throw new Error('Wrong task lookup');
+      if (phase === 'cancel' && slot === 1) {
+        controller.abort();
+        signal.throwIfAborted();
+      }
+    } else {
+      assert.equal(batchItem.taskId, 'task-' + slot);
+      record('lookups', key);
+    }
     crash('remote');
     return { model: 'fixture', outputs: [{ buffer: makeValidPng(slot + 1), mimeType: 'image/png' }] };
   },
   generateVideo: unexpected, generateText: unexpected, generateAudio: unexpected,
 });
 
+const canvas = await executor.reconcileCanvasExecutionState(await store.getCanvas(projectId, canvasId));
+const current = canvas.nodes.find(n => n.id === nodeId)!.data;
+record('reconciled', [current.status, current.outputAssets?.length ?? 0, Boolean(current.stale)]);
+
+async function runNode(id: string) {
+  if (route !== 'mcp') return executor.runNode(projectId, canvasId, id, { idempotencyKey, signal });
+  const { callOpenTvMcpTool } = await import('../../server/mcp/tools.ts');
+  const { ProviderService } = await import('../../server/providers/store.ts');
+  let failure: unknown;
+  const result = await callOpenTvMcpTool('opentv_run_node', {
+    projectId, canvasId, nodeId: id, idempotencyKey, expectedRevision: (await store.getCanvas(projectId, canvasId)).revision,
+  }, {
+    projectStore: store, executor, signal, studioOrigin: 'http://127.0.0.1:41730',
+    providers: new ProviderService(path.join(root, 'config.json')), onFailure: cause => { failure = cause; },
+  });
+  if (result.isError) throw failure ?? new Error('MCP invocation failed');
+}
+
 try {
   if (route === 'workflow' || route === 'adaptation' || route === 'guarded-workflow') {
-    const result = await executor.runWorkflow(projectId, canvasId, { all: true, guarded: route === 'guarded-workflow', idempotencyKey: 'operation' });
+    const result = await executor.runWorkflow(projectId, canvasId, { all: true, guarded: route === 'guarded-workflow', idempotencyKey, signal });
     if (result.job.status === 'error') throw new Error(result.job.error);
   } else {
-    await executor.runNode(projectId, canvasId, nodeId, route === 'mcp'
-      ? { externalMcp: true, guarded: true, idempotencyKey: 'operation' } : {});
+    await runNode(nodeId);
+    const data = (await store.getCanvas(projectId, canvasId)).nodes.find(n => n.id === nodeId)!.data;
+    // Single-node calls do not schedule dependents. Run the consumer explicitly after delivery.
+    if (!data.stale && (phase === 'continue' || phase === 'resume')) await runNode('consumer');
   }
 } catch (error) {
+  if (phase.startsWith('cancel')) {
+    assert.ok(signal.aborted);
+    process.exit(46);
+  }
+  if (phase === 'duplicate') {
+    assert.match(String(error), /already/);
+    process.exit(47);
+  }
   if (phase === 'blocked') {
     assert.match(String(error), /charged|unknown/);
     process.exit(44);

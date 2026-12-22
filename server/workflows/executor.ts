@@ -3214,7 +3214,7 @@ export class WorkflowExecutor {
       if (pending) {
         const complete = batch?.completesRecovery;
         await receipt.finishRecovered(pending.jobId, complete ? pending.operation : undefined);
-        if (guarded && complete) await receipt.rememberRecovery(jobId);
+        if (guarded && complete && !changedImage) await receipt.rememberRecovery(jobId);
       } else if (guarded) await receipt.finish();
       else if (priorPending) await receipt.clearIfPending(priorPending);
       job = this.upsertJob({
@@ -3741,8 +3741,8 @@ export class WorkflowExecutor {
     const targetIds = 'nodeIds' in scope ? new Set(scope.nodeIds)
       : isAdaptation && (!guarded || direct) ? new Set(initialCanvas.nodes
         .filter(n => !direct || n.type !== 'image' || !/^adapt-(?:char-\d+|scene-\d+|shot-\d+-img)$/.test(n.id))
-        .filter(n => guarded || n.data.status !== 'completed' || !(n.data.outputText || n.data.outputAssets?.length) ||
-          (n.data.stale && images?.imageState(project.rootDir, initialCanvas.id, n)?.attached))
+        .filter(n => guarded || (images?.imageState(project.rootDir, initialCanvas.id, n)?.needsRun ??
+          (n.data.status !== 'completed' || !(n.data.outputText || n.data.outputAssets?.length))))
         .map(n => n.id)) : undefined;
     const known = new Set(initialCanvas.nodes.map(n => n.id));
     const activeWorkflowTargets = new Set<string>(targetIds ?? known);
@@ -3798,6 +3798,7 @@ export class WorkflowExecutor {
       if (options.authorizedNodeIds && !options.authorizedNodeIds.includes(id)) {
         throw new NodeValidationError(`Node is outside the authorized scope: ${id}`);
       }
+      if (images && imageStates.get(id)?.unknown) throw images.unknownImageOrder();
       if (guarded) {
         const key = options.idempotencyKey?.trim();
         const order = outstandingVideoOrder(project, initialCanvas.id, id);
