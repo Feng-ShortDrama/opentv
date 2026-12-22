@@ -406,7 +406,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   outputAssets?: AssetRef[];
   outputText?: string;
   lastJobId?: string;
-  failedBatch?: { jobId?: string; count: number };
+  batchWarning?: number;
   lastCostUsd?: number;
   lastDurationMs?: number;
   errorMessage?: string;

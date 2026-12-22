@@ -560,7 +560,7 @@ const CanvasInner: React.FC = () => {
   const invalidNode = issue && nodesById.get(issue.nodeId);
   const measureNotice = useCallback((notice: HTMLDivElement | null) => {
     noticeRef.current = notice;
-    const stage = stageRef.current;
+    const stage = stageRef.current ?? notice?.parentElement;
     const app = notice?.closest<HTMLElement>('.otv-app');
     if (!notice || !stage || !app) return;
     const update = () => {

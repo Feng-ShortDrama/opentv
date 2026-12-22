@@ -1,7 +1,7 @@
 import type { CanvasNode, CanvasNodeData, NodeStatus } from '../../shared/types.ts';
 
 export const transientExecutionKeys = new Set([
-  'status', 'lastJobId', 'lastDurationMs', 'errorMessage', 'errorCode', 'rejectedImage', 'failedBatch',
+  'status', 'lastJobId', 'lastDurationMs', 'errorMessage', 'errorCode', 'rejectedImage', 'batchWarning',
   'stale', 'staleReason', 'staleSince',
 ]);
 

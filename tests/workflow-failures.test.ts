@@ -3,7 +3,6 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { failedBatchCount } from '../web/src/components/canvas/nodes/failedBatchCount.ts';
 import { NodeValidationError } from '../shared/node-validation.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
@@ -54,7 +53,7 @@ for (const type of ['image', 'video'] as const) {
       assert.equal(job.nodeFailures?.[0].reason, 'balance');
       const reopened = new ProjectStore(root);
       const saved = (await reopened.getCanvas(...ids)).nodes[0].data;
-      assert.equal(failedBatchCount(saved, 'shot', [], ...ids) ?? 0, expected);
+      assert.equal(saved.batchWarning ?? 0, expected);
     });
   }
 }
@@ -114,19 +113,12 @@ test('an ambiguous first dispatch still warns and does not invent a cause', asyn
   assert.equal(job.nodeFailures?.[0].batchWarning, 4);
 });
 
-test('a later workflow skip cannot mask a newer child or its matching workflow evidence', async t => {
-  const { ids, store, run, providers, executor } = await fixture(t, 'image', 2);
+test('a later single-node failure replaces a prior skip without consulting job history', async t => {
+  const { ids, store, providers, executor } = await fixture(t, 'image', 2);
+  await store.updateNode(...ids, 'shot', { data: { status: 'error', batchWarning: 0 } });
   providers.generateImage = async () => { throw new Error('Network timeout'); };
-  const workflow = await run();
-  const data = (await store.getCanvas(...ids)).nodes[0].data;
-  const child = executor.getJob(data.lastJobId!)!;
-  const skip = { ...workflow, id: 'late', nodeFailures: [{ nodeId: 'shot', reason: 'skipped' as const }] };
-  const legacy = { ...data, failedBatch: undefined };
-  assert.equal(failedBatchCount(legacy, 'shot', [skip, child], ...ids), 2);
-  assert.equal(failedBatchCount(legacy, 'shot', [skip, workflow], ...ids), 2);
-  assert.equal(failedBatchCount(data, 'shot', [skip], ...ids), 2);
-  assert.equal(failedBatchCount(legacy, 'shot', [skip], ...ids), undefined);
-  assert.equal(failedBatchCount({ ...legacy, batchCount: 99 }, 'shot', [], ...ids), 4);
+  await assert.rejects(executor.runNode(...ids, 'shot'), /Network timeout/);
+  assert.equal((await store.getCanvas(...ids)).nodes[0].data.batchWarning, 2);
 });
 
 for (const status of ['saved', 'failed'] as const) test(status + ' historical timeout does not explain unrelated validation', async t => {
@@ -138,4 +130,48 @@ for (const status of ['saved', 'failed'] as const) test(status + ' historical ti
   const job = await run();
   assert.equal(job.nodeFailures?.[0].reason, 'other');
   assert.equal(job.nodeFailures?.[0].taskId, undefined);
+});
+
+test('a skipped batch with an earlier job has no charge warning after jobs expire', async t => {
+  const { ids, store, providers, executor } = await fixture(t, 'image', 2);
+  await store.addNode(...ids, { id: 'next', type: 'image', data: {
+    lastJobId: 'older', batchCount: 3, prompt: 'Next', mode: 'image-to-image',
+  } });
+  await store.updateCanvas(...ids, { edges: [{ id: 'e', source: 'shot', target: 'next' }] });
+  providers.generateImage = async () => { throw new Error('Timeout'); };
+  const { job } = await executor.runWorkflow(...ids, { all: true, stopOnError: false });
+  assert.equal(job.nodeFailures?.find(f => f.nodeId === 'next')?.reason, 'skipped');
+  const data = (await store.getCanvas(...ids)).nodes.find(n => n.id === 'next')!.data;
+  assert.equal(data.batchWarning, 0);
+});
+
+test('local rejection before taking ownership cannot inherit a previous batch warning', async t => {
+  const { ids, store, providers, executor } = await fixture(t, 'video', 2);
+  const frame = await store.saveAssetBuffer(ids[0], {
+    filename: 'frame.png', kind: 'image', role: 'first_frame', buffer: VALID_PNG_BUFFER,
+  });
+  await store.updateNode(...ids, 'shot', { data: {
+    mode: 'image-to-video', inputAssets: [frame], lastJobId: 'older',
+    rejectedImage: { key: JSON.stringify([JSON.stringify([null, frame.relativePath])]) },
+  } });
+  let calls = 0;
+  providers.generateVideo = async () => { calls++; throw new Error('Unexpected generation'); };
+  await assert.rejects(executor.runNode(...ids, 'shot'), { code: 'input_image_rejected' });
+  assert.equal(calls, 0);
+  const data = (await store.getCanvas(...ids)).nodes[0].data;
+  assert.equal(data.lastJobId, 'older');
+  assert.equal(data.batchWarning, 0);
+});
+
+test('late running saves retain the server charge decision after the job expires', async t => {
+  const { ids, store, providers, executor, run } = await fixture(t, 'image', 2);
+  providers.generateImage = async () => { throw new OpenDesignMediaError('image', 402, 'insufficient_balance'); };
+  await run();
+  const current = await store.getCanvas(...ids);
+  const incoming = structuredClone(current.nodes);
+  incoming[0].data.status = 'running';
+  incoming[0].data.batchWarning = 2;
+  const [merged] = executor.mergeClientCanvasNodes(current, incoming);
+  assert.equal(merged.data.status, 'error');
+  assert.equal(merged.data.batchWarning, 0);
 });

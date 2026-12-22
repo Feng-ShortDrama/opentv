@@ -6,14 +6,6 @@ import type { NodeFailure } from '../../shared/workflow-scope.ts';
 import { FailedVideoOrderReplayError, VideoPendingError, VideoRecoveryAccessError } from '../providers/errors.ts';
 import { OpenDesignMediaError, VideoSubmissionUnknownError } from '../providers/opendesign.ts';
 
-// Both media loops assign the cumulative estimate (including zero) only
-// after a generation returns. A later rejection cannot undo that result.
-export function batchWarning(node: CanvasNode, possibleCharge: boolean) {
-  if (!possibleCharge || (node.type !== 'image' && node.type !== 'video')) return 0;
-  const count = Math.min(4, Math.round(node.data.batchCount ?? 1));
-  return count > 1 ? count : 0;
-}
-
 function reason(error: unknown, taskId?: string): NodeFailure['reason'] {
   if (taskId || error instanceof VideoPendingError || error instanceof VideoSubmissionUnknownError ||
       error instanceof FailedVideoOrderReplayError || error instanceof VideoRecoveryAccessError ||

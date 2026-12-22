@@ -1,4 +1,3 @@
-import { failedBatchCount } from './failedBatchCount';
 import { failureGuide } from '@/i18n/workflow-failure';
 import { editRecoveryId } from '../editRecovery';
 import { LoginButton } from '../../common/LoginButton';
@@ -129,10 +128,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isBusy = isActive || isQueued;
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
-  const batchWarning = useAppStore(s => {
-    if (!isError || (nodeType !== 'image' && nodeType !== 'video') || !data.lastJobId) return;
-    return failedBatchCount(data, id, s.jobs, activeProjectId, s.activeCanvasId);
-  });
+  const batchWarning = isError && data.batchWarning;
   const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
   const isVideoDownloadFailure = isOpenDesignVideoDownloadError(data.errorMessage);
   const errorHookId = nodeErrorHookId(data.errorCode, isVideoDownloadFailure);

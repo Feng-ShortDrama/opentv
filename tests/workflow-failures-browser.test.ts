@@ -81,6 +81,16 @@ for (const [locale, status] of [['zh-CN', 'pending'], ['en-US', 'succeeded']] as
   assert.deepEqual(await page.$$eval('.otv-failure-list .otv-batch-warning', els => els.map(el => el.textContent)),
     ['Platform · ' + warning, 'Final shot · ' + warning]);
   if (screenshots) await page.screenshot({ path: path.join(screenshots, 'after-' + locale + '.png') });
+  await page.click('[data-testid="tab-home-btn"]');
+  await page.waitForSelector('.otv-flow-wrap', { hidden: true });
+  await page.goBack();
+  await page.waitForSelector('.otv-failure-list');
+  const offset = await page.$eval('.otv-workflow-errors', notice => {
+    const app = notice.closest<HTMLElement>('.otv-app')!;
+    return Math.abs(parseFloat(app.style.getPropertyValue('--otv-workflow-bottom')) -
+      (notice.getBoundingClientRect().bottom - app.getBoundingClientRect().top));
+  });
+  assert.ok(offset < 1, 'returning to the canvas must measure an already mounted failure notice');
   await page.click('.otv-failure-list button');
   await page.waitForSelector('.react-flow__node.selected[data-id="image-0"]');
   const response = page.waitForResponse(res => res.url().endsWith('/video-orders/order/recover'));

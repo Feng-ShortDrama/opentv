@@ -1,4 +1,4 @@
-import { batchWarning, nodeFailure, VideoOrderConfirmationError } from './failure-summary.ts';
+import { nodeFailure, VideoOrderConfirmationError } from './failure-summary.ts';
 import { classifyNodeStatusPatch, settledIdleStatus } from './node-status.ts';
 import { inputImageMessage, inputImageCode } from '../../shared/content-policy.ts';
 import { imageInputSnapshot, sameImageInputs } from '../../shared/rejected-image.ts';
@@ -764,6 +764,7 @@ export class WorkflowExecutor {
     return incomingNodes.map((incoming) => {
       const prev = existingById.get(incoming.id);
       if (!prev) return incoming;
+      if (incoming.data.batchWarning !== prev.data.batchWarning) incoming = { ...incoming, data: { ...incoming.data, batchWarning: prev.data.batchWarning } };
       if (prev.data.rejectedImage) incoming = { ...incoming, data: { ...incoming.data, rejectedImage: prev.data.rejectedImage } };
       const incomingClaimsActive =
         incoming.data.status === 'running' || incoming.data.status === 'queued';
@@ -918,7 +919,7 @@ export class WorkflowExecutor {
               data: {
                 ...existing.data,
                 status: resolvedStatus,
-                errorCode: undefined,
+                errorCode: undefined, batchWarning: undefined,
                 ...extra,
               },
             };
@@ -3337,7 +3338,8 @@ export class WorkflowExecutor {
       if (claimed && !priorDispatch && !priorVideoTake && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }
-      const warning = isCancelled ? undefined : batchWarning(effectiveNode, costUsd !== undefined || !!videoOrder || recovering || (dispatched && !rejected));
+      const possibleCharge = succeededCount > 0 || costUsd !== undefined || !!videoOrder || recovering || (dispatched && !rejected);
+      const warning = requestedCount > 1 && !isCancelled && possibleCharge ? requestedCount : 0;
       // A digest match can reject a reimport before a new job owns the node.
       const refreshImage = imageRejection && !isCancelled && !recovering && imageInputs;
       if ((started || refreshImage) && !(error instanceof CanvasRevisionConflictError)) {
@@ -3350,11 +3352,9 @@ export class WorkflowExecutor {
             errorMessage: isCancelled || error instanceof VideoPendingError ? undefined : msg,
             errorCode: isCancelled ? undefined : imageRejection ? inputImageCode : rejectionCode,
             ...(refreshImage && { rejectedImage: imageInputs }),
-            failedBatch: warning !== undefined && (effectiveNode.data.batchCount ?? 1) > 1 ? { jobId, count: warning } : undefined,
+            batchWarning: requestedCount > 1 && !isCancelled ? warning : undefined,
             lastDurationMs: Date.now() - startMs,
-            stale: false,
-            staleReason: undefined,
-            staleSince: undefined,
+            stale: false, staleReason: undefined, staleSince: undefined,
           },
           started ? jobId : targetNode.data.lastJobId,
           revision,
@@ -4054,7 +4054,7 @@ export class WorkflowExecutor {
             unavailable.add(node.id);
             nodeFailures.push({ nodeId: node.id, reason: 'skipped' });
             await this.setNodeStatus(project.id, initialCanvas.id, node.id, 'error', {
-              failedBatch: node.data.failedBatch && { jobId: node.data.lastJobId, count: 0 }, errorMessage: '上游节点未完成，已跳过。请先重试失败的上游节点。',
+              batchWarning: 0, errorMessage: '上游节点未完成，已跳过。请先重试失败的上游节点。',
             }, undefined, revision, jobId);
           } else {
             ready.push(node);
@@ -4085,7 +4085,7 @@ export class WorkflowExecutor {
             heldNodes++;
             failures.push(problem);
             await this.setNodeStatus(project.id, initialCanvas.id, id, 'error', {
-              adaptFrameReview: review, errorMessage: problem,
+              adaptFrameReview: review, errorMessage: problem, batchWarning: 0,
             }, undefined, revision, jobId);
             if (stopOnError) throw new Error(problem);
           }
