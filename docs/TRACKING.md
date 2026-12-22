@@ -101,7 +101,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `desktop_stall` | 稳定性 | Electron 主进程 | 每进程角色每 5 分钟至多一次 | [卡顿采样](../desktop/src/stability.ts) | 卡顿分布 |
 | `desktop_sidecar_health` | 稳定性 | Electron 主进程 | 本地服务首次异常及恢复 | [服务健康](../desktop/src/stability.ts) | 重启震荡 |
 | `desktop_startup` | 性能 | Electron 主进程 | 首页或画布首次可见 | [首帧采集](../desktop/src/firstFrame.ts) | 各阶段 P50 / P95 |
-| `desktop_recovery_event` | 稳定性 | Electron 主进程 | 空白窗口请求重载，每进程抽样 5%，每分钟最多一次 | [白屏探针](../desktop/src/blank-window.ts) | 自动恢复尝试 |
+| `desktop_recovery_event` | 稳定性 | Electron 主进程 | 空白窗口或停留在静态启动画面的窗口请求重载，每进程抽样 5%，每分钟最多一次 | [白屏探针](../desktop/src/blank-window.ts) | 自动恢复尝试 |
 | `daemon-health` | 性能 | Desktop sidecar | 每进程抽样 5%，每分钟最多一次 | [看门狗](../server/desktop-watchdog.ts) | V8 堆压力 |
 | `desktop_fps_sample` | 性能 | Desktop 前端 | 每页抽样 5%，前台每分钟最多一次 | [帧采样](../web/src/tracking/fps.ts) | 前台帧率 |
 | `desktop_memory_sample` | 性能 | Electron 主进程 | 按主进程抽样 5%，每分钟最多一条 | [内存采样](../desktop/src/memory-sampler.ts) | 分进程 RSS |
@@ -413,7 +413,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - `incident_id` 为上次启动生成的随机诊断编号，与该次 Sentry 事件的同名标签一致。旧记录缺少编号或格式不合法时省略，不补用本次启动的编号。
 - 用户数据目录 `desktop-session.json` 只保留一条记录（随机会话 UUID、启动时间、版本、渠道、架构、状态、诊断编号、已知时长、启动类型和等待首帧期间的启动耗时）。复用现有匿名安装身份，不新增设备标识。写入、发送和退出时复核授权。检测到撤回、渠道不符或记录损坏时丢弃，不在恢复授权后补发。没有再次启动、创建记录前退出、离线或磁盘故障均可能缺样。
 
-- `desktop_recovery_event` 在主窗口加载完成或重新显示 15 秒后检查 React 根节点，间隔 5 秒在同一路由复核。仅在前台、服务正常、根节点无可见子元素和可见文字（忽略隐藏的工具提示）且未挂载画布保存钩子时，走已有的保存保护请求重载，每个窗口最多一次。事件只表示尝试，`reason=blank_screen`、`action=reload`，不采集页面内容。撤销使用统计不关闭自愈。
+- `desktop_recovery_event` 在主窗口加载完成或重新显示 15 秒后检查 React 根节点，间隔 5 秒在同一路由复核。仅在前台、服务正常、文档加载完成且未挂载画布保存钩子时检查。如果根节点没有可见子元素和文字（忽略隐藏的工具提示），或只剩初始样式和静态启动画面，走已有的保存保护请求重载，每个窗口最多一次。事件只表示尝试，`reason=blank_screen`、`action=reload`，不采集页面内容。撤销使用统计不关闭自愈。
 
 ### 4.8 渲染长帧、桌面启动、内存与稳定性
 

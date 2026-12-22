@@ -197,3 +197,45 @@ test('only a hidden tooltip does not conceal a blank workspace, visible content 
   await check();
   assert.equal(reloads, 1);
 });
+
+test('a completed document stuck on the static boot splash recovers once, without interrupting startup', async t => {
+  const { guardBlankWindow } = await import('../desktop/src/blank-window.ts');
+  const { runInNewContext } = await import('node:vm');
+  const { EventEmitter } = await import('node:events');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const origin = 'http://127.0.0.1:4500';
+  const style = { tagName: 'STYLE', checkVisibility: () => false };
+  const splash = { className: 'otv-boot-splash', checkVisibility: () => true };
+  const root = { children: [style, splash], innerText: 'OpenTV Studio' };
+  const document = { readyState: 'interactive', hidden: false, getElementById: () => root };
+  const webContents = Object.assign(new EventEmitter(), {
+    getURL: () => origin, executeJavaScript: async (code: string) => runInNewContext(code, { document, window: {} }),
+  });
+  let reloads = 0;
+  guardBlankWindow(Object.assign(new EventEmitter(), {
+    webContents, isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+  }), () => origin, () => { reloads++; });
+  const tick = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await tick(15_000);
+  await tick(5000);
+  assert.equal(reloads, 0);
+  document.readyState = 'complete';
+  webContents.emit('did-finish-load');
+  await tick(15_000);
+  splash.className = 'otv-home-view';
+  await tick(5000);
+  assert.equal(reloads, 0);
+  splash.className = 'otv-boot-splash';
+  webContents.emit('did-finish-load');
+  await tick(15_000);
+  assert.equal(reloads, 0);
+  await tick(5000);
+  assert.equal(reloads, 1);
+  webContents.emit('did-finish-load');
+  await tick(15_000);
+  await tick(5000);
+  assert.equal(reloads, 1);
+});

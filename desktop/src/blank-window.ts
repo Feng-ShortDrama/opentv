@@ -12,11 +12,14 @@ const sampled = Math.random();
 let lastReport = -Infinity;
 
 // The renderer returns a boolean only. Never read canvas contents or take screenshots.
+// A failed entry module can leave index.html's style and splash in place even
+// after load. React replaces both on its first commit.
 const check = `(() => {
   const root = document.getElementById('root');
-  return document.readyState === 'complete' && !document.hidden && !!root &&
-    !window.flushCanvasSaves &&
-    !Array.from(root.children).some(el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) &&
+  if (document.readyState !== 'complete' || document.hidden || !root || window.flushCanvasSaves) return false;
+  const children = Array.from(root.children);
+  if (children.length === 2 && children[0].tagName === 'STYLE' && children[1].className === 'otv-boot-splash') return true;
+  return !children.some(el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) &&
     !root.innerText.trim();
 })()`;
 
