@@ -1,3 +1,4 @@
+import { failedBatchCount } from './failedBatchCount';
 import { failureGuide } from '@/i18n/workflow-failure';
 import { editRecoveryId } from '../editRecovery';
 import { LoginButton } from '../../common/LoginButton';
@@ -130,15 +131,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isError = data.status === 'error';
   const batchWarning = useAppStore(s => {
     if (!isError || (nodeType !== 'image' && nodeType !== 'video') || !data.lastJobId) return;
-    // A long workflow can push early child jobs out of the recent jobs list.
-    for (const job of s.jobs) {
-      if (job.id === data.lastJobId && job.batchWarning !== undefined) return job.batchWarning;
-      if (job.projectId !== activeProjectId || job.canvasId !== s.activeCanvasId) continue;
-      const failure = job.nodeFailures?.find(f => f.nodeId === id);
-      if (failure?.reason === 'skipped') return;
-      if (failure?.jobId === data.lastJobId) return failure.batchWarning;
-    }
-    return (data.batchCount ?? 1) > 1 ? data.batchCount : undefined;
+    return failedBatchCount(data, id, s.jobs, activeProjectId, s.activeCanvasId);
   });
   const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
   const isVideoDownloadFailure = isOpenDesignVideoDownloadError(data.errorMessage);

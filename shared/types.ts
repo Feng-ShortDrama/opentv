@@ -9,8 +9,7 @@ import type {
   AgentErrorCode,
   AgentFileOperation,
   AgentFollowUpMode,
-  AgentMessagePhase, AgentModelOption,
-  AgentPermissionMode, AgentSessionState,
+  AgentMessagePhase, AgentModelOption, AgentPermissionMode, AgentSessionState,
   AgentToolEvent, AgentTurnActivity, AgentTurnFeedback,
   AgentUsage,
 } from './agent-types.ts';
@@ -407,6 +406,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   outputAssets?: AssetRef[];
   outputText?: string;
   lastJobId?: string;
+  failedBatch?: { jobId?: string; count: number };
   lastCostUsd?: number;
   lastDurationMs?: number;
   errorMessage?: string;

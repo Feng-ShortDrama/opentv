@@ -22,7 +22,7 @@ export function WorkflowFailures({ noticeRef }: { noticeRef: React.Ref<HTMLDivEl
   const job = jobs.filter(j => j.kind === 'workflow' && j.projectId === project.id && j.canvasId === canvas.id)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
   if (!job?.finishedAt || !job.nodeFailures?.length || job.id === dismissed ||
-      (job.status !== 'error' && job.status !== 'waiting')) return null;
+      job.status === 'cancelled') return null;
   const groups = new Map<NodeFailure['reason'], string[]>();
   const queries = new Map<string, string>();
   const warnings = new Map<string, number>();
@@ -33,8 +33,8 @@ export function WorkflowFailures({ noticeRef }: { noticeRef: React.Ref<HTMLDivEl
     const label = displayNodeLabel(node.data) || nodeId;
     if (reason === 'order' && taskId) {
       const order = project.videoOrders?.findLast(o => o.canvasId === canvas.id && o.nodeId === nodeId && o.taskId === taskId);
-      if (order?.status === 'saved' && node.data.status === 'completed' && !batchWarning) continue;
-      if (order && order.status !== 'saved') queries.set(order.id, label);
+      if (order?.status === 'saved' && node.data.status === 'completed') continue;
+      if (order?.status === 'pending' || order?.status === 'succeeded') queries.set(order.id, label);
     }
     if (batchWarning) warnings.set(nodeId, batchWarning);
     const ids = groups.get(reason) ?? [];

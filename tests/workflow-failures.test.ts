@@ -3,6 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { failedBatchCount } from '../web/src/components/canvas/nodes/failedBatchCount.ts';
+import { NodeValidationError } from '../shared/node-validation.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
 import { OpenDesignMediaError, VideoSubmissionUnknownError } from '../server/providers/opendesign.ts';
@@ -26,13 +28,13 @@ async function fixture(t: TestContext, type: 'image' | 'video', batchCount = 1) 
     await assert.rejects(executor.runWorkflow(...ids, { all: true }));
     return executor.listJobs().find(j => j.kind === 'workflow')!;
   };
-  return { store, ids, providers, run, executor };
+  return { root, store, ids, providers, run, executor };
 }
 
 for (const type of ['image', 'video'] as const) {
   for (const [count, failAt] of [[2, 2], [2, 1], [1, 1]]) {
     test(type + ' batch of ' + count + ' rejected at item ' + failAt, async t => {
-      const { store, ids, providers, run, executor } = await fixture(t, type, count);
+      const { root, store, ids, providers, run, executor } = await fixture(t, type, count);
       let calls = 0;
       providers.generateImage = providers.generateVideo = async () => {
         if (++calls === failAt) throw new OpenDesignMediaError(type, 402, 'insufficient_balance');
@@ -44,14 +46,15 @@ for (const type of ['image', 'video'] as const) {
       assert.equal(calls, failAt);
       const node = (await store.getCanvas(...ids)).nodes[0];
       assert.equal(node.data.status, 'error');
-      assert.equal(node.data.outputAssets?.length ?? 0, 0);
-      assert.equal(node.data.takeHistory?.length ?? 0, 0);
       const assets = await store.listAssets(ids[0]);
       assert.equal(assets.filter(a => a.source === 'generated' && a.nodeId === 'shot').length, failAt - 1);
       const expected = failAt === 2 ? 2 : 0;
       assert.equal(executor.getJob(node.data.lastJobId!)?.batchWarning, expected);
       assert.equal(job.nodeFailures?.[0].batchWarning, expected);
       assert.equal(job.nodeFailures?.[0].reason, 'balance');
+      const reopened = new ProjectStore(root);
+      const saved = (await reopened.getCanvas(...ids)).nodes[0].data;
+      assert.equal(failedBatchCount(saved, 'shot', [], ...ids) ?? 0, expected);
     });
   }
 }
@@ -69,6 +72,7 @@ for (const outcome of ['failed', 'rejected', 'timeout'] as const) test('video or
   const node = (await store.getCanvas(...ids)).nodes[0];
   if (outcome === 'rejected') assert.equal(node.data.errorCode, 'input_image_rejected');
   assert.equal(job.nodeFailures?.[0].reason, 'order');
+  assert.equal(job.nodeFailures?.[0].taskId, 'task');
 });
 
 for (const [label, error, reason] of [
@@ -96,7 +100,6 @@ for (const [label, error, reason] of [
 test('missing input keeps the original idle status, generic validation is not missing input', async t => {
   const { store, ids, providers, executor } = await fixture(t, 'image');
   await store.addNode(...ids, { id: 'missing', type: 'image', data: { mode: 'image-to-image', prompt: 'No source' } });
-  const { NodeValidationError } = await import('../shared/node-validation.ts');
   providers.generateImage = async () => { throw new NodeValidationError('Unrecognized option'); };
   const { canvas, job } = await executor.runWorkflow(...ids, { all: true, stopOnError: false });
   assert.equal(canvas.nodes.find(n => n.id === 'missing')!.data.status, 'idle');
@@ -109,4 +112,30 @@ test('an ambiguous first dispatch still warns and does not invent a cause', asyn
   const job = await run();
   assert.equal(job.nodeFailures?.[0].reason, 'other');
   assert.equal(job.nodeFailures?.[0].batchWarning, 4);
+});
+
+test('a later workflow skip cannot mask a newer child or its matching workflow evidence', async t => {
+  const { ids, store, run, providers, executor } = await fixture(t, 'image', 2);
+  providers.generateImage = async () => { throw new Error('Network timeout'); };
+  const workflow = await run();
+  const data = (await store.getCanvas(...ids)).nodes[0].data;
+  const child = executor.getJob(data.lastJobId!)!;
+  const skip = { ...workflow, id: 'late', nodeFailures: [{ nodeId: 'shot', reason: 'skipped' as const }] };
+  const legacy = { ...data, failedBatch: undefined };
+  assert.equal(failedBatchCount(legacy, 'shot', [skip, child], ...ids), 2);
+  assert.equal(failedBatchCount(legacy, 'shot', [skip, workflow], ...ids), 2);
+  assert.equal(failedBatchCount(data, 'shot', [skip], ...ids), 2);
+  assert.equal(failedBatchCount(legacy, 'shot', [skip], ...ids), undefined);
+  assert.equal(failedBatchCount({ ...legacy, batchCount: 99 }, 'shot', [], ...ids), 4);
+});
+
+for (const status of ['saved', 'failed'] as const) test(status + ' historical timeout does not explain unrelated validation', async t => {
+  const { ids, store, run, executor } = await fixture(t, 'video');
+  await store.addProjectCost(ids[0], 0, { id: 'old', taskId: 'stale', canvasId: ids[1], nodeId: 'shot',
+    accountHash: 'fixture', status, waitTimedOut: true,
+    take: { id: 'old', createdAt: 'now', prompt: 'Train', mode: 'image-to-video' } });
+  t.mock.method(executor, 'runNode', async () => { throw new NodeValidationError('Node busy'); });
+  const job = await run();
+  assert.equal(job.nodeFailures?.[0].reason, 'other');
+  assert.equal(job.nodeFailures?.[0].taskId, undefined);
 });

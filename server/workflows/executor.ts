@@ -1,4 +1,4 @@
-import { batchWarning, nodeFailure } from './failure-summary.ts';
+import { batchWarning, nodeFailure, VideoOrderConfirmationError } from './failure-summary.ts';
 import { classifyNodeStatusPatch, settledIdleStatus } from './node-status.ts';
 import { inputImageMessage, inputImageCode } from '../../shared/content-policy.ts';
 import { imageInputSnapshot, sameImageInputs } from '../../shared/rejected-image.ts';
@@ -2418,7 +2418,7 @@ export class WorkflowExecutor {
         const failedBefore = !guarded && last?.status === 'failed' && videoOrderInputsChanged(last, latest, canvas, requestedNode);
         if (last?.waitTimedOut && !last.supersededBy && !failedBefore && (guarded || options.confirmedVideoOrderId !== last.id)) {
           if (guarded) await receipt.check();
-          throw new NodeValidationError('Confirm a new order on the video node. Another charge may apply. / 请在视频节点确认重新下单，可能重复扣费。');
+          throw new VideoOrderConfirmationError('Confirm a new order on the video node. Another charge may apply. / 请在视频节点确认重新下单，可能重复扣费。', last.taskId);
         }
       }
       if (!inputs && invalidInputs) throw invalidInputs;
@@ -3337,6 +3337,7 @@ export class WorkflowExecutor {
       if (claimed && !priorDispatch && !priorVideoTake && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }
+      const warning = isCancelled ? undefined : batchWarning(effectiveNode, costUsd !== undefined || !!videoOrder || recovering || (dispatched && !rejected));
       // A digest match can reject a reimport before a new job owns the node.
       const refreshImage = imageRejection && !isCancelled && !recovering && imageInputs;
       if ((started || refreshImage) && !(error instanceof CanvasRevisionConflictError)) {
@@ -3349,6 +3350,7 @@ export class WorkflowExecutor {
             errorMessage: isCancelled || error instanceof VideoPendingError ? undefined : msg,
             errorCode: isCancelled ? undefined : imageRejection ? inputImageCode : rejectionCode,
             ...(refreshImage && { rejectedImage: imageInputs }),
+            failedBatch: warning !== undefined && (effectiveNode.data.batchCount ?? 1) > 1 ? { jobId, count: warning } : undefined,
             lastDurationMs: Date.now() - startMs,
             stale: false,
             staleReason: undefined,
@@ -3370,11 +3372,9 @@ export class WorkflowExecutor {
         ...job,
         status: isCancelled ? 'cancelled' : error instanceof VideoPendingError ? 'waiting' : 'error',
         progress: 100,
-        queueAhead: undefined,
-        queueReason: undefined,
+        queueAhead: undefined, queueReason: undefined,
         ...(isCancelled || error instanceof VideoPendingError ? {} : { error: msg }),
-        batchWarning: isCancelled ? undefined : batchWarning(effectiveNode, costUsd !== undefined || !!videoOrder || recovering || (dispatched && !rejected)),
-        message: msg,
+        batchWarning: warning, message: msg,
         finishedAt: new Date().toISOString(),
       });
       if (savedTakeCost > 0) {
@@ -4054,7 +4054,7 @@ export class WorkflowExecutor {
             unavailable.add(node.id);
             nodeFailures.push({ nodeId: node.id, reason: 'skipped' });
             await this.setNodeStatus(project.id, initialCanvas.id, node.id, 'error', {
-              errorMessage: '上游节点未完成，已跳过。请先重试失败的上游节点。',
+              failedBatch: node.data.failedBatch && { jobId: node.data.lastJobId, count: 0 }, errorMessage: '上游节点未完成，已跳过。请先重试失败的上游节点。',
             }, undefined, revision, jobId);
           } else {
             ready.push(node);
@@ -4357,7 +4357,7 @@ export class WorkflowExecutor {
             }
             executedNodes += 1;
             failedNodes += 1;
-            nodeFailures.push(nodeFailure(node, reason, preReg && this.getJob(preReg.jobId), project, initialCanvas.id));
+            nodeFailures.push(nodeFailure(node, reason, preReg && this.getJob(preReg.jobId)));
             const detail = { error: reason, ...trace.failureDetails(node.type) };
             firstFailure ??= detail;
             const workspaceFatal = isWorkspaceFatalError(reason);

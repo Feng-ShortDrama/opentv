@@ -1,7 +1,7 @@
 import { classifyTrackingError } from '../../shared/tracking-config.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import { structuredTrackingError } from '../../shared/tracking-error.ts';
-import type { CanvasNode, ProjectMetadata, WorkflowJob } from '../../shared/types.ts';
+import type { CanvasNode, WorkflowJob } from '../../shared/types.ts';
 import type { NodeFailure } from '../../shared/workflow-scope.ts';
 import { FailedVideoOrderReplayError, VideoPendingError, VideoRecoveryAccessError } from '../providers/errors.ts';
 import { OpenDesignMediaError, VideoSubmissionUnknownError } from '../providers/opendesign.ts';
@@ -29,11 +29,18 @@ function reason(error: unknown, taskId?: string): NodeFailure['reason'] {
   }
 }
 
-export function nodeFailure(node: CanvasNode, error: unknown, child: WorkflowJob | undefined,
-  project: ProjectMetadata, canvasId: string): NodeFailure {
-  // A timeout confirmation can stop before a child gets a videoTask.
-  const last = node.type === 'video' && error instanceof NodeValidationError && !error.code
-    ? project.videoOrders?.findLast(o => o.canvasId === canvasId && o.nodeId === node.id) : undefined;
-  const taskId = child?.videoTask?.taskId ?? (last?.waitTimedOut && !last.supersededBy ? last.taskId : undefined);
+// Keep the exact receipt that triggered confirmation. The workflow's initial
+// project snapshot may contain an unrelated, already resolved timeout.
+export class VideoOrderConfirmationError extends NodeValidationError {
+  readonly taskId: string;
+
+  constructor(message: string, taskId: string) {
+    super(message);
+    this.taskId = taskId;
+  }
+}
+
+export function nodeFailure(node: CanvasNode, error: unknown, child?: WorkflowJob): NodeFailure {
+  const taskId = error instanceof VideoOrderConfirmationError ? error.taskId : child?.videoTask?.taskId;
   return { nodeId: node.id, jobId: child?.id, reason: reason(error, taskId), taskId, batchWarning: child?.batchWarning };
 }
