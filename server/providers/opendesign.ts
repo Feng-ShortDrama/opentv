@@ -4,7 +4,7 @@ import { draftScope } from '../../shared/canvas-drafts.ts';
 import { currentGeneration, generationStep } from '../generation-tracking.ts';
 import type { OpenDesignVideoOptions } from './opendesign-video-options.ts';
 import { amrHeaders } from './amr-request.ts';
-import { contentPolicyCategory } from '../../shared/content-policy.ts';
+import { contentPolicyCategory, inputImageCode, inputImageMessage, isInputImageRejection } from '../../shared/content-policy.ts';
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginDiagnostics, type LoginError } from '../../shared/account-login.ts';
 import {
   type AccountLoginAttribution, type AccountLoginFinishRecord, loginFields, type PendingLoginState, readLoginOutput, type Reauthorization,
@@ -18,7 +18,7 @@ import { writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
 import { API_ENV, desktopEnvironment, endpoints } from '../../shared/api-environment.ts';
-import { downloadVideoContent, isUnconfirmedVideoTask, markPendingVideoOrder, mediaPollDelay, NEEDS_RECONCILIATION, submitImageWithRecovery, videoPollState, type VideoPollState } from './media-recovery.ts';
+import { downloadVideoContent, isUnconfirmedVideoTask, markPendingVideoOrder, mediaLimitCode, mediaPollDelay, NEEDS_RECONCILIATION, submitImageWithRecovery, videoPollState, type VideoPollState } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -2512,17 +2512,6 @@ async function uploadOpenDesignReference(
   });
 }
 
-function mediaLimitCode(body: string): MediaLimit {
-  try {
-    const data = JSON.parse(body);
-    const code = data?.error?.code ?? data?.code ?? data?.error;
-    if (code === 'video_concurrency_limit_exceeded' || code === 'tier_limit_exceeded') {
-      return code;
-    }
-  } catch { /* A proxy may send HTML instead. */ }
-  return 'rate_limited';
-}
-
 export function parseUnknownRequestState(errText: string): { isUnknownState: boolean; taskId?: string } {
   let parsed: Record<string, any> | undefined;
   try {
@@ -2553,6 +2542,7 @@ export class VideoSubmissionUnknownError extends Error {
 }
 
 export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'poll' | 'download';
+  readonly code?: typeof inputImageCode;
   readonly policyCategory?: string;
   readonly limitCode?: MediaLimit;
   readonly status: number;
@@ -2569,6 +2559,7 @@ export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'po
   ) {
     const limit = status === 429 ? (phase === 'download' ? 'rate_limited' : mediaLimitCode(errText)) : undefined;
     const policy = contentPolicyCategory(errText);
+    const rejectedImage = phase !== 'download' && ![401, 402, 429].includes(status) && isInputImageRejection(errText);
     const blocked = status === 403 && policy;
     const code = phase === 'download' ? undefined : status === 402 ? 'insufficient_balance' : status === 403 && !blocked ? 'tier_limit_exceeded' : limit;
     const requiredCredits = code === 'insufficient_balance' ? extractRequiredCredits(errText) : undefined;
@@ -2585,7 +2576,9 @@ export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'po
             ? `OpenDesign ${modality} submission state is pending confirmation (task ${unknownState.taskId}). Do not resubmit blindly — recover or retry after confirmation. 云端提交状态待确认（任务 ID：${unknownState.taskId}），请勿重复下单，稍后可按任务 ID 恢复。`
             : `OpenDesign ${modality} submission state is unknown (HTTP 409 request_state_unknown). Check workspace orders before retrying to avoid duplicate charges. 云端提交状态未知，请先核对工作区订单再决定是否重试，避免重复扣费。`
           : `OpenDesign ${modality} ${phase} HTTP ${status}: ${errText.slice(0, 300)}`;
-    super(message); this.phase = phase;
+    super(rejectedImage ? inputImageMessage : message);
+    if (rejectedImage) this.code = inputImageCode;
+    this.phase = phase;
     this.policyCategory = policy;
     this.limitCode = limit;
     this.status = status;
@@ -2618,6 +2611,9 @@ export function createOpenDesignTaskFailureError(
   const rawMessage = typeof errObj?.message === 'string' ? errObj.message.trim() : '';
   const rawSerialized = JSON.stringify(taskError ?? {});
   const detail = rawMessage || rawSerialized;
+  if (isInputImageRejection(rawSerialized)) {
+    return new OpenDesignMediaError(modality, 200, rawSerialized, undefined, undefined, 'poll');
+  }
 
   if (
     rawCode === 'insufficient_balance' ||
@@ -3127,7 +3123,7 @@ async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSig
 
 export async function recoverOpenDesignVideo(
   order: VideoOrder, scope: GetAccountStatusOptions,
-  update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>,
+  update: import('./media-recovery.ts').VideoOrderUpdate,
 ) {
   if (order.compatible) throw new VideoRecoveryAccessError(403);
   const auth = await getOpenDesignBearer(scope);
@@ -3151,7 +3147,8 @@ export async function recoverOpenDesignVideo(
     }
     const task = await res.json();
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status)) {
-      await update('failed');
+      const error = createOpenDesignTaskFailureError('video', task.status, task.error);
+      await update('failed', undefined, undefined, error.message === inputImageMessage ? inputImageMessage : undefined);
       return;
     }
     if (task.status !== 'succeeded') return markPendingVideoOrder(order, task, update);

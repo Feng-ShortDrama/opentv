@@ -3,8 +3,8 @@ import { localImageMessage } from '../i18n/local-image.ts';
 import { extractRequiredCredits, localH3WeightMessage, requiredCreditsLabel } from '../../../shared/media-limit.ts';
 import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
-import { contentPolicyCategory } from '../../../shared/content-policy.ts';
-import { outputPolicyNotice } from '../i18n/content-policy.ts';
+import { contentPolicyCategory, isInputImageRejection } from '../../../shared/content-policy.ts';
+import { inputImageNotice, outputPolicyNotice } from '../i18n/content-policy.ts';
 import type { Locale } from '../i18n/locale.ts';
 import {
   isOpenDesignVideoDownloadAuthExpiredMessage,
@@ -30,6 +30,7 @@ export function registerTemplateMediaMessage(fn: TemplateMediaMessage) {
 }
 
 export type UserErrorCode =
+  | 'input_image_rejected'
   | 'insufficient_balance'
   | 'tier_limit_exceeded'
   | 'auth_expired'
@@ -202,6 +203,7 @@ export function formatUserError(
 ): string {
   const isZh = locale === 'zh-CN';
   const raw = localizeWorkflowSummary(extractRawMessage(input), locale);
+  if (opts?.errorCode === 'input_image_rejected' || isInputImageRejection(raw)) return inputImageNotice[locale];
   const weights = localImageMessage(raw, locale) ?? localH3WeightMessage(raw, isZh);
   if (weights) return weights;
   const context = opts?.context ?? 'general';

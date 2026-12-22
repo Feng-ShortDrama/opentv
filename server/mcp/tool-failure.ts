@@ -1,3 +1,4 @@
+import { inputImageCode, inputImageMessage } from '../../shared/content-policy.ts';
 import { validationMessage } from '../../shared/node-validation.ts';
 import { mediaLimitMessage } from '../../shared/media-limit.ts';
 import { OpenDesignMediaError } from '../providers/opendesign.ts';
@@ -54,14 +55,22 @@ export function mutationMessage(error: unknown, action: McpRetryAction, importin
 // Job and node reads can repeat a provider failure long after the original
 // request. Project only diagnostic fields, without modifying the stored job.
 export function publicSnapshot(key: string, value: unknown): unknown {
+  if (key === 'errorMessage' && value === inputImageMessage) return value;
   if (key === 'errorMessage' && typeof value === 'string' && value) return failedJob;
   if (!value || typeof value !== 'object' || !('status' in value) || !('kind' in value) || !('projectId' in value)) return value;
   if (value.status !== 'error' && value.status !== 'cancelled' && value.status !== 'waiting') return value;
+  if (value.status === 'error' && 'error' in value && value.error === inputImageMessage) {
+    return { ...value, message: inputImageMessage, errorCode: inputImageCode, retryable: false };
+  }
   const reason = value.status === 'cancelled' ? cancelled : value.status === 'waiting' ? checkJob : failedJob;
   return { ...value, ...('message' in value ? { message: reason } : {}), ...('error' in value ? { error: reason } : {}) };
 }
 
 export function toolFailure(error: unknown, message: string, retry: Record<string, unknown>): McpToolResultPayload {
+  if (error instanceof OpenDesignMediaError && error.code === inputImageCode) {
+    return { isError: true, content: [{ type: 'text', text: inputImageMessage }],
+      structuredContent: { code: inputImageCode, error: inputImageMessage, retryable: false, retryAction: 'fix_input' } };
+  }
   if (error instanceof NodeValidationError) {
     const payload = {
       ...retry,

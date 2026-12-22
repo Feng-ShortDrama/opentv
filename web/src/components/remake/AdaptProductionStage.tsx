@@ -31,6 +31,9 @@ import { ElapsedTime, sourceClock } from './ElapsedTime';
 import { currentObservation, directVideoNotice, reviewNotice, revisionFromIssue, seekFilm, supportsRevision } from './film-review';
 import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
+import { unchangedRejectedImage } from '@shared/rejected-image';
+import { isInputImageRejection } from '@shared/content-policy';
+import { inputImageNotice } from '../../i18n/content-policy';
 import { humanizeVideoDownloadErrorForAdaptation, isContentSafetyError } from '../../utils/errorDisplay';
 import { videoOrders } from '../../i18n/video-orders';
 import { ProductionSettings, useProductionModels } from './ProductionSettings';
@@ -57,6 +60,7 @@ function needsRevision(node?: CanvasNode) {
 }
 export function humanizeNodeError(raw?: string): string {
   if (!raw) return '这一镜生成未成功，可直接点下方按钮重试。';
+  if (isInputImageRejection(raw)) return inputImageNotice['zh-CN'];
   const downloadError = humanizeVideoDownloadErrorForAdaptation(raw);
   if (downloadError) return downloadError;
   const sanitized = sanitizeUserErrorMessage(raw, true);
@@ -544,7 +548,7 @@ export function AdaptProductionStage({
   const handleRetryAllFailed = async () => {
     if (busy) return;
     if (blockedShot) return showBlockedShot();
-    const failedIds = stats.failedNodes.map((n) => n.id);
+    const failedIds = stats.failedNodes.filter(n => !unchangedRejectedImage(canvas, n)).map((n) => n.id);
     if (failedIds.length === 0) return;
     await runBatch('retry', failedIds);
   };
@@ -987,17 +991,15 @@ export function AdaptProductionStage({
                 切换为文生视频
               </Button>
             )}
-            {failedPrep && (
+            {failedPrep && !unchangedRejectedImage(canvas, failedPrep) && (
               <Button type="button" variant="secondary" size="sm"
                 data-testid="adapt-retry-prep" onClick={() => void handleRunSingleNode(failedPrep.id)}>
                 只重试这张
               </Button>
             )}
             <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              icon={<RefreshCw size={12} aria-hidden="true" />}
+              type="button" variant="secondary" size="sm" icon={<RefreshCw size={12} aria-hidden="true" />}
+              disabled={!blockedShot && stats.failedNodes.every(node => unchangedRejectedImage(canvas, node))}
               onClick={handleRetryAllFailed}
             >
               {blockedShot ? '查看第 ' + blockedShot.num + ' 镜' : '一键重试失败项'}
@@ -1315,11 +1317,9 @@ export function AdaptProductionStage({
                     ) : errNode ? (
                       <>
                         <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
+                          type="button" variant="ghost" size="sm"
                           icon={<RefreshCw size={12} aria-hidden="true" />}
-                          disabled={busy}
+                          disabled={busy || unchangedRejectedImage(canvas, errNode)}
                           onClick={() => {
                             if (imgNode && errNode.id === imgNode.id) {
                               const ids = [

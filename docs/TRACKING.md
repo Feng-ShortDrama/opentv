@@ -284,7 +284,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   | `timeout` | `Gateway Timeout` |
   | `network` | 含 `fetch` 的 5xx，如 `fal result fetch HTTP 503`、`Failed to fetch reference image (502)` |
 
-- 策略拒绝互斥归类。输入提示词或素材命中 `input_policy`、`InputImageSensitiveContentDetected.*` 等记为 `input_policy_rejected`，生成结果命中对应 Output 码记为 `output_policy_rejected`。只有通用审核信号（如 `nsfw`、`safety_system`）或两侧同时出现时记为 `content_policy`。界面与埋点共用分类函数。Link 在脱敏前检查对象、字符串及扁平错误字段，已分类的结果不再按截断后的展示文本重判。
+- 策略拒绝互斥归类。提交或轮询明确拒绝输入图片（`InputImageSensitiveContentDetected*` 或 `content_policy_violation` 附输入图片标记）统一记为 `content_policy`，不采集图片、文件名或上游报错原文。其他输入提示词或素材命中 `input_policy` 等记为 `input_policy_rejected`，生成结果命中对应 Output 码记为 `output_policy_rejected`。只有通用审核信号（如 `nsfw`、`safety_system`）或两侧同时出现时记为 `content_policy`。界面与埋点共用分类函数。Link 在脱敏前检查对象、字符串及扁平错误字段，已分类的结果不再按截断后的展示文本重判。
 
 - **`account_sign_in_result`**
   - `source_product`: 固定 `'opentv'`；`source_detail`: 固定 `'opentv_studio_login'`

@@ -283,13 +283,12 @@ describe('formatUserError', () => {
 });
 
 describe('OPEND-7565: content moderation rejections show a clear message', () => {
-  const body = JSON.stringify({ error: { code: 'content_policy_violation', message: 'InputImageSensitiveContentDetected.PrivacyInformation' } });
+  const body = JSON.stringify({ error: { code: 'content_policy_violation', message: 'rejected' } });
   const messages = [
     new OpenDesignMediaError('video', 400, body).message,
     new OpenDesignMediaError('video', 403, body).message,
     createOpenDesignTaskFailureError('video', 'failed', { code: 'content_policy_violation', message: 'rejected' }, ' (task_id=vwt_x)').message,
     createOpenDesignTaskFailureError('video', 'failed', { code: 'input_policy', message: 'The input image may contain real person.' }).message,
-    createOpenDesignTaskFailureError('video', 'failed', { code: 'InputImageSensitiveContentDetected.PrivacyInformation' }).message,
   ];
   for (const [index, message] of messages.entries()) {
     it(`maps rejection ${index + 1} to the content safety message`, () => {
@@ -314,7 +313,7 @@ describe('OPEND-7565: one content safety check for canvas, adaptation and server
       const err = new OpenDesignMediaError('video', 403, JSON.stringify({ error: { code } }));
       assert.equal(err.billing, undefined, code);
       assert.equal(err.limitCode, undefined, code);
-      assert.equal(err.message, '内容未通过审核，请调整后再试。', code);
+      assert.equal(err.message, code === 'input_policy' ? '内容未通过审核，请调整后再试。' : 'input_image_rejected: Replace the input image before generating again.', code);
     }
   });
 });

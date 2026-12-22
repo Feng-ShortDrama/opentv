@@ -1,3 +1,6 @@
+import { classifyNodeStatusPatch } from './node-status.ts';
+import { inputImageMessage, inputImageCode } from '../../shared/content-policy.ts';
+import { imageInputKey } from '../../shared/rejected-image.ts';
 import type { ReferenceReview } from '../../shared/video-references.ts';
 import { workflowLevels, referencePlan, withReferenceDependencies } from '../../shared/canvas-inputs.ts';
 import { usesRunway, type UpscaleReview } from '../../shared/runway.ts';
@@ -452,25 +455,6 @@ interface CanvasTransition {
   runId?: string;
 }
 
-const TRANSIENT_NODE_DATA_KEYS = new Set([
-  'status',
-  'lastJobId',
-  'lastDurationMs',
-  'errorMessage',
-  'errorCode',
-  'stale',
-  'staleReason',
-  'staleSince',
-  'adaptFrameReview',
-]);
-
-function classifyNodeStatusPatch(_status: NodeStatus, extra: Partial<CanvasNode['data']>): CanvasTransitionKind {
-  for (const key of Object.keys(extra)) {
-    if (!TRANSIENT_NODE_DATA_KEYS.has(key)) return 'node_output';
-  }
-  return 'transient';
-}
-
 export interface JobRetention { ttlMs?: number; maxFinished?: number }
 
 export class WorkflowExecutor {
@@ -789,6 +773,7 @@ export class WorkflowExecutor {
     return incomingNodes.map((incoming) => {
       const prev = existingById.get(incoming.id);
       if (!prev) return incoming;
+      if (prev.data.rejectedImage) incoming = { ...incoming, data: { ...incoming.data, rejectedImage: prev.data.rejectedImage } };
       const incomingClaimsActive =
         incoming.data.status === 'running' || incoming.data.status === 'queued';
       if (incomingClaimsActive && !this.isNodeRunning(existing.projectId, existing.id, incoming.id)) {
@@ -935,7 +920,7 @@ export class WorkflowExecutor {
               return { patch: {}, meta: { updatedNode: null } };
             }
             const resolvedStatus = typeof status === 'function' ? status(existing) : status;
-            transitionKind = classifyNodeStatusPatch(resolvedStatus, extra);
+            transitionKind = classifyNodeStatusPatch(extra);
             const merged: CanvasNode = {
               ...existing,
               data: {
@@ -2091,9 +2076,10 @@ export class WorkflowExecutor {
     }, signal);
     if (!buffer && order.status === 'failed') {
       const canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'error', {
+        ...(failureMessage === inputImageMessage && { errorCode: inputImageCode, rejectedImage: order.imageInputs }),
         errorMessage: failureMessage ?? `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
       }, order.jobId ?? order.id, revision);
-      return { status: order.status, canvas };
+      return { status: order.status, canvas, failureMessage };
     }
     if (!buffer) return { status: order.status, waitTimedOut: order.waitTimedOut };
     signal?.throwIfAborted();
@@ -2274,6 +2260,8 @@ export class WorkflowExecutor {
     const reviewInputs = !accepted && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
       ? await captureRunInputs(this.store, project, canvas, effectiveNode, options.canAccessProject, undefined, editModel).catch(() => undefined)
       : undefined;
+    const imageInputs = effectiveNode.type === 'video' || effectiveNode.type === 'image'
+      ? { key: imageInputKey(canvas, effectiveNode, project.entities), digest: reviewInputs?.imageDigest } : undefined;
     const jobId = options.jobId ?? `job-${randomUUID()}`;
     const nodeExecKey = this.nodeExecutionKey(project.id, canvas.id, nodeId);
     const receipt = new ExecutionReceipt(project.rootDir, canvas.id, nodeId, options.idempotencyKey?.trim());
@@ -2381,6 +2369,9 @@ export class WorkflowExecutor {
           const { taskId, workspaceId, status, actualCostUsd } = order;
           job = this.upsertJob({ ...job, videoTask: { taskId, workspaceId, status, actualCostUsd } });
           const result = await this.restoreVideoOrder(latest, order, revision, controller.signal);
+          if (result.failureMessage === inputImageMessage) {
+            throw new OpenDesignMediaError('video', 200, inputImageMessage, undefined, undefined, 'poll');
+          }
           if (result.status === 'failed' && switched && !guarded && !order.compatible) { // Final: submit the changed settings once.
             job = this.upsertJob({ ...job, videoTask: undefined });
             recovering = false;
@@ -2416,6 +2407,11 @@ export class WorkflowExecutor {
       if (!inputs && invalidInputs) throw invalidInputs;
       if (!inputs) throw new NodeValidationError('Video order unavailable / 视频订单不可用');
       const { upstream, videoMode } = inputs;
+      const rejectedImage = targetNode.data.rejectedImage;
+      if (rejectedImage && imageInputs && (rejectedImage.key === imageInputs.key ||
+          (imageInputs.digest && rejectedImage.digest === imageInputs.digest))) {
+        throw new OpenDesignMediaError(effectiveNode.type === 'video' ? 'video' : 'image', 400, inputImageMessage);
+      }
       if (guarded) {
         await receipt.check();
         await receipt.claim(jobId);
@@ -2879,7 +2875,7 @@ export class WorkflowExecutor {
               job = this.upsertJob({ ...job, videoDispatch: undefined, videoTask: { taskId, workspaceId, status, actualCostUsd } });
               await markSuperseded();
               await setVideoOrder({
-                ...task, id: orderId, jobId, canvasId: canvas.id, nodeId, take, inputKey,
+                ...task, id: orderId, jobId, canvasId: canvas.id, nodeId, take, inputKey, imageInputs,
                 completionDigest: guarded ? receipt.completionDigest : undefined,
               });
             },
@@ -3265,6 +3261,7 @@ export class WorkflowExecutor {
         'completed',
         {
           ...updatePatch,
+          rejectedImage: undefined, errorCode: undefined,
           lastCostUsd: videoOrder ? take.costUsd : costUsd,
           lastDurationMs: durationMs,
           errorMessage: undefined,
@@ -3371,7 +3368,8 @@ export class WorkflowExecutor {
           isCancelled ? settledIdleStatus : error instanceof VideoPendingError ? 'waiting' : 'error',
           {
             errorMessage: isCancelled || error instanceof VideoPendingError ? undefined : msg,
-            errorCode: isCancelled ? undefined : rejectionCode,
+            errorCode: isCancelled ? undefined : (error instanceof OpenDesignMediaError ? error.code : undefined) ?? rejectionCode,
+            ...(!isCancelled && !recovering && error instanceof OpenDesignMediaError && error.code && { rejectedImage: imageInputs }),
             lastDurationMs: Date.now() - startMs,
             stale: false,
             staleReason: undefined,

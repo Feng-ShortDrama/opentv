@@ -153,7 +153,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     : isVideoDownloadFailure
       ? sanitizeUserErrorMessage(data.errorMessage, isZh)
       : mediaLimitMessage(data.errorCode, isZh) ?? localImageMessage(data.errorMessage, locale) ?? sanitizeUserErrorMessage(data.errorMessage, isZh);
-  const rejectedInput = isError && !data.errorCode && (nodeType === 'video' || nodeType === 'image') &&
+  const rejectedInput = isError && (!data.errorCode || data.errorCode === 'input_image_rejected') && (nodeType === 'video' || nodeType === 'image') &&
     !!errorMessage && isContentSafetyError(errorMessage);
   const hasOpenOrder = useAppStore(s => rejectedInput && nodeType === 'video' &&
     s.getActiveProject()?.videoOrders?.some(order => order.canvasId === s.activeCanvasId &&
@@ -498,11 +498,11 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                   context: 'node',
                 });
         return (
-        <div role="alert" className="otv-node-error-strip nodrag" title={errorMessage || errorSummary}>
+        <div role="alert" className="otv-node-error-strip nodrag" title={displayError}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
-              <span className="otv-node-error-summary">{displayError}</span>
+              <span className="otv-node-error-summary" data-wrap={rejectedInput || undefined}>{displayError}</span>
             </div>
             {errorHookId === 'node_402_topup' && <NodeBalanceCost node={nodeSnapshot} />}
             {rejectedInput && !hasOpenOrder && (
