@@ -38,7 +38,14 @@ export function nodeFailure(node: CanvasNode, error: unknown, child?: WorkflowJo
   return { nodeId: node.id, jobId: child?.id, reason: reason(error, settled ? undefined : taskId), taskId, batchWarning: child?.batchWarning };
 }
 
-// Only the first receipt of a multi-item run rules out earlier paid takes after a restart.
-export function firstBatchOrder(order?: VideoOrder) {
-  return !!order?.jobId && order.id === `${order.jobId}-b0`;
+export function recoveryWarning(order: VideoOrder | undefined, orders: VideoOrder[] | undefined,
+  refused: boolean, data: CanvasNode['data'], count = Math.min(4, Math.round(data.batchCount ?? 1))) {
+  if (refused && order?.jobId) {
+    const job = order.jobId;
+    if (order.id === `${job}-b0`) return 0;
+    // A final receipt also uses the job ID. Earlier takes may have been saved without a receipt.
+    if (order.id === job && orders && !orders.some(other => other.jobId === job && other.id !== job) &&
+        !data.takeHistory?.some(take => take.createdAt >= order.take.createdAt)) return 0;
+  }
+  return data.batchWarning || (count > 1 ? count : 0);
 }

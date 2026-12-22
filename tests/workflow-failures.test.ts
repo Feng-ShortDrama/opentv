@@ -201,18 +201,20 @@ for (const [code, reason, cost, warning] of [
   assert.equal(job.nodeFailures?.[0].reason, reason);
 });
 
-test('saving a superseded take preserves the current failure and charge warning', async t => {
+for (const superseded of [false, true]) test('saving a recovered take with superseded = ' + superseded, async t => {
   const { store, ids, providers, executor } = await fixture(t, 'video', 2);
-  await store.updateNode(...ids, 'shot', { data: { status: 'error', lastJobId: 'new', batchWarning: 2 } });
+  const videoOrderCheck = { jobId: 'new', orderId: superseded ? 'active' : 'old' };
+  await store.updateNode(...ids, 'shot', { data: { status: 'error', lastJobId: 'new', batchWarning: 2, videoOrderCheck } });
   await store.addProjectCost(ids[0], 0, { id: 'old', taskId: 'old', canvasId: ids[1], nodeId: 'shot',
-    accountHash: 'fixture', status: 'pending', supersededBy: 'new',
+    accountHash: 'fixture', status: 'pending', supersededBy: superseded ? 'new' : undefined,
     take: { id: 'take', createdAt: 'now', prompt: 'Train', mode: 'text-to-video' } });
   providers.recoverVideo = async () => VALID_MP4_BUFFER;
   await executor.recoverVideoOrder(ids[0], 'old');
   const { data } = (await store.getCanvas(...ids)).nodes[0];
   assert.equal(data.takeHistory?.length, 1);
-  assert.equal(data.status, 'error');
-  assert.equal(data.batchWarning, 2);
+  assert.equal(data.status, superseded ? 'error' : 'completed');
+  assert.equal(data.batchWarning, superseded ? 2 : undefined);
+  assert.deepEqual(data.videoOrderCheck, superseded ? videoOrderCheck : undefined);
 });
 
 test('downstream batch warnings clear while the first level runs', async t => {
@@ -279,4 +281,76 @@ for (const via of ['check', 'workflow']) test('first video refused after timeout
   else await assert.rejects(executor.runWorkflow(...ids, { all: true }));
   assert.equal(submissions, 1);
   assert.equal((await store.getCanvas(...ids)).nodes[0].data.batchWarning, 0);
+});
+
+for (const owner of ['current', 'current without first receipt', 'superseded', 'another job']) test('late failed order after workflow check with ' + owner, async t => {
+  const { store, ids, providers, run } = await fixture(t, 'video', 2);
+  let submissions = 0, checks = 0;
+  providers.generateVideo = async input => {
+    const receipt = { taskId: 'video-' + ++submissions, modelId: 'video', accountHash: 'fixture' };
+    if (submissions === 1) {
+      if (owner !== 'current without first receipt') await input.onReceipt!({ ...receipt, status: 'succeeded', actualCostUsd: 1 });
+      return { outputs: [{ buffer: VALID_MP4_BUFFER, mimeType: 'video/mp4' }], model: 'video' };
+    }
+    await input.onReceipt!({ ...receipt, status: 'pending', waitTimedOut: true });
+    throw new VideoPendingError(receipt.taskId, true);
+  };
+  providers.recoverVideo = async (order, update) => {
+    assert.equal(order.taskId, 'video-2');
+    if (++checks === 2) await update('failed', 0, undefined, 'input_image_rejected');
+    return undefined;
+  };
+  await run();
+  await run();
+  const order = (await store.getProject(ids[0])).videoOrders!.at(-1)!;
+  const read = async () => (await store.getCanvas(...ids)).nodes[0].data;
+  const waiting = await read();
+  assert.equal(waiting.status, 'waiting');
+  assert.notEqual(waiting.lastJobId, order.jobId);
+  if (owner === 'another job') await store.updateNode(...ids, 'shot', { data: { lastJobId: 'newer' } });
+  if (owner === 'superseded') await store.addProjectCost(ids[0], 0, { ...order, supersededBy: 'replacement' });
+  const before = await read();
+  const restarted = new WorkflowExecutor(store, providers);
+  assert.equal((await restarted.recoverVideoOrder(ids[0], order.id)).status, 'failed');
+  assert.equal(submissions, 2);
+  assert.equal(checks, 2);
+  const after = await read();
+  if (owner === 'superseded' || owner === 'another job') return assert.deepEqual(after, before);
+  assert.equal(after.status, 'error');
+  assert.equal(after.lastJobId, waiting.lastJobId);
+  assert.equal(after.errorCode, 'input_image_rejected');
+  assert.equal(after.batchWarning, 2);
+  assert.equal(after.takeHistory?.length, 1);
+});
+
+for (const count of [1, 2]) test('an order arriving during preflight has ' + (count - 1) + ' earlier paid takes', async t => {
+  const { executor, ids, providers, store } = await fixture(t, 'video', 2);
+  let submissions = 0, checks = 0;
+  providers.generateVideo = async input => {
+    const receipt = { taskId: 'task-' + ++submissions, modelId: 'video', accountHash: 'fixture' };
+    if (submissions < count) {
+      await input.onReceipt!({ ...receipt, status: 'succeeded', actualCostUsd: 1 });
+      return { outputs: [{ buffer: VALID_MP4_BUFFER, mimeType: 'video/mp4' }], model: 'video' };
+    }
+    await input.onReceipt!({ ...receipt, status: 'pending', waitTimedOut: true });
+    throw new VideoPendingError(receipt.taskId, true);
+  };
+  providers.validateMediaBindings = async () => {
+    providers.validateMediaBindings = undefined;
+    if (count === 1) await store.updateNode(...ids, 'shot', { data: { batchCount: 1 } });
+    await assert.rejects(executor.runNode(...ids, 'shot', { jobId: 'other' }), VideoPendingError);
+    if (count === 1) await store.updateNode(...ids, 'shot', { data: { batchCount: 2 } });
+  };
+  providers.recoverVideo = async (order, update) => {
+    checks++;
+    assert.equal(order.id, 'other');
+    await update('failed', 0, undefined, 'input_image_rejected');
+    return undefined;
+  };
+  await assert.rejects(executor.runNode(...ids, 'shot', { jobId: 'check' }), { code: 'input_image_rejected' });
+  assert.equal(submissions, count);
+  assert.equal(checks, 1);
+  const warning = count === 1 ? 0 : 2;
+  assert.equal(executor.getJob('check')?.batchWarning, warning);
+  assert.equal((await store.getCanvas(...ids)).nodes[0].data.batchWarning, warning);
 });

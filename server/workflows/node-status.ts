@@ -1,9 +1,15 @@
 import type { CanvasNode, CanvasNodeData, NodeStatus } from '../../shared/types.ts';
 
 export const transientExecutionKeys = new Set([
-  'status', 'lastJobId', 'lastDurationMs', 'errorMessage', 'errorCode', 'rejectedImage', 'batchWarning',
+  'status', 'lastJobId', 'videoOrderCheck', 'lastDurationMs', 'errorMessage', 'errorCode', 'rejectedImage', 'batchWarning',
   'stale', 'staleReason', 'staleSince',
 ]);
+
+export function retainOrderState(incoming: CanvasNode, previous: CanvasNodeData) {
+  const { batchWarning, videoOrderCheck } = previous;
+  if (incoming.data.batchWarning === batchWarning && incoming.data.videoOrderCheck === videoOrderCheck) return incoming;
+  return { ...incoming, data: { ...incoming.data, batchWarning, videoOrderCheck } };
+}
 
 export function classifyNodeStatusPatch(extra: Partial<CanvasNodeData>) {
   for (const key of Object.keys(extra)) {
