@@ -720,21 +720,8 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           ...(ctx.activeSession?.id ? { chat_id: ctx.activeSession.id } : {}),
         });
       }
-      if (ctx.activeProjectId && ctx.activeCanvasId && ctx.blocked && canMoveDraft(ctx.activeSession)) {
-        const { activeProjectId, activeCanvasId } = ctx;
-        await saveAgentSelection(activeProjectId, activeCanvasId, undefined, next, async () => {
-          const session = await createSession(activeProjectId, {
-            ...next, canvasId: activeCanvasId, mode: ctx.currentMode, permissionMode: ctx.currentPermissionMode,
-          });
-          moveBlockedDraft(ctx.draftKey, session);
-          ctx.setInput('');
-          ctx.setMentions([]);
-          ctx.setAttachments([]);
-          return session;
-        }, ctx.activeSession?.id);
-        return;
-      }
-      if (!switchingEngine && next.agentId === 'opentv-native' && ctx.activeSession &&
+      const moving = ctx.blocked && canMoveDraft(ctx.activeSession);
+      if (!moving && !switchingEngine && next.agentId === 'opentv-native' && ctx.activeSession &&
           ctx.activeSession.textTarget && textServiceId(next.modelId) !== ctx.activeSession.textTarget.providerId) {
         // Enter can arrive before React commits the service-switch confirmation.
         latestCtxRef.current = { ...ctx, isolated: true };
@@ -749,10 +736,10 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           : ctx.discoveredAgents.find((a) => a.id === next.agentId)?.label || next.agentId;
 
       if (ctx.activeProjectId && ctx.activeCanvasId) {
-        await saveAgentSelection(
+        const saved = await saveAgentSelection(
           ctx.activeProjectId,
           ctx.activeCanvasId,
-          ctx.activeSession?.id,
+          moving ? undefined : ctx.activeSession?.id,
           next,
           (id) =>
             id
@@ -769,7 +756,14 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                   permissionMode: ctx.currentPermissionMode,
                   canvasId: ctx.activeCanvasId ?? undefined,
                 }),
+          moving ? ctx.activeSession?.id : undefined,
         );
+        if (moving && saved) {
+          moveBlockedDraft(ctx.draftKey, saved);
+          ctx.setInput('');
+          ctx.setMentions([]);
+          ctx.setAttachments([]);
+        }
         if (ctx.activeSession && switchingEngine && ctx.activeSession.messages.length > 0) {
           pushToast(
             ctx.isZh

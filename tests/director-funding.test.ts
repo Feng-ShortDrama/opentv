@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { createServer as httpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { confirmedShortfall, previewDirectorFunding } from '../server/agents/director-funding.ts';
 import { createServer } from '../server/index.ts';
 import { browserTestConfig, resolveChromeBinary } from './helpers/browser.ts';
@@ -28,10 +28,7 @@ test('only an explicit, current shortfall for this model and workspace blocks a 
   ]) assert.equal(blocked(patch), false);
 });
 
-test('director retains a blocked home draft and checks fresh funding once on double Continue', { timeout: 90000 }, async t => {
-  const executablePath = resolveChromeBinary();
-  const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
-  if (!executablePath || !existsSync(path.join(webDistDir, 'index.html'))) return t.skip('Requires browser and built UI');
+async function fundingFixture(t: TestContext, webDistDir?: string) {
   const home = await mkdtemp(path.join(tmpdir(), 'director-funding-'));
   const fixture = manageOpenDesignFixture(t, home);
   const amr = path.join(home, '.amr');
@@ -42,9 +39,8 @@ test('director retains a blocked home draft and checks fresh funding once on dou
   });
   const workspace = { workspaceId: 'studio', workspaceType: 'personal', workspaceName: 'Studio', isDefault: true,
     workspaceMemberId: 'member', role: 'owner', lifecycleState: 'active' };
-  let mode = 'empty';
+  const upstream = { mode: 'empty', completions: 0 };
   const queries: string[] = [];
-  let completions = 0;
   const received: { tools?: unknown[] }[] = [];
   const link = httpServer(async (req, res) => {
     const target = req.url ?? '';
@@ -54,9 +50,9 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     if (target.endsWith('/snapshot')) return json({ ...workspace, wallet: { balanceUsd: '0' } });
     if (target.includes('/funding-check?')) {
       queries.push(target);
-      if (mode === 'timeout') return;
-      if (mode === 'failure') return res.writeHead(503).end();
-      return json(mode === 'empty' ? empty : { ...empty, balanceUsd: '2.00', taskCheck: 'ready', fundingCheck: 'available' });
+      if (upstream.mode === 'timeout') return;
+      if (upstream.mode === 'failure') return res.writeHead(503).end();
+      return json(upstream.mode === 'empty' ? empty : { ...empty, balanceUsd: '2.00', taskCheck: 'ready', fundingCheck: 'available' });
     }
     if (target === '/mini/models') return json({ data: [{ id: 'gpt-4o' }] });
     if (target === '/mini/chat/completions') {
@@ -69,7 +65,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     }
     if (target === '/v1/models') return json({ data: [{ id: 'director', default: true }] });
     if (target !== '/v1/chat/completions') return res.writeHead(404).end();
-    completions++;
+    upstream.completions++;
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const choices = [{ index: 0, delta: { role: 'assistant', content: 'Scene 1 · Sunrise' }, finish_reason: 'stop' }];
     res.end('data: ' + JSON.stringify({ id: 'chat', model: 'director', choices }) + '\n\ndata: [DONE]\n\n');
@@ -92,11 +88,16 @@ test('director retains a blocked home draft and checks fresh funding once on dou
   const { url } = await handle.listen(0, '127.0.0.1');
   const account = await handle.providers.getAccountStatus();
   assert.equal(account.workspaceId, 'studio');
-  for (mode of ['failure', 'timeout']) {
+  return { home, fixture, handle, url, apiUrl, upstream, queries, received };
+}
+
+test('director admission and session API work without a browser or built UI', async t => {
+  const { home, handle, url, upstream, queries } = await fundingFixture(t);
+  for (upstream.mode of ['failure', 'timeout']) {
     assert.equal((await previewDirectorFunding(handle.providers, true, 'opendesign:director', true)).blocked, false);
   }
   assert.equal(queries.length, 2);
-  mode = 'empty';
+  upstream.mode = 'empty';
   assert.equal((await previewDirectorFunding(handle.providers, true, 'byok:custom:director', true)).blocked, false);
   assert.equal((await previewDirectorFunding(handle.providers, true, 'opendesign:director', true, 'old-scope')).blocked, false);
   assert.equal((await previewDirectorFunding(handle.providers, false, 'opendesign:director', false)).blocked, false);
@@ -122,7 +123,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     assert.equal((await res.json()).code, 'director_insufficient_balance');
     assert.equal(imports.mock.callCount(), 0);
   });
-  mode = 'funded';
+  upstream.mode = 'funded';
   const durations: number[] = [];
   queries.length = 0;
   for (let i = 0; i < 20; i++) {
@@ -134,8 +135,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
   durations.sort((a, b) => a - b);
   t.diagnostic('Local funded preview n=20 median=' + ((durations[9] + durations[10]) / 2).toFixed(2) +
     'ms p95=' + durations[18].toFixed(2) + 'ms');
-  mode = 'empty';
-  const browser = await fixture.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  upstream.mode = 'empty';
   await t.test('invalid firstTurn metadata returns 400 without creating sessions', async () => {
     const { project, canvas } = await handle.store.createProject({ name: 'Validate' });
     for (const firstTurn of [null, true, {}, { models: 3 }, { models: '', mentions: {} },
@@ -147,6 +147,27 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     }
     assert.deepEqual(await handle.agentRuntime.listSessions(project.id), []);
   });
+  await t.test('a BYOK session rejects an inline platform override before checking funds', async t => {
+    const { project, canvas } = await handle.store.createProject({ name: 'Conflicting model' });
+    t.mock.method(handle.providers, 'listModels', async () => [{ id: 'opendesign:director', modality: 'text' }]);
+    queries.length = 0;
+    const response = await fetch(url + '/api/projects/' + project.id + '/agent/sessions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ canvasId: canvas.id, modelId: 'byok:Mini-A:gpt-4o', firstTurn: { models: '@model:opendesign:director' } }),
+    });
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, 'session_provider_mismatch');
+    assert.equal(queries.length, 0);
+    assert.deepEqual(await handle.agentRuntime.listSessions(project.id), []);
+  });
+});
+
+test('director retains a blocked home draft and checks fresh funding once on double Continue', { timeout: 90000 }, async t => {
+  const executablePath = resolveChromeBinary();
+  const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
+  if (!executablePath || !existsSync(path.join(webDistDir, 'index.html'))) return t.skip('Requires browser and built UI');
+  const { home, fixture, handle, url, apiUrl, upstream, queries, received } = await fundingFixture(t, webDistDir);
+  const browser = await fixture.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   for (const origin of ['home', 'canvas', 'files']) await t.test(origin + ' recovers an unfunded draft', async t => {
     const homeLaunch = origin === 'home';
     const filesOnly = origin === 'files';
@@ -272,13 +293,14 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     ['zh-CN', '为海边日出设计一组分镜', '余额不足', '用本机 Agent', '用自己的密钥', 'funded'],
     ['en-US', 'Plan a scene with my own model', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'byok'],
     ['en-US', 'Send immediately after selection', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'race'],
+    ['en-US', 'Switch twice before creation', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'twice'],
     ['en-US', 'Try a local agent', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'local'],
   ] as const) {
-    const byok = route === 'byok' || route === 'race';
+    const byok = route === 'byok' || route === 'race' || route === 'twice';
     received.length = 0;
     await handle.providers.updateUserSettings({ locale });
-    mode = 'empty';
-    completions = 0;
+    upstream.mode = 'empty';
+    upstream.completions = 0;
     queries.length = 0;
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
@@ -311,7 +333,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
       if (pathname === '/api/models') {
         const model = { id: 'opendesign:director', name: 'Director', displayName: 'Director', modality: 'text',
           isDefault: true, providerKind: 'opendesign-account', providerId: 'opendesign-account', categories: [] };
-        return req.respond({ contentType: 'application/json', body: JSON.stringify(byok ? [model, mini] : [model]) });
+        return req.respond({ contentType: 'application/json', body: JSON.stringify(byok ? [model, mini, { ...mini, id: 'gpt-4o-mini', displayName: 'Mini first' }] : [model]) });
       }
       return req.continue();
     });
@@ -329,7 +351,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     await page.keyboard.press('Enter');
     const card = '[data-testid="director-funding"]';
     await page.waitForSelector(card);
-    assert.equal(completions, 0);
+    assert.equal(upstream.completions, 0);
     const projectId = new URL(page.url()).pathname.split('/')[2];
     await t.test(locale + ' ' + route + ' no empty session', async () => {
       assert.equal((await handle.agentRuntime.listSessions(projectId)).length, 0);
@@ -386,13 +408,24 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     await t.test(locale + ' ' + route + ' edits survive settings', async () => {
       assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), draft + ' 2');
     });
-    assert.equal(completions, 0);
+    assert.equal(upstream.completions, 0);
     if (byok) {
       // Hold the selected model's session POST until Enter is already in flight.
-      holdSelection = route === 'race';
+      holdSelection = route === 'race' || route === 'twice';
       await page.click('.otv-agent-composer .otv-picker-trigger');
+      if (route === 'twice') {
+        await page.locator('.otv-picker-model-select[data-model="byok:Mini-A:gpt-4o-mini"]').click();
+        await switching.promise;
+        await page.click('.otv-agent-composer .otv-picker-trigger');
+      }
       await page.locator('.otv-picker-model-select[data-model="' + byokId + '"]').click();
-      if (holdSelection) await switching.promise;
+      if (route === 'twice') {
+        release.resolve();
+        await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-value="' + byokId + '"]');
+        await capture("double-switch");
+        assert.equal((await handle.agentRuntime.listSessions(projectId)).length, 1);
+      }
+      if (route === 'race') await switching.promise;
       else {
         await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-value="' + byokId + '"]');
         await page.waitForFunction(() => document.querySelector('.otv-agent-composer')?.textContent?.includes('scene.txt'));
@@ -405,7 +438,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
       assert.equal(await page.$('.otv-text-service'), null);
       await page.waitForFunction(() => document.body.innerText.includes('Mini received'));
       assert.equal(queries.length, 1);
-      assert.equal(completions, 0);
+      assert.equal(upstream.completions, 0);
       await page.waitForSelector(composer + ':enabled');
       assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), '');
       assert.equal(await page.$('[aria-label="Remove attachment"]'), null);
@@ -418,19 +451,19 @@ test('director retains a blocked home draft and checks fresh funding once on dou
       await page.close();
       continue;
     }
-    mode = 'funded';
+    upstream.mode = 'funded';
     await page.$eval(card + ' button:last-child', el => { (el as HTMLButtonElement).click(); (el as HTMLButtonElement).click(); });
     await page.waitForFunction(() => document.body.innerText.includes('Scene 1')).catch(async error => { await capture('failed'); throw error; });
     await page.waitForSelector(card, { hidden: true });
     assert.equal(queries.length, 2);
     assert.equal(turns.length, 1);
-    assert.equal(completions, 1);
+    assert.equal(upstream.completions, 1);
     assert.equal(payloads[0].attachments.length, 1);
     assert.equal(payloads[0].mentions.length, 1);
     assert.equal((payloads[0].mentions[0] as { kind: string }).kind, 'skill');
 
     await capture('continued');
-    mode = 'empty';
+    upstream.mode = 'empty';
     await page.type(composer, 'Next');
     const followUp = page.waitForResponse(r => r.url().endsWith('/turn'));
     await page.keyboard.press('Enter');

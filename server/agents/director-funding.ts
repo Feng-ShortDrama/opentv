@@ -87,9 +87,8 @@ export type FirstTurn = { requested: string; scope?: string; pi: boolean; select
 
 export async function prepareFirstTurn(
   pending: Map<string, FirstTurn>, id: string, providers: ProviderService, pi: boolean,
-  scope: string | undefined, modelId: string, resolve: () => Promise<{ textModelOverride?: string }>,
+  scope: string | undefined, requested: string,
 ) {
-  const requested = (await resolve()).textModelOverride || modelId;
   const preview = await previewDirectorFunding(providers, true, requested, pi, scope);
   if (preview.blocked) return true;
   const entry = { requested, scope, pi, selection: preview.selection };

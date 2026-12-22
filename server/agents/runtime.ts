@@ -155,15 +155,14 @@ function textProviderId(modelId: string) {
   return modelId.startsWith('opendesign:') ? 'opendesign-account' : agentModelRequest(modelId).providerId;
 }
 
-function checkSessionProvider(session: AgentSession, input: SendAgentMessageInput) {
+function checkSessionProvider(session: Pick<AgentSession, 'agentId' | 'modelId'>, input: SendAgentMessageInput) {
   const agent = input.agentId ? resolveAgentIdAlias(input.agentId) : session.agentId;
   if (session.agentId !== NATIVE_AGENT_ID && agent !== NATIVE_AGENT_ID) return input;
   if (agent !== session.agentId) throw new SessionProviderMismatchError();
-  const saved = session.modelId;
-  if (!saved || saved === 'default') return input;
-  if (input.modelId === undefined) return { ...input, modelId: saved };
-  const requested = input.modelId;
-  if (saved === requested) return input;
+  const { modelId: saved } = session;
+  const { modelId: requested } = input;
+  if (!saved || saved === 'default' || saved === requested) return input;
+  if (requested === undefined) return { ...input, modelId: saved };
   if (typeof requested === 'string') {
     if (saved.startsWith('opendesign:') && requested.startsWith('opendesign:')) return input;
     const provider = /^byok:([^:]+):.+$/.exec(saved)?.[1];
@@ -1531,9 +1530,8 @@ export class AgentRuntime {
     const now = new Date().toISOString();
     const agentId = resolveAgentIdAlias(input.agentId || NATIVE_AGENT_ID);
     const id = input.id ? sanitizeId(input.id) : `sess-${randomUUID().slice(0, 8)}`;
-    let resolvedCanvasId = input.canvasId?.trim() || undefined;
     const project = await this.projectStore.getProject(projectId);
-    resolvedCanvasId ||= project.activeCanvasId || project.canvases[0]?.id;
+    const resolvedCanvasId = input.canvasId?.trim() || project.activeCanvasId || project.canvases[0]?.id;
     const target = project.canvases.find(ref => ref.id === resolvedCanvasId);
     if (!target) throw new Error('Canvas not found: ' + resolvedCanvasId);
     const defaults = !input.permissionMode || (!input.modelId && agentId === NATIVE_AGENT_ID)
@@ -1544,8 +1542,10 @@ export class AgentRuntime {
     if (first && agentId === NATIVE_AGENT_ID && !input.id && !input.textOnlyTarget) {
       const { prepareFirstTurn } = await import('./director-funding.ts');
       const generation = this.accountGeneration;
-      const blocked = await prepareFirstTurn(this.pendingFunding, id, this.providers, this.usePi(), scope, modelId,
-        () => this.resolveMentions(projectId, resolvedCanvasId, first.models, first.mentions?.filter(item => item.kind === 'model')));
+      const { textModelOverride } = await this.resolveMentions(projectId, resolvedCanvasId, first.models,
+        first.mentions?.filter(item => item.kind === 'model'));
+      if (textModelOverride) checkSessionProvider({ agentId, modelId }, { content: first.models, modelId: textModelOverride });
+      const blocked = await prepareFirstTurn(this.pendingFunding, id, this.providers, this.usePi(), scope, textModelOverride || modelId);
       if (generation !== this.accountGeneration) this.pendingFunding.delete(id);
       else if (blocked) throw new DirectorShortfallError('Insufficient balance.');
     }

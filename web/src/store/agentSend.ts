@@ -135,8 +135,11 @@ export async function saveAgentSelection(
   });
   const pending = { sessionId, target, result, movingFrom };
   pendingSelections.set(key, pending);
-  await result;
-  if (pendingSelections.get(key) === pending) pendingSelections.delete(key);
+  const saved = await result;
+  // Only the last queued selection owns draft migration, even if its PATCH failed.
+  if (pendingSelections.get(key) !== pending || signal.aborted) return;
+  pendingSelections.delete(key);
+  return saved ?? previous?.result;
 }
 
 export function resolveAgentSend(
