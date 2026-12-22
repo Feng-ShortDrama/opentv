@@ -237,3 +237,50 @@ for (const patch of [{ durationSec: 10 }, { resolution: '720p' }]) {
     assert.equal(state.requests.length, 2);
   });
 }
+
+test('video concurrency refusal rotates a persisted attempt before requeue', async t => {
+  const { state, orders, run, studio } = await fixture(t);
+  const accepted = Promise.withResolvers<void>();
+  state.onVideoAccepted = () => accepted.resolve();
+  state.videoQuota = 1;
+  const first = studio.providers.generateVideo({ model: 'opendesign:magi-2', prompt: 'other', mode: 'text-to-video' });
+  await Promise.race([accepted.promise, first.then(() => assert.fail('Expected another active video'))]);
+  await Promise.all([first, run()]);
+  const [rejected, saved] = await orders();
+  assert.equal(rejected.status, 'failed');
+  assert.equal(saved.status, 'saved');
+  const requests = state.requests.slice(1);
+  assert.equal(requests[0].body, requests[1].body);
+  assert.deepEqual(requests.map(r => r.key), [0, 1].map(i => saved.batch!.id + '-b0-r' + i));
+});
+
+test('terminal video failure advances the same batch while changed inputs start a new batch', async t => {
+  const { state, store, args, orders, run } = await fixture(t);
+  state.pollHandler = () => ({ status: 'failed', error: 'failed' });
+  await assert.rejects(run);
+  await assert.rejects(run);
+  await store.updateNode(...args, { data: { prompt: 'changed' } });
+  state.pollHandler = undefined;
+  await run();
+  const [first, second, third] = await orders();
+  assert.equal(first.batch!.id, second.batch!.id);
+  assert.notEqual(second.batch!.id, third.batch!.id);
+  assert.deepEqual(state.requests.map(r => r.key), [first.batch!.id + '-b0-r0', first.batch!.id + '-b0-r1', third.batch!.id + '-b0-r0']);
+});
+
+test('transient task receipt failure retries only the project write', async t => {
+  const { state, store, run, orders } = await fixture(t);
+  const save = store.addProjectCost.bind(store);
+  let writes = 0;
+  t.mock.method(store, 'addProjectCost', async (...input: Parameters<typeof save>) => {
+    const order = input[2];
+    if (order?.status === 'pending' && order.taskId && ++writes === 1) {
+      throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+    }
+    return save(...input);
+  });
+  await run();
+  assert.equal(writes, 2);
+  assert.equal(state.requests.length, 1);
+  assert.equal((await orders())[0].taskId, 'vwt_1');
+});

@@ -8,7 +8,7 @@ const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const sameScope = (a: Scope, b: Scope) => a.accountHash === b.accountHash && a.workspaceId === b.workspaceId;
 
 export function videoBatchRun(last: VideoOrder | undefined, total: number, inputFingerprint: string, replaces?: string) {
-  let id: string = randomUUID();
+  let id = String(randomUUID());
   let owner: Scope | undefined;
   return (index: number, draft: Draft, take: (modelId: string) => VideoOrder['take'], save: (order: VideoOrder) => Promise<void>) => {
     let attempt = 0;
@@ -18,6 +18,9 @@ export function videoBatchRun(last: VideoOrder | undefined, total: number, input
         if (owner && !sameScope(scope, owner)) throw new Error('Video account changed.');
         if (!owner && last?.status === 'failed' && last.batch?.index === index && last.batch.total === total &&
             last.batch.inputFingerprint === inputFingerprint && last.batch.replaces === replaces && sameScope(last, scope)) {
+          if (!/^[a-zA-Z0-9-]{1,80}$/.test(last.batch.id) || !Number.isSafeInteger(last.batch.attempt) || last.batch.attempt < 0) {
+            throw new Error('Invalid prior video attempt.');
+          }
           id = last.batch.id;
           attempt = last.batch.attempt + 1;
         }

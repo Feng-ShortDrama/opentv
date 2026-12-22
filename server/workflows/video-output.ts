@@ -77,8 +77,13 @@ export async function saveVideoOutputs(
 }
 
 export async function recordVideoOrder(store: ProjectStore, projectId: string, order: VideoOrder) {
-  const project = await store.addProjectCost(projectId, order.take.costUsd ?? 0, order);
-  if (order.status === 'failed') {
+  const save = () => store.addProjectCost(projectId, order.take.costUsd ?? 0, order);
+  const project = await save().catch(error => {
+    if (!order.batch || !order.taskId || order.status !== 'pending' ||
+        !['EBUSY', 'ELOCKED', 'EIO', 'EMFILE', 'EPERM'].includes(error?.code)) throw error;
+    return save();
+  });
+  if (order.status === 'failed' && order.taskId) {
     await clearFailedVideoReceipt(project, order);
   }
   emitEvent({ type: 'project:updated', projectId, payload: { project } });

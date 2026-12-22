@@ -1991,12 +1991,20 @@ export class WorkflowExecutor {
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
     const currentOrder = outstandingVideoOrder(project, canvasId, nodeId)?.id === order.id;
     if (order.batch && !order.taskId) {
-      if (!manual || !this.store.mediaBatches) throw new NodeValidationError('Check the original video submission before retrying.');
       const task = this.jobs.get(order.jobId ?? order.id)?.videoTask;
       if (task?.taskId && task.workspaceId === order.workspaceId) {
         order.taskId = task.taskId;
         delete order.batch.requestBody;
         await recordVideoOrder(this.store, projectId, order);
+      } else if (!manual || !this.store.mediaBatches) throw new NodeValidationError('Check the original video submission before retrying.');
+    }
+    if (order.batch && order.status === 'succeeded') {
+      const canvas = await this.store.getCanvas(projectId, canvasId);
+      const take = canvas.nodes.find(n => n.id === nodeId)?.data.takeHistory?.find(t => t.id === order.take.id);
+      if (take?.outputAssets?.length) {
+        await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
+        await recordVideoOrder(this.store, projectId, { ...order, status: 'saved', take: { ...take, outputAssets: take.outputAssets.slice(-1) } });
+        return { status: 'saved', canvas };
       }
     }
     let failureMessage: string | undefined;
@@ -2043,7 +2051,8 @@ export class WorkflowExecutor {
     }
     await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
     const attached = canvas.nodes.find(n => n.id === nodeId)?.data.takeHistory?.find(t => t.id === order.take.id);
-    await recordVideoOrder(this.store, projectId, { ...order, status: 'saved', take: this.store.mediaBatches && attached ? attached : order.take });
+    const keepOutput = order.batch || (this.store.mediaBatches && order.compatible?.protocol === 'sync-lipsync');
+    await recordVideoOrder(this.store, projectId, { ...order, status: 'saved', take: keepOutput && attached ? attached : order.take });
     return { status: 'saved', canvas };
   }
 
@@ -2332,9 +2341,10 @@ export class WorkflowExecutor {
           recovering = { order, orders: latest.videoOrders };
           if (guarded) await receipt.check(recoveringJobId(order));
           await checkCurrent();
-          const { taskId, workspaceId, status, actualCostUsd } = order;
-          job = this.upsertJob({ ...job, videoTask: { taskId, workspaceId, status, actualCostUsd } });
+          const { workspaceId, status, actualCostUsd } = order;
+          job = this.upsertJob({ ...job, videoTask: { taskId: order.taskId, workspaceId, status, actualCostUsd } });
           const result = await this.restoreVideoOrder(latest, order, revision, controller.signal, !guarded && !workflowRevision && !options.externalMcp);
+          const { taskId } = order;
           if (result.status === 'failed') job = { ...job, videoTask: { taskId, workspaceId, status: 'failed', actualCostUsd: order.actualCostUsd } };
           if (result.code === inputImageCode) {
             if (!switched || guarded || order.compatible) {
@@ -2740,7 +2750,7 @@ export class WorkflowExecutor {
 
         const inputKey = videoOrderInputKey(project, canvas, requestedNode, Boolean(editModel));
         const batchCount = supersededOrder ? 1 : Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1)));
-        const batch = this.store.mediaBatches && (releaseVideo || options.videoReservations?.has(nodeId))
+        const batch = this.store.mediaBatches
           ? (await import('./video-batch.ts')).videoBatchRun(
             project.videoOrders?.findLast(o => o.canvasId === canvas.id && o.nodeId === nodeId), batchCount,
             reviewInputs ? reviewFingerprint(reviewInputs) : randomUUID(), supersededOrder?.id)
@@ -2763,7 +2773,10 @@ export class WorkflowExecutor {
             prompt: combinedPrompt, aspectRatio, durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution,
             mode: validationContext.mode, outscale: videoReview?.outscale,
           });
-          const videoBatch = batch?.(batchIdx, draft, makeTake, order => recordVideoOrder(this.store, project.id, order));
+          const videoBatch = batch?.(batchIdx, draft, makeTake, async order => {
+            if (!releaseVideo && !options.videoReservations?.has(nodeId)) throw new NodeValidationError('Video reservation unavailable.');
+            await recordVideoOrder(this.store, project.id, order);
+          });
           const res = await this.providers.generateVideo({
             ...(videoBatch && { videoBatch }),
             beforeDispatch: async (submission, spec) => {
@@ -3245,10 +3258,14 @@ export class WorkflowExecutor {
       canvas = await markOutputChanged(canvas);
 
       if (videoOrder) {
-        if (videoOrder.batch) {
+        const metadata = videoOrder.batch;
+        if (metadata) {
           videoOrder = { ...videoOrder, status: 'saved', take: { ...take, outputAssets: take.outputAssets?.slice(-1) } };
-          await recordVideoOrder(this.store, project.id, { ...videoOrder, batch: { ...videoOrder.batch!, awaitingDelivery: true } });
-        } else await recordVideoOrder(this.store, project.id, { ...videoOrder, status: 'saved', ...(this.store.mediaBatches && videoOrder.compatible?.protocol === 'sync-lipsync' && { take }) });
+          await recordVideoOrder(this.store, project.id, { ...videoOrder, batch: { ...metadata, awaitingDelivery: true } });
+        } else {
+          const sync = this.store.mediaBatches && videoOrder.compatible?.protocol === 'sync-lipsync';
+          await recordVideoOrder(this.store, project.id, { ...videoOrder, status: 'saved', ...(sync && { take }) });
+        }
       } else {
         savedTakeCost = 0;
         await recordCost(costUsd);
@@ -3256,6 +3273,7 @@ export class WorkflowExecutor {
 
       if (guarded) await receipt.finish();
       else if (priorPending) await receipt.clearIfPending(priorPending);
+      if (videoOrder?.batch) await recordVideoOrder(this.store, project.id, videoOrder);
       job = this.upsertJob({
         ...job,
         status: 'completed',
@@ -3283,7 +3301,6 @@ export class WorkflowExecutor {
         ...(finalOutcome !== 'success' && job.error ? { error: job.error } : {}),
       });
       videos?.set(nodeId, { count: (previous?.count ?? 0) + 1, fingerprint: fingerprint(finalNode), job });
-      if (videoOrder?.batch) await recordVideoOrder(this.store, project.id, videoOrder);
       return { node: finalNode, canvas, job };
     } catch (error) {
       const queueStopped = Boolean(

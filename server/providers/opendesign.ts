@@ -3351,9 +3351,10 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
       checkChargeAccount(cachedStatus?.status, activeAuth.workspaceId);
 
       const body = JSON.stringify(payload);
+      if (opts.videoBatch && !(activeAuth.userId || activeAuth.email)) throw new VideoRecoveryAccessError(403);
       const key = opts.videoBatch ? await opts.videoBatch.reserve({
         workspaceId: activeAuth.workspaceId, accountHash: videoAccountHash(activeAuth),
-      }, opts.model, body) : buildRetryIdempotencyKey(baseTaskKey, attempt);
+      }, opts.model, body).catch(error => { opts.onDispatchRejected?.(); throw error; }) : buildRetryIdempotencyKey(baseTaskKey, attempt);
       const postHeaders = {
         Authorization: `Bearer ${activeAuth.token}`,
         'Content-Type': 'application/json',

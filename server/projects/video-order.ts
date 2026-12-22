@@ -15,7 +15,9 @@ export function settleVideoOrder(project: ProjectMetadata, order: VideoOrder, de
     const Conflict = previous.compatible && previous.status === 'failed' ? FailedVideoOrderReplayError : Error;
     throw new Conflict(conflictMessage);
   }
-  if (order.batch && previous?.batch?.key && previous.batch.key !== order.batch.key) throw new Error('Video task already recorded.');
+  if (previous?.batch && order.batch && (previous.batch.key !== order.batch.key ||
+      previous.workspaceId !== order.workspaceId || previous.accountHash !== order.accountHash ||
+      (previous.taskId && previous.taskId !== order.taskId))) throw new Error('Video task already recorded.');
   if (previous?.status === 'saved' && previous.batch?.awaitingDelivery && order.status === 'saved') {
     delete previous.batch.awaitingDelivery;
     return 0;
