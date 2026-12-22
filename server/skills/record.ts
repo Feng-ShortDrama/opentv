@@ -8,12 +8,12 @@ import {
   type SkillInstallTargetInfo, type SkillCatalogEntry, type SkillOrigin, type SkillRecord,
 } from '../../shared/skill-catalog.ts';
 
-export function skillRecord(
+export async function skillRecord(
   targets: SkillInstallTargetInfo[],
   entry: SkillCatalogEntry,
   origin: SkillOrigin,
   disabledIds: Set<string>,
-): SkillRecord {
+): Promise<SkillRecord> {
   if (origin !== 'custom' && entry.author?.official === false) origin = 'community';
   const installedHosts = targets.filter(target =>
     existsSync(path.join(target.skillsDirectory, entry.id, 'SKILL.md'))).map(target => target.id);
@@ -30,27 +30,44 @@ export function skillRecord(
       ? `${standaloneApiPrefix}/skills/${encodeURIComponent(entry.id)}/asset?path=${encodeURIComponent(coverPath)}&v=${coverFile.sha256.slice(0, 12)}`
       : undefined;
 
-  return {
+  const record: SkillRecord = {
     ...entry,
     ...(coverPath ? { coverImage: coverPath } : {}),
     origin,
-    enabled: !disabledIds.has(entry.id) && (origin !== 'community' || installedHosts.length > 0),
+    enabled: !disabledIds.has(entry.id),
     installedHosts,
     resourceUri: buildSkillResourceUri(entry.resourceSlug),
     ...(coverUrl ? { coverUrl } : {}),
   };
+  if (origin === 'community') {
+    const approved = await inspectInstalls(record, targets);
+    record.enabled = approved && record.enabled;
+  }
+  return record;
 }
 
 export async function withUpdateState(skill: SkillRecord, targets: SkillInstallTargetInfo[]) {
+  if (skill.origin !== 'community') await inspectInstalls(skill, targets);
+  return skill;
+}
+
+async function inspectInstalls(skill: SkillRecord, targets: SkillInstallTargetInfo[]) {
+  let approved = false;
   for (const target of targets) {
     if (!skill.installedHosts.includes(target.id)) continue;
     const dir = path.join(target.skillsDirectory, skill.id);
     const marker = await inspectSkillTarget(dir);
-    if (!marker || typeof marker === 'string' || marker.managedBy !== OPENTV_INSTALLER_OWNER) continue;
+    if (!marker || typeof marker === 'string' || marker.managedBy !== OPENTV_INSTALLER_OWNER ||
+      (skill.origin === 'community' && marker.origin !== 'community')) {
+      if (skill.origin === 'community') skill.installedHosts = skill.installedHosts.filter(id => id !== target.id);
+      continue;
+    }
     if (marker.files && Object.keys(marker.files).length === skill.files.length &&
-      skill.files.every(file => marker.files?.[path.normalize(file.path)] === file.sha256)) continue;
-    skill.updateState = await hasLocalChanges(dir, marker) ? 'preserved' : 'available';
-    if (skill.updateState === 'preserved') break;
+      skill.files.every(file => marker.files?.[path.normalize(file.path)] === file.sha256)) {
+      approved = true;
+      continue;
+    }
+    if (skill.updateState !== 'preserved') skill.updateState = await hasLocalChanges(dir, marker) ? 'preserved' : 'available';
   }
-  return skill;
+  return approved;
 }

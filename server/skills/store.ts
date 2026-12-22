@@ -810,12 +810,12 @@ export class SkillStore {
     const seen = new Set<string>();
     for (const entry of bundle.manifest.skills) {
       seen.add(entry.id);
-      merged.push(this.toSkillRecord(entry, bundle.origin, disabledIds));
+      merged.push(await this.toSkillRecord(entry, bundle.origin, disabledIds));
     }
     for (const custom of customEntries) {
       if (seen.has(custom.id)) continue;
       seen.add(custom.id);
-      merged.push(this.toSkillRecord(custom, 'custom', disabledIds));
+      merged.push(await this.toSkillRecord(custom, 'custom', disabledIds));
     }
 
     return merged;
@@ -883,7 +883,7 @@ export class SkillStore {
     const official = bundle.manifest.skills.find(matchEntry);
     if (official) {
       return {
-        skill: this.toSkillRecord(official, bundle.origin, disabledIds),
+        skill: await this.toSkillRecord(official, bundle.origin, disabledIds),
         bundle,
       };
     }
@@ -891,7 +891,7 @@ export class SkillStore {
     const custom = customEntries.find(matchEntry);
     if (custom) {
       return {
-        skill: this.toSkillRecord(custom, 'custom', disabledIds),
+        skill: await this.toSkillRecord(custom, 'custom', disabledIds),
         bundle,
       };
     }
@@ -1236,7 +1236,7 @@ export class SkillStore {
                 host: hostId,
                 origin: item.skill.origin,
                 repoRoot: this.repoSkillsDir === path.join(skillResourcesRoot(), 'skills') ? REPO_ROOT : path.dirname(this.repoSkillsDir),
-                installHome: this.homeDir,
+                ...(item.skill.origin === 'official' ? { installHome: this.homeDir } : {}),
                 files: Object.fromEntries(item.files.map(f => [path.normalize(f.relPath), sha256Hex(f.bytes)])),
                 appVersion: this.env.OPENTV_APP_VERSION?.trim() || OPENTV_INSTALLER_APP_VERSION,
                 ...(item.skill.origin === 'custom' ? {} : {

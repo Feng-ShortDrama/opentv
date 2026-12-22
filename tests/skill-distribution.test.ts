@@ -127,6 +127,10 @@ test('offline previews include every file and only a named install writes commun
   assert.deepEqual(result.installedSkills.sort(), ids);
   const dir = path.join(result.skillsDirectory, id);
   await assert.rejects(readFile(path.join(dir, 'SKILL.md')), { code: 'ENOENT' });
+  await mkdir(dir);
+  await writeFile(path.join(dir, 'SKILL.md'), 'unrelated skill');
+  assert.equal((await store.getSkillDetail(id)).enabled, false);
+  await rm(dir, { recursive: true });
   await store.installSkillsToHost({ skillIds: [id] });
   assert.equal((await store.getSkillDetail(id)).enabled, true);
   const file = path.join(dir, 'SKILL.md');
@@ -142,6 +146,7 @@ test('offline previews include every file and only a named install writes commun
   await writeFile(archive, JSON.stringify(next));
   const upgraded = new SkillStore(options);
   assert.equal((await upgraded.getSkillDetail(id)).updateState, 'available');
+  assert.equal((await upgraded.listEnabledSkills()).some(s => s.id === id), false);
   await upgraded.installSkillsToHost();
   assert.equal(await readFile(file, 'utf8'), preview.markdown);
   await upgraded.installSkillsToHost({ skillIds: [id] });

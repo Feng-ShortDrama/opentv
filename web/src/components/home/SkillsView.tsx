@@ -254,7 +254,7 @@ export function SkillsView() {
       if (ok && detailSkill?.id === skill.id) {
         const refreshed = useSkillsStore.getState().skills.find((s) => s.id === skill.id);
         if (refreshed) {
-          setDetailSkill((prev) => (prev ? { ...prev, ...refreshed } : prev));
+          setDetailSkill((prev) => (prev?.id === refreshed.id ? { ...prev, ...refreshed, updateState: refreshed.updateState } : prev));
         }
       }
     } finally {
