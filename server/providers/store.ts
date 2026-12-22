@@ -1,5 +1,5 @@
 import { videoUpscaleProtocol } from '../../shared/video-upscale.ts';
-import { runwayModel, runwayVideoModel, runwayProviderId, runwayUrl, usesRunway, type UpscaleReview } from '../../shared/runway.ts';
+import { runwayModel, runwayVideoModel, runwayProviderId, runwayUrl, usesRunway } from '../../shared/runway.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
 import { validateVideoRequest, type VideoGenerationRequest } from './video-request.ts';
 export type { VideoGenerationRequest } from './video-request.ts';
@@ -187,30 +187,8 @@ export interface TextGenerationResult extends AtlasTextResponse {
   estimatedCostUsd: number;
 }
 
-export interface ImageGenerationRequest {
-  upscaleReview?: UpscaleReview;
-  beforeResume?: () => Promise<void>;
-  resolvedMask?: NodeModelValidationContext['resolvedMask'];
-  beforeDispatch?: () => Promise<void>;
-  requiredProviderId?: string;
-  model?: string;
-  providerId?: string;
-  prompt: string;
-  negativePrompt?: string;
-  aspectRatio?: string;
-  resolution?: string;
-  background?: 'auto' | 'opaque' | 'transparent';
-  outscale?: number;
-  mode?: string;
-  referenceImages?: Array<string | Buffer>;
-  consistencyImagePaths?: string[];
-  extraParams?: Record<string, unknown>;
-  saveToPath?: string;
-  idempotencyKey?: string;
-  onProgress?: (status: string) => void | Promise<void>;
-  onProgressUpdate?: (progress: number, message?: string) => void;
-  signal?: AbortSignal;
-}
+import type { ImageGenerationRequest } from './image-request.ts';
+export type { ImageGenerationRequest };
 
 export interface AudioGenerationRequest {
   beforeDispatch?: () => Promise<void>;
@@ -2713,6 +2691,15 @@ export class ProviderService {
   async generateImage(req: ImageGenerationRequest): Promise<MediaGenerationResult> {
     currentGeneration()?.move('prepare');
     req.signal?.throwIfAborted();
+    if (req.batchItem?.taskId) {
+      const model = req.batchItem.model ?? '';
+      const res = await generateOpenDesignImage({
+        batchItem: req.batchItem, model, prompt: '', signal: req.signal, ...await this.getOpenDesignScopeOptions(),
+      });
+      const outputs = await Promise.all(res.urls.map(url => downloadMediaOutput(url, { signal: req.signal })));
+      return { modelId: model, providerId: 'opendesign-account', predictionId: res.taskId,
+        estimatedCostUsd: res.actualCostUsd ?? computeEstimatedCostUsd(model, { count: outputs.length }), outputs };
+    }
     const { model, provider } = await this.resolveModel(req.model, 'image', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
       mode: req.mode,
@@ -2773,6 +2760,7 @@ export class ProviderService {
     if (provider.kind === 'opendesign-account') {
       const scope = await this.getOpenDesignScopeOptions();
       const res = await generateOpenDesignImage({
+        ...(req.batchItem && { batchItem: req.batchItem }),
         beforeDispatch: req.beforeDispatch,
         model: model.id,
         prompt: req.prompt,
@@ -3303,6 +3291,10 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
   };
   return {
     checksDispatch: true,
+    async isAccountImage(node: CanvasNode, signal?: AbortSignal) {
+      const binding = await service.resolveModel(node.data.model, 'image', node.data.providerId, signal, { mode: node.data.mode });
+      return binding.provider.kind === 'opendesign-account';
+    },
     preflightSyncVideo: preflightSyncVideo.bind(null, service),
     implicitVideoModel: implicitVideoModel.bind(null, service, buildUnavailableModelError),
     usesCompatibleVideo: (node: CanvasNode) => usesCompatibleVideo(service, node),
@@ -3555,6 +3547,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       let imgDirectProgress = false;
       const imgStartedAt = Date.now();
       const res = await service.generateImage({
+        ...(input.batchItem && { batchItem: input.batchItem }),
         upscaleReview: input.upscaleReview,
         beforeResume: input.beforeDispatch,
         beforeDispatch: input.beforeDispatch,

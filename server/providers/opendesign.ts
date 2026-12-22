@@ -2826,20 +2826,7 @@ export function buildOpenDesignImagePayload(
   };
 }
 
-export async function generateOpenDesignImage(opts: {
-  beforeDispatch?: () => Promise<void>;
-  onProgress?: (progress: number, message?: string) => void;
-  model: string;
-  prompt: string;
-  aspectRatio?: string;
-  resolution?: string;
-  background?: 'auto' | 'opaque' | 'transparent';
-  referenceImages?: Array<string | Buffer>;
-  idempotencyKey?: string;
-  workspaceId?: string;
-  workspaceByUser?: Record<string, string>;
-  signal?: AbortSignal;
-}): Promise<{ urls: string[]; taskId: string; actualCostUsd?: number; resolution?: string }> {
+export async function generateOpenDesignImage(opts: import('./image-request.ts').OpenDesignImageOptions): Promise<{ urls: string[]; taskId: string; actualCostUsd?: number; resolution?: string }> {
   const scopeOpts: GetAccountStatusOptions | undefined =
     opts.workspaceId || opts.workspaceByUser
       ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
@@ -2847,71 +2834,79 @@ export async function generateOpenDesignImage(opts: {
   const auth = await getOpenDesignBearer(scopeOpts, undefined, true);
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
-  const taskKey = opts.idempotencyKey?.trim() || randomUUID();
-  const headers = {
-    Authorization: `Bearer ${auth.token}`,
-    'Content-Type': 'application/json',
-    'Idempotency-Key': taskKey,
-    ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
-  };
+  const taskKey = opts.batchItem?.prepare({
+    accountHash: auth.userId || auth.email ? videoAccountHash(auth) : '', workspaceId: auth.workspaceId,
+  }, opts.model) ?? (opts.idempotencyKey?.trim() || randomUUID());
+  const existing = opts.batchItem?.taskId;
+  let resolution = opts.resolution;
+  const submit = async () => {
+    const headers = {
+      Authorization: `Bearer ${auth.token}`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': taskKey,
+      ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
+    };
 
-  const uploaded = opts.referenceImages?.length
-    ? await Promise.all(
-        opts.referenceImages.map((r, idx) =>
-          uploadOpenDesignReference(
-            auth.apiUrl,
-            auth.token,
-            r,
-            opts.signal,
-            taskKey,
-            `ref-${idx}`,
-            auth.workspaceId,
-            'image',
+    const uploaded = opts.batchItem?.uploaded ?? (opts.referenceImages?.length
+      ? await Promise.all(
+          opts.referenceImages.map((r, idx) =>
+            uploadOpenDesignReference(auth.apiUrl, auth.token, r, opts.signal, taskKey, `ref-${idx}`, auth.workspaceId, 'image'),
           ),
-        ),
-      )
-    : [];
+        )
+      : []);
 
-  const endpoint = uploaded.length > 0 ? '/api/v1/media/images/edits' : '/api/v1/media/images/generations';
-  const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
-  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
-  const payload = buildOpenDesignImagePayload(
-    {
-      modelId,
-      prompt: opts.prompt,
-      aspectRatio: opts.aspectRatio,
-      resolution: opts.resolution,
-      background: opts.background,
-      uploadedAssetIds: uploaded,
-    },
-    modelDesc,
-  );
+    const endpoint = uploaded.length > 0 ? '/api/v1/media/images/edits' : '/api/v1/media/images/generations';
+    const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
+    const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+    const payload = buildOpenDesignImagePayload(
+      {
+        modelId,
+        prompt: opts.prompt,
+        aspectRatio: opts.aspectRatio,
+        resolution: opts.resolution,
+        background: opts.background,
+        uploadedAssetIds: uploaded,
+      },
+      modelDesc,
+    );
 
-  currentGeneration()?.move('submit');
-  const { submitImageWithRecovery } = await import('./media-recovery.ts');
-  const submitRes = await submitImageWithRecovery(
-    `${auth.apiUrl}${endpoint}`, headers, JSON.stringify(payload),
-    async () => {
-      await opts.beforeDispatch?.();
-      checkChargeAccount(cachedStatus?.status, auth.workspaceId);
-    },
-    opts.signal, () => opts.onProgress?.(12, 'progress.retryImage'),
-  );
-  let imageTaskId: string | undefined;
-  if (!submitRes.ok) {
-    const errText = await submitRes.text().catch(() => '');
-    const parsed409 = submitRes.status === 409 ? parseUnknownRequestState(errText) : undefined;
-    if (parsed409?.isUnknownState && parsed409.taskId) {
-      imageTaskId = parsed409.taskId;
+    currentGeneration()?.move('submit');
+    const { submitImageWithRecovery } = await import('./media-recovery.ts');
+    const body = JSON.stringify(payload);
+    let retry = false;
+    const submitRes = await submitImageWithRecovery(
+      `${auth.apiUrl}${endpoint}`, headers, body,
+      async () => {
+        await opts.beforeDispatch?.();
+        checkChargeAccount(cachedStatus?.status, auth.workspaceId);
+        if (!retry) opts.batchItem?.dispatch(endpoint, body, uploaded);
+      },
+      opts.signal, () => {
+        retry = true;
+        opts.onProgress?.(12, 'progress.retryImage');
+      },
+    );
+    let imageTaskId: string | undefined;
+    if (!submitRes.ok) {
+      const errText = await submitRes.text().catch(() => '');
+      const parsed409 = submitRes.status === 409 ? parseUnknownRequestState(errText) : undefined;
+      if (parsed409?.isUnknownState && parsed409.taskId) {
+        imageTaskId = parsed409.taskId;
+      } else {
+        if ([400, 401, 402, 403, 413, 415, 422, 429].includes(submitRes.status)) opts.batchItem?.failed();
+        throw new OpenDesignMediaError('image', submitRes.status, errText, auth.workspaceId);
+      }
     } else {
-      throw new OpenDesignMediaError('image', submitRes.status, errText, auth.workspaceId);
+      const submitted = (await submitRes.json()) as { task_id?: string };
+      imageTaskId = submitted.task_id;
     }
-  } else {
-    const submitted = (await submitRes.json()) as { task_id?: string };
-    imageTaskId = submitted.task_id;
-  }
-  if (!imageTaskId) throw new Error('OpenDesign did not return task_id');
+    if (!imageTaskId) throw new Error('OpenDesign did not return task_id');
 
+    opts.batchItem?.accepted(imageTaskId);
+    resolution = payload.output?.resolution ?? payload.size;
+    return imageTaskId;
+  };
+  const imageTaskId = existing ?? await submit();
   currentGeneration()?.accepted(imageTaskId);
   opts.onProgress?.(18, 'progress.submitImage');
   const task = await pollOpenDesignTask(
@@ -2921,7 +2916,7 @@ export async function generateOpenDesignImage(opts: {
     opts.signal,
     auth.workspaceId,
     'image',
-    undefined,
+    opts.batchItem ? async () => opts.batchItem?.failed() : undefined,
     opts.onProgress,
   );
   const actualCostUsd = extractUpstreamCostUsd(task);
@@ -2935,7 +2930,7 @@ export async function generateOpenDesignImage(opts: {
   return {
     urls,
     taskId: imageTaskId,
-    resolution: payload.output?.resolution ?? payload.size,
+    resolution,
     ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
   };
 }
