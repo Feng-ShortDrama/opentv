@@ -138,3 +138,60 @@ test('two processes submit the same image node once', async t => {
   const { batch, posts } = await reopen();
   assert.deepEqual(posts, [batch.id + '-b0-r0']);
 });
+
+
+for (const phase of ['accepted-first', 'posted-first']) {
+  test('adaptation checks ' + phase + ' before using an earlier complete single image', async t => {
+    const { child, reopen } = await setup(t, 1, 'adaptation');
+    assert.deepEqual(await once(child('seed', 'node'), 'exit'), [0, null]);
+    const prior = await reopen();
+    assert.deepEqual(await once(child(phase, 'node'), 'exit'), [42, null]);
+    const interrupted = await reopen();
+    assert.deepEqual(interrupted.paths, prior.paths);
+    assert.equal(interrupted.posts.length, 2);
+    const known = phase === 'accepted-first';
+    assert.deepEqual(await once(child(known ? 'resume' : 'blocked'), 'exit'), [known ? 0 : 44, null]);
+    const result = await reopen();
+    assert.deepEqual(result.reconciled.at(-1), ['completed', 1, false]);
+    assert.deepEqual(result.posts, interrupted.posts);
+    assert.deepEqual(result.lookups, known ? [interrupted.posts[1]] : []);
+    assert.deepEqual(result.downstream, known ? [result.paths] : []);
+    if (known) assert.notDeepEqual(result.paths, prior.paths);
+  });
+}
+
+test('cancellation while saving the final file publishes the entire batch before settling', async t => {
+  const { child, reopen } = await setup(t, 4, 'adaptation');
+  assert.deepEqual(await once(child('cancel-final'), 'exit'), [46, null]);
+  const saved = await reopen();
+  assert.equal(saved.posts.length, 4);
+  const ids = saved.batch.items.map(item => {
+    assert.equal(item.status, 'saved');
+    assert.equal(item.outputs?.length, 1);
+    return item.outputs![0].id;
+  });
+  assert.deepEqual(saved.result.data.outputAssets?.map(ref => ref.id), ids);
+  assert.deepEqual(saved.result.data.takeHistory?.at(-1)?.outputAssets?.map(ref => ref.id), ids);
+  assert.deepEqual(await once(child('resume'), 'exit'), [0, null]);
+  const next = await reopen();
+  assert.deepEqual(next.reconciled.at(-1), ['completed', 4, false]);
+  assert.deepEqual(next.posts, saved.posts);
+  assert.deepEqual(next.lookups, []);
+  assert.deepEqual(next.downstream, [saved.paths]);
+});
+
+for (const route of ['mcp', 'guarded-workflow']) {
+  test(route + ' a full unchanged recovery completes both the original and current operations', async t => {
+    const { child, reopen } = await setup(t, 2, route);
+    assert.deepEqual(await once(child('accepted'), 'exit'), [42, null]);
+    assert.deepEqual(await once(child('resume', route, 'op-2'), 'exit'), [0, null]);
+    for (const operation of ['op-1', 'op-2']) {
+      assert.deepEqual(await once(child('duplicate', route, operation), 'exit'), [47, null]);
+    }
+    const result = await reopen();
+    assert.equal(result.posts.length, 2);
+    assert.deepEqual(result.lookups, [result.posts[1]]);
+    assert.deepEqual(result.downstream, [result.paths]);
+    assert.equal(result.paths?.length, 2);
+  });
+}

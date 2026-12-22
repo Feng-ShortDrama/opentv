@@ -467,4 +467,8 @@ test('account discovery sees the same edit mode and direct references as image d
     },
   });
   await assert.rejects(executor.runNode(project, canvas, 'edit'), /verified edit request/);
+  probe.mock.resetCalls();
+  const workflow = await executor.runWorkflow(project, canvas, { nodeIds: ['edit'], stopOnError: false });
+  assert.match(workflow.job.error!, /verified edit request/);
+  assert.deepEqual(probe.mock.calls[0].arguments[4], { mode: 'image-to-image', hasReferenceImages: true });
 });

@@ -76,6 +76,10 @@ function attached(node: CanvasNode, item: Item) {
   return node.data.takeHistory?.find(t => t.id === 'take-' + item.key)?.outputAssets;
 }
 
+function saved(batch: Batch) {
+  return batch.items.every(item => item.status === 'saved');
+}
+
 function unresolved(item: Item) {
   return item.status === 'submitted' || item.status === 'unknown';
 }
@@ -113,7 +117,7 @@ export function imageState(root: string, canvasId: string, node: CanvasNode) {
     // Preflight can proceed to the locked check, but never bypass an unknown submission.
     receiptJob: pending?.status === 'unknown' ? undefined : batch.jobId,
     // A reconciled canvas can look complete after only the first take was saved.
-    needsRun: batch.items.some(item => item.status !== 'saved') ||
+    needsRun: !saved(batch) ||
       Boolean(node.data.stale && batch.items.some(item => attached(node, item)?.length)),
     unknown: pending?.status === 'unknown',
   };
@@ -269,6 +273,8 @@ export class ImageBatch {
   }
 
   get completesRecovery() { return this.start + 1 === this.batch.total && !this.missingPrior; }
+
+  get saved() { return saved(this.batch); }
 
   get canRelease() { return !this.batch.items.some(unresolved); }
 

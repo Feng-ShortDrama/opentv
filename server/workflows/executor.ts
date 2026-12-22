@@ -40,7 +40,7 @@ import { applyImageScenarioToPrompt } from '../../shared/image-scenarios.ts';
 import {
   applyNodeOverrides,
   audioGenerationPrompt,
-  connectedImageAssets,
+  canvasMediaInputs, connectedImageAssets, getOrderedIncomingEntries,
   explicitFrameIssue,
   formatWorkflowValidationIssue,
   isWorkflowSource,
@@ -2362,7 +2362,7 @@ export class WorkflowExecutor {
           errorMessage: undefined,
           ...(options.frameReview || effectiveNode.data.adaptFrameReview
             ? { adaptFrameReview: options.frameReview } : {}),
-          stale: false,
+          stale: Boolean(batch && targetNode.data.stale),
           staleReason: undefined,
           staleSince: undefined,
         }, undefined, revision, runId);
@@ -2682,7 +2682,8 @@ export class WorkflowExecutor {
             await saveBatchTake({
               ...(aspectRatio !== undefined ? { aspectRatio } : {}),
               costUsd: res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { count: batchRefs.length }) : 0),
-              outputAssets: batchRefs,
+              // Cancellation bypasses the final take below. Keep the same complete selection on the canvas.
+              outputAssets: batch && batchIdx === batchCount - 1 ? savedRefs : batchRefs,
             });
             batch?.committed(canvas);
           }
@@ -3297,7 +3298,8 @@ export class WorkflowExecutor {
             batchWarning: warningCount > 1 && !isCancelled ? warning : undefined,
             videoOrderCheck: recovering && task && started && !isCancelled ? { orderId: recovering.order.id, jobId } : undefined,
             lastDurationMs: Date.now() - startMs,
-            stale: false, staleReason: undefined, staleSince: undefined,
+            stale: Boolean(batch && (changedImage || (targetNode.data.stale && !batch.saved))),
+            staleReason: undefined, staleSince: undefined,
           },
           started ? jobId : targetNode.data.lastJobId,
           revision,
@@ -3848,7 +3850,17 @@ export class WorkflowExecutor {
         for (const batch of batches) {
           for (const original of batch) {
             const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
-            if (!stopOnError && requested.type !== 'video') continue;
+            if (!stopOnError && requested.type !== 'video') {
+              if (images && requested.type === 'image') {
+                // Only predict the route. Input validation still belongs to this node, not its siblings.
+                const incoming = getOrderedIncomingEntries(initialCanvas, requested.id);
+                validationContexts.set(requested.id, {
+                  mode: requested.data.mode || normalizeImageMode(requested.data.mode, requested.data.model),
+                  hasReferenceImages: canvasMediaInputs(requested, incoming, planned).imageEntries.length > 0,
+                });
+              }
+              continue;
+            }
             if (imageStates.get(requested.id)?.lookup || restoreOnlyVideoOrder(project, initialCanvas, requested)) continue;
             const { node, requiredProviderId } = bindExecutionProvider(requested, options);
             const syncBinding = options.expectedVideoSpecs?.[node.id]?.syncBinding;
@@ -3999,6 +4011,7 @@ export class WorkflowExecutor {
             await this.setNodeStatus(project.id, initialCanvas.id, node.id, 'error', {
               batchWarning: 0, errorMessage: '上游节点未完成，已跳过。请先重试失败的上游节点。',
             }, undefined, revision, jobId);
+            imageReservations?.release(node.id);
           } else {
             ready.push(node);
           }
@@ -4116,6 +4129,7 @@ export class WorkflowExecutor {
             controller: childController,
             onParentAbort,
             onPreCancel: () => {
+              if (!entry.startedRun) imageReservations?.release(node.id);
               const isChildOnlyUserCancel =
                 this.cancelledJobs.has(childJobId) &&
                 !this.cancelledJobs.has(jobId) &&
@@ -4155,7 +4169,7 @@ export class WorkflowExecutor {
               batchWarning: recovering(node) ? node.data.batchWarning : undefined,
               errorMessage: undefined,
               errorCode: undefined,
-              stale: false,
+              stale: Boolean(imageStates.get(node.id)?.needsRun && node.data.stale),
               staleReason: undefined,
               staleSince: undefined,
             },

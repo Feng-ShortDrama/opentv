@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { ProjectStore } from '../server/projects/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
-import { imageLedger, readImageBatches } from '../server/workflows/image-batches.ts';
+import { imageLedger, readImageBatches, reserveImage } from '../server/workflows/image-batches.ts';
 import { makeValidPng } from './fixtures/media.ts';
 
 async function interrupted(t: TestContext, reason: string, workflow: boolean, count = 4) {
@@ -163,3 +163,88 @@ test('default-off adaptation all skips a completed stale image even after opt-in
   assert.equal(result.job.status, 'completed');
   assert.deepEqual(calls, ['downstream']);
 });
+
+
+for (const reason of ['cancelled', 'skipped']) {
+  test('a ' + reason + ' image releases its reservation while a sibling is still running', async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'image-reservations-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const store = new ProjectStore(root, {}, { OPENTV_MEDIA_BATCHES: '1' });
+    const { project, canvas } = await store.createProject({ name: 'locks' });
+    const skipped = reason === 'skipped';
+    for (const id of skipped ? ['source', 'broken', 'hold', 'target'] : ['hold', 'target']) {
+      await store.addNode(project.id, canvas.id, { id, type: 'image', data: {
+        prompt: id, model: 'fixture', providerId: id === 'target' ? 'opendesign-account' : 'custom',
+      } });
+    }
+    if (skipped) await store.updateCanvas(project.id, canvas.id, { edges: [
+      { id: 'ok', source: 'source', target: 'hold' }, { id: 'fail', source: 'broken', target: 'target' },
+    ] });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected provider'); };
+    const executor = new WorkflowExecutor(store, {
+      generateVideo: unexpected, generateText: unexpected, generateAudio: unexpected,
+      async generateImage({ prompt }) {
+        if (prompt === 'broken') throw new Error('unavailable');
+        if (prompt === 'hold') {
+          entered.resolve();
+          await release.promise;
+        }
+        assert.notEqual(prompt, 'target');
+        return { model: 'fixture', outputs: [{ buffer: makeValidPng(1), mimeType: 'image/png' }] };
+      },
+    });
+    const running = executor.runWorkflow(project.id, canvas.id, { all: true, stopOnError: false, concurrency: 1 });
+    try {
+      await Promise.race([entered.promise, running.then(() => assert.fail('sibling never started'))]);
+      const file = imageLedger(project.rootDir, canvas.id, 'target');
+      if (!skipped) {
+        assert.throws(() => reserveImage(file), /busy/);
+        const queued = executor.listJobs(project.id).find(job => job.nodeId === 'target' && job.status === 'queued');
+        assert.ok(queued && executor.cancelJob(queued.id));
+      }
+      reserveImage(file)();
+    } finally {
+      release.resolve();
+      await running;
+    }
+  });
+}
+
+for (const mode of ['regular', 'adaptation', 'guarded']) {
+  test('default-off all selection matches main after reconciliation in ' + mode, async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'image-selection-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const store = new ProjectStore(root, {}, {});
+    const { project, canvas } = await store.createProject({ name: 'selection', tags: mode === 'regular' ? [] : ['adaptation'] });
+    const ids = ['done', 'stale', 'interrupted', 'missing', 'ready'];
+    for (const id of ids) {
+      await store.addNode(project.id, canvas.id, { id, type: 'image', data: {
+        prompt: id, model: 'fixture', providerId: 'opendesign-account',
+      } });
+    }
+    const calls: string[] = [];
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected provider'); };
+    const executor = new WorkflowExecutor(store, {
+      generateVideo: unexpected, generateText: unexpected, generateAudio: unexpected,
+      async generateImage(input) {
+        calls.push(input.prompt);
+        return { model: 'fixture', outputs: [{ buffer: makeValidPng(1), mimeType: 'image/png' }] };
+      },
+    });
+    const seed = await executor.runNode(project.id, canvas.id, 'done');
+    const nodes = seed.canvas.nodes;
+    for (const node of nodes) {
+      if (node.id === 'ready') continue;
+      node.data.status = node.id === 'interrupted' ? 'running' : 'completed';
+      node.data.stale = node.id === 'stale';
+      if (node.id !== 'missing') node.data.outputAssets = seed.node.data.outputAssets;
+    }
+    await store.updateCanvas(project.id, canvas.id, { nodes });
+    await executor.reconcileCanvasExecutionState(await store.getCanvas(project.id, canvas.id));
+    calls.length = 0;
+    await executor.runWorkflow(project.id, canvas.id, { all: true, guarded: mode === 'guarded' });
+    assert.deepEqual(calls.sort(), mode === 'adaptation' ? ['missing', 'ready'] : ids.sort());
+  });
+}

@@ -16,7 +16,7 @@ const { signal } = controller;
 const record = (file: string, value: unknown) => appendFileSync(path.join(root, file), JSON.stringify(value) + '\n');
 
 function crash(point: string) {
-  if (phase === point && slot === 1) process.exit(42);
+  if ((phase === point && slot === 1) || (phase === point + '-first' && slot === 0)) process.exit(42);
 }
 
 const saveAsset = store.saveAssetBuffer.bind(store);
