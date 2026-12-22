@@ -4,7 +4,7 @@ import React, { useRef, useState } from 'react';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import type { NodeFailure } from '@shared/workflow-scope';
-import { failureGuide } from '@/i18n/workflow-failure';
+import { failureGuide, warningCount } from '@/i18n/workflow-failure';
 import { videoOrders } from '@/i18n/video-orders';
 import { useAppStore } from '@/store/useAppStore';
 import { displayNodeLabel } from '@/utils/nodeVisuals';
@@ -25,7 +25,7 @@ export function WorkflowFailures({ noticeRef }: { noticeRef: React.Ref<HTMLDivEl
       job.status === 'cancelled') return null;
   const groups = new Map<NodeFailure['reason'], string[]>();
   const queries = new Map<string, string>();
-  const warnings = new Map<string, number>();
+  const warnings = new Map<number, string[]>();
   const nodes = new Map(canvas.nodes.map(n => [n.id, n]));
   for (const { nodeId, reason, taskId, batchWarning } of job.nodeFailures) {
     const node = nodes.get(nodeId);
@@ -36,7 +36,12 @@ export function WorkflowFailures({ noticeRef }: { noticeRef: React.Ref<HTMLDivEl
       if (order?.status === 'saved' && node.data.status === 'completed') continue;
       if (order?.status === 'pending' || order?.status === 'succeeded') queries.set(order.id, label);
     }
-    if (batchWarning) warnings.set(nodeId, batchWarning);
+    if (batchWarning && (node.data.status === 'error' ? node.data.batchWarning : node.data.status === 'waiting')) {
+      const count = warningCount(node.data.batchCount);
+      const labels = warnings.get(count) ?? [];
+      labels.push(label);
+      warnings.set(count, labels);
+    }
     const ids = groups.get(reason) ?? [];
     ids.push(nodeId);
     groups.set(reason, ids);
@@ -55,8 +60,8 @@ export function WorkflowFailures({ noticeRef }: { noticeRef: React.Ref<HTMLDivEl
                 cursor.current.set(reason, index + 1);
               }}>{copy[reason]} ({ids.length})</Button>
             ))}
-            {[...warnings].map(([id, count]) => (
-              <span key={id} className="otv-batch-warning">{displayNodeLabel(nodes.get(id)!.data) || id} · {copy.batch(count)}</span>
+            {[...warnings].map(([count, labels]) => (
+              <span key={count} className="otv-batch-warning">{labels.join(', ')} · {copy.batch(count)}</span>
             ))}
             {[...queries].map(([id, label]) => (
               <Button key={id} type="button" size="xs" variant="secondary" disabled={checking} onClick={async () => {

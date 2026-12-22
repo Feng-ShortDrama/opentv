@@ -1,4 +1,4 @@
-import { failureGuide } from '@/i18n/workflow-failure';
+import { failureGuide, warningCount } from '@/i18n/workflow-failure';
 import { editRecoveryId } from '../editRecovery';
 import { LoginButton } from '../../common/LoginButton';
 import { mediaLimitMessage, sanitizeUserErrorMessage } from '@shared/media-limit';
@@ -128,7 +128,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isBusy = isActive || isQueued;
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
-  const batchWarning = isError && data.batchWarning;
+  const batchWarning = isError && data.batchWarning && warningCount(data.batchCount);
   const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
   const isVideoDownloadFailure = isOpenDesignVideoDownloadError(data.errorMessage);
   const errorHookId = nodeErrorHookId(data.errorCode, isVideoDownloadFailure);
@@ -492,7 +492,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               ? errorMessage
               : mediaLimitErr ??
                 formatUserError(errorMessage || errorSummary, locale, {
-                  errorCode: data.errorCode,
+                  errorCode: data.errorCode, batchWarning: !!batchWarning,
                   context: 'node',
                 });
         return (

@@ -243,6 +243,7 @@ export async function runNode(
     nodeId,
     {
       status: optimisticStatus,
+      batchWarning: undefined,
       errorMessage: undefined,
       errorCode: undefined,
       stale: false,
@@ -314,6 +315,7 @@ export async function runNode(
         {
           status: prevStatus === 'running' || prevStatus === 'queued' ? fallbackIdle : prevStatus,
           errorMessage: prevErrorMessage,
+          batchWarning: targetNode?.data.batchWarning,
           errorCode: prevErrorCode,
           stale: prevStale,
           staleReason: prevStaleReason,
@@ -456,6 +458,7 @@ export async function runWorkflow(
     string,
     {
       status: CanvasNodeData['status'];
+      batchWarning?: number;
       errorMessage?: string;
       errorCode?: CanvasNodeData['errorCode'];
     }
@@ -474,6 +477,7 @@ export async function runWorkflow(
         clearedErrorSnapshots.set(n.id, {
           status: n.data.status,
           errorMessage: n.data.errorMessage,
+          batchWarning: n.data.batchWarning,
           errorCode: n.data.errorCode,
         });
         const restoredStatus =
@@ -487,6 +491,7 @@ export async function runWorkflow(
           data: {
             ...n.data,
             status: restoredStatus,
+            batchWarning: undefined,
             errorMessage: undefined,
             errorCode: undefined,
           },
@@ -522,6 +527,7 @@ export async function runWorkflow(
           data: {
             ...n.data,
             status: snap.status,
+            batchWarning: snap.batchWarning,
             errorMessage: snap.errorMessage,
             errorCode: snap.errorCode,
           },

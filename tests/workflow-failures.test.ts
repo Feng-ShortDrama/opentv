@@ -6,7 +6,9 @@ import { test, type TestContext } from 'node:test';
 import { NodeValidationError } from '../shared/node-validation.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
-import { OpenDesignMediaError, VideoSubmissionUnknownError } from '../server/providers/opendesign.ts';
+import { createOpenDesignTaskFailureError, OpenDesignMediaError, VideoSubmissionUnknownError } from '../server/providers/opendesign.ts';
+import { formatUserError } from '../web/src/utils/errorDisplay.ts';
+import { canvasFixture, loadUi } from './helpers/agent-context-fixture.ts';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
 async function fixture(t: TestContext, type: 'image' | 'video', batchCount = 1) {
@@ -70,7 +72,7 @@ for (const outcome of ['failed', 'rejected', 'timeout'] as const) test('video or
   const job = await run();
   const node = (await store.getCanvas(...ids)).nodes[0];
   if (outcome === 'rejected') assert.equal(node.data.errorCode, 'input_image_rejected');
-  assert.equal(job.nodeFailures?.[0].reason, 'order');
+  assert.equal(job.nodeFailures?.[0].reason, outcome === 'timeout' ? 'order' : outcome === 'rejected' ? 'policy' : 'other');
   assert.equal(job.nodeFailures?.[0].taskId, 'task');
 });
 
@@ -174,4 +176,86 @@ test('late running saves retain the server charge decision after the job expires
   const [merged] = executor.mergeClientCanvasNodes(current, incoming);
   assert.equal(merged.data.status, 'error');
   assert.equal(merged.data.batchWarning, 0);
+});
+
+for (const [code, reason, cost, warning] of [
+  ['input_image_rejected', 'policy', undefined, 0],
+  ['insufficient_balance', 'balance', 0, 0],
+  ['input_image_rejected', 'policy', 0.1, 2],
+  ['internal_error', 'other', undefined, 2],
+] as const) test(`poll failure ${code} with actual cost ${cost}`, async t => {
+  const { store, ids, providers, run } = await fixture(t, 'video', 2);
+  let calls = 0;
+  providers.generateVideo = async input => {
+    calls++;
+    const receipt = { taskId: 'polled', accountHash: 'fixture', modelId: 'video' };
+    await input.onReceipt!({ ...receipt, status: 'pending' });
+    await input.onReceipt!({ ...receipt, status: 'failed', actualCostUsd: cost });
+    throw createOpenDesignTaskFailureError('video', 'failed', { code });
+  };
+  const job = await run();
+  assert.equal(calls, 1);
+  assert.equal((await store.getCanvas(...ids)).nodes[0].data.batchWarning, warning);
+  assert.equal(job.nodeFailures?.[0].batchWarning, warning);
+  assert.equal(job.nodeFailures?.[0].reason, reason);
+});
+
+test('saving a superseded take preserves the current failure and charge warning', async t => {
+  const { store, ids, providers, executor } = await fixture(t, 'video', 2);
+  await store.updateNode(...ids, 'shot', { data: { status: 'error', lastJobId: 'new', batchWarning: 2 } });
+  await store.addProjectCost(ids[0], 0, { id: 'old', taskId: 'old', canvasId: ids[1], nodeId: 'shot',
+    accountHash: 'fixture', status: 'pending', supersededBy: 'new',
+    take: { id: 'take', createdAt: 'now', prompt: 'Train', mode: 'text-to-video' } });
+  providers.recoverVideo = async () => VALID_MP4_BUFFER;
+  await executor.recoverVideoOrder(ids[0], 'old');
+  const { data } = (await store.getCanvas(...ids)).nodes[0];
+  assert.equal(data.takeHistory?.length, 1);
+  assert.equal(data.status, 'error');
+  assert.equal(data.batchWarning, 2);
+});
+
+test('downstream batch warnings clear while the first level runs', async t => {
+  const { store, ids, providers, executor } = await fixture(t, 'image');
+  await store.addNode(...ids, { id: 'next', type: 'image', data: { prompt: 'Next', mode: 'image-to-image' } });
+  await store.updateNode(...ids, 'next', { data: { status: 'error', errorMessage: 'timeout', batchWarning: 2 } });
+  await store.updateCanvas(...ids, { edges: [{ id: 'e', source: 'shot', target: 'next' }] });
+  let warning: number | undefined = -1;
+  providers.generateImage = async () => {
+    warning = (await store.getCanvas(...ids)).nodes.find(n => n.id === 'next')!.data.batchWarning;
+    throw new Error('stop');
+  };
+  await assert.rejects(executor.runWorkflow(...ids, { all: true }));
+  assert.equal(warning, undefined);
+});
+
+for (const scope of ['node', 'workflow']) test(scope + ' clears the warning optimistically and restores it on validation failure', async t => {
+  const { store, api, ApiError } = await loadUi(t);
+  const shot = { id: 'shot', type: 'image', position: { x: 0, y: 0 }, data: {
+    label: 'Shot', nodeType: 'image', prompt: 'Train', status: 'error', mode: 'text-to-image', batchCount: 2,
+    errorMessage: 'Network timeout', batchWarning: 2, model: 'local/minimax-h3-image', providerId: 'local-minimax-h3',
+  } };
+  store.setState({ activeProjectId: 'p', activeCanvasId: 'a', projects: [{ id: 'p' }], pushToast: () => {},
+    canvases: { 'p:a': { ...canvasFixture(), nodes: [shot] } } });
+  const data = () => store.getState().canvases['p:a'].nodes[0].data;
+  let warning: number | undefined = -1;
+  api.saveCanvas = async (_: string, doc: unknown) => doc;
+  api.runNode = api.runWorkflow = async () => {
+    warning = data().batchWarning;
+    throw new ApiError('Missing input', 400, { code: 'node_validation_error' });
+  };
+  if (scope === 'node') await store.getState().runNode('shot');
+  else await store.getState().runWorkflow({ all: true });
+  assert.equal(warning, undefined);
+  assert.equal(data().batchWarning, 2);
+  assert.equal(data().status, 'error');
+});
+
+test('upstream skips are localized and ordinary timeout guidance stays intact', () => {
+  const skipped = '上游节点未完成，已跳过。请先重试失败的上游节点。';
+  assert.equal(formatUserError(skipped, 'zh-CN'), skipped);
+  assert.match(formatUserError(skipped, 'en-US'), /upstream node/i);
+  assert.match(formatUserError(skipped, 'ja-JP'), /上流/);
+  assert.match(formatUserError(skipped, 'ko-KR'), /노드/);
+  assert.match(formatUserError('timeout', 'zh-CN'), /请点击重试/);
+  assert.match(formatUserError('timeout', 'en-US'), /Please try again/);
 });

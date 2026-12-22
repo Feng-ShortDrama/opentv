@@ -22,3 +22,15 @@ function hasNodeOutput(node: CanvasNode): boolean {
 export function settledIdleStatus(node: CanvasNode): NodeStatus {
   return hasNodeOutput(node) ? 'completed' : 'idle';
 }
+
+export function staleErrorUpdates(nodes: CanvasNode[], planned: (id: string) => boolean) {
+  const updates = new Map<string, { status: (node: CanvasNode) => NodeStatus; extra: Partial<CanvasNodeData> }>();
+  for (const { id, data } of nodes) {
+    if (!planned(id) || !(data.status === 'error' || data.errorMessage || data.errorCode)) continue;
+    updates.set(id, {
+      status: node => node.data.status === 'error' ? settledIdleStatus(node) : node.data.status,
+      extra: { errorMessage: undefined },
+    });
+  }
+  return updates;
+}

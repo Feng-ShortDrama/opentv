@@ -34,5 +34,6 @@ export class VideoOrderConfirmationError extends NodeValidationError {
 
 export function nodeFailure(node: CanvasNode, error: unknown, child?: WorkflowJob): NodeFailure {
   const taskId = error instanceof VideoOrderConfirmationError ? error.taskId : child?.videoTask?.taskId;
-  return { nodeId: node.id, jobId: child?.id, reason: reason(error, taskId), taskId, batchWarning: child?.batchWarning };
+  const settled = child?.videoTask?.status === 'failed' && !(error instanceof VideoOrderConfirmationError);
+  return { nodeId: node.id, jobId: child?.id, reason: reason(error, settled ? undefined : taskId), taskId, batchWarning: child?.batchWarning };
 }

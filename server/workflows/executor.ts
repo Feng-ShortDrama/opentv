@@ -1,5 +1,5 @@
 import { nodeFailure, VideoOrderConfirmationError } from './failure-summary.ts';
-import { classifyNodeStatusPatch, settledIdleStatus } from './node-status.ts';
+import { classifyNodeStatusPatch, settledIdleStatus, staleErrorUpdates } from './node-status.ts';
 import { inputImageMessage, inputImageCode } from '../../shared/content-policy.ts';
 import { imageInputSnapshot, sameImageInputs } from '../../shared/rejected-image.ts';
 import type { ReferenceReview } from '../../shared/video-references.ts';
@@ -1002,7 +1002,7 @@ export class WorkflowExecutor {
                 data: {
                   ...existing.data,
                   status: nextStatus,
-                  errorCode: undefined,
+                  errorCode: undefined, batchWarning: undefined,
                   ...(spec.extra ?? {}),
                 },
               };
@@ -2069,10 +2069,11 @@ export class WorkflowExecutor {
       await this.recordVideoOrder(projectId, order);
     }, signal);
     if (!buffer && order.status === 'failed') {
-      const canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'error', {
+      const canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'error', existing => ({
+        batchWarning: existing.data.batchWarning,
         ...(failureMessage === inputImageCode && { errorCode: inputImageCode, rejectedImage: order.imageInputs }),
         errorMessage: failureMessage === inputImageCode ? inputImageMessage : failureMessage ?? `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
-      }, order.jobId ?? order.id, revision);
+      }), order.jobId ?? order.id, revision);
       return { status: order.status, canvas, code: failureMessage === inputImageCode ? inputImageCode : undefined };
     }
     if (!buffer) return { status: order.status, waitTimedOut: order.waitTimedOut };
@@ -2089,7 +2090,7 @@ export class WorkflowExecutor {
       // A superseded order adds a version without replacing the active order or its settings.
       canvas = order.supersededBy
         ? await this.setNodeStatus(projectId, canvasId, nodeId, existing => existing.data.status ?? 'idle',
-          { takeHistory, errorCode: node.data.errorCode }, undefined, revision)
+          existing => ({ takeHistory, errorCode: existing.data.errorCode, batchWarning: existing.data.batchWarning }), undefined, revision)
         : await this.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
           ...(!order.compatible?.protocol.endsWith('-upscale') && durationSec !== undefined ? { durationSec } : {}),
           ...(resolution !== undefined ? { resolution } : {}),
@@ -2384,6 +2385,7 @@ export class WorkflowExecutor {
           const { taskId, workspaceId, status, actualCostUsd } = order;
           job = this.upsertJob({ ...job, videoTask: { taskId, workspaceId, status, actualCostUsd } });
           const result = await this.restoreVideoOrder(latest, order, revision, controller.signal);
+          if (result.status === 'failed') job = { ...job, videoTask: { taskId, workspaceId, status: 'failed', actualCostUsd: order.actualCostUsd } };
           if (result.code === inputImageCode) {
             if (!switched || guarded || order.compatible) {
               throw new OpenDesignMediaError('video', 200, inputImageMessage, undefined, undefined, 'poll');
@@ -3338,7 +3340,10 @@ export class WorkflowExecutor {
       if (claimed && !priorDispatch && !priorVideoTake && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }
-      const possibleCharge = succeededCount > 0 || costUsd !== undefined || !!videoOrder || recovering || (dispatched && !rejected);
+      const task = job.videoTask;
+      const refused = task?.status === 'failed' && !task.actualCostUsd &&
+        (imageRejection || (error instanceof OpenDesignMediaError && error.status === 402));
+      const possibleCharge = succeededCount > 0 || costUsd !== undefined || recovering || (!refused && (!!videoOrder || (dispatched && !rejected)));
       const warning = requestedCount > 1 && !isCancelled && possibleCharge ? requestedCount : 0;
       // A digest match can reject a reimport before a new job owns the node.
       const refreshImage = imageRejection && !isCancelled && !recovering && imageInputs;
@@ -4024,20 +4029,8 @@ export class WorkflowExecutor {
       // nodes never display stale red borders or error strips while earlier nodes run.
       const allPlannedIds = new Set(levels.flat().map((n) => n.id));
       const latestAtStart = await this.store.getCanvas(project.id, initialCanvas.id);
-      const staleErrorClearMap = new Map<
-        string,
-        { status: (existing: CanvasNode) => NodeStatus; extra: Partial<CanvasNode['data']> }
-      >();
-      for (const n of latestAtStart.nodes) {
-        if (!allPlannedIds.has(n.id)) continue;
-        if (this.activeNodeJobs.has(this.nodeExecutionKey(project.id, initialCanvas.id, n.id))) continue;
-        if (n.data.status === 'error' || n.data.errorMessage || n.data.errorCode) {
-          staleErrorClearMap.set(n.id, {
-            status: (existing) => (existing.data.status === 'error' ? settledIdleStatus(existing) : existing.data.status),
-            extra: { errorMessage: undefined, errorCode: undefined },
-          });
-        }
-      }
+      const staleErrorClearMap = staleErrorUpdates(latestAtStart.nodes, id =>
+        allPlannedIds.has(id) && !this.activeNodeJobs.has(this.nodeExecutionKey(project.id, initialCanvas.id, id)));
       if (staleErrorClearMap.size > 0) {
         await this.setNodesTransientStatus(project.id, initialCanvas.id, staleErrorClearMap, revision, jobId);
       }

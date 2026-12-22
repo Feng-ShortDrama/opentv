@@ -1,5 +1,5 @@
 import { byok } from '../i18n/byok.ts';
-import { localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
+import { failureGuide, localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
 import { localImageMessage } from '../i18n/local-image.ts';
 import { extractRequiredCredits, localH3WeightMessage, requiredCreditsLabel } from '../../../shared/media-limit.ts';
 import { scultaSetup } from '../i18n/sculta-setup.ts';
@@ -40,6 +40,7 @@ export type UserErrorCode =
   | 'video_concurrency_limit_exceeded';
 
 export interface FormatUserErrorOptions {
+  batchWarning?: boolean;
   errorCode?: UserErrorCode;
   context?: 'node' | 'agent' | 'toast' | 'general';
 }
@@ -350,6 +351,7 @@ export function formatUserError(
 
   // 8. Timeout
   if (/timed\s*out|timeout\b|AbortError/i.test(raw)) {
+    if (opts?.batchWarning) return failureGuide[locale].timeout;
     return isZh
       ? '生成超时，请点击重试（未生成结果不会扣费）'
       : 'Generation timed out. Please try again (incomplete runs are not charged).';
