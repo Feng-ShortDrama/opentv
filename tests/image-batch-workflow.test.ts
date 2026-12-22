@@ -8,14 +8,14 @@ import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { imageLedger, readImageBatches } from '../server/workflows/image-batches.ts';
 import { makeValidPng } from './fixtures/media.ts';
 
-async function interrupted(t: TestContext, reason: string, workflow: boolean) {
+async function interrupted(t: TestContext, reason: string, workflow: boolean, count = 4) {
   const dir = await mkdtemp(path.join(tmpdir(), 'image-batch-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = new ProjectStore(dir, {}, { OPENTV_MEDIA_BATCHES: '1' });
   const { project, canvas } = await store.createProject({ name: 'partial' });
   const args = [project.id, canvas.id, 'shot'] as const;
   await store.addNode(project.id, canvas.id, { id: 'shot', type: 'image',
-    data: { label: 'shot', prompt: 'original', model: 'fixture', providerId: 'opendesign-account', batchCount: 4 } });
+    data: { label: 'shot', prompt: 'original', model: 'fixture', providerId: 'opendesign-account', batchCount: count } });
   if (workflow) {
     await store.addNode(project.id, canvas.id, { id: 'next', type: 'image',
       data: { label: 'next', prompt: 'downstream', model: 'fixture', mode: 'image-to-image', providerId: 'custom' } });
@@ -37,6 +37,10 @@ async function interrupted(t: TestContext, reason: string, workflow: boolean) {
         downstream.push(imagePaths!);
       } else {
         assert.ok(batchItem);
+        if (reason === 'before prepare' && interrupt && keys.length === 1) {
+          interrupt = false;
+          throw new Error(reason);
+        }
         const key = batchItem.prepare({ accountHash: 'member' }, 'fixture');
         if (interrupt && keys.length === 1) {
           interrupt = false;
@@ -54,13 +58,14 @@ async function interrupted(t: TestContext, reason: string, workflow: boolean) {
       return { model: 'fixture', costUsd: 0.25, outputs: [{ buffer: makeValidPng(keys.length), mimeType: 'image/png' }] };
     },
   });
-  await assert.rejects(executor.runNode(...args, { signal: controller.signal }));
+  const options = reason === 'before prepare' ? { externalMcp: true, guarded: true, idempotencyKey: 'operation' } : {};
+  await assert.rejects(executor.runNode(...args, { ...options, signal: controller.signal }));
   const [first] = readImageBatches(file);
   assert.equal(first.items[0].status, 'saved');
   assert.equal(first.items[1].status, reason === 'accepted' ? 'submitted' : 'unsubmitted');
   const read = async () => (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === 'shot')!.data;
   const runWorkflow = () => executor.runWorkflow(project.id, canvas.id, { all: true });
-  return { keys, first, downstream, read, runWorkflow, run: () => executor.runNode(...args),
+  return { keys, first, downstream, read, runWorkflow, store, args, run: () => executor.runNode(...args, options),
     edit: () => store.updateNode(...args, { data: { prompt: 'changed' } }) };
 }
 
@@ -88,7 +93,7 @@ for (const reason of ['upload failed', 'accepted']) {
     const { keys, downstream, read, runWorkflow } = await interrupted(t, reason, true);
     if (reason === 'accepted') {
       await assert.rejects(runWorkflow(), /restored/);
-      assert.deepEqual(downstream, []);
+      assert.equal(downstream.length, 0);
       assert.equal(keys.length, 2);
     }
     await runWorkflow();
@@ -98,3 +103,63 @@ for (const reason of ['upload failed', 'accepted']) {
     assert.equal(downstream[0].length, 4);
   });
 }
+
+test('external MCP retries the same batch after image two fails before prepare', async t => {
+  const { run, keys, first } = await interrupted(t, 'before prepare', false);
+  const result = await run();
+  assert.deepEqual(keys, first.items.map(item => item.key));
+  assert.equal(result.node.data.outputAssets?.length, 4);
+  await assert.rejects(run(), /already/);
+});
+
+for (const edited of [true, false]) {
+  test('adaptation all reruns a recovered ' + (edited ? 'edited' : 'partial') + ' batch before downstream', async t => {
+    const { keys, downstream, read, runWorkflow, edit, store, args } = await interrupted(t, 'accepted', true);
+    await store.updateProject(args[0], { tags: ['adaptation'] });
+    if (edited) await edit();
+    const restored = await runWorkflow();
+    assert.equal(restored.job.status, 'error');
+    assert.equal((await read()).stale, true);
+    assert.equal(downstream.length, 0);
+    assert.equal(keys.length, 2);
+    const complete = await runWorkflow();
+    assert.equal(complete.job.status, 'completed');
+    assert.equal(keys.length, edited ? 6 : 4);
+    assert.equal((await read()).stale, false);
+    assert.deepEqual(downstream.map(paths => paths.length), [4]);
+  });
+}
+
+test('recovering the last image with a missing earlier take never publishes a complete batch', async t => {
+  const { keys, downstream, read, runWorkflow, store, args } = await interrupted(t, 'accepted', true, 2);
+  const canvas = await store.getCanvas(args[0], args[1]);
+  canvas.nodes.find(n => n.id === 'shot')!.data.takeHistory = [];
+  await store.updateCanvas(args[0], args[1], { nodes: canvas.nodes });
+  await assert.rejects(runWorkflow(), /restored/);
+  const result = await read();
+  assert.equal(result.stale, true);
+  assert.equal(result.outputAssets?.length, 1);
+  assert.equal(keys.length, 2);
+  assert.equal(downstream.length, 0);
+});
+
+test('default-off adaptation all skips a completed stale image even after opt-in recovery', async t => {
+  const { store, args, run, read } = await interrupted(t, 'accepted', true);
+  await store.updateProject(args[0], { tags: ['adaptation'] });
+  await run();
+  assert.equal((await read()).stale, true);
+  const project = await store.getProject(args[0]);
+  const disabled = new ProjectStore(path.dirname(project.rootDir), {}, {});
+  const calls: string[] = [];
+  const unexpected = async (): Promise<never> => { throw new Error('Unexpected provider'); };
+  const executor = new WorkflowExecutor(disabled, {
+    generateText: unexpected, generateVideo: unexpected, generateAudio: unexpected,
+    async generateImage({ prompt }) {
+      calls.push(prompt);
+      return { model: 'fixture', outputs: [{ buffer: makeValidPng(4), mimeType: 'image/png' }] };
+    },
+  });
+  const result = await executor.runWorkflow(args[0], args[1], { all: true });
+  assert.equal(result.job.status, 'completed');
+  assert.deepEqual(calls, ['downstream']);
+});

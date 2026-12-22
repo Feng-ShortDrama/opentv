@@ -4,8 +4,9 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { applyNodeOverrides } from '../../shared/node-validation.ts';
 import type { AssetRef, CanvasDocument, CanvasNode } from '../../shared/types.ts';
+import type { ExecutionReceipt } from './execution-guard.ts';
 import type { ProviderGatewayLike, RunWorkflowOptions } from './executor.ts';
-import { bindExecutionProvider } from './execution-provider.ts';
+import { bindExecutionProvider, type NodeModelValidationContext } from './execution-provider.ts';
 
 type Scope = { accountHash: string; workspaceId?: string };
 type Attempt = {
@@ -45,8 +46,9 @@ export function reserveImage(file: string) {
   return () => { if (guard.isOpen) guard.close(); };
 }
 
-function withLedger<T>(file: string, readOnly: boolean, run: (db: DatabaseSync) => T) {
-  const db = new DatabaseSync(file, { readOnly });
+function withLedger<T>(file: string, run: (db: DatabaseSync) => T) {
+  // Even a SELECT must be able to roll back a hot journal after a process crash.
+  const db = new DatabaseSync(file);
   try {
     db.exec('PRAGMA busy_timeout=5000');
     return run(db);
@@ -55,7 +57,7 @@ function withLedger<T>(file: string, readOnly: boolean, run: (db: DatabaseSync) 
 
 export function readImageBatches(file: string, latest = false): Batch[] {
   if (!statSync(file, { throwIfNoEntry: false })?.size) return [];
-  return withLedger(file, true, db => {
+  return withLedger(file, db => {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='batches'").get()) return [];
     return db.prepare('SELECT data FROM batches ORDER BY rowid DESC' + (latest ? ' LIMIT 1' : ''))
       .all().map(row => JSON.parse(String(row.data)));
@@ -63,7 +65,7 @@ export function readImageBatches(file: string, latest = false): Batch[] {
 }
 
 function save(file: string, batch: Batch) {
-  withLedger(file, false, db => {
+  withLedger(file, db => {
     db.exec('PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
     db.prepare('INSERT INTO batches VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data')
       .run(batch.id, JSON.stringify(batch));
@@ -74,11 +76,15 @@ function attached(node: CanvasNode, item: Item) {
   return node.data.takeHistory?.find(t => t.id === 'take-' + item.key)?.outputAssets;
 }
 
+function unresolved(item: Item) {
+  return item.status === 'submitted' || item.status === 'unknown';
+}
+
 function reconcile(file: string, node: CanvasNode, locked = false) {
   const [last] = readImageBatches(file, true);
   if (!last) return;
   for (const item of last.items) {
-    if (item.status !== 'submitted' && item.status !== 'unknown') continue;
+    if (!unresolved(item)) continue;
     const assets = attached(node, item);
     if (assets?.length) {
       markSaved(last, item, assets);
@@ -97,18 +103,44 @@ function markSaved(batch: Batch, item: Item, assets: AssetRef[]) {
   }
 }
 
-export function pendingImage(root: string, canvasId: string, node: CanvasNode) {
+export function imageState(root: string, canvasId: string, node: CanvasNode) {
   if (node.type !== 'image') return;
-  const last = reconcile(imageLedger(root, canvasId, node.id), node);
-  if (last?.items.some(i => i.status === 'submitted')) return last;
+  const batch = reconcile(imageLedger(root, canvasId, node.id), node);
+  if (!batch) return;
+  const pending = batch.items.find(unresolved);
+  return {
+    lookup: pending?.status === 'submitted' ? batch : undefined,
+    // Preflight can proceed to the locked check, but never bypass an unknown submission.
+    receiptJob: pending?.status === 'unknown' ? undefined : batch.jobId,
+    attached: batch.items.some(item => attached(node, item)?.length),
+  };
 }
 
-export async function accountImage(gateway: ProviderGatewayLike, node: CanvasNode, required?: string, signal?: AbortSignal) {
+// Only while holding the node reservation. A crash may precede removal of the matching MCP marker.
+export async function settleImageReceipt(file: string, node: CanvasNode, receipt: ExecutionReceipt) {
+  const owner = await receipt.pendingJob();
+  if (!owner) return;
+  const last = reconcile(file, node, true);
+  if (last?.jobId !== owner || last.items.some(unresolved)) return;
+  const complete = last.items.every(i => i.status === 'saved' && attached(node, i)?.length);
+  await receipt.finishRecovered(owner, complete ? last.operation : undefined);
+}
+
+export async function accountImage(gateway: ProviderGatewayLike, node: CanvasNode, required?: string, signal?: AbortSignal,
+  context?: NodeModelValidationContext) {
   if (node.type !== 'image') return false;
   if (required) return required === 'opendesign-account';
   if (node.data.providerId === 'opendesign-account' || node.data.providerId === 'opendesign') return true;
-  if (node.data.providerId && node.data.providerId !== 'atlascloud' && !node.data.model?.trim().startsWith('opendesign:')) return false;
-  return gateway.isAccountImage?.(node, signal) ?? false;
+  if (node.data.providerId && node.data.providerId !== 'atlascloud') return false;
+  if (node.data.model?.trim().startsWith('opendesign:')) return true;
+  try {
+    return await gateway.isAccountImage?.(node, signal, context) ?? false;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof Error && error.name === 'AbortError') throw error;
+    // Discovery is advisory. The actual dispatch reports model errors and requires a batch for account images.
+    return false;
+  }
 }
 
 export function checkImageOwner(node: CanvasNode, canvas: CanvasDocument) {
@@ -123,12 +155,14 @@ export function checkImageOwner(node: CanvasNode, canvas: CanvasDocument) {
 export class ImageReservations {
   private readonly held = new Map<string, () => void>();
 
-  async claim(root: string, canvas: CanvasDocument, nodes: CanvasNode[], options: RunWorkflowOptions, gateway: ProviderGatewayLike) {
+  async claim(root: string, canvas: CanvasDocument, nodes: CanvasNode[], options: RunWorkflowOptions,
+    gateway: ProviderGatewayLike, contexts: ReadonlyMap<string, NodeModelValidationContext>) {
     for (const original of nodes) {
       if (original.type !== 'image') continue;
       const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
       const { node, requiredProviderId } = bindExecutionProvider(requested, options);
-      if (pendingImage(root, canvas.id, node) || await accountImage(gateway, node, requiredProviderId, options.signal)) {
+      if (imageState(root, canvas.id, node)?.lookup ||
+          await accountImage(gateway, node, requiredProviderId, options.signal, contexts.get(node.id))) {
         this.held.set(node.id, reserveImage(imageLedger(root, canvas.id, node.id)));
       }
     }
@@ -174,7 +208,7 @@ export class ImageBatch {
     this.file = file;
     this.node = node;
     const last = reconcile(file, node, true);
-    const pending = last?.items.find(i => i.status === 'submitted' || i.status === 'unknown');
+    const pending = last?.items.find(unresolved);
     const lookup = pending?.status === 'submitted';
     if ((lookup ? last?.id : undefined) !== expected?.id) throw new Error('Image order changed. Check the latest result.');
     if (!lookup && !inputFingerprint) throw new Error('Cannot verify the image inputs.');
@@ -198,10 +232,10 @@ export class ImageBatch {
       for (const item of last.items.slice(0, next.index)) {
         const assets = attached(node, item);
         const own = assets?.filter(a => item.outputs?.some(o => o.id === a.id)) ?? [];
-        if (!lookup && (!own.length || own.length !== item.outputs?.length)) {
-          throw new Error('An earlier image is missing from the canvas. Check its version or change the prompt to start over.');
-        }
         this.prior.push(...own);
+      }
+      if (!lookup && this.missingPrior) {
+        throw new Error('An earlier image is missing from the canvas. Check its version or change the prompt to start over.');
       }
       return;
     }
@@ -226,9 +260,14 @@ export class ImageBatch {
     } catch { console.warn('Image receipt write failed. The original submission key is preserved.'); }
   }
 
-  get failed() { return this.current?.status === 'failed'; }
+  private get missingPrior() {
+    return this.batch.items.slice(0, this.start).some(item =>
+      !item.outputs?.length || item.outputs.some(output => !this.prior.some(asset => asset.id === output.id)));
+  }
 
-  get unsubmitted() { return this.current?.status === 'unsubmitted'; }
+  get completesRecovery() { return this.start + 1 === this.batch.total && !this.missingPrior; }
+
+  get canRelease() { return !this.batch.items.some(unresolved); }
 
   submissionError(cause: unknown) {
     return this.current?.status === 'unknown' ? unknown(cause) : cause;
@@ -247,6 +286,12 @@ export class ImageBatch {
       throw new Error('Invalid image order. Check the original submission.');
     }
     const replay = item.status === 'unknown';
+    const persist = (change: Partial<Attempt>) => {
+      const next = { ...item, ...change };
+      // Publish the transition to the receipt owner only after SQLite has committed it.
+      save(this.file, { ...batch, items: batch.items.with(index, next) });
+      this.current = batch.items[index] = item = next;
+    };
     const checkTime = () => {
       const elapsed = Date.now() - (item.firstSubmittedAt ?? NaN);
       if (!(elapsed >= 0 && elapsed < 86_400_000)) throw unknown();
@@ -271,12 +316,7 @@ export class ImageBatch {
           return;
         }
         if (item.status !== 'unsubmitted') throw new Error('Image already submitted.');
-        Object.assign(item, { endpoint, uploaded, requestFingerprint, firstSubmittedAt: Date.now(), status: 'unknown' });
-        try { save(this.file, batch); }
-        catch (error) {
-          item.status = 'unsubmitted';
-          throw error;
-        }
+        persist({ endpoint, uploaded, requestFingerprint, firstSubmittedAt: Date.now(), status: 'unknown' });
       },
       accepted: (taskId: string) => {
         if (typeof taskId !== 'string' || !taskId.trim()) throw unknown();
@@ -288,8 +328,7 @@ export class ImageBatch {
       },
       failed: () => {
         if (replay && !item.taskId) throw unknown();
-        item.status = 'failed';
-        save(this.file, batch);
+        persist({ status: 'failed' });
       },
     };
   }

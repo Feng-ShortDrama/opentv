@@ -8,7 +8,9 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { ProjectStore } from '../server/projects/store.ts';
 import { createWorkflowProviderAdapter } from '../server/providers/store.ts';
-import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { OpenTvTracker } from '../server/tracking.ts';
+import { CancelledNodeRun, WorkflowExecutor } from '../server/workflows/executor.ts';
+import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
 import { ImageBatch, imageLedger, ImageReservations, readImageBatches, reserveImage } from '../server/workflows/image-batches.ts';
 import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 
@@ -355,4 +357,114 @@ test('a guarded write failure releases the execution receipt for an unchanged re
   await run();
   await assert.rejects(run(), /already/);
   assert.equal(state.requests.length, 1);
+});
+
+test('a hot SQLite rollback journal recovers the paid task on the next run', async t => {
+  const { state, file, run, batches } = await fixture(t);
+  state.imagePollUnauthorized = true;
+  await assert.rejects(run());
+  const writer = spawn(process.execPath, ['-e', `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    db.exec('PRAGMA cache_size=2; BEGIN IMMEDIATE; UPDATE batches SET data=zeroblob(1048576)');
+    process.exit(42);
+  `, file], { signal: t.signal });
+  assert.deepEqual(await once(writer, 'exit'), [42, null]);
+  const reader = new DatabaseSync(file, { readOnly: true });
+  try { assert.throws(() => reader.exec('SELECT * FROM batches'), { errcode: 776 }); }
+  finally { reader.close(); }
+  state.imagePollUnauthorized = false;
+  const result = await run();
+  assert.equal(result.node.data.outputAssets?.length, 1);
+  assert.equal(batches()[0].items[0].taskId, 'img-1');
+  assert.equal(state.requests.length, 1);
+});
+
+test('account discovery respects prompt validation and isolates a failed model in a continuing workflow', async t => {
+  const { args, studio, run, state } = await fixture(t);
+  const [project, canvas] = args;
+  await studio.store.updateNode(...args, { data: { model: 'broken', providerId: 'atlascloud', prompt: '' } });
+  const resolve = studio.providers.resolveModel.bind(studio.providers);
+  const probe = t.mock.method(studio.providers, 'resolveModel', async (...input: Parameters<typeof resolve>) => {
+    if (input[0] === 'broken') throw new Error('catalog offline');
+    return resolve(...input);
+  });
+  await assert.rejects(run(), { code: 'image_t2i_missing_prompt' });
+  assert.equal(probe.mock.callCount(), 0);
+  await studio.store.updateNode(...args, { data: { prompt: 'valid' } });
+  await studio.store.addNode(project, canvas, { id: 'other', type: 'image', data: {
+    label: 'other', model: 'opendesign:nano-banana-3', providerId: 'opendesign-account', prompt: 'valid',
+  } });
+  const tracker = new OpenTvTracker({ spmA: null });
+  const finished = t.mock.method(tracker, 'trackGenerationFinished');
+  const executor = new WorkflowExecutor(studio.store, createWorkflowProviderAdapter(studio.providers), {}, tracker);
+  const result = await executor.runWorkflow(project, canvas, { all: true, stopOnError: false });
+  assert.deepEqual(finished.mock.calls.map(call => call.arguments[0].outcome).sort(), ['failure', 'success']);
+  assert.equal(result.job.status, 'error');
+  assert.match(result.job.error!, /catalog offline/);
+  assert.equal(result.canvas.nodes.find(n => n.id === 'other')?.data.status, 'completed');
+  assert.equal(state.requests.length, 1);
+});
+
+test('external MCP retains the pending receipt when a terminal ledger update fails', async t => {
+  const { state, args, reopen, sql, batches, project } = await fixture(t);
+  const receipt = new ExecutionReceipt(project.rootDir, args[1], args[2]);
+  const run = () => reopen().runNode(...args, { externalMcp: true, guarded: true, idempotencyKey: 'retry' });
+  state.imageTerminal = 'failed';
+  state.onImageSubmitted = () => sql("CREATE TRIGGER fail BEFORE UPDATE ON batches WHEN json_extract(NEW.data, '$.items[0].status')='failed' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  await assert.rejects(run(), /disk full/);
+  const [batch] = batches();
+  assert.equal(batch.items[0].status, 'submitted');
+  assert.equal(await receipt.pendingJob(), batch.jobId);
+  sql('DROP TRIGGER fail');
+  await assert.rejects(run());
+  assert.equal(await receipt.pendingJob(), undefined);
+  assert.equal(batches()[0].items[0].status, 'failed');
+  state.imageTerminal = undefined;
+  state.onImageSubmitted = undefined;
+  await run();
+  assert.deepEqual(state.requests.map(r => r.key), [batch.id + '-b0-r0', batch.id + '-b0-r1']);
+});
+
+test('external MCP wraps cancellation during image discovery and records it once', async t => {
+  const { args, studio, state } = await fixture(t);
+  await studio.store.updateNode(...args, { data: { providerId: 'atlascloud', model: 'legacy' } });
+  const tracker = new OpenTvTracker({ spmA: null });
+  const finished = t.mock.method(tracker, 'trackGenerationFinished');
+  const controller = new AbortController();
+  const adapter = createWorkflowProviderAdapter(studio.providers);
+  const executor = new WorkflowExecutor(studio.store, adapter, {}, tracker);
+  t.mock.method(studio.providers, 'resolveModel', async () => {
+    controller.abort();
+    throw new Error('catalog offline');
+  });
+  await assert.rejects(executor.runNode(...args, { signal: controller.signal, externalMcp: true, guarded: true }), CancelledNodeRun);
+  assert.deepEqual(finished.mock.calls.map(call => call.arguments[0].outcome), ['cancelled']);
+  assert.deepEqual(state.requests, []);
+});
+
+test('account discovery sees the same edit mode and direct references as image dispatch', async t => {
+  const { run, args, studio } = await fixture(t);
+  await run();
+  const [project, canvas, source] = args;
+  await studio.store.addNode(project, canvas, { id: 'edit', type: 'image', data: {
+    label: 'edit', model: 'legacy/edit', providerId: 'atlascloud', prompt: 'edit',
+  } });
+  await studio.store.updateCanvas(project, canvas, { edges: [{ id: 'ref', source, target: 'edit' }] });
+  const adapter = createWorkflowProviderAdapter(studio.providers);
+  const resolve = studio.providers.resolveModel.bind(studio.providers);
+  const probe = t.mock.method(studio.providers, 'resolveModel', async (...input: Parameters<typeof resolve>) => {
+    const binding = await resolve('opendesign:nano-banana-3', 'image', 'opendesign-account', input[3]);
+    return { ...binding, model: { ...binding.model, supportedModes: ['image-to-image'] } };
+  });
+  const executor = new WorkflowExecutor(studio.store, {
+    ...adapter,
+    async generateImage(input) {
+      assert.ok(input.batchItem);
+      assert.equal(input.mode, 'image-to-image');
+      assert.equal(input.imagePaths?.length, 1);
+      assert.deepEqual(probe.mock.calls.at(-1)?.arguments[4], { mode: input.mode, hasReferenceImages: true });
+      throw new Error('verified edit request');
+    },
+  });
+  await assert.rejects(executor.runNode(project, canvas, 'edit'), /verified edit request/);
 });

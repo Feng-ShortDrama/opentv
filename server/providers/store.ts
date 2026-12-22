@@ -3292,8 +3292,9 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
   };
   return {
     checksDispatch: true,
-    async isAccountImage(node: CanvasNode, signal?: AbortSignal) {
-      const binding = await service.resolveModel(node.data.model, 'image', node.data.providerId, signal, { mode: node.data.mode });
+    async isAccountImage({ data }: CanvasNode, signal?: AbortSignal, context?: NodeModelValidationContext) {
+      const binding = await service.resolveModel(data.model?.trim() || undefined, 'image', data.providerId, signal,
+        { mode: context?.mode ?? data.mode, hasReferenceImages: Boolean(context?.imagePaths?.length) });
       return binding.provider.kind === 'opendesign-account';
     },
     preflightSyncVideo: preflightSyncVideo.bind(null, service),
