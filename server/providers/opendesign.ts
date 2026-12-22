@@ -4,7 +4,7 @@ import { draftScope } from '../../shared/canvas-drafts.ts';
 import { currentGeneration, generationStep } from '../generation-tracking.ts';
 import type { OpenDesignVideoOptions } from './opendesign-video-options.ts';
 import { amrHeaders } from './amr-request.ts';
-import { confirmedPollRejection, contentPolicyCategory, inputImageCode, inputImageMessage, isInputImageRejection } from '../../shared/content-policy.ts';
+import { contentPolicyCategory, inputImageCode, inputImageMessage, isInputImageRejection } from '../../shared/content-policy.ts';
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginDiagnostics, type LoginError } from '../../shared/account-login.ts';
 import {
   type AccountLoginAttribution, type AccountLoginFinishRecord, loginFields, type PendingLoginState, readLoginOutput, type Reauthorization,
@@ -18,7 +18,8 @@ import { writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
 import { API_ENV, desktopEnvironment, endpoints } from '../../shared/api-environment.ts';
-import { combinedSignal, downloadVideoContent, isUnconfirmedVideoTask, markPendingVideoOrder, mediaLimitCode, mediaTaskError, mediaPollDelay, NEEDS_RECONCILIATION, submitImageWithRecovery, videoPollState, type VideoPollState } from './media-recovery.ts';
+import type { VideoPollState } from './media-recovery.ts';
+import { isUnconfirmedVideoTask, mediaLimitCode, NEEDS_RECONCILIATION } from './media-status.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -2692,6 +2693,7 @@ async function pollOpenDesignTask(
   videoTaskId?: string, recoverable = false, // Stop early on an unconfirmed task only with a recoverable order.
 ): Promise<Record<string, any>> {
   const startedAt = Date.now();
+  const { mediaPollDelay, mediaTaskError, pollMediaResponse, videoPollState } = await import('./media-recovery.ts');
   let live: VideoPollState = {};
   const pollHeaders = {
     Authorization: `Bearer ${token}`,
@@ -2704,17 +2706,9 @@ async function pollOpenDesignTask(
     if (!wait) break;
     await delay(wait, undefined, { signal });
     pollCount += 1;
-    let res: Response;
-    try {
-      res = await amrFetch(taskUrl, {
-        headers: pollHeaders,
-        signal: combinedSignal(30_000, signal),
-      });
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      continue;
-    }
-    currentGeneration()?.response(res.status);
+    const res = await pollMediaResponse(taskUrl, pollHeaders, signal, onFailed,
+      (status, text) => new OpenDesignMediaError(modality, status, text, workspaceId, undefined, 'poll'));
+    if (!res) continue;
     if (!res.ok) {
       if (res.status >= 500 || res.status === 429) {
         const elapsedMs = Date.now() - startedAt;
@@ -2723,14 +2717,6 @@ async function pollOpenDesignTask(
           `云端轮询中（已等待 ${formatElapsedZh(elapsedMs)}）`,
         );
         continue;
-      }
-      if ([400, 401, 402, 403, 422].includes(res.status)) {
-        const errText = await res.text().catch(() => '');
-        const error = new OpenDesignMediaError(modality, res.status, errText, workspaceId, undefined, 'poll');
-        const confirmed = confirmedPollRejection(res.status, errText);
-        if (confirmed) await onFailed?.();
-        else if (error.code) throw new Error(`OpenDesign task poll HTTP ${res.status}`);
-        if (confirmed || ![400, 422].includes(res.status)) throw error;
       }
       if (res.status === 409) {
         const bodyText = await res.text().catch(() => '');
@@ -2907,6 +2893,7 @@ export async function generateOpenDesignImage(opts: {
   );
 
   currentGeneration()?.move('submit');
+  const { submitImageWithRecovery } = await import('./media-recovery.ts');
   const submitRes = await submitImageWithRecovery(
     `${auth.apiUrl}${endpoint}`, headers, JSON.stringify(payload),
     async () => {
@@ -3105,6 +3092,7 @@ function videoCost(task: Record<string, unknown>) {
 }
 
 async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSignal, onRetry?: () => void) {
+  const { downloadVideoContent } = await import('./media-recovery.ts');
   return downloadVideoContent(
     `${taskUrl}/content`,
     { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
@@ -3133,6 +3121,7 @@ export async function recoverOpenDesignVideo(
   }
   const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(order.taskId)}`;
   if (order.status === 'pending') {
+    const { confirmedPollRejection, markPendingVideoOrder, mediaTaskError } = await import('./media-recovery.ts');
     const res = await amrFetch(taskUrl, {
       headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
       signal: AbortSignal.timeout(30_000),
