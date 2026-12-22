@@ -3623,7 +3623,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       let vidDirectProgress = false;
       const vidStartedAt = Date.now();
       const res = await service.generateVideo({
-        ...(input.videoBatch && { videoBatch: input.videoBatch }),
+        ...(input.onReceipt && input.videoBatch && { videoBatch: input.videoBatch }),
         videoReview: input.videoReview, outscale: input.outscale,
         useModelResolution: input.useModelResolution, useModelDuration: input.useModelDuration,
         beforeDispatch: input.beforeDispatch,
