@@ -147,6 +147,7 @@ test('offline previews include every file and only a named install writes commun
   const upgraded = new SkillStore(options);
   assert.equal((await upgraded.getSkillDetail(id)).updateState, 'available');
   assert.equal((await upgraded.listEnabledSkills()).some(s => s.id === id), true);
+  assert.equal((await upgraded.getSkillDetail(id)).currentInstall, false);
   assert.ok((await upgraded.buildMountedSkillsContext([id], '')).promptBlock.includes(preview.markdown.trim().slice(0, 100)));
   await upgraded.setSkillEnabled(id, false);
   await assert.rejects(upgraded.setSkillEnabled(id, true), { statusCode: 409 });
@@ -181,11 +182,9 @@ async function legacyMarketplace(t: TestContext) {
   const entry = official[0]!;
   const dir = path.join(root, '.agents', 'skills', entry.id);
   await cp(path.join(DEFAULT_SKILLS_DIR, entry.id), dir, { recursive: true });
-  const marker = {
-    managedBy: '@opentv/installer', skillId: entry.id, version: entry.version, host: 'agents',
-    origin: 'official', repoRoot: path.dirname(DEFAULT_SKILLS_DIR), appVersion: '0.1.3',
-    catalogVersion: catalog.catalogVersion, generatedAt: catalog.generatedAt, updatedAt: '2026-12-20T07:28:00.000Z',
-  };
+  const marker = JSON.parse(await readFile(new URL('./fixtures/marketplace-install-0.1.3.json', import.meta.url), 'utf8'));
+  assert.equal(marker.skillId, entry.id);
+  assert.equal(marker.files, undefined);
   const file = path.join(dir, 'opentv-install.json');
   await writeFile(file, JSON.stringify(marker, null, 2) + '\n');
   return { store, dir, file, marker, home, entry };
@@ -226,6 +225,7 @@ test('unknown legacy content requires explicit replacement and leaves a recovera
   const result = await store.installSkillsToHost({ ...options, force: true });
   const backup = (await readdir(result.skillsDirectory)).find(name => name.startsWith('.opentv-backup-'));
   assert.ok(backup);
+  assert.equal(result.backupDirectory, path.join(result.skillsDirectory, backup));
   assert.equal(await readFile(path.join(result.skillsDirectory, backup, 'SKILL.md'), 'utf8'), 'my changes');
 });
 

@@ -118,6 +118,7 @@ export interface InstallSkillResult {
   host: string;
   skillsDirectory: string;
   installedSkills: string[];
+  backupDirectory?: string;
 }
 
 export interface MountedSkillContextResult {
@@ -1221,6 +1222,7 @@ export class SkillStore {
 
       // Phase 2: Stage complete package + ownership marker in sibling temp dir, then swap non-destructively.
       await mkdir(resolvedDest, { recursive: true });
+      let backupDirectory: string | undefined;
       for (const item of staged) {
         const stageDir = path.join(resolvedDest, `.opentv-stage-${item.skill.id}-${randomUUID().slice(0, 8)}`);
         const backupDir = path.join(resolvedDest, `.opentv-backup-${item.skill.id}-${randomUUID().slice(0, 8)}`);
@@ -1267,6 +1269,7 @@ export class SkillStore {
           }
 
           await rename(stageDir, item.targetDir);
+          if (movedBackup && force) backupDirectory = backupDir;
           if (movedBackup && !force) {
             await rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
           }
@@ -1283,6 +1286,7 @@ export class SkillStore {
         ok: true,
         host: hostId,
         skillsDirectory: resolvedDest,
+        ...(backupDirectory ? { backupDirectory } : {}),
         installedSkills: staged.map((s) => s.skill.id),
       };
     });

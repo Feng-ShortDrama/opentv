@@ -86,7 +86,7 @@ export async function installSkillToHost(
   id: string,
   host = 'agents',
   force = false,
-): Promise<{ ok: true; host: string; skillsDirectory: string; installedSkills: string[] }> {
+): Promise<{ ok: true; host: string; skillsDirectory: string; backupDirectory?: string; installedSkills: string[] }> {
   return apiRequest(`/skills/${encodeURIComponent(id)}/install`, {
     method: 'POST',
     body: JSON.stringify({ host, force }),

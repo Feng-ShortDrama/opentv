@@ -294,3 +294,17 @@ for (const scenario of ['edited', 'renamed', 'missing', 'linked']) {
     }
   });
 }
+
+test('a matching early MCP installation without digests migrates on upgrade', async t => {
+  const { options, agents, other } = await fixture(t);
+  await bootstrapDetectedMcpHosts(options);
+  const marker = path.join(agents, 'another', 'opentv-install.json');
+  await writeFile(marker, JSON.stringify({
+    managedBy: '@opentv/installer', installHome: options.home, repoRoot: options.repoRoot,
+    host: 'codex', appVersion: '0.1.2', updatedAt: '2026-11-10T00:00:00.000Z',
+  }));
+  const result = await syncInstalledMcpHosts({ ...options, appVersion: '0.1.3' });
+  assert.ok(result.updatedSkills.includes('another'));
+  assert.ok(JSON.parse(await readFile(marker, 'utf8')).files['SKILL.md']);
+  assert.equal(await readFile(other, 'utf8'), 'bundled');
+});

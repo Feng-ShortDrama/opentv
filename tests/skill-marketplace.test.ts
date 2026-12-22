@@ -961,6 +961,21 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
       assert.equal(await readFile(installed, 'utf8'), source);
       await page.keyboard.press('Escape');
 
+      await writeFile(installed, 'my local guide');
+      await page.click(`[data-testid="skill-detail-btn-${community}"]`);
+      await page.waitForSelector('[data-testid="skill-install"]');
+      await page.click('[data-testid="skill-install"]');
+      await page.waitForSelector('[data-testid="skill-overwrite-dialog"][open]');
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'skill-keep');
+      await page.click('[data-testid="skill-keep"]');
+      assert.equal(await readFile(installed, 'utf8'), 'my local guide');
+      await page.click('[data-testid="skill-install"]');
+      await page.waitForSelector('[data-testid="skill-overwrite-dialog"][open]');
+      await page.click('[data-testid="skill-replace"]');
+      await page.waitForFunction(() => /重新同步|Re-sync/.test(document.querySelector('[data-testid="skill-install"]')?.textContent ?? ''));
+      assert.equal(await readFile(installed, 'utf8'), source);
+      await page.keyboard.press('Escape');
+
       // A successful HTTP response can still mean that the live refresh failed.
       await refreshFromMarket(page);
       await page.waitForFunction(() => /Showing bundled skills|已显示内置技能/.test(document.body.innerText), { timeout: 3000 });

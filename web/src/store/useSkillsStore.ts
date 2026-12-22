@@ -1,3 +1,4 @@
+import { getTranslations } from '../i18n';
 import { createStore, useStore, type StoreApi } from 'zustand';
 import {
   publicSkillTrackingId,
@@ -153,6 +154,10 @@ function createSkillsStore(
           scope: 'single',
         });
         await get().refreshSkills();
+        if (res.backupDirectory) {
+          pushToast(`${getTranslations(appStore.getState().locale).skillCatalog.backup} ${res.backupDirectory}`, 'success');
+          return true;
+        }
         pushToast(
           isZh() ? `已安装到 ${res.skillsDirectory}` : `Installed to ${res.skillsDirectory}`,
           'success',

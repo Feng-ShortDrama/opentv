@@ -10,6 +10,7 @@ import RiSearchLine from 'open-design-ui/icons/search-line';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { IconButton } from 'open-design-ui/icon-button';
+import { useSkillInstall } from './useSkillInstall';
 import { useNavigate } from 'react-router';
 import {
   isSkillRasterImagePath, isSkillTextFilePath,
@@ -112,7 +113,6 @@ export function SkillsView() {
   const refreshSkills = useSkillsStore((s) => s.refreshSkills);
   const syncSkills = useSkillsStore((s) => s.syncSkills);
   const toggleSkillEnabled = useSkillsStore((s) => s.toggleSkillEnabled);
-  const installSkill = useSkillsStore((s) => s.installSkill);
   const installAllSkills = useSkillsStore((s) => s.installAllSkills);
   const importCustomSkill = useSkillsStore((s) => s.importCustomSkill);
   const deleteCustomSkill = useSkillsStore((s) => s.deleteCustomSkill);
@@ -123,7 +123,6 @@ export function SkillsView() {
   const [group, setGroup] = useState<FilterGroupId>('all');
   const [search, setSearch] = useState('');
   const [failedCovers, setFailedCovers] = useState<Record<string, true>>({});
-  const [installingId, setInstallingId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Detail modal
@@ -246,21 +245,7 @@ export function SkillsView() {
     void navigate(homeTabToPath('home'));
   };
 
-  const handleInstallOne = async (skill: SkillRecord, host: 'agents' | 'claude' = 'agents') => {
-    if (installingId) return;
-    setInstallingId(`${skill.id}:${host}`);
-    try {
-      const ok = await installSkill(skill.id, host);
-      if (ok && detailSkill?.id === skill.id) {
-        const refreshed = useSkillsStore.getState().skills.find((s) => s.id === skill.id);
-        if (refreshed) {
-          setDetailSkill((prev) => (prev?.id === refreshed.id ? { ...prev, ...refreshed, updateState: refreshed.updateState } : prev));
-        }
-      }
-    } finally {
-      setInstallingId(null);
-    }
-  };
+  const { confirmation, installingId, handleInstallOne } = useSkillInstall(setDetailSkill);
 
   const handleToggleEnabled = async (skill: SkillRecord) => {
     const updated = await toggleSkillEnabled(skill.id, !skill.enabled);
@@ -587,6 +572,7 @@ export function SkillsView() {
                 </div>
 
                 <div className="otv-skills-guide" data-testid="skill-guide">
+                  {community && isDetailInstalled && <p>{t.skillCatalog.local}</p>}
                   {detailSkill.updateState && <p>{t.skillCatalog[detailSkill.updateState]}</p>}
                   {community && (
                     <section className="otv-skills-guide-section">
@@ -847,7 +833,7 @@ export function SkillsView() {
                           >
                             {isZh ? '安装到 Claude Code' : 'Install to Claude Code'}
                           </DropdownItem>
-                          <DropdownItem disabled={community && !isDetailInstalled} onClick={() => void handleToggleEnabled(detailSkill)}>
+                          <DropdownItem disabled={community && !detailSkill.enabled && !detailSkill.currentInstall} onClick={() => void handleToggleEnabled(detailSkill)}>
                             {detailSkill.enabled
                               ? isZh
                                 ? '停用此技能'
@@ -876,7 +862,8 @@ export function SkillsView() {
                       loading={installingId === `${detailSkill.id}:agents`}
                       onClick={() => void handleInstallOne(detailSkill, 'agents')}
                     >
-                      {community && !isDetailInstalled ? t.skillCatalog.install : isDetailInstalled
+                      {detailSkill.overwriteHosts?.includes('agents') ? t.skillCatalog.overwrite
+                        : community && !isDetailInstalled ? t.skillCatalog.install : isDetailInstalled
                         ? isZh
                           ? '重新同步到本机 Agent'
                           : 'Re-sync to local Agent'
@@ -892,6 +879,7 @@ export function SkillsView() {
         )}
       </dialog>
 
+      {confirmation}
       {/* Import Dialog */}
       {standalone && (
         <dialog
