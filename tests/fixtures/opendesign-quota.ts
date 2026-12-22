@@ -63,6 +63,7 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
           | undefined)
       | undefined,
     /** Optional per-task poll override (e.g. `phase: needs_reconciliation`). */
+    pollFailure: undefined as { status: number; body: unknown } | undefined,
     pollHandler: undefined as ((taskId: string) => Record<string, unknown> | undefined) | undefined,
     /** Optional image gate for multi-level tests. */
     holdImageCompletion: undefined as Promise<void> | undefined,
@@ -299,6 +300,7 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
     const pollMatch = /^\/api\/v1\/media\/videos\/tasks\/([^/]+)$/.exec(url);
     if (req.method === 'GET' && pollMatch) {
       const taskId = decodeURIComponent(pollMatch[1]);
+      if (state.pollFailure) return json(state.pollFailure.body, state.pollFailure.status);
       const override = state.pollHandler?.(taskId);
       if (override) return json(override);
       if (state.holdVideoCompletion && !state.completedVideoTasks.has(taskId)) {

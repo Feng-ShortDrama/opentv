@@ -2,7 +2,7 @@ import { referenceProtocol } from '@shared/video-references';
 import { findDownstreamNodeIds, getDirectorBranches, getStaleNodeIds } from '@shared/canvas-graph';
 import { getTranslations } from '../i18n';
 import type { StoreApi } from 'zustand';
-import { isWorkflowSource } from '@shared/node-validation';
+import { workflowTargets } from './workflowTargets';
 import { extractRequiredCredits, mediaLimitMessage } from '@shared/media-limit';
 import { isOpenDesignVideoDownloadError } from '@shared/video-download-error';
 import type { RunConfirmation } from '@shared/run-review';
@@ -166,7 +166,7 @@ export async function runNode(
     if (!stillOnCanvas(currentCanvas)) return;
     if (!availability.ready) {
       trackUiClick('canvas_run', 'run_blocked', {
-        option_value: 'model_unavailable',
+        option_value: availability.kind === 'input_image_rejected' ? 'content_policy' : 'model_unavailable',
         trigger: 'run_node',
         work_id: activeProjectId,
       });
@@ -382,12 +382,10 @@ export async function runWorkflow(
     get().pushToast(get().locale === 'zh-CN' ? '请先选择要运行的节点。' : 'Select nodes to run.', 'warning');
     return;
   }
-  const activeNodes = canvas.nodes.filter(node => !isWorkflowSource(canvas, node));
   const nodeIds = 'nodeIds' in scope ? scope.nodeIds : undefined;
   const project = get().getActiveProject();
   const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
-  const selected = nodeIds ? activeNodes.filter(n => nodeIds.includes(n.id)) : activeNodes;
-  const requestedIds = new Set(selected.map(n => n.id));
+  const { targets: selected, plannedNodeIds: requestedIds } = workflowTargets(canvas, nodeIds, project?.tags);
   const { workflowEditOrders } = await import('@shared/video-order-inputs');
   const recovering = workflowEditOrders(project, activeCanvasId, selected);
   const targetNodes = selected.filter(n => !recovering.has(n.id));
@@ -437,7 +435,8 @@ export async function runWorkflow(
       }
       if (availability.videoSpec) expectedVideoSpecs[targetNode.id] = availability.videoSpec;
     }
-    if (issues.length) return reportBlockedWorkflow('model_unavailable');
+    const blocked = results.find(row => !row.availability.ready)?.availability;
+    if (blocked && !blocked.ready) return reportBlockedWorkflow(blocked.kind === 'input_image_rejected' ? 'content_policy' : 'model_unavailable');
   }
   if (!stillOnCanvas(canvas) || (!needsReview && !await confirmVideoSettings(targetNodes, expectedVideoSpecs, locale === 'zh-CN', get().requestConfirmation, { models, providers }))) return;
   const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
@@ -652,7 +651,7 @@ export async function recoverVideoOrder(
     if (result.status === 'pending') {
       get().pushToast(result.waitTimedOut === 'needs_reconciliation' ? copy.reconciling : copy.processing, 'info');
     } else if (result.status === 'failed') {
-      get().pushToast(copy.failed, 'warning');
+      get().pushToast(result.code === 'input_image_rejected' ? formatUserError(result.code, get().locale) : copy.failed, 'warning');
     } else {
       get().pushToast(copy.recovered, 'success');
     }

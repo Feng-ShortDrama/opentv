@@ -93,7 +93,7 @@ import { getSkillStore, SkillStore } from '../skills/store.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
 import { WorkspaceUnavailableError } from '../providers/opendesign.ts';
 import { AgentTurnError } from './turn-error.ts';
-import { NO_FINAL_ANSWER, TurnSummary } from './turn-summary.ts';
+import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { LinkError, storedLinkBilling } from '../providers/link.ts';
 import {
   createWorkflowProviderAdapter,
@@ -102,18 +102,12 @@ import {
 } from '../providers/store.ts';
 import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
 import { singleProjectInputs } from '../projects/source-access.ts';
-import {
-  AcpBootstrapError,
-  runAcpAdapter,
-  runAgyStreamJsonAdapter,
-  runClaudeStreamAdapter,
-  runCliFallbackAdapter,
-  runCodexTurnAdapter,
-  runPiRpcAdapter,
-  type AcpMcpServerEntry,
-  type AdapterLiveHandle,
-  type ProviderAdapterCallbacks,
+import type {
+  AcpMcpServerEntry,
+  AdapterLiveHandle,
+  ProviderAdapterCallbacks,
 } from './adapters.ts';
+import { loadAgentAdapters } from './load-adapters.ts';
 import {
   agentInvocation, discoverLocalAgents, getBuiltinAgentDef, resolveAgentIdAlias, resolveDiscoveredAgentBinary,
 } from './discovery.ts';
@@ -243,6 +237,7 @@ interface QueuedTurnTelemetry {
 }
 
 export interface SendAgentMessageInput {
+  locale?: UiLocale;
   singleReference?: string;
   onTurnFinished?: TurnReporter;
   trackingContext?: RequestTrackingContext;
@@ -342,6 +337,7 @@ function sliceUtf8Bytes(buf: Buffer, maxBytes: number): Buffer {
 }
 
 interface PreparedTurn {
+  language: ReturnType<typeof import('./turn-language.ts').turnLanguage>;
   authorizeText: (route: TextRoute) => Promise<void>;
   adaptation: boolean;
   canvas: CanvasDocument;
@@ -363,6 +359,7 @@ interface NativeToolOutput {
 const APPROVAL_TIMEOUT_MS = 120_000;
 
 interface ActiveRunEntry {
+  copy: PreparedTurn['language']['copy'];
   sessionId: string;
   projectId: string;
   session: AgentSession;
@@ -2011,6 +2008,7 @@ export class AgentRuntime {
     toolMode: 'native' | 'mcp',
     skipCatalog = false,
     adaptation = false,
+    locale: PreparedTurn['language']['locale'] = 'zh-CN',
   ): Promise<string> {
     const channelModelGuidance = skipCatalog
       ? 'Call opentv_list_models before choosing a model or voice. Omit model to use the active provider.'
@@ -2022,28 +2020,8 @@ export class AgentRuntime {
           ? '当前为【仅搭建画布模式】：先调用 `update_plan` 拆解步骤，再创建并连接节点、写入提示词和人物设定，不要触发耗费积分的云端视频/图片生成执行。'
           : '当前为【全自动执行模式】：对于多步骤创作任务，请先调用 `update_plan` 拆解清晰步骤并在每阶段更新进度，然后按步骤分析剧本、创建或修改节点、建立连接，并调用 `run_node` / `run_workflow` / `stitch_video_clips` 端到端产出成片。';
 
-    const choiceHint = `如果需要向用户确认制作方向（画风/比例/模型/分镜数量/配音方案），请先用 1 句简短引语说明，并在回复末尾输出**唯一一个**交互式选择卡（建议 1–3 组、每组 2–4 个选项、每组预选 1 个推荐默认项，UI 会按步骤引导用户逐项确认）：
-\`\`\`opentv-choice-card
-{
-  "title": "确认短片创作方向",
-  "subtitle": "可按步骤微调，或直接按推荐方案开始",
-  "defaultActionLabel": "按推荐默认开始",
-  "confirmActionLabel": "确认并开始",
-  "groups": [
-    {
-      "id": "style",
-      "label": "画面风格偏好",
-      "selectionMode": "single",
-      "defaultOptionIds": ["cyber"],
-      "options": [
-        { "id": "cyber", "label": "赛博古风霓虹", "description": "高对比霓虹夜景，适合大唐朋克质感" },
-        { "id": "ink", "label": "水墨国风写意", "description": "青绿山水笔触与飘逸镜头" }
-      ]
-    }
-  ]
-}
-\`\`\``;
-
+    const { choiceHintFor } = await import('./choice-hint.ts');
+    const choiceHint = choiceHintFor(locale);
     const systemPrompt = `你是 ${BRAND.displayName} Super Agent（AI 短片、漫剧与创意视频导演系统）。
 ${TURN_GUIDANCE}
 ${modeHint}
@@ -2062,7 +2040,7 @@ ${channelModelGuidance}
 - 回复请使用规范 Markdown（清晰的标题层级、简洁列表、标准 GFM 表格与代码块），避免长段堆砌。
 - 面向创作者沟通规范：严禁在给用户的回复中暴露原始 HTTP 状态码（如 HTTP 429 / 409 / 500）、内部错误码（如 video_concurrency_limit_exceeded）、原始 JSON 工具返回、底层限流/并发/重试/串行调度细节、内部节点 ID 或内部文件路径（如 assets/...）。
 - 遇到并发排队、自动重试或临时限流时，改用自然、克制的创作者语言同步进度（例如：「已完成 2/6 个视频镜头，其余 4 个镜头正在依次排队生成中」）。
-- 真正需要用户介入的问题（如余额不足、内容审核未通过、参数缺失）仅给出清晰的中文原因与下一步操作指引，不暴露技术堆栈或原始报错 JSON。
+- 真正需要用户介入的问题（如余额不足、内容审核未通过、参数缺失）仅给出清晰的原因与下一步操作指引，不暴露技术堆栈或原始报错 JSON。
 - 若需保存剧本或文本内容，可调用 \`write_canvas_file\` 写入项目文件，并在回复中以文档名称向用户说明，不裸露内部存储路径。
 ${choiceHint}
 
@@ -2306,9 +2284,9 @@ ${choiceHint}
         updatedAt: now,
         label: approved
           ? alwaysAllow
-            ? '已设为自动执行，继续推进'
-            : '已确认，正在执行该步骤'
-          : decision === 'expired' ? '等待确认超时' : '已拒绝此步骤',
+            ? active.copy.automatic
+            : active.copy.approved
+          : decision === 'expired' ? active.copy.expired : active.copy.denied,
       };
     }
     session.updatedAt = new Date().toISOString();
@@ -2407,6 +2385,7 @@ ${choiceHint}
     guard?: TurnGuard,
     piOverwriteApproved?: boolean,
   ): Promise<NativeToolOutput> {
+    const copy = this.activeRuns.get(runKey(session.projectId, session.id))?.copy ?? (await this.resolveLanguage()).copy;
     const options = guard ? { expectedRevision: guard.binding.revision } : undefined;
     const projectId = session.projectId;
     const project = await this.projectStore.getProject(projectId);
@@ -2516,7 +2495,7 @@ ${choiceHint}
           imageInputCount: 0,
         });
         const nodeData: Partial<CanvasNode['data']> = {
-          label: String(args.title || `${type.toUpperCase()} 节点`),
+          label: String(args.title || `${type.toUpperCase()} ${copy.node}`),
           prompt: typeof args.prompt === 'string' ? args.prompt : '',
           dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
           ...(type === 'audio' ? voiceFields(args) : {}),
@@ -2683,7 +2662,7 @@ ${choiceHint}
       case 'create_story_entity': {
         const entity: StoryEntity = {
           id: `ent-${randomUUID().slice(0, 6)}`,
-          name: String(args.name || '未命名设定'),
+          name: String(args.name || copy.untitled),
           kind: (args.kind === 'scene' || args.kind === 'prop' ? args.kind : 'character') as StoryEntity['kind'],
           description: String(args.description || ''),
           visualPrompt: String(args.visualPrompt || args.description || ''),
@@ -2848,8 +2827,8 @@ ${choiceHint}
         if (piOverwriteApproved === false && existed) throw Error('File appeared after the write check. Retry the edit.');
         if (piOverwriteApproved === undefined && (existed || session.permissionMode === 'on-request') &&
             !this.grants.get(key)?.has(tool) &&
-            !await this.requestApproval(session.id, projectId, 'file', existed ? '确认覆盖已有文件？' : '确认写入文件？', rel, tool)) {
-          throw Error('用户取消了该操作');
+            !await this.requestApproval(session.id, projectId, 'file', existed ? copy.overwrite : copy.write, rel, tool)) {
+          throw Error(copy.cancelled);
         }
         this.activeRuns.get(key)?.abortController.signal.throwIfAborted();
         if (await canvasScriptPath(projectDir, rel) !== resolved) throw Error('Project path changed.');
@@ -3520,6 +3499,11 @@ ${choiceHint}
     return `No model provider credentials are currently ready. Call \`${listTool}\` to check availability; omit \`model\` when building draft canvas nodes so ${BRAND.displayName} selects from whichever provider the user enables (OpenDesign sign-in or BYOK API key).`;
   }
 
+  private async resolveLanguage(locale?: UiLocale) {
+    const { concreteLocale, turnLanguage } = await import('./turn-language.ts');
+    return turnLanguage(concreteLocale(locale) ?? concreteLocale((await this.providers.getUserSettings?.())?.locale) ?? 'en-US');
+  }
+
   private async runNativeTurn(
     session: AgentSession,
     context: PreparedTurn,
@@ -3531,12 +3515,14 @@ ${choiceHint}
     const { projectDir, canvas } = context;
     const turnScope = chargeScope(await this.providers.getAccountStatus());
     const authorize = turnAuthorization(content, selected, canvas.nodes, canvas.id, context.guard.binding.executionScope);
-    const progress = new TurnSummary();
+    const { copy } = context.language;
+    const { TurnSummary } = await import('./turn-summary.ts');
+    const progress = new TurnSummary(copy);
     const maxRounds = 10;
     const { guard, prior, turn, textModelOverride } = context;
     let modelId = textModelOverride || session.modelId;
     const history: ChatMessage[] = [{
-      role: 'system', content: await this.buildCanvasSystemPrompt(session.mode, 'native', false, context.adaptation),
+      role: 'system', content: await this.buildCanvasSystemPrompt(session.mode, 'native', false, context.adaptation, context.language.locale) + '\n\n' + context.language.instruction,
     }];
     for (const msg of prior.slice(-14)) {
       if ((msg.role === 'user' || msg.role === 'assistant') && msg.content.trim()) {
@@ -3581,7 +3567,7 @@ ${choiceHint}
 
     for (let step = 0; step < MAX_NATIVE_AGENT_STEPS; step++) {
       abortSignal.throwIfAborted();
-      await callbacks.onStatus('thinking', step === 0 ? '正在思考规划…' : `正在分析并推进第 ${step + 1} 轮…`);
+      await callbacks.onStatus('thinking', step === 0 ? copy.thinking : copy.round.replace('{n}', String(step + 1)));
 
       const stepMsgId = `msg-native-${randomUUID().slice(0, 8)}`;
       const stepReasoningId = `reasoning-native-${randomUUID().slice(0, 8)}`;
@@ -3615,7 +3601,7 @@ ${choiceHint}
           if (!delta) return;
           if (reasoningStartedAt === null) {
             reasoningStartedAt = Date.now();
-            await callbacks.onStatus('thinking', '正在深入思考…');
+            await callbacks.onStatus('thinking', copy.reasoning);
           }
           streamedReasoning += delta;
           await callbacks.onReasoningDelta(stepReasoningId, delta);
@@ -3624,7 +3610,7 @@ ${choiceHint}
           if (!delta) return;
           await finalizeReasoningIfNeeded();
           if (!streamedContent) {
-            await callbacks.onStatus('streaming', '正在撰写回复…');
+            await callbacks.onStatus('streaming', copy.writing);
           }
           streamedContent += delta;
           emitEvent({
@@ -3814,7 +3800,7 @@ ${choiceHint}
           const finishedAt = Date.now();
           const summaryStr =
             ok && finishedNodeId
-              ? `节点 ${finishedNodeId}`
+              ? `${copy.node} ${finishedNodeId}`
               : ok && finishedFileOps?.[0]?.path
                 ? finishedFileOps[0].path
                 : !ok && toolResult && typeof (toolResult as any).error === 'string'
@@ -3859,15 +3845,14 @@ ${choiceHint}
           }
           continuation.push({
             role: 'user',
-            content:
-              '上一步输出达到长度上限被截断，导致后续工具调用未发出。请不要重复前文，直接调用工具继续完成当前步骤（如果工作流节点较多，请拆分为两次较精简的 batch_build_workflow 或使用 create_canvas_node + connect_nodes）。',
+            content: copy.continueTruncated,
           });
           continue;
         }
         finalMsgId = stepMsgId;
         finalAssistantText = fullStepContent
-          ? `${fullStepContent}\n\n（注：输出达到模型单次长度上限被截断，请回复「继续」以接着完成剩余工作流搭建。）`
-          : '输出达到模型单次长度上限被截断，请回复「继续」以接着完成工作流搭建。';
+          ? `${fullStepContent}\n\n${copy.truncated}`
+          : copy.truncated;
         completedNormally = true;
         break;
       }
@@ -3890,8 +3875,7 @@ ${choiceHint}
         }
         continuation.push({
           role: 'user',
-          content:
-            '当前计划仍有未完成步骤且画布尚未生成工作流节点。请直接调用工具（优先 batch_build_workflow 或 create_canvas_node + connect_nodes）把画布工作流搭建完成并继续执行；若需要用户确认方向，请直接提问或输出 opentv-choice-card。',
+          content: copy.continuePlan,
         });
         continue;
       }
@@ -3903,11 +3887,11 @@ ${choiceHint}
     }
 
     abortSignal.throwIfAborted();
-    await callbacks.onStatus('streaming', '正在整理回复…');
+    await callbacks.onStatus('streaming', copy.finishing);
     const text = finalAssistantText.trim()
       ? finalAssistantText
       : await progress.fallback(projectDir, !completedNormally ? MAX_NATIVE_AGENT_STEPS : undefined);
-    await callbacks.onMessageComplete(finalMsgId, text || '已完成当前任务。', 'final_answer');
+    await callbacks.onMessageComplete(finalMsgId, text || copy.noAnswer, 'final_answer');
   }
 
   private buildMcpServersForAcp(mcpUrl: string): AcpMcpServerEntry[] {
@@ -3952,6 +3936,10 @@ ${choiceHint}
     const effectiveNonDefaultModel =
       !switchedModel && modelId && modelId !== 'default' && modelId !== DEFAULT_MODEL_BY_MODALITY.text ? modelId : undefined;
 
+    const {
+      AcpBootstrapError, runAcpAdapter, runAgyStreamJsonAdapter, runClaudeStreamAdapter,
+      runCliFallbackAdapter, runCodexTurnAdapter, runPiRpcAdapter,
+    } = await loadAgentAdapters();
     if (canonicalAgentId === 'codex') {
       await runCodexTurnAdapter({
         bin,
@@ -4427,7 +4415,7 @@ ${choiceHint}
     const item: AgentQueuedMessage = {
       id: `q-${randomUUID().slice(0, 8)}`,
       requestId: input.requestId || randomUUID(),
-      content: input.content,
+      content: input.content, locale: parseUiLocale(input.locale),
       canvasId: canvas.id,
       expectedRevision: canvas.revision,
       explicitSettings: input.explicitSettings,
@@ -4667,13 +4655,18 @@ ${choiceHint}
       if (input.signal.aborted) abortController.abort();
       else input.signal.addEventListener('abort', () => abortController.abort(), { once: true });
     }
+    const sameOrigin = (m: { agentId?: string; canvasId?: string }) =>
+      m.agentId === session.agentId && m.canvasId === canvas.id;
+    const { attachmentOnly } = await import('./turn-language.ts');
+    if (attachmentOnly(input)) input = { ...input, content: '' };
+    const language = await this.resolveLanguage(input.locale);
     if (!session.textOnly && session.agentId === NATIVE_AGENT_ID && session.mode !== 'plan') {
       input = { ...input, content: await importTurnFiles(this.projectStore, projectId, input.content, abortController.signal) };
     }
     const effectiveContent =
       input.content.trim() ||
       (input.attachments?.length
-        ? `请查看并处理我附带的文件（${input.attachments.map((a) => a.name).join('、')}）。`
+        ? language.copy.files.replace('{files}', () => input.attachments!.map(a => a.name).join(language.copy.separator))
         : '');
     const userMsg: AgentMessage = {
       id: `msg-${randomUUID().slice(0, 8)}`, role: 'user', content: effectiveContent,
@@ -4684,8 +4677,6 @@ ${choiceHint}
       ...(input.skillIds?.length ? { skillIds: input.skillIds } : {}),
       attachments: input.attachments,
     };
-    const sameOrigin = (m: { agentId?: string; canvasId?: string }) =>
-      m.agentId === session.agentId && m.canvasId === canvas.id;
     const { prior, decisions, requiredProviderIds } = session.textOnly ? {
       prior: history.filter(sameOrigin), decisions: [], requiredProviderIds: {},
     } : resolveTurnDecisions(
@@ -4826,7 +4817,7 @@ ${choiceHint}
       startedAt: turnStartedAt,
       updatedAt: turnStartedAt,
       phase: 'connecting',
-      label: session.agentId === NATIVE_AGENT_ID ? `${BRAND.displayName} 智能体思考中` : `${session.agentId} 准备中`,
+      label: session.agentId === NATIVE_AGENT_ID ? `${BRAND.displayName} ${language.copy.thinking}` : `${session.agentId} ${language.copy.preparing}`,
       plan: [],
     };
     session.updatedAt = new Date().toISOString();
@@ -4837,6 +4828,7 @@ ${choiceHint}
     this.emitSessionSnapshot(session, true);
 
     const runEntry: ActiveRunEntry = {
+      copy: language.copy,
       sessionId,
       projectId,
       session,
@@ -4851,7 +4843,7 @@ ${choiceHint}
     const turnPromise = this.executeTurn(
       session,
       input,
-      { turn: consumed ? buildTurn(consumed) : turn, guard,
+      { language, turn: consumed ? buildTurn(consumed) : turn, guard,
         adaptation: Boolean(project.adaptationMeta || canvas.nodes.some(n => n.id === 'adapt-script')),
         authorizeText: route => this.bindTextRoute(session, route, allowFirst),
         prior: !session.textOnly && pi ? piHistory.slice(leadingReplies.length) : prior,
@@ -5143,7 +5135,7 @@ ${choiceHint}
         });
         await callbacks.onMessageComplete(messageId, result.content, 'final_answer');
       } else if (pi) {
-        const systemPrompt = await this.buildCanvasSystemPrompt(turn.mode, 'mcp', true, context.adaptation);
+        const systemPrompt = await this.buildCanvasSystemPrompt(turn.mode, 'mcp', true, context.adaptation, context.language.locale);
         // Let startTurn return the running snapshot before the cold Pi import compiles its dependencies.
         await yieldToEventLoop();
         // An immediate stop may still be checking the session owner on disk.
@@ -5209,7 +5201,7 @@ ${choiceHint}
         }
         await runPiTurn({
           authorizeText: context.authorizeText,
-          session: turn, cwd: projectDir, systemPrompt, callbacks, requested: context.textModelOverride || (turn.modelId === 'default' ? '' : turn.modelId), extraTools,
+          session: turn, cwd: projectDir, systemPrompt, language: context.language, callbacks, requested: context.textModelOverride || (turn.modelId === 'default' ? '' : turn.modelId), extraTools,
           prompt: context.turn, prior: context.prior,
           assistantMsg: { id: messageId, role: 'assistant', content: '', createdAt: new Date().toISOString() },
           deps: {
@@ -5255,7 +5247,8 @@ ${choiceHint}
         const key = randomUUID();
         url.searchParams.set('turn', key);
         const instructions = [
-          await this.buildCanvasSystemPrompt(turn.mode, 'mcp', false, context.adaptation),
+          await this.buildCanvasSystemPrompt(turn.mode, 'mcp', false, context.adaptation, context.language.locale),
+          context.language.instruction,
           `Use only the ${BRAND.displayName} MCP server for this turn. Do not edit project files directly or bypass a rejected tool.`,
           turn.mode === 'plan' ? 'Plan only. Do not modify files or call mutating tools.'
             : turn.agentId === 'codex' ? 'Use opentv_session for this turn.' : `Use the configured ${BRAND.displayName} MCP tools.`,
@@ -5285,7 +5278,7 @@ ${choiceHint}
         const fallbackMsg: AgentMessage = {
           id: `msg-${randomUUID().slice(0, 8)}`,
           role: 'assistant',
-          content: NO_FINAL_ANSWER,
+          content: context.language.copy.noAnswer,
           createdAt: new Date().toISOString(),
           agentId: turn.agentId,
           modelId: turn.modelId,
@@ -5331,7 +5324,7 @@ ${choiceHint}
       const billing = error instanceof LinkError || error instanceof AgentTurnError ? error.billing : undefined;
       const message = error instanceof Error ? error.message : String(error);
       const code = aborted ? 'ABORTED' : failure.code === 'not_signed_in' ? 'AUTH_ERROR' : classifyAgentErrorCode(message);
-      session.error = aborted ? '已手动停止当前生成' : message;
+      session.error = aborted ? context.language.copy.stopped : message;
       session.errorCode = code;
       if (native || (agentId === 'dsh' && error instanceof AgentTurnError)) session.turnError = {
         code: aborted ? 'aborted' : billing?.code ?? failure.code, message: session.error,
@@ -5451,7 +5444,7 @@ ${choiceHint}
     }
 
     session.state = 'cancelled';
-    session.error = '已手动停止当前生成';
+    session.error = active?.copy.stopped ?? (await this.resolveLanguage()).copy.stopped;
     session.errorCode = 'ABORTED';
     session.billing = undefined;
     session.turnActivity = undefined;
@@ -5484,20 +5477,21 @@ ${choiceHint}
     return matchingIds;
   }
 
-  async compactSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
+  async compactSession(projectId: string, sessionId: string, locale?: UiLocale): Promise<AgentSession | null> {
     return this.withSessionEdit(projectId, sessionId, async key => {
       if (this.activeRuns.has(runKey(projectId, key))) throw new AgentSettingsConflict('请等当前任务结束后再压缩对话。');
       const session = await this.getSession(projectId, key);
-      return session ? this.compactHistory(session) : null;
+      return session ? this.compactHistory(session, locale) : null;
     });
   }
 
-  private async compactHistory(session: AgentSession): Promise<AgentSession> {
+  private async compactHistory(session: AgentSession, locale?: UiLocale): Promise<AgentSession> {
     if (session.textOnly) return session;
     const history = historyWithOrigin(session).filter(m => !m.omitFromContext);
     const sameOrigin = session.compactedAgentId === session.agentId && session.compactedCanvasId === session.canvasId;
     const existingDigest = sameOrigin && session.compactedSummary ? `${session.compactedSummary}\n` : '';
     const relevant = history.filter(m => m.agentId === session.agentId && m.canvasId && m.canvasId === session.canvasId);
+    const { copy, instruction } = await this.resolveLanguage(locale);
     let newDigest = summarizeConversationDigest(relevant, 24);
     if (newDigest) {
       try {
@@ -5517,7 +5511,7 @@ ${choiceHint}
             {
               role: 'system',
               content:
-                '将以下对话整理为简洁精炼的中文上下文摘要（保留项目角色、节点ID、文件路径、已作出的决定和待完成事项），不超过400字。',
+                '将以下对话整理为简洁精炼的上下文摘要（保留项目角色、节点ID、文件路径、已作出的决定和待完成事项），不超过400字。' + '\n' + instruction,
             },
             { role: 'user', content: `${existingDigest}${newDigest}` },
           ],
@@ -5527,7 +5521,7 @@ ${choiceHint}
         newDigest = `${existingDigest}${newDigest}`.slice(-2400);
       }
     } else {
-      newDigest = existingDigest.trim() || '当前 Agent 与画布暂无可用的历史上下文。';
+      newDigest = existingDigest.trim() || copy.empty;
     }
 
     session.compactedSummary = newDigest;
@@ -5544,7 +5538,7 @@ ${choiceHint}
       {
         id: `msg-compact-${randomUUID().slice(0, 6)}`,
         role: 'system',
-        content: `上下文已压缩（保留关键设定与最近对话）：\n${newDigest}`,
+        content: `${copy.compact}\n${newDigest}`,
         createdAt: new Date().toISOString(),
         status: 'completed',
       },

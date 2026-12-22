@@ -43,7 +43,7 @@ export const zh = {
     starting: '正在连接 OpenDesign…',
     pending: '登录中，请在浏览器中确认授权。',
     cancelled: '已取消登录。',
-    timeout: '登录超时，请重新登录。',
+    timeout: '登录链接已过期。', renew: '重新获取链接',
     network_error: '无法连接登录服务，请检查网络或代理设置。',
     browser_open_error: '无法打开浏览器，请重试并手动打开授权链接。',
     credential_persist_error: '无法保存登录信息，请检查系统钥匙串或文件写入权限。',

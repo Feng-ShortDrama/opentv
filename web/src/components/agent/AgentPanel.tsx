@@ -1007,11 +1007,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
       }
       if (!pending && ctx.activeSession && !ctx.canUseModel()) return false;
 
-      let finalContent =
-        trimmed ||
-        (ctx.isZh
-          ? `请查看并处理我上传的文件（${currentAttachments.map((a) => a.name).join('、')}）。`
-          : `Please inspect and work with my attached file(s): ${currentAttachments.map((a) => a.name).join(', ')}.`);
+      let finalContent = trimmed;
       let finalChoiceResponse = extra?.choiceCardResponse;
 
       // Merge dirty ChoiceCard draft if the user customized card options and typed extra notes in composer
@@ -1274,7 +1270,9 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   const pendingApprovals = activeSession?.approvals ?? [];
   const activeApproval = pendingApprovals[0] ?? null;
   const hasPendingApproval = Boolean(activeApproval);
-  const queuedMessages = activeSession?.queuedMessages ?? [];
+  const queuedMessages = (activeSession?.queuedMessages ?? []).map(q => ({
+    ...q, display: q.content || q.attachments?.map(file => file.name).join(t.fileSeparator),
+  }));
   const hasNonDefaultSettings =
     currentMode !== 'auto' ||
     currentPermissionMode === 'on-request' ||
@@ -1711,9 +1709,9 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                           setEditingQueueId(q.id);
                           setEditingQueueText(q.content);
                         }}
-                        title={q.content}
+                        title={q.display}
                       >
-                        {q.content}
+                        {q.display}
                       </span>
                     )}
                     <div className="otv-queue-actions">

@@ -136,7 +136,7 @@ test('OPEND-7192 native fallback uses this turn’s graph results, including blo
     modelId: 'fixture', content: step === rounds - 1 ? '正在检查画布。' : ' ',
     toolCalls: plan[step++]?.map((spec, index) => ({ id: `call-${step}-${index}`, type: 'function', function: spec })),
   }));
-  const send = () => runtime.sendMessage(project.id, session.id, { content: '只建图，不执行。' });
+  const send = () => runtime.sendMessage(project.id, session.id, { content: '只建图，不执行。', locale: 'zh-CN' });
   const saved = await send();
   const last = saved.messages.at(-1)!;
   assert.equal(step, rounds);

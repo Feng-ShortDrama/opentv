@@ -31,15 +31,19 @@ export async function captureRunInputs(store: ProjectStore, project: ProjectMeta
   model?: ModelDescriptor) {
   const { status, stale, staleSince, staleReason, errorMessage, errorCode, takeHistory, activeTakeIndex,
     lastJobId, lastCostUsd, lastDurationMs, outputAssets, outputText, ...inputs } = node.data;
+  delete inputs.rejectedImage;
   const incoming = canvas.edges.filter(edge => edge.target === node.id).map(edge => {
     const source = canvas.nodes.find(n => n.id === edge.source);
     return [edge, source?.data.activeTakeIndex, source?.data.outputText, source?.data.outputAssets, source?.data.prompt];
   });
   canvas = await localizeTemplateInputs(store, project, canvas, node, plannedUpstreamNodeIds, canAccessProject, undefined, model);
   const files: string[] = [];
+  const images = new Set<string>();
   for (const ref of collectConsumedNodeMediaRefs(canvas, node, { entities: project.entities, plannedUpstreamNodeIds, model })) {
     try {
-      files.push(await fileDigest(store, ref.sourceProjectId || project.id, ref.relativePath, canAccessProject));
+      const hash = await fileDigest(store, ref.sourceProjectId || project.id, ref.relativePath, canAccessProject);
+      files.push(hash);
+      if (ref.kind === 'image') images.add(hash);
     } catch {
       throw new NodeValidationError('无法读取输入素材，请检查原文件。 Check the source file before running.', 'media_input_missing');
     }
@@ -47,6 +51,7 @@ export async function captureRunInputs(store: ProjectStore, project: ProjectMeta
   // Keep the inputs observed before dispatch. The gateway may resolve a
   // different video spec, but files and upstream takes can change in flight.
   return structuredClone({
+    imageDigest: images.size ? digest([...images].sort()) : undefined,
     projectId: project.id, canvasId: canvas.id, nodeId: node.id, inputs, incoming,
     aspectRatio: project.aspectRatio, entities: project.entities, lock: canvas.consistencyLock, files,
   });

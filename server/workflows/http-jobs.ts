@@ -89,6 +89,7 @@ export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 4
     return { status, billing: error.billing };
   }
   if (error instanceof OpenDesignMediaError) {
+    if (error.code) return { status: 400, code: error.code, retryable: false };
     if (error.phase === 'download' && [401, 402, 429].includes(error.status)) {
       return {
         status: error.status as 400 | 401 | 402 | 403 | 409 | 429,
@@ -325,7 +326,7 @@ export class HttpJobs {
       controller.signal.throwIfAborted();
       const job = this.executor.settledJob(id)!;
       const completed: WorkflowJob = {
-        ...job, status: 'completed', progress: 100, message: '已完成', finishedAt: new Date().toISOString(),
+        ...job, status: 'completed', progress: 100, message: 'progress.done', finishedAt: new Date().toISOString(),
       };
       if (value && typeof value === 'object' && 'job' in value) {
         const returned = value.job as WorkflowJob;
