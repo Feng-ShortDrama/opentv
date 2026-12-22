@@ -442,6 +442,223 @@ describe('ImagineArt provider', () => {
     }
   });
 
+  it('never resubmits an image after a poll timeout or a non-https output', async () => {
+    let posts = 0;
+    let polls = 0;
+    const fetcher = (async (url: any, init: any) => {
+      const href = String(url);
+      if (href.endsWith('/models?limit=100')) {
+        assert.equal(init.redirect, 'manual');
+        return jsonResponse({
+          data: [{ id: 'imagineart-2.0', type: 'image', inputs: [{ name: 'prompt', required: true }] }],
+          pagination: { has_more: false },
+        });
+      }
+      if (href.endsWith('/image/generate')) {
+        posts += 1;
+        assert.equal(init.redirect, 'error');
+        return jsonResponse({ data: { id: 'gen-timeout', status: 'pending' } }, 202);
+      }
+      polls += 1;
+      if (polls <= 20) return jsonResponse({ data: { id: 'gen-timeout', status: 'pending' } });
+      if (polls === 21) {
+        return jsonResponse({ data: { id: 'gen-timeout', status: 'completed', images: [{ url: 'http://cdn.example/a.png' }] } });
+      }
+      return jsonResponse({ data: { id: 'gen-timeout', status: 'completed', images: [{ url: 'https://cdn.example/a.png' }] } });
+    }) as typeof fetch;
+    const opts = {
+      apiKey: 'timeout-key', model: 'imagineart-2.0', modality: 'image' as const, prompt: 'x',
+      providerId: 'imagineart', idempotencyKey: 'image-timeout-1', pollMs: 1, fetcher,
+    };
+    await assert.rejects(generateImagineArtMedia({ ...opts, timeoutMs: 5 }), /generation gen-timeout timed out/);
+    assert.equal(posts, 1);
+    // The retry polls the same generation; an http output is refused, and
+    // the next retry still checks that generation instead of billing anew.
+    await assert.rejects(generateImagineArtMedia(opts), /without a usable https output/);
+    const result = await generateImagineArtMedia(opts);
+    assert.deepEqual(result.urls, ['https://cdn.example/a.png']);
+    assert.equal(posts, 1);
+  });
+
+  it('separates definite rejection from unknown submission results and sanitizes errors', async () => {
+    const catalog = () => jsonResponse({
+      data: [{ id: 'imagineart-2.0', type: 'image', inputs: [{ name: 'prompt', required: true }] }],
+      pagination: { has_more: false },
+    });
+    // Definite 400: dispatch is released, the same key may submit again,
+    // and the upstream detail reaches the user without key, URL or path.
+    let posts = 0;
+    let rejected = 0;
+    const definite = (async (url: any) => {
+      const href = String(url);
+      if (href.endsWith('/models?limit=100')) return catalog();
+      if (href.endsWith('/image/generate')) {
+        posts += 1;
+        return posts === 1
+          ? jsonResponse({ message: 'bad input Bearer secret-key https://api.imagine.art/v1/image/generate?x=1 /home/me/file.png' }, 400)
+          : jsonResponse({ data: { id: 'gen-retry', status: 'pending' } }, 202);
+      }
+      return jsonResponse({ data: { id: 'gen-retry', status: 'completed', images: [{ url: 'https://cdn.example/r.png' }] } });
+    }) as typeof fetch;
+    const definiteOpts = {
+      apiKey: 'secret-key', model: 'imagineart-2.0', modality: 'image' as const, prompt: 'x',
+      providerId: 'imagineart', idempotencyKey: 'image-definite-1', pollMs: 1, fetcher: definite,
+      onDispatchRejected: () => { rejected += 1; },
+    };
+    await assert.rejects(generateImagineArtMedia(definiteOpts), (error: Error) => {
+      assert.match(error.message, /submit error \(400\)/);
+      assert.doesNotMatch(error.message, /secret-key|x=1|\/home\/me/);
+      return true;
+    });
+    assert.equal(rejected, 1);
+    await generateImagineArtMedia(definiteOpts);
+    assert.equal(posts, 2);
+
+    // 408/409/5xx, a dropped connection and a success without an ID may
+    // already have billed a job: no dispatch release, no second POST.
+    const unknowns: Array<(post: number) => Promise<Response>> = [
+      async () => jsonResponse({ message: 'slow Bearer secret-key' }, 408),
+      async () => jsonResponse({ message: 'conflict' }, 409),
+      async () => jsonResponse({ message: 'upstream Bearer secret-key' }, 503),
+      async () => { throw new Error('socket reset Bearer secret-key'); },
+      async () => jsonResponse({ data: { status: 'pending' } }, 202),
+    ];
+    for (const [index, respond] of unknowns.entries()) {
+      let unknownPosts = 0;
+      let unknownRejected = 0;
+      const fetcher = (async (url: any) => {
+        const href = String(url);
+        if (href.endsWith('/models?limit=100')) return catalog();
+        unknownPosts += 1;
+        return respond(unknownPosts);
+      }) as typeof fetch;
+      const opts = {
+        apiKey: `unknown-key-${index}`, model: 'imagineart-2.0', modality: 'image' as const, prompt: 'x',
+        providerId: 'imagineart', idempotencyKey: `image-unknown-${index}`, pollMs: 1, fetcher,
+        onDispatchRejected: () => { unknownRejected += 1; },
+      };
+      await assert.rejects(generateImagineArtMedia(opts), (error: Error) => {
+        assert.match(error.message, /submission result is unknown/);
+        assert.doesNotMatch(error.message, /secret-key/);
+        return true;
+      });
+      await assert.rejects(generateImagineArtMedia(opts), /outcome unknown/);
+      assert.equal(unknownPosts, 1);
+      assert.equal(unknownRejected, 0);
+    }
+
+    // Catalog failures are sanitized before they reach the user too.
+    const catalogFail = (async () => jsonResponse(
+      { message: 'down Bearer catalog-secret https://api.imagine.art/v1/models' }, 500,
+    )) as typeof fetch;
+    await assert.rejects(
+      generateImagineArtMedia({
+        apiKey: 'catalog-secret', model: 'imagineart-2.0', modality: 'image', prompt: 'x', fetcher: catalogFail,
+      }),
+      (error: Error) => {
+        assert.match(error.message, /catalog could not be loaded/);
+        assert.doesNotMatch(error.message, /catalog-secret|\/v1\/models/);
+        return true;
+      },
+    );
+  });
+
+  it('counts one submission across failed downloads and recovers the ordered video', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'opentv-imagineart-'));
+    try {
+      const configPath = join(root, 'config.json');
+      await writeFile(configPath, JSON.stringify({ providers: [
+        { id: 'imagineart', kind: 'imagineart', name: 'ImagineArt', enabled: true,
+          baseUrl: 'https://api.imagine.art/v1', apiKey: 'svc-key-retry' },
+      ] }));
+      let imagePosts = 0;
+      let videoPosts = 0;
+      let imageDownloads = 0;
+      let videoDownloads = 0;
+      globalThis.fetch = (async (url: any, init: any) => {
+        const href = String(url);
+        if (href.endsWith('/models?limit=100')) {
+          return jsonResponse({ data: [
+            { id: 'imagineart-2.0', type: 'image', inputs: [{ name: 'prompt', required: true }] },
+            { id: 'vid-1', type: 'video', inputs: [{ name: 'prompt', required: true }] },
+          ], pagination: { has_more: false } });
+        }
+        if (href.endsWith('/image/generate')) {
+          imagePosts += 1;
+          assert.equal(init.redirect, 'error');
+          return jsonResponse({ data: { id: 'gen-img', status: 'pending' } }, 202);
+        }
+        if (href.endsWith('/video/generate')) {
+          videoPosts += 1;
+          assert.equal(init.redirect, 'error');
+          return jsonResponse({ data: { id: 'gen-vid', status: 'pending' } }, 202);
+        }
+        if (href.includes('/generations/gen-img/status')) {
+          return jsonResponse({ data: { id: 'gen-img', status: 'completed', images: [{ url: 'https://cdn.example/out.png?sig=1' }] } });
+        }
+        if (href.includes('/generations/gen-vid/status')) {
+          return jsonResponse({ data: { id: 'gen-vid', status: 'completed', videos: [{ url: 'https://cdn.example/out.mp4?sig=1' }] } });
+        }
+        assert.equal(init.redirect, 'error');
+        if (href.startsWith('https://cdn.example/out.png')) {
+          imageDownloads += 1;
+          return imageDownloads === 1
+            ? jsonResponse({ message: 'gone Bearer svc-key-retry https://cdn.example/out.png?sig=1' }, 500)
+            : new Response(new Uint8Array([137, 80, 78, 71]), { headers: { 'Content-Type': 'image/png' } });
+        }
+        videoDownloads += 1;
+        return videoDownloads === 1
+          ? jsonResponse({ message: 'gone Bearer svc-key-retry https://cdn.example/out.mp4?sig=1' }, 500)
+          : new Response(new Uint8Array([0, 0, 0, 24]), { headers: { 'Content-Type': 'video/mp4' } });
+      }) as typeof fetch;
+      const service = new ProviderService(configPath, null as any);
+
+      const imageReq = {
+        model: 'imagineart:imagineart-2.0', providerId: 'imagineart', prompt: 'cat',
+        idempotencyKey: 'svc-image-1',
+      };
+      await assert.rejects(service.generateImage(imageReq), (error: Error) => {
+        assert.match(error.message, /download failed \(HTTP 500\)/);
+        assert.doesNotMatch(error.message, /svc-key-retry|sig=1/);
+        return true;
+      });
+      const image = await service.generateImage(imageReq);
+      assert.equal(image.outputs.length, 1);
+      assert.equal(imagePosts, 1);
+
+      const receipts: any[] = [];
+      let videoRejected = 0;
+      const videoReq = {
+        model: 'imagineart:vid-1', providerId: 'imagineart', prompt: 'move',
+        idempotencyKey: 'svc-video-1',
+        onReceipt: async (receipt: any) => { receipts.push(receipt); },
+        onDispatchRejected: () => { videoRejected += 1; },
+      };
+      await assert.rejects(service.generateVideo(videoReq), /download failed \(HTTP 500\)/);
+      const video = await service.generateVideo(videoReq);
+      assert.equal(video.outputs.length, 1);
+      assert.equal(videoPosts, 1);
+      assert.equal(videoRejected, 0);
+      assert.ok(receipts.some((r) => r.status === 'pending' && r.compatible?.protocol === 'imagineart-video'));
+      assert.ok(receipts.some((r) => r.status === 'succeeded' && r.taskId === 'gen-vid'));
+
+      // Recovery looks the ordered video up again for a fresh signed URL;
+      // it never submits a new generation.
+      const receipt = receipts.find((r) => r.status === 'succeeded');
+      const updates: string[] = [];
+      const recovered = await service.recoverVideo({
+        id: 'order-1', taskId: receipt.taskId, accountHash: receipt.accountHash,
+        compatible: receipt.compatible, status: 'pending', canvasId: 'canvas-1', nodeId: 'node-1',
+        take: { modelId: 'imagineart:vid-1', providerId: 'imagineart' },
+      } as any, async (status: string) => { updates.push(status); });
+      assert.ok(recovered && recovered.length > 0);
+      assert.deepEqual(updates, ['succeeded']);
+      assert.equal(videoPosts, 1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('honors the selected ImagineArt connection regardless of provider order', () => {
     const builtIn = { id: 'imagineart', kind: 'imagineart', name: 'ImagineArt', enabled: false, hasApiKey: false };
     const custom = { id: 'custom-imagine', kind: 'imagineart', name: 'Custom ImagineArt', enabled: true, hasApiKey: true };

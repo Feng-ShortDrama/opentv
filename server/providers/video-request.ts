@@ -16,6 +16,7 @@ export interface VideoGenerationRequest {
   useModelResolution?: boolean;
   useModelDuration?: boolean;
   beforeDispatch?: BeforeVideoDispatch;
+  editReplacement?: ReturnType<typeof import('../workflows/video-orders.ts').editReplacement>;
   onDispatchRejected?: () => void;
   onTerminalError?: (error: unknown) => void;
   onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;

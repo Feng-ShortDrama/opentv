@@ -1,10 +1,14 @@
-import type { ModelDescriptor, ModelModality, ProviderConfig, ProviderKind } from '../../shared/types.ts';
+import type { ModelDescriptor, ModelModality, ProviderConfig, ProviderKind, VideoOrder } from '../../shared/types.ts';
 import { buildProviderConnectionFailure, classifyProviderConnectionError } from '../../shared/provider-errors.ts';
-import { downloadMediaOutput } from './atlascloud.ts';
 import { checkSavedKey } from './desktop-secrets.ts';
-import { MissingProviderCredentialsError, ModelUnavailableError } from './errors.ts';
-import { DEFAULT_IMAGINEART_BASE_URL, generateImagineArtMedia, listImagineArtModels, prepareImagineArtInput } from './imagineart.ts';
+import { MissingProviderCredentialsError, ModelUnavailableError, VideoRecoveryAccessError } from './errors.ts';
+import {
+  DEFAULT_IMAGINEART_BASE_URL, downloadImagineArtOutput, generateImagineArtMedia, imagineArtBaseUrl,
+  listImagineArtModels, lookupImagineArtVideo, prepareImagineArtInput,
+} from './imagineart.ts';
 import type { ImagineArtMediaOptions } from './imagineart.ts';
+import type { VideoOrderUpdate, VideoReceipt } from './media-recovery.ts';
+import { forgetFailedVideo, videoChannelHash, type VideoSubmissions } from './video-submission.ts';
 
 // ImagineArt wiring for ProviderService, kept out of store.ts so the store
 // stays inside its size budget. The client itself lives in imagineart.ts.
@@ -75,6 +79,11 @@ interface ImagineArtMediaRequest {
   extraParams?: Record<string, unknown>;
   saveToPath?: string;
   signal?: AbortSignal;
+  idempotencyKey?: string;
+  onDispatchRejected?: () => void;
+  onTerminalError?: (error: unknown) => void;
+  onProgress?: (status: string) => void | Promise<void>;
+  onReceipt?: (receipt: VideoReceipt) => Promise<void>;
 }
 
 type SaveOutputs<T> = (outputs: T[], saveToPath?: string) => Promise<T[]>;
@@ -82,11 +91,17 @@ type SaveOutputs<T> = (outputs: T[], saveToPath?: string) => Promise<T[]>;
 async function finishImagineArt<T>(
   provider: ProviderConfig,
   model: ModelDescriptor,
-  res: { urls: string[]; predictionId?: string },
+  res: {
+    urls: string[];
+    predictionId?: string;
+    outputs?: Array<{ buffer: Buffer; mimeType: string; sourceUrl?: string }>;
+  },
   req: ImagineArtMediaRequest,
   save: SaveOutputs<T>,
+  modality: 'image' | 'video',
 ) {
-  const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
+  const downloaded = res.outputs?.length ? res.outputs : await Promise.all(res.urls.map((u) =>
+    downloadImagineArtOutput(u, { apiKey: provider.apiKey, modality, signal: req.signal })));
   return {
     modelId: model.id,
     providerId: provider.id,
@@ -113,6 +128,10 @@ function imagineArtImageOptions(
     extraParams: req.extraParams,
     baseUrl: provider.baseUrl,
     signal: req.signal,
+    providerId: provider.id,
+    idempotencyKey: req.idempotencyKey,
+    onDispatchRejected: req.onDispatchRejected,
+    onProgress: req.onProgress,
   };
 }
 
@@ -131,7 +150,7 @@ export async function generateImagineArtImage<T>(
   save: SaveOutputs<T>,
 ) {
   const res = await generateImagineArtMedia(imagineArtImageOptions(provider, model, req));
-  return finishImagineArt(provider, model, res, req, save);
+  return finishImagineArt(provider, model, res, req, save, 'image');
 }
 
 type ImagineArtVideoRequest = ImagineArtMediaRequest & {
@@ -171,6 +190,12 @@ function imagineArtVideoOptions(
     extraParams: req.extraParams,
     baseUrl: provider.baseUrl,
     signal: req.signal,
+    providerId: provider.id,
+    idempotencyKey: req.idempotencyKey,
+    onDispatchRejected: req.onDispatchRejected,
+    onTerminalError: req.onTerminalError,
+    onProgress: req.onProgress,
+    onReceipt: req.onReceipt,
   };
 }
 
@@ -189,9 +214,45 @@ export async function generateImagineArtVideo<T>(
   req: ImagineArtVideoRequest,
   image: string | Buffer | undefined,
   save: SaveOutputs<T>,
+  tasks: VideoSubmissions,
 ) {
-  const res = await generateImagineArtMedia(imagineArtVideoOptions(provider, model, req, image));
-  return finishImagineArt(provider, model, res, req, save);
+  const res = await generateImagineArtMedia(imagineArtVideoOptions(provider, model, req, image), tasks);
+  return finishImagineArt(provider, model, res, req, save, 'video');
+}
+
+// A recovery is a single status check on the ordered video, never a new
+// submission. The receipt's account hash binds it to the exact provider
+// connection and key that ordered it.
+export async function recoverImagineArtVideo(
+  order: VideoOrder,
+  provider: ProviderConfig | undefined,
+  tasks: VideoSubmissions,
+  update: VideoOrderUpdate,
+  signal?: AbortSignal,
+) {
+  const { compatible, taskId, take } = order;
+  const model = take.modelId;
+  const baseUrl = imagineArtBaseUrl(provider?.baseUrl);
+  const apiKey = provider?.apiKey;
+  if (compatible?.protocol !== 'imagineart-video' || !provider?.enabled || provider.kind !== 'imagineart' ||
+      provider.id !== compatible.providerId || !apiKey?.trim() || !model ||
+      provider.id !== take.providerId ||
+      videoChannelHash(provider.id, 'imagineart-video', baseUrl, apiKey) !== order.accountHash ||
+      typeof taskId !== 'string' || !taskId.trim() || taskId === '.' || taskId === '..') {
+    throw new VideoRecoveryAccessError(403);
+  }
+  signal?.throwIfAborted();
+  return lookupImagineArtVideo({
+    baseUrl,
+    apiKey,
+    model,
+    signal: signal ?? new AbortController().signal,
+    once: true,
+    update: async (status, cost, upscaleNeedsReview, failureMessage) => {
+      if (status === 'failed') forgetFailedVideo(tasks, order.accountHash, taskId);
+      if (order.status !== status) await update(status, cost, upscaleNeedsReview, failureMessage);
+    },
+  }, taskId);
 }
 
 // Modality guard that runs before credential resolution, so a missing or

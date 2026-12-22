@@ -151,7 +151,7 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
       const listed = await store.listCatalog();
       assert.equal(listed.source.mode, 'hosted');
       assert.equal(listed.source.stale, false);
-      assert.equal(listed.skills.length, repoCheck.skillCount);
+      assert.equal(listed.skills.length, repoCheck.manifest.skills.filter(s => s.author?.official === true).length);
 
       // Tampered remote blob MUST fail SHA-256 integrity verification
       tamperNextBlob = true;
@@ -211,7 +211,7 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
     assert.equal(offlineList.source.mode, 'cached');
     assert.equal(offlineList.source.stale, true);
     assert.ok(offlineList.source.warning?.includes('offline disk cache'));
-    assert.equal(offlineList.skills.length, repoCheck.skillCount);
+    assert.equal(offlineList.skills.length, repoCheck.manifest.skills.filter(s => s.author?.official === true).length);
 
     const cachedFile = await offlineStore.readSkillFileBytes('cinematic-shot-designer', 'SKILL.md');
     assert.ok(cachedFile.bytes.toString('utf8').includes('Cinematic Shot Designer'));
@@ -227,7 +227,7 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
     const coldList = await coldStore.listCatalog({ refresh: true });
     assert.equal(coldList.source.mode, 'bundled-fallback');
     assert.equal(coldList.source.stale, true);
-    assert.equal(coldList.skills.length, repoCheck.skillCount);
+    assert.equal(coldList.skills.length, repoCheck.manifest.skills.filter(s => s.author?.official === true).length);
   });
 
   it('publishes immutable blobs, snapshot, and moving pointer in scripts/publish-skills-r2.ts with readback verification', async () => {

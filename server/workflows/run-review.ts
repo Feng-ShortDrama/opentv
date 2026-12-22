@@ -1,3 +1,4 @@
+import { workflowEditOrders } from '../../shared/video-order-inputs.ts';
 import { fluxVideo, type VideoUpscaleReview } from '../../shared/video-upscale.ts';
 import { referencePlan, withReferenceDependencies } from '../../shared/canvas-inputs.ts';
 import { referenceProtocol, unsupportedReferenceOptions, type ReferenceReview } from '../../shared/video-references.ts';
@@ -8,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { resolveCanvasVideoMode, validationMessage, canvasMediaInputs, getOrderedIncomingEntries, isWorkflowSource, collectConsumedNodeMediaRefs, NodeValidationError, applyNodeOverrides, validateCanvasWorkflowInputs } from '../../shared/node-validation.ts';
 import type { AssetRef, CanvasDocument, CanvasNode, ModelDescriptor, ProjectMetadata } from '../../shared/types.ts';
-import { reviewModel, reviewRow, type RunChoice, type RunConfirmation, type RunReview } from '../../shared/run-review.ts';
+import { reviewModel, reviewRow, type RunChoice, type RunConfirmation, type RunReview, type RunRow } from '../../shared/run-review.ts';
 import type { VideoSpec, WorkflowScope } from '../../shared/workflow-scope.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
 import { resolveInputAsset, type ProjectAccess } from '../projects/source-access.ts';
@@ -34,7 +35,7 @@ export async function captureRunInputs(store: ProjectStore, project: ProjectMeta
     const source = canvas.nodes.find(n => n.id === edge.source);
     return [edge, source?.data.activeTakeIndex, source?.data.outputText, source?.data.outputAssets, source?.data.prompt];
   });
-  canvas = await localizeTemplateInputs(store, project, canvas, node, plannedUpstreamNodeIds, canAccessProject);
+  canvas = await localizeTemplateInputs(store, project, canvas, node, plannedUpstreamNodeIds, canAccessProject, undefined, model);
   const files: string[] = [];
   for (const ref of collectConsumedNodeMediaRefs(canvas, node, { entities: project.entities, plannedUpstreamNodeIds, model })) {
     try {
@@ -83,9 +84,14 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
   if (!selected.length || targets.size !== selected.length) throw new NodeValidationError('Check the selected nodes again.');
   const nodes = selected.filter(n => !isWorkflowSource(canvas, n));
   const scheduled = new Set(nodes.map(node => node.id));
-  const rows = nodes.map(node => reviewRow(canvas, node, models, scheduled, project.aspectRatio));
+  // A single-node review can also be for an explicitly requested replacement.
+  const recovering = workflowEditOrders(project, canvas.id, nodes.length > 1 ? nodes : []);
+  const rows: RunRow[] = nodes.map(node => recovering.has(node.id)
+    ? { id: node.id, label: node.data.label || node.id, state: 'run', choices: [] }
+    : reviewRow(canvas, node, models, scheduled, project.aspectRatio));
   const verified = new Map<string, string>();
   for (const [i, node] of nodes.entries()) {
+    if (recovering.has(node.id)) continue;
     const takes = node.data.takeHistory ?? [];
     const take = takes[node.data.activeTakeIndex ?? takes.length - 1];
     const assets = node.data.outputAssets;
@@ -129,6 +135,10 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
   const planned = new Set(pending.map(row => row.id));
   const inputs = [];
   for (const [i, node] of nodes.entries()) {
+    if (recovering.has(node.id)) {
+      inputs.push(['recover', recovering.get(node.id)]);
+      continue;
+    }
     const model = reviewModel(node, models);
     const reference = model && referenceProtocol(model.compatible?.protocol);
     if (reference && resolveCanvasVideoMode(canvas, node) !== 'reference-to-video') {
@@ -212,7 +222,8 @@ export function confirmRun(review: RunReview, confirmation: RunConfirmation, can
   }
   if (!nodeIds.length || (!referenceReviews.size && !upscales.size && !overrides.size && !review.rows.some(row => row.reusedUpscale)) || Object.keys(confirmation.selections).length !== overrides.size) throw invalid();
   const snapshot = { ...canvas, nodes: canvas.nodes.map(n => applyNodeOverrides(n, { ...overrides.get(n.id) })) };
-  const issue = validateCanvasWorkflowInputs(snapshot, nodeIds, 'zh-CN', project.entities, models);
+  const recovering = workflowEditOrders(project, canvas.id, review.rows.length > 1 ? snapshot.nodes : []);
+  const issue = validateCanvasWorkflowInputs(snapshot, nodeIds, 'zh-CN', project.entities, models, undefined, recovering);
   if (issue) throw new NodeValidationError(issue.message, issue.code);
   return { nodeIds, overrides, snapshot, upscales, referenceReviews };
 }

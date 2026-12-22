@@ -84,8 +84,7 @@ import {
   connectedImageAssets,
   normalizeAudioMode,
   normalizeImageMode,
-  normalizeVideoMode,
-  resolveCanvasVideoMode,
+  normalizeVideoMode, resolveCanvasVideoMode,
   validateCanvasNodeInputs,
   validateCanvasNodeMediaHealth,
 } from '@shared/node-validation';
@@ -1219,19 +1218,19 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [canvas, node],
   );
   const videoProvider = node.type === 'video'
-    ? providers.find((provider) => provider.id === (node.data.providerId || currentModel?.providerId))
-    : undefined;
+    ? providers.find(provider => provider.id === (node.data.providerId || currentModel?.providerId)) : undefined;
   const arkMode = videoProvider?.kind === 'openai-compatible' && modelId &&
     isArkVideoModel(videoProvider.id, videoProvider.baseUrl ?? '', currentModel?.id ?? modelId)
-    ? resolveCanvasVideoMode(canvas, node)
-    : undefined;
-  const activeVideoMode = node.type === 'video'
-    ? arkMode ?? normalizeVideoMode(node.data.mode, modelId)
-    : undefined;
-  const strictVideoMode =
-    node.type === 'video' && isStrictVideoTaskMode(activeVideoMode)
-      ? activeVideoMode
-      : undefined;
+    ? resolveCanvasVideoMode(canvas, node) : undefined;
+  const resolved = compatibleVideoModel(models, node.data.model, node.data.providerId);
+  const implicit = !node.data.mode?.trim();
+  const fallback = arkMode ?? normalizeVideoMode(node.data.mode, modelId);
+  const activeVideoMode = node.type !== 'video' ? undefined
+    : implicit && resolved?.compatible?.protocol === 'openai-videos'
+      ? resolveCanvasVideoMode(canvas, node, videoMediaInputs.imageCount > 0, resolved, videoMediaInputs.videoCount > 0)
+      : implicit && videoProvider?.kind === 'openai-compatible' && fallback === 'video-to-video'
+        ? normalizeVideoMode(undefined, undefined, videoMediaInputs.imageCount > 0) : fallback;
+  const strictVideoMode = activeVideoMode && isStrictVideoTaskMode(activeVideoMode) ? activeVideoMode : undefined;
   const sync = strictVideoMode === 'lipsync' && currentModel?.compatible?.protocol === 'sync-lipsync';
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();

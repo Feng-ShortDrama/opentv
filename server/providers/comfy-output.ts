@@ -24,6 +24,43 @@ export async function readComfyHistoryEntry(response: Response, promptId: string
   return { entry, completed: status?.completed === true || state === 'success' };
 }
 
+export interface ComfyHistoryOutputItem {
+  filename: string;
+  subfolder?: string;
+  type?: string;
+  format?: string;
+}
+
+export function extractComfyOutputs(
+  historyEntry: Record<string, unknown>,
+  preferImages = false,
+): ComfyHistoryOutputItem[] {
+  const outputsObj = historyEntry.outputs as Record<string, Record<string, unknown>> | undefined;
+  if (!outputsObj || typeof outputsObj !== 'object') return [];
+
+  const keys = preferImages
+    ? ['images', 'files', 'gifs', 'videos', 'video']
+    : ['videos', 'video', 'gifs', 'files', 'images'];
+
+  const found: ComfyHistoryOutputItem[] = [];
+  const seen = new Set<string>();
+  for (const nodeOut of Object.values(outputsObj)) {
+    if (!nodeOut || typeof nodeOut !== 'object') continue;
+    for (const k of keys) {
+      const list = nodeOut[k];
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (!item || typeof item.filename !== 'string') continue;
+        const key = `${item.type || 'output'}\0${item.subfolder || ''}\0${item.filename}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        found.push(item);
+      }
+    }
+  }
+  return found;
+}
+
 function inferMimeTypeFromFilename(filename: string): string {
   const ext = path.extname(filename).toLowerCase();
   if (ext === '.mp4') return 'video/mp4';

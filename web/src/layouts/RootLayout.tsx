@@ -69,11 +69,6 @@ export function RootLayout() {
   const toasts = useAppStore((s) => s.toasts);
   const checkingDraft = useAppStore(s => s.route === 'workspace' && isCanvasDraftChecking(s));
   const [showDraftNotice, setShowDraftNotice] = useState(false);
-  useEffect(() => {
-    if (!checkingDraft) return setShowDraftNotice(false);
-    const timer = window.setTimeout(() => setShowDraftNotice(true), 300);
-    return () => window.clearTimeout(timer);
-  }, [checkingDraft]);
   const draftNotice = checkingDraft && showDraftNotice;
   const canLogin = useAppStore(s => s.canLogin);
   const t = useI18n();
@@ -518,7 +513,7 @@ export function RootLayout() {
             resetKey={location.pathname}
             onGoHome={() => void navigate('/')}
           >
-            <Outlet />
+            <Outlet context={setShowDraftNotice} />
           </LazyBoundary>
         </BillingProvider>
       </ProjectActionsProvider>
@@ -527,8 +522,8 @@ export function RootLayout() {
       <LazyModalHost />
       {confirmation && (
         <ConfirmDialog
-          open disablePointerDismissal title={t.app.confirm} description={<span className="otv-confirm-message">{confirmation.message}</span>}
-          confirmLabel={t.app.confirm} cancelLabel={t.app.cancel} closeLabel={t.app.close}
+          open disablePointerDismissal title={confirmation.labels?.title ?? t.app.confirm} description={<span className="otv-confirm-message">{confirmation.message}</span>}
+          confirmLabel={confirmation.labels?.confirmLabel ?? t.app.confirm} cancelLabel={confirmation.labels?.cancelLabel ?? t.app.cancel} closeLabel={t.app.close}
           confirmVariant="primary" testId="app-confirmation" finalFocusRef={{ current: confirmation.trigger }}
           onConfirm={() => confirmation.finish(true)} onCancel={() => confirmation.finish(false)}
         />

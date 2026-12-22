@@ -1,6 +1,14 @@
 import { hash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { sanitizeProviderErrorMessage } from '../../shared/provider-errors.ts';
 import type { ModelDescriptor, ModelModality } from '../../shared/types.ts';
+import { readBoundedResponse } from '../projects/prism-templates.ts';
+import { compatibleFetch } from './compatible.ts';
+import { readErrorBody } from './error-body.ts';
+import type { VideoReceipt } from './media-recovery.ts';
+import { acceptedVideo, isSubmissionRejected, submitVideoOnce, type VideoLookup, type VideoSubmissions } from './video-submission.ts';
+
+export type ImagineArtFetcher = (url: string, init: RequestInit) => Promise<Response>;
 
 export const DEFAULT_IMAGINEART_BASE_URL = 'https://api.imagine.art/v1';
 
@@ -52,12 +60,12 @@ function headers(apiKey: string, extra: Record<string, string> = {}): Record<str
   return { Authorization: `Bearer ${apiKey}`, 'User-Agent': 'OpenTV/1.0', ...extra };
 }
 
-function base(baseUrl?: string): string {
+export function imagineArtBaseUrl(baseUrl?: string): string {
   return (baseUrl || DEFAULT_IMAGINEART_BASE_URL).replace(/\/$/, '');
 }
 
 function connectionKey(baseUrl: string | undefined, apiKey: string | undefined): string {
-  return hash('sha256', JSON.stringify([base(baseUrl), apiKey]));
+  return hash('sha256', JSON.stringify([imagineArtBaseUrl(baseUrl), apiKey]));
 }
 
 function requestSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
@@ -65,12 +73,28 @@ function requestSignal(signal: AbortSignal | undefined, timeoutMs: number): Abor
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-async function readJson(res: Response): Promise<any> {
-  const text = await res.text();
+const MAX_API_BYTES = 1024 * 1024;
+
+function cleanError(raw: unknown, apiKey?: string): string {
+  const text = typeof raw === 'string' ? raw
+    : raw instanceof Error ? raw.message
+    : JSON.stringify(raw ?? '');
+  return sanitizeProviderErrorMessage(text, apiKey).slice(0, 300);
+}
+
+async function errorDetail(res: Response, apiKey: string): Promise<string> {
+  const body = await readErrorBody(res) as { message?: unknown; error?: unknown } | undefined;
+  const nested = body?.error && typeof body.error === 'object'
+    ? (body.error as { message?: unknown }).message : body?.error;
+  return cleanError(body?.message ?? nested ?? '', apiKey);
+}
+
+async function readJson(res: Response, apiKey?: string): Promise<any> {
+  const text = (await readBoundedResponse(res, MAX_API_BYTES)).toString('utf8');
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error(`ImagineArt returned a non-JSON response (${res.status}): ${text.slice(0, 300)}`);
+    throw new Error(`ImagineArt returned a non-JSON response (${res.status}): ${cleanError(text, apiKey)}`);
   }
 }
 
@@ -80,11 +104,11 @@ export async function listImagineArtModels(options: {
   forceRefresh?: boolean;
   preview?: boolean;
   signal?: AbortSignal;
-  fetcher?: typeof fetch;
+  fetcher?: ImagineArtFetcher;
   onCatalogError?: (error: unknown) => void;
 } = {}): Promise<ModelDescriptor[]> {
   if (!options.apiKey) return [];
-  const fetcher = options.fetcher ?? globalThis.fetch;
+  const fetcher = options.fetcher ?? compatibleFetch;
   const key = connectionKey(options.baseUrl, options.apiKey);
   const cached = !options.preview && !options.forceRefresh && cachedCatalog?.key === key ? cachedCatalog : null;
   if (cached && Date.now() - cached.fetchedAt < CATALOG_TTL_MS) {
@@ -98,13 +122,17 @@ export async function listImagineArtModels(options: {
   try {
     let cursor: string | null = null;
     for (let page = 0; page < 10; page++) {
-      const url = `${base(options.baseUrl)}/models?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+      const url = `${imagineArtBaseUrl(options.baseUrl)}/models?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
       const res = await fetcher(url, {
         headers: headers(options.apiKey, { Accept: 'application/json' }),
+        redirect: 'manual',
         signal: requestSignal(options.signal, 12_000),
       });
-      if (!res.ok) throw new Error(`ImagineArt catalog HTTP ${res.status}`);
-      const json = (await readJson(res)) as { data?: ImagineArtModelRow[]; pagination?: { has_more?: boolean; next_cursor?: string | null } };
+      if (!res.ok) {
+        const detail = await errorDetail(res, options.apiKey);
+        throw new Error(`ImagineArt catalog HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
+      }
+      const json = (await readJson(res, options.apiKey)) as { data?: ImagineArtModelRow[]; pagination?: { has_more?: boolean; next_cursor?: string | null } };
       for (const row of Array.isArray(json?.data) ? json.data : []) {
         if (!row?.id || (row.type !== 'image' && row.type !== 'video')) continue;
         // Record every listed model, even with no inputs, so "loaded with
@@ -139,17 +167,21 @@ export async function listImagineArtModels(options: {
   return models;
 }
 
+function httpsOutput(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const url = URL.parse(value.trim());
+  return url?.protocol === 'https:' && !url.username && !url.password ? url.href : undefined;
+}
+
 function extractOutputs(data: any, modality: ModelModality): string[] {
   const raw = modality === 'image' ? data?.images : data?.videos;
   const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
   return list
-    .flatMap((item) =>
-      typeof item === 'string'
-        ? [item]
-        : item && typeof item === 'object' && typeof (item as { url?: unknown }).url === 'string'
-          ? [(item as { url: string }).url]
-          : [],
-    )
+    .flatMap((item) => {
+      const url = httpsOutput(typeof item === 'string' ? item
+        : item && typeof item === 'object' ? (item as { url?: unknown }).url : undefined);
+      return url ? [url] : [];
+    })
     .slice(0, 8);
 }
 
@@ -186,7 +218,13 @@ export interface ImagineArtMediaOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   pollMs?: number;
-  fetcher?: typeof fetch;
+  fetcher?: ImagineArtFetcher;
+  providerId?: string;
+  idempotencyKey?: string;
+  onDispatchRejected?: () => void;
+  onTerminalError?: (error: unknown) => void;
+  onProgress?: (status: string) => void | Promise<void>;
+  onReceipt?: (receipt: VideoReceipt) => Promise<void>;
 }
 
 function unsupportedMedia(modelId: string, field: string): Error {
@@ -238,7 +276,7 @@ export async function prepareImagineArtInput(
     });
     entry = freshSpecs(key);
     if (!entry) {
-      const detail = catalogError instanceof Error ? ` (${catalogError.message})` : '';
+      const detail = catalogError !== undefined ? ` (${cleanError(catalogError, opts.apiKey)})` : '';
       throw new Error(
         `ImagineArt catalog could not be loaded, so model "${modelId}" inputs were not checked; nothing was submitted.${detail}`,
       );
@@ -335,61 +373,331 @@ export async function prepareImagineArtInput(
   return input;
 }
 
+function unknownSubmission(opts: ImagineArtMediaOptions, detail?: string): Error {
+  return new Error(
+    `ImagineArt submission result is unknown${detail ? `: ${detail}` : ''}. ` +
+    'It was not resubmitted. Check ImagineArt before starting a new order.',
+  );
+}
+
+// One paid POST, classified the way the other video providers classify it:
+// a definite 4xx (isSubmissionRejected) releases the dispatch receipt, while
+// 408/409/5xx, a dropped connection or a success without an ID may already
+// have created (and billed) a job, so the caller must not submit again.
+async function submitImagineArt(
+  opts: ImagineArtMediaOptions,
+  modelId: string,
+  input: Record<string, unknown>,
+  rejected: () => void,
+): Promise<string> {
+  const fetcher = opts.fetcher ?? compatibleFetch;
+  let res: Response;
+  try {
+    res = await fetcher(`${imagineArtBaseUrl(opts.baseUrl)}/${opts.modality}/generate`, {
+      method: 'POST',
+      headers: headers(opts.apiKey, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ model: modelId, input }),
+      redirect: 'error',
+      signal: requestSignal(opts.signal, 90_000),
+    });
+  } catch (error) {
+    throw unknownSubmission(opts, cleanError(error, opts.apiKey));
+  }
+  if (!res.ok) {
+    const detail = await errorDetail(res, opts.apiKey);
+    const message = `ImagineArt submit error (${res.status})${detail ? `: ${detail}` : ''}`;
+    if (isSubmissionRejected(res.status)) {
+      rejected();
+      throw new Error(message);
+    }
+    throw unknownSubmission(opts, message);
+  }
+  let json: any;
+  try {
+    json = await readJson(res, opts.apiKey);
+  } catch (error) {
+    throw unknownSubmission(opts, cleanError(error, opts.apiKey));
+  }
+  const data = json?.data ?? json;
+  const taskId = typeof data?.id === 'string' || typeof data?.id === 'number' ? String(data.id) : '';
+  if (!taskId || taskId === '.' || taskId === '..') {
+    throw unknownSubmission(opts, 'the success response carried no generation id');
+  }
+  return taskId;
+}
+
+type ImagineArtPollOptions = Pick<ImagineArtMediaOptions,
+  'apiKey' | 'baseUrl' | 'modality' | 'timeoutMs' | 'signal' | 'pollMs' | 'fetcher' | 'onTerminalError' | 'onProgress'>;
+
+// Polls an already-accepted generation. This never submits: a timeout, a
+// cancellation, a polling error or a failed download leaves the task ID with
+// the caller (submission guard or accepted-video receipt), and retrying
+// checks this same job again instead of billing a new one.
+async function pollImagineArt(
+  opts: ImagineArtPollOptions,
+  taskId: string,
+  update?: VideoLookup['update'],
+  once = false,
+  onTerminal?: () => void,
+): Promise<string[] | undefined> {
+  const fetcher = opts.fetcher ?? compatibleFetch;
+  const deadline = Date.now() + (opts.timeoutMs ?? 600_000);
+  for (;;) {
+    opts.signal?.throwIfAborted();
+    if (!once && Date.now() >= deadline) {
+      throw new Error(
+        `ImagineArt ${opts.modality} generation ${taskId} timed out waiting for completion. ` +
+        'Retrying this node checks the same generation; it does not submit a new one.',
+      );
+    }
+    let res: Response;
+    try {
+      res = await fetcher(
+        `${imagineArtBaseUrl(opts.baseUrl)}/generations/${encodeURIComponent(taskId)}/status`,
+        {
+          headers: headers(opts.apiKey),
+          redirect: 'manual',
+          signal: requestSignal(opts.signal, 30_000),
+        },
+      );
+    } catch (error) {
+      opts.signal?.throwIfAborted();
+      if (once) throw new Error(`ImagineArt poll failed for generation ${taskId}: ${cleanError(error, opts.apiKey)}`);
+      await delay(opts.pollMs ?? (opts.modality === 'video' ? 5_000 : 3_000), undefined, { signal: opts.signal });
+      continue;
+    }
+    if (res.status === 408 || res.status === 429 || res.status >= 500) {
+      await res.body?.cancel();
+      if (once) throw new Error(`ImagineArt poll HTTP ${res.status} for generation ${taskId}.`);
+      await delay(opts.pollMs ?? (opts.modality === 'video' ? 5_000 : 3_000), undefined, { signal: opts.signal });
+      continue;
+    }
+    if (!res.ok) {
+      const detail = await errorDetail(res, opts.apiKey);
+      throw new Error(
+        `ImagineArt poll HTTP ${res.status} for generation ${taskId}${detail ? `: ${detail}` : ''}. ` +
+        'Retrying this node checks the same generation; it does not submit a new one.',
+      );
+    }
+    let json: any;
+    try {
+      json = await readJson(res, opts.apiKey);
+    } catch (error) {
+      throw new Error(
+        `${cleanError(error, opts.apiKey)} (generation ${taskId}). ` +
+        'Retrying this node checks the same generation; it does not submit a new one.',
+      );
+    }
+    const data = json?.data ?? json;
+    if (data?.id !== undefined && String(data.id) !== taskId) {
+      throw new Error(`ImagineArt poll returned a different generation id than ${taskId}.`);
+    }
+    const status = String(data?.status ?? '').toLowerCase();
+    if (status === 'completed') {
+      const urls = extractOutputs(data, opts.modality);
+      if (!urls.length) {
+        throw new Error(
+          `ImagineArt generation ${taskId} completed without a usable https output URL. ` +
+          'Retrying this node checks the same generation; it does not submit a new one.',
+        );
+      }
+      await update?.('succeeded');
+      return urls;
+    }
+    if (TERMINAL_FAILURES.includes(status)) {
+      await update?.('failed');
+      onTerminal?.();
+      if (once) return undefined;
+      const detail = cleanError(data?.message ?? data?.error?.message ?? data?.error ?? '', opts.apiKey);
+      const error = new Error(`ImagineArt generation ${status}${detail ? `: ${detail}` : ''}`);
+      opts.onTerminalError?.(error);
+      throw error;
+    }
+    if (once) return undefined;
+    await opts.onProgress?.(status || 'pending');
+    await delay(opts.pollMs ?? (opts.modality === 'video' ? 5_000 : 3_000), undefined, { signal: opts.signal });
+  }
+}
+
+// Downloads one output through the shared network path: desktop proxy
+// settings apply, only https URLs are accepted, redirects are refused and
+// the response size is bounded.
+export async function downloadImagineArtOutput(
+  url: string,
+  opts: { apiKey?: string; modality: 'image' | 'video'; signal?: AbortSignal; fetcher?: ImagineArtFetcher },
+): Promise<{ buffer: Buffer; mimeType: string; sourceUrl: string }> {
+  const parsed = URL.parse(url);
+  if (parsed?.protocol !== 'https:' || parsed.username || parsed.password) {
+    throw new Error('ImagineArt returned a non-https output URL, so it was not downloaded.');
+  }
+  const fetcher = opts.fetcher ?? compatibleFetch;
+  const res = await fetcher(parsed.href, {
+    redirect: 'error',
+    signal: requestSignal(opts.signal, 120_000),
+  });
+  if (!res.ok) {
+    const detail = await errorDetail(res, opts.apiKey ?? '');
+    throw new Error(`ImagineArt output download failed (HTTP ${res.status})${detail ? `: ${detail}` : ''}`);
+  }
+  const buffer = await readBoundedResponse(res, opts.modality === 'video' ? 256 * 1024 * 1024 : 64 * 1024 * 1024);
+  if (!buffer.length) throw new Error('ImagineArt output download was empty.');
+  const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
+    || (opts.modality === 'video' ? 'video/mp4' : 'image/png');
+  return { buffer, mimeType, sourceUrl: parsed.href };
+}
+
+// Recovery is a single status check on an already-ordered video, never a
+// new submission. Signed output URLs expire, so a settled task is looked
+// up again for a fresh URL.
+export async function lookupImagineArtVideo(
+  opts: VideoLookup & { apiKey: string; fetcher?: ImagineArtFetcher },
+  taskId: string,
+): Promise<Buffer | undefined> {
+  const urls = await pollImagineArt(
+    { apiKey: opts.apiKey, baseUrl: opts.baseUrl, modality: 'video', signal: opts.signal, fetcher: opts.fetcher },
+    taskId,
+    opts.update,
+    true,
+  );
+  if (!urls?.length) return undefined;
+  const downloaded = await downloadImagineArtOutput(urls[0], {
+    apiKey: opts.apiKey, modality: 'video', signal: opts.signal, fetcher: opts.fetcher,
+  });
+  return downloaded.buffer;
+}
+
+// Images have no accepted-order receipt, so the same protection lives here:
+// an idempotency key that already produced a task ID polls that task again
+// after a timeout, cancellation, polling error or failed download, and an
+// uncertain submission is never repeated. A definite rejection or a
+// terminal failure releases the key so the node can run again.
+type ImagineArtSubmission = {
+  fingerprint: string;
+  taskId?: string;
+  promise?: Promise<string>;
+  rejected?: boolean;
+};
+const imagineArtSubmissions = new Map<string, ImagineArtSubmission>();
+const MAX_IMAGINEART_SUBMISSIONS = 10_000;
+
+async function submitImagineArtOnce(
+  opts: ImagineArtMediaOptions,
+  modelId: string,
+  input: Record<string, unknown>,
+  payload: string,
+): Promise<{ taskId: string; forget: () => void }> {
+  if (!opts.idempotencyKey) {
+    const taskId = await submitImagineArt(opts, modelId, input, () => opts.onDispatchRejected?.());
+    return { taskId, forget: () => {} };
+  }
+  const key = hash('sha256', JSON.stringify([
+    opts.providerId, imagineArtBaseUrl(opts.baseUrl), opts.apiKey, opts.idempotencyKey,
+  ]));
+  const fingerprint = `${opts.modality}:${hash('sha256', payload)}`;
+  const forget = () => {
+    if (imagineArtSubmissions.get(key)?.fingerprint === fingerprint) imagineArtSubmissions.delete(key);
+  };
+  const previous = imagineArtSubmissions.get(key);
+  if (previous) {
+    if (previous.fingerprint !== fingerprint) {
+      throw new Error('ImagineArt idempotency key already used for a different request.');
+    }
+    if (previous.taskId) return { taskId: previous.taskId, forget };
+    if (!previous.promise) {
+      throw new Error('ImagineArt submission outcome unknown. Check the provider before starting a new order.');
+    }
+    try {
+      const taskId = await previous.promise;
+      return { taskId, forget };
+    } catch (error) {
+      if (previous.rejected) opts.onDispatchRejected?.();
+      throw error;
+    }
+  }
+  if (imagineArtSubmissions.size >= MAX_IMAGINEART_SUBMISSIONS) {
+    opts.onDispatchRejected?.();
+    throw new Error('ImagineArt submission history is full. Check outstanding orders before restarting the server.');
+  }
+  const entry: ImagineArtSubmission = { fingerprint };
+  imagineArtSubmissions.set(key, entry);
+  entry.promise = submitImagineArt(opts, modelId, input, () => {
+    entry.rejected = true;
+    imagineArtSubmissions.delete(key);
+    opts.onDispatchRejected?.();
+  });
+  try {
+    entry.taskId = await entry.promise;
+    return { taskId: entry.taskId, forget };
+  } catch (error) {
+    delete entry.promise;
+    throw error;
+  }
+}
+
 export async function generateImagineArtMedia(
   opts: ImagineArtMediaOptions,
-): Promise<{ urls: string[]; predictionId: string }> {
-  const fetcher = opts.fetcher ?? globalThis.fetch;
+  tasks?: VideoSubmissions,
+): Promise<{
+  urls: string[];
+  predictionId: string;
+  outputs?: Array<{ buffer: Buffer; mimeType: string; sourceUrl?: string }>;
+}> {
   const modelId = opts.model.startsWith('imagineart:') ? opts.model.slice('imagineart:'.length) : opts.model;
   const input = await prepareImagineArtInput(opts);
+  const payload = JSON.stringify({ model: modelId, input });
+  opts.signal?.throwIfAborted();
 
-  const submitRes = await fetcher(`${base(opts.baseUrl)}/${opts.modality}/generate`, {
-    method: 'POST',
-    headers: headers(opts.apiKey, { 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ model: modelId, input }),
-    signal: requestSignal(opts.signal, 90_000),
-  });
-  const submitText = await submitRes.text();
-  let submitJson: { data?: any; message?: string } | null = null;
-  try {
-    submitJson = JSON.parse(submitText);
-  } catch {
-    if (!submitRes.ok) {
-      throw new Error(`ImagineArt submit error (${submitRes.status}): ${submitText.slice(0, 300)}`);
-    }
-    throw new Error(`ImagineArt returned a non-JSON response (${submitRes.status}): ${submitText.slice(0, 300)}`);
-  }
-  if (!submitRes.ok) {
-    throw new Error(
-      `ImagineArt submit error (${submitRes.status}): ${(submitJson?.message || JSON.stringify(submitJson ?? {})).slice(0, 300)}`,
+  if (opts.modality === 'video' && tasks) {
+    // The existing video path: submitVideoOnce retains uncertain and
+    // accepted submissions under the idempotency key, and acceptedVideo
+    // persists the receipt before polling, so a retry or a recovery checks
+    // the ordered video instead of submitting (and billing) another one.
+    const baseUrl = imagineArtBaseUrl(opts.baseUrl);
+    const taskId = await submitVideoOnce(
+      tasks,
+      {
+        baseUrl,
+        providerId: opts.providerId,
+        apiKey: opts.apiKey,
+        idempotencyKey: opts.idempotencyKey,
+        signal: opts.signal,
+        onDispatchRejected: opts.onDispatchRejected,
+      },
+      'imagineart-video',
+      payload,
+      (rejected) => submitImagineArt(opts, modelId, input, rejected),
     );
+    const signal = opts.signal ?? new AbortController().signal;
+    const result = await acceptedVideo(
+      {
+        prompt: opts.prompt,
+        providerId: opts.providerId,
+        baseUrl,
+        apiKey: opts.apiKey,
+        model: opts.model,
+        onReceipt: opts.onReceipt,
+        onDispatchRejected: opts.onDispatchRejected,
+        onTerminalError: opts.onTerminalError,
+        onProgress: opts.onProgress,
+      },
+      tasks,
+      'imagineart-video',
+      taskId,
+      signal,
+      async (context) => {
+        const urls = await pollImagineArt({ ...opts, signal: context.signal }, taskId, context.update);
+        if (!urls?.length) return undefined;
+        const downloaded = await downloadImagineArtOutput(urls[0], {
+          apiKey: opts.apiKey, modality: 'video', signal: context.signal, fetcher: opts.fetcher,
+        });
+        return downloaded.buffer;
+      },
+    );
+    return { urls: [], predictionId: result.predictionId, outputs: result.outputs };
   }
-  let data = submitJson?.data ?? submitJson;
-  const taskId = String(data?.id || '');
-  if (!taskId) throw new Error('ImagineArt did not return a generation id');
 
-  const deadline = Date.now() + (opts.timeoutMs ?? 600_000);
-  while (Date.now() < deadline) {
-    if (data?.status === 'completed') {
-      const urls = extractOutputs(data, opts.modality);
-      if (!urls.length) throw new Error('ImagineArt completed without media output');
-      return { urls, predictionId: taskId };
-    }
-    if (TERMINAL_FAILURES.includes(String(data?.status))) {
-      throw new Error(`ImagineArt generation ${data.status}`);
-    }
-    opts.signal?.throwIfAborted();
-    await delay(opts.pollMs ?? (opts.modality === 'video' ? 5_000 : 3_000), undefined, { signal: opts.signal });
-    const pollRes = await fetcher(`${base(opts.baseUrl)}/generations/${encodeURIComponent(taskId)}/status`, {
-      headers: headers(opts.apiKey),
-      signal: requestSignal(opts.signal, 30_000),
-    });
-    if (!pollRes.ok) {
-      if (pollRes.status >= 500 || pollRes.status === 429) continue;
-      const body = await pollRes.text();
-      throw new Error(`ImagineArt poll HTTP ${pollRes.status}: ${body.slice(0, 300)}`);
-    }
-    const pollJson = await readJson(pollRes);
-    data = pollJson?.data ?? pollJson;
-  }
-  throw new Error(`ImagineArt ${opts.modality} generation timed out`);
+  const { taskId, forget } = await submitImagineArtOnce(opts, modelId, input, payload);
+  const urls = await pollImagineArt(opts, taskId, undefined, false, forget);
+  if (!urls?.length) throw new Error(`ImagineArt generation ${taskId} completed without media output`);
+  return { urls, predictionId: taskId };
 }

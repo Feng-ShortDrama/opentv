@@ -1,3 +1,4 @@
+import { stageSkills } from '../../scripts/skill-distribution.ts';
 import { stageMacLocalizations } from './mac-localizations.mjs';
 import { resourceDeliveryOrigin } from '@powerformer/prism-client/contract';
 import { testEndpointDefine } from '../../shared/test-endpoints.ts';
@@ -183,6 +184,7 @@ function startupFiles(graph, dir, entries) {
   }
   return [...files].map(file => file.slice(dir.length + 1));
 }
+await stageSkills('.stage');
 await writeFile('.stage/startup-files.json', JSON.stringify(startupFiles(metafile, '.stage', ['server/index.mjs'])));
 // The bootstrap dynamically imports main, which loads update tracking on stable builds.
 const mainEntries = Object.entries(mainBuild.metafile.outputs)

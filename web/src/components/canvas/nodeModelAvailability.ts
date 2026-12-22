@@ -1,6 +1,6 @@
 import { videoUpscaleProtocol } from '../../../../shared/video-upscale.ts';
 import { compatibleBlockReason, resolveProviderDisplayName } from '../../i18n/provider-failures.ts';
-import { runwayDuration } from '../../../../shared/media-model.ts';
+import { isCanvasVideoEdit } from '../../../../shared/run-review.ts';
 import {
   accountModality,
   accountVideoMode,
@@ -10,7 +10,7 @@ import {
 import { compatibleCanvasBlock } from './compatibleModelAdvice.ts';
 import type { ModelAlternative } from '../../../../shared/model-alternatives.ts';
 import type { CompatibleFailure } from '../../../../shared/compatible-failure.ts';
-import { compatibleVideoModel } from '../../../../shared/media-model.ts';
+import { compatibleVideoModel, runwayDuration } from '../../../../shared/media-model.ts';
 import {
   compatibleMediaFallback, compatibleVideoResolution,
   isArkMediaModel, isArkProvider, KEY_REQUIRED_PRESETS, requiresCompatibleKey,
@@ -32,7 +32,7 @@ import {
   connectedImageAssets,
   normalizeAudioMode,
   normalizeImageMode,
-  isCompatibleVideoEdit, normalizeVideoMode, resolveCanvasVideoMode,
+  normalizeVideoMode, resolveCanvasVideoMode,
 } from '../../../../shared/node-validation.ts';
 import type {
   AccountStatus,
@@ -1017,7 +1017,7 @@ export function evaluateCanvasNodeAvailability(params: Omit<EvaluateNodeModelAva
     selectedTextModelId,
   });
   if (params.forExecution && result.ready && node.type === 'video' && !videoUpscaleProtocol(node.data.model) &&
-      !isCompatibleVideoEdit(node.data, compatibleVideoModel(models, node.data.model, node.data.providerId))) {
+      !isCanvasVideoEdit(params.canvas, node, compatibleVideoModel(models, node.data.model, node.data.providerId), params.plannedNodeIds)) {
     let model = mappedOpenDesignModel ?? currentModel;
     if (!modelId?.trim() && (nodeUsesOpenDesignAccount(node, accountStatus, providers) ||
         node.data.providerId === 'opendesign-account')) {
