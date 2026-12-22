@@ -33,7 +33,7 @@ const executor = new WorkflowExecutor(store, {
   async generateImage({ batchItem, beforeDispatch }) {
     if (!batchItem) throw new Error('Missing image batch');
     const key = batchItem.prepare({ accountHash: 'member', workspaceId: 'team' }, 'fixture');
-    slot = Number(/-b(\d+)-/.exec(key)![1]);
+    slot = Number(/-b(\d+)-r\d+$/.exec(key)![1]);
     if (!batchItem.taskId) {
       await beforeDispatch?.();
       batchItem.dispatch('generate', JSON.stringify({ slot }), []);

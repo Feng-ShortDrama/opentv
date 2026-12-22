@@ -479,11 +479,11 @@ export class ProjectStore {
     }
   }
 
+  readonly imageBatches: boolean;
   private readonly settingsLocale?: () => Promise<string | undefined>;
   async creationNames(locale?: string) {
     return (await import('./default-names.ts')).creationNames(locale, this.settingsLocale);
   }
-  readonly imageBatches: boolean;
   constructor(projectsRoot?: string, options: { hosted?: boolean; settingsLocale?: () => Promise<string | undefined> } = {}, env: NodeJS.ProcessEnv = process.env) {
     this.imageBatches = env.OPENTV_MEDIA_BATCHES === '1';
     this.settingsLocale = options.settingsLocale;

@@ -67,7 +67,7 @@ test('two processes submit the same image node once', async t => {
   const { child, reopen } = await setup(t, 1);
   const first = child('hold');
   const exit = once(first, 'exit');
-  await once(first, 'message');
+  assert.equal((await Promise.race([once(first, 'message'), exit]))[0], 'submitted');
   try { assert.deepEqual(await once(child('contender'), 'exit'), [43, null]); }
   finally { first.send('release'); }
   assert.deepEqual(await exit, [0, null]);

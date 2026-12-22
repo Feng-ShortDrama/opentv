@@ -3243,14 +3243,15 @@ export class WorkflowExecutor {
       });
       videos?.set(nodeId, { count: (previous?.count ?? 0) + 1, fingerprint: fingerprint(finalNode), job });
       return { node: finalNode, canvas, job };
-    } catch (error) {
+    } catch (cause) {
       const queueStopped = Boolean(
         options.queueAbortSignal?.aborted &&
-        error === options.queueAbortSignal.reason &&
+        cause === options.queueAbortSignal.reason &&
         !dispatched &&
         !videoOrder,
       );
       const isCancelled = this.cancelledJobs.has(jobId) || controller.signal.aborted || queueStopped;
+      const error = batch && !isCancelled ? batch.submissionError(cause) : cause;
       if (job.videoDispatch) {
         job = this.upsertJob({ ...job, videoDispatch: isCancelled ? { ...job.videoDispatch, status: 'stopped' } : undefined });
       }
@@ -3267,7 +3268,7 @@ export class WorkflowExecutor {
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
         : undefined;
       if (pending && batch?.failed) await receipt.clearIfPending(pending.jobId);
-      if (claimed && batch?.failed) await receipt.release();
+      if (claimed && (batch?.failed || batch?.unsubmitted)) await receipt.release();
       else if (claimed && !priorDispatch && !priorVideoTake && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }

@@ -199,7 +199,7 @@ for (const code of ['request_state_unknown', 'idempotency_conflict', 'with-task'
       assert.deepEqual(state.imageLookups, ['existing']);
       assert.equal(state.requests.length, 1);
     } else {
-      await assert.rejects(run());
+      await assert.rejects(run(), /charged/);
       await assert.rejects(reopen().runNode(...args, { guarded: true }), /charged/);
       await assert.rejects(reopen().runWorkflow(args[0], args[1], { all: true }), /charged/);
       assert.equal(state.requests.length, 1);
@@ -324,4 +324,35 @@ test('the replay deadline is exclusive and is checked again immediately before P
   now++;
   assert.throws(() => retry.dispatch('edits', '{"images":["original"]}', ['original']), /24 hours/);
   assert.throws(() => attempt().prepare(scope, 'model'), /24 hours/);
+});
+
+test('three images are journaled before each POST and a completed batch starts fresh', async t => {
+  const { state, run, batches } = await fixture(t, 3);
+  const snapshots: string[][] = [];
+  state.onImageSubmitted = () => snapshots.push(batches()[0].items.map(i => i.status));
+  const first = await run();
+  assert.deepEqual(snapshots, [
+    ['unknown', 'unsubmitted', 'unsubmitted'],
+    ['saved', 'unknown', 'unsubmitted'],
+    ['saved', 'saved', 'unknown'],
+  ]);
+  const second = await run();
+  const [later, earlier] = batches();
+  assert.notEqual(earlier.id, later.id);
+  assert.deepEqual(state.requests.map(r => r.key), [earlier, later].flatMap(b => b.items.map(i => i.key)));
+  assert.equal(second.node.data.takeHistory?.length, 6);
+  assert.deepEqual(second.node.data.takeHistory?.[2].outputAssets, first.node.data.outputAssets);
+});
+
+test('a guarded write failure releases the execution receipt for an unchanged retry', async t => {
+  const { file, args, sql, reopen, state } = await fixture(t);
+  await mkdir(path.dirname(file), { recursive: true });
+  sql("CREATE TABLE batches (id TEXT PRIMARY KEY, data TEXT); CREATE TRIGGER fail BEFORE INSERT ON batches BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  const run = () => reopen().runNode(...args, { guarded: true, idempotencyKey: 'one' });
+  await assert.rejects(run(), /disk full/);
+  assert.deepEqual(state.requests, []);
+  sql('DROP TRIGGER fail');
+  await run();
+  await assert.rejects(run(), /already/);
+  assert.equal(state.requests.length, 1);
 });

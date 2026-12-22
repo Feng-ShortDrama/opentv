@@ -74,13 +74,16 @@ function attached(node: CanvasNode, item: Item) {
   return node.data.takeHistory?.find(t => t.id === 'take-' + item.key)?.outputAssets;
 }
 
-function reconcile(file: string, node: CanvasNode) {
+function reconcile(file: string, node: CanvasNode, locked = false) {
   const [last] = readImageBatches(file, true);
   if (!last) return;
   for (const item of last.items) {
     if (item.status !== 'submitted' && item.status !== 'unknown') continue;
     const assets = attached(node, item);
-    if (assets?.length) markSaved(last, item, assets);
+    if (assets?.length) {
+      markSaved(last, item, assets);
+      if (locked) save(file, last);
+    }
   }
   return last;
 }
@@ -148,8 +151,8 @@ export class ImageReservations {
   }
 }
 
-function unknown() {
-  return new Error('The previous image may have been charged. Check workspace orders. Within 24 hours retry unchanged inputs manually, or edit the prompt to start a new order after checking.');
+function unknown(cause?: unknown) {
+  return new Error('The previous image may have been charged. Check workspace orders. Within 24 hours retry unchanged inputs manually, or edit the prompt to start a new order after checking.', { cause });
 }
 
 function fresh(id: string, index: number, previous: Attempt[] = []): Item {
@@ -162,7 +165,6 @@ export class ImageBatch {
   private readonly batch: Batch;
   private receiptPending = false;
   readonly start: number;
-  readonly lookup: boolean;
   readonly prior: AssetRef[] = [];
   private current?: Item;
 
@@ -171,11 +173,11 @@ export class ImageBatch {
     if (!Number.isInteger(total) || total < 1 || total > 4) throw new Error('Invalid image count.');
     this.file = file;
     this.node = node;
-    const last = reconcile(file, node);
+    const last = reconcile(file, node, true);
     const pending = last?.items.find(i => i.status === 'submitted' || i.status === 'unknown');
-    this.lookup = pending?.status === 'submitted';
-    if ((this.lookup ? last?.id : undefined) !== expected?.id) throw new Error('Image order changed. Check the latest result.');
-    if (!this.lookup && !inputFingerprint) throw new Error('Cannot verify the image inputs.');
+    const lookup = pending?.status === 'submitted';
+    if ((lookup ? last?.id : undefined) !== expected?.id) throw new Error('Image order changed. Check the latest result.');
+    if (!lookup && !inputFingerprint) throw new Error('Cannot verify the image inputs.');
     const same = last && last.inputFingerprint === inputFingerprint && last.total === total;
     if (pending?.status === 'unknown' && last) {
       if (!manual) throw unknown();
@@ -186,8 +188,8 @@ export class ImageBatch {
       }
     }
     const next = last?.items.find(i => i.status !== 'saved');
-    if (last && next && (this.lookup || same)) {
-      if (!this.lookup) {
+    if (last && next && (lookup || same)) {
+      if (!lookup) {
         last.jobId = jobId;
         last.operation = operation;
       }
@@ -196,7 +198,7 @@ export class ImageBatch {
       for (const item of last.items.slice(0, next.index)) {
         const assets = attached(node, item);
         const own = assets?.filter(a => item.outputs?.some(o => o.id === a.id)) ?? [];
-        if (!this.lookup && (!own.length || own.length !== item.outputs?.length)) {
+        if (!lookup && (!own.length || own.length !== item.outputs?.length)) {
           throw new Error('An earlier image is missing from the canvas. Check its version or change the prompt to start over.');
         }
         this.prior.push(...own);
@@ -226,6 +228,12 @@ export class ImageBatch {
 
   get failed() { return this.current?.status === 'failed'; }
 
+  get unsubmitted() { return this.current?.status === 'unsubmitted'; }
+
+  submissionError(cause: unknown) {
+    return this.current?.status === 'unknown' ? unknown(cause) : cause;
+  }
+
   get takeId() { return this.current && 'take-' + this.current.key; }
 
   item(index: number) {
@@ -234,6 +242,9 @@ export class ImageBatch {
     if (item.status === 'failed') {
       const { index: slot, previous, ...attempt } = item;
       batch.items[index] = item = fresh(batch.id, slot, [...previous, attempt]);
+    }
+    if (item.key !== fresh(batch.id, index, item.previous).key || item.key.length > 128 || item.status === 'saved') {
+      throw new Error('Invalid image order. Check the original submission.');
     }
     const replay = item.status === 'unknown';
     const checkTime = () => {
@@ -261,7 +272,11 @@ export class ImageBatch {
         }
         if (item.status !== 'unsubmitted') throw new Error('Image already submitted.');
         Object.assign(item, { endpoint, uploaded, requestFingerprint, firstSubmittedAt: Date.now(), status: 'unknown' });
-        save(this.file, batch);
+        try { save(this.file, batch); }
+        catch (error) {
+          item.status = 'unsubmitted';
+          throw error;
+        }
       },
       accepted: (taskId: string) => {
         if (typeof taskId !== 'string' || !taskId.trim()) throw unknown();
