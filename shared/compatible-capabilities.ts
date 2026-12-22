@@ -395,7 +395,7 @@ function resolveModel(
       model.supportedModes = ['text-to-video'];
       model.capabilities = agnesVideoFeatures(baseUrl, id)!.capabilities;
     } else if (video === 'openai-videos' && (source === 'manual' || source === 'catalog') &&
-        permitsOpenAIVideo(id, declared.protocol)) {
+        permitsOpenAIVideo(id, declared, source)) {
       info.protocol = video;
       if (permits('text-to-video')) model.supportedModes.push('text-to-video');
       const max = declared.maxInputImages;

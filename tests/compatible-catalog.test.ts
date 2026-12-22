@@ -119,6 +119,21 @@ test('manual and gateway video capabilities only narrow the actual Ark sender mo
   assert.equal(legacy.supportsAudioOutput, false);
 });
 
+test('an explicitly typed custom video model enables the generic Videos sender', () => {
+  const [model] = compatibleCatalog({ ...relay, customModels: [manual('seedance-2.0', 'video')] }, new Map());
+  assert.equal(model.compatible?.source, 'manual');
+  assert.equal(model.compatible?.protocol, 'openai-videos');
+  assert.deepEqual(model.supportedModes, ['text-to-video']);
+  assert.equal(isModelAvailable(model), true);
+});
+
+test('a name-only Seedance catalog row stays disabled without a provider video opt-in', () => {
+  const [model] = compatibleCatalog(relay, readCompatibleCatalog([{ id: 'seedance-2.0' }]));
+  assert.equal(model.compatible?.source, 'name');
+  assert.equal(model.compatible?.protocol, 'unsupported');
+  assert.equal(isModelAvailable(model), false);
+});
+
 test('task names cannot grant TTS to music, effects, transcription or unknown speech models', () => {
   const rows = readCompatibleCatalog([
     { id: 'tts-1', supported_modes: ['tts'] }, { id: 'studio-music' }, { id: 'studio-sfx' }, { id: 'whisper-1' },
