@@ -109,6 +109,7 @@ export const zh = {
   desktopControls: { projects: '已打开的项目', model: '模型名称', script: '建模脚本' },
   transcriptionUnavailable: '语音识别不可用。请设置 OPENTV_VOICE_WHISPER_URL 后重启，或使用文字输入。',
   directorFunding: {
+    switching: '正在切换…',
     title: '余额不足',
     hint: '已保留草稿。充值后，点击「继续」发送。',
     topUp: '充值',

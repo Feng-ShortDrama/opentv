@@ -452,9 +452,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             if (isCanvasDraftChecking(nextState)) return;
             const activeSid = resolveActiveSessionId(nextState, target.projectId, target.canvasId);
             const draft = { canvasId: target.canvasId, content: action.prompt.trim(), selectedNodeIds: nextState.selectedNodeIds.length ? nextState.selectedNodeIds : undefined };
-            const ok = await startVoiceTurn(nextState, target.projectId, activeSid, draft, watchRef, setEouStatus);
-            if (!ok && !watchRef.current.active) return;
-            if (!ok) {
+            const outcome = await startVoiceTurn(nextState, target.projectId, activeSid, draft, watchRef, setEouStatus);
+            if (outcome === 'shortfall' || outcome === 'superseded') return;
+            if (outcome === 'failed') {
               nextState.pushToast('Agent 发送未生效（请先在右侧 Agent 面板确认模型已就绪）', 'warning');
             }
             break;

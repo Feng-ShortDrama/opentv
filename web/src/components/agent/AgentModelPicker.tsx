@@ -111,6 +111,7 @@ export interface AgentModelPickerProps {
   side?: 'top' | 'bottom';
   align?: 'start' | 'end';
   disabled?: boolean;
+  pendingLabel?: string;
   compact?: boolean;
   emptyLabel?: string;
   isZh?: boolean;
@@ -127,6 +128,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   side = 'top',
   align = 'start',
   disabled = false,
+  pendingLabel,
   compact = false,
   emptyLabel,
   isZh = true,
@@ -513,9 +515,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   }, [isFavoritesTab, allAgents, favorites, query]);
 
   const isNativeLoadingTrigger =
-    activeAgent.id === 'opentv-native' &&
-    modelsLoading &&
-    !selectedModelMeta &&
+    activeAgent.id === 'opentv-native' && modelsLoading && !selectedModelMeta &&
     (!modelId || modelId === 'default');
   const triggerPrimaryLabel = isNativeLoadingTrigger
     ? isZh
@@ -562,13 +562,13 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
           }
           setOpen((o) => !o);
         }}
-        title={triggerTooltip}
+        title={pendingLabel ?? triggerTooltip}
       >
         <span className="otv-picker-avatar" data-engine={activeAgent.id} aria-hidden="true">
           <AgentAvatar agent={activeAgent} size="xs" preferMark />
         </span>
-        <span className="otv-picker-model-name otv-truncate">{triggerPrimaryLabel}</span>
-        {triggerSecondaryLabel && (
+        <span className="otv-picker-model-name otv-truncate">{pendingLabel ?? triggerPrimaryLabel}</span>
+        {!pendingLabel && triggerSecondaryLabel && (
           <span className="otv-picker-sub-badge" data-tone={triggerSecondaryTone}>
             {triggerSecondaryLabel}
           </span>

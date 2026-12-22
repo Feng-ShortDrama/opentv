@@ -292,11 +292,11 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     ['en-US', 'Plan a sunrise scene by the sea', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'funded'],
     ['zh-CN', '为海边日出设计一组分镜', '余额不足', '用本机 Agent', '用自己的密钥', 'funded'],
     ['en-US', 'Plan a scene with my own model', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'byok'],
-    ['en-US', 'Send immediately after selection', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'race'],
-    ['en-US', 'Switch twice before creation', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'twice'],
+    ['en-US', 'Wait for the new model', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'race'],
+    ['zh-CN', '切换失败后重试', '余额不足', '用本机 Agent', '用自己的密钥', 'retry'],
     ['en-US', 'Try a local agent', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'local'],
   ] as const) {
-    const byok = route === 'byok' || route === 'race' || route === 'twice';
+    const byok = route === 'byok' || route === 'race' || route === 'retry';
     received.length = 0;
     await handle.providers.updateUserSettings({ locale });
     upstream.mode = 'empty';
@@ -309,12 +309,17 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     const switching = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     let holdSelection = false;
+    let attempts = 0;
     const turns: string[] = [];
     const payloads: Array<{ mentions: unknown[]; attachments: unknown[]; skillIds?: string[] }> = [];
     page.on('request', req => {
       const { origin, pathname } = new URL(req.url());
       if (origin !== url) return req.abort();
       if (holdSelection && pathname.endsWith('/agent/sessions') && req.method() === 'POST') {
+        attempts++;
+        if (route === 'retry' && attempts === 1) {
+          return req.respond({ status: 503, contentType: 'application/json', body: '{}' });
+        }
         switching.resolve();
         return release.promise.then(() => req.continue());
       }
@@ -333,7 +338,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
       if (pathname === '/api/models') {
         const model = { id: 'opendesign:director', name: 'Director', displayName: 'Director', modality: 'text',
           isDefault: true, providerKind: 'opendesign-account', providerId: 'opendesign-account', categories: [] };
-        return req.respond({ contentType: 'application/json', body: JSON.stringify(byok ? [model, mini, { ...mini, id: 'gpt-4o-mini', displayName: 'Mini first' }] : [model]) });
+        return req.respond({ contentType: 'application/json', body: JSON.stringify(byok ? [model, mini] : [model]) });
       }
       return req.continue();
     });
@@ -410,38 +415,57 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     });
     assert.equal(upstream.completions, 0);
     if (byok) {
-      // Hold the selected model's session POST until Enter is already in flight.
-      holdSelection = route === 'race' || route === 'twice';
-      await page.click('.otv-agent-composer .otv-picker-trigger');
-      if (route === 'twice') {
-        await page.locator('.otv-picker-model-select[data-model="byok:Mini-A:gpt-4o-mini"]').click();
-        await switching.promise;
-        await page.click('.otv-agent-composer .otv-picker-trigger');
-      }
-      await page.locator('.otv-picker-model-select[data-model="' + byokId + '"]').click();
-      if (route === 'twice') {
-        release.resolve();
-        await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-value="' + byokId + '"]');
-        await capture("double-switch");
-        assert.equal((await handle.agentRuntime.listSessions(projectId)).length, 1);
-      }
-      if (route === 'race') await switching.promise;
-      else {
-        await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-value="' + byokId + '"]');
-        await page.waitForFunction(() => document.querySelector('.otv-agent-composer')?.textContent?.includes('scene.txt'));
+      holdSelection = route === 'race' || route === 'retry';
+      const picker = '.otv-agent-composer .otv-picker-trigger';
+      const send = '[data-testid="agent-composer-send-btn"]';
+      const select = async () => {
+        await page.click(picker);
+        await page.locator('.otv-picker-model-select[data-model="' + byokId + '"]').click();
+      };
+      if (route === 'retry') {
+        const failure = page.waitForResponse(r => r.url().endsWith('/agent/sessions') && r.status() === 503);
+        await select();
+        await failure;
+        await page.waitForSelector(picker + ':enabled');
+        await page.waitForSelector(send + ':enabled');
+        assert.ok(await page.$(card));
+        assert.equal((await handle.agentRuntime.listSessions(projectId)).length, 0);
         assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), draft + ' 2');
+      }
+      await select();
+      if (holdSelection) {
+        await switching.promise;
+        await capture('switching');
+        assert.ok(await page.$(picker + ':disabled'));
+        assert.ok(await page.$(send + ':disabled'));
+        assert.match(await page.$eval(picker, el => el.textContent ?? ''), /Switching|正在切换/);
+        await page.click(picker, { count: 3 });
+        assert.equal(await page.$('.otv-picker-model-select'), null);
+        await page.click(send);
+        await page.click(composer);
+        await page.keyboard.press('Enter');
+        assert.equal(turns.length, 0);
+        release.resolve();
+      }
+      await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-value="' + byokId + '"]:enabled');
+      await page.waitForSelector(send + ':enabled');
+      await page.waitForFunction(() => document.querySelector('.otv-agent-composer')?.textContent?.includes('scene.txt'));
+      assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), draft + ' 2');
+      assert.equal(turns.length, 0);
+      if (holdSelection) {
+        assert.equal(attempts, route === 'retry' ? 2 : 1);
+        assert.equal((await handle.agentRuntime.listSessions(projectId)).length, 1);
+        await capture('switched');
       }
       await page.click(composer);
       await page.keyboard.press('Enter');
-      release.resolve();
-      await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-value="' + byokId + '"]');
       assert.equal(await page.$('.otv-text-service'), null);
       await page.waitForFunction(() => document.body.innerText.includes('Mini received'));
       assert.equal(queries.length, 1);
       assert.equal(upstream.completions, 0);
       await page.waitForSelector(composer + ':enabled');
       assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), '');
-      assert.equal(await page.$('[aria-label="Remove attachment"]'), null);
+      assert.doesNotMatch(await page.$eval('.otv-agent-composer', el => el.textContent ?? ''), /scene.txt/);
       assert.equal(received.length, 1);
       assert.ok(received[0].tools?.length);
       assert.equal(payloads.length, 1);

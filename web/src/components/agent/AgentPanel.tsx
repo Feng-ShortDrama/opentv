@@ -198,6 +198,8 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   const [input, setInput] = useCanvasDraftField<string>(composerKey, setup?.draft.content ?? activeSession?.localDraft?.content ?? '');
   const [sending, setSending] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [switchingModel, setSwitchingModel] = useState(false);
+  const switchingModelRef = useRef(false);
   const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, setup?.draft.mentions ?? activeSession?.localDraft?.mentions ?? []);
   const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, setup?.draft.attachments ?? activeSession?.localDraft?.attachments ?? []);
   const draftKey = agentDraftKey(activeProjectId, canvas?.id, activeSession?.id);
@@ -693,13 +695,8 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
 
   const handleModelPickerSelect = useCallback(
     async (next: { agentId: string; modelId: string; reasoning?: string }) => {
-      if (next.agentId !== 'opentv-native') {
-        void rememberAgentSelection({
-          agentId: next.agentId,
-          modelId: next.modelId,
-          reasoning: next.reasoning,
-        });
-      }
+      if (switchingModelRef.current) return;
+      if (next.agentId !== 'opentv-native') void rememberAgentSelection(next);
       const ctx = latestCtxRef.current;
       const switchingEngine = next.agentId !== ctx.currentAgentId;
       const safeAgent = normalizeTrackingAgentId(next.agentId);
@@ -720,8 +717,28 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           ...(ctx.activeSession?.id ? { chat_id: ctx.activeSession.id } : {}),
         });
       }
-      const moving = ctx.blocked && canMoveDraft(ctx.activeSession);
-      if (!moving && !switchingEngine && next.agentId === 'opentv-native' && ctx.activeSession &&
+      if (ctx.activeProjectId && ctx.activeCanvasId && ctx.blocked && canMoveDraft(ctx.activeSession)) {
+        const { activeProjectId, activeCanvasId } = ctx;
+        switchingModelRef.current = true;
+        setSwitchingModel(true);
+        try {
+          await saveAgentSelection(activeProjectId, activeCanvasId, undefined, next, async () => {
+            const session = await createSession(activeProjectId, {
+              ...next, canvasId: activeCanvasId, mode: ctx.currentMode, permissionMode: ctx.currentPermissionMode,
+            });
+            moveBlockedDraft(ctx.draftKey, session);
+            ctx.setInput('');
+            ctx.setMentions([]);
+            ctx.setAttachments([]);
+            return session;
+          }, ctx.activeSession?.id);
+        } finally {
+          switchingModelRef.current = false;
+          setSwitchingModel(false);
+        }
+        return;
+      }
+      if (!switchingEngine && next.agentId === 'opentv-native' && ctx.activeSession &&
           ctx.activeSession.textTarget && textServiceId(next.modelId) !== ctx.activeSession.textTarget.providerId) {
         // Enter can arrive before React commits the service-switch confirmation.
         latestCtxRef.current = { ...ctx, isolated: true };
@@ -736,10 +753,10 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           : ctx.discoveredAgents.find((a) => a.id === next.agentId)?.label || next.agentId;
 
       if (ctx.activeProjectId && ctx.activeCanvasId) {
-        const saved = await saveAgentSelection(
+        await saveAgentSelection(
           ctx.activeProjectId,
           ctx.activeCanvasId,
-          moving ? undefined : ctx.activeSession?.id,
+          ctx.activeSession?.id,
           next,
           (id) =>
             id
@@ -756,14 +773,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                   permissionMode: ctx.currentPermissionMode,
                   canvasId: ctx.activeCanvasId ?? undefined,
                 }),
-          moving ? ctx.activeSession?.id : undefined,
         );
-        if (moving && saved) {
-          moveBlockedDraft(ctx.draftKey, saved);
-          ctx.setInput('');
-          ctx.setMentions([]);
-          ctx.setAttachments([]);
-        }
         if (ctx.activeSession && switchingEngine && ctx.activeSession.messages.length > 0) {
           pushToast(
             ctx.isZh
@@ -803,19 +813,11 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   const handleQuickSwitchAgent = useCallback(
     async (targetAgentId: string) => {
       const ctx = latestCtxRef.current;
-      const target =
-        targetAgentId === 'opentv-native'
-          ? undefined
-          : ctx.discoveredAgents.find((a) => a.id === targetAgentId);
+      const native = targetAgentId === 'opentv-native';
+      const target = native ? undefined : ctx.discoveredAgents.find((a) => a.id === targetAgentId);
       const items = target ? getAgentModelItems(target) : [];
-      const nextModel =
-        targetAgentId === 'opentv-native'
-          ? DEFAULT_MODEL_BY_MODALITY.text
-          : items[0]?.id || 'default';
-      await handleModelPickerSelect({
-        agentId: targetAgentId,
-        modelId: nextModel,
-      });
+      const nextModel = native ? DEFAULT_MODEL_BY_MODALITY.text : items[0]?.id || 'default';
+      await handleModelPickerSelect({ agentId: targetAgentId, modelId: nextModel });
     },
     [handleModelPickerSelect],
   );
@@ -949,7 +951,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
       const currentAttachments = extra?.clearInput !== false ? ctx.attachments : extra.retry?.attachments ?? [];
       if ((!trimmed && currentAttachments.length === 0) || !ctx.activeProjectId || !ctx.activeCanvasId) return false;
       if ((ctx.activeSession?.approvals?.length ?? 0) > 0) return false;
-      if (sendingRef.current) return false;
+      if (sendingRef.current || switchingModelRef.current) return false;
       const turnChoices = { ...ctx.choices };
       if (ctx.currentMode === 'plan') delete turnChoices.executionScope;
       if (turnChoices.executionScope === 'selected' && !ctx.selectedNodes.length) {
@@ -1606,7 +1608,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
       <div ref={composerRef} className="otv-agent-composer">
         {blocked && currentAgentId === 'opentv-native' && blocked.modelId === currentModelId && (
           <DirectorFundingNotice preview={{
-            disabled: sending || updating || uploadingFiles || (!input.trim() && !attachments.length),
+            disabled: sending || updating || switchingModel || uploadingFiles || (!input.trim() && !attachments.length),
             local: () => composerRef.current?.querySelector<HTMLButtonElement>('.otv-picker-trigger')?.click(),
             resume: () => void handleSendText(input),
           }} />
@@ -2300,7 +2302,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                if ((input.trim() || attachments.length > 0) && !hasPendingApproval && !uploadingFiles) {
+                if (!switchingModel && (input.trim() || attachments.length > 0) && !hasPendingApproval && !uploadingFiles) {
                   trackUiClick('agent_panel', 'send_message', {
                     option_value: currentMode,
                     trigger: 'enter',
@@ -2397,7 +2399,8 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                 isZh={isZh}
                 testId="agent-composer-model-picker"
                 trackingArea="agent_panel"
-                disabled={sending || updating}
+                disabled={sending || updating || switchingModel}
+                pendingLabel={switchingModel ? t.directorFunding.switching : undefined}
                 onOpen={() => {
                   setAttachOpen(false);
                   setMentionOpen(false);
@@ -2451,7 +2454,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                     (!input.trim() && attachments.length === 0) ||
                     hasPendingApproval ||
                     sending ||
-                    updating ||
+                    updating || switchingModel ||
                     uploadingFiles ||
                     !currentModelId ||
                     !canvas

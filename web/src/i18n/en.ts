@@ -110,6 +110,7 @@ export const en = {
   desktopControls: { projects: 'Open projects', model: 'Model name', script: 'Model script' },
   transcriptionUnavailable: 'Speech recognition unavailable. Set OPENTV_VOICE_WHISPER_URL and restart, or use text input.',
   directorFunding: {
+    switching: 'Switching…',
     title: 'Insufficient balance',
     hint: 'Your draft is saved. After topping up, click Continue to send it.',
     topUp: 'Top up',

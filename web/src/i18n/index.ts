@@ -39,6 +39,7 @@ const koNavigation = {
 export const navigationOverrides = { 'ja-JP': jaNavigation, 'ko-KR': koNavigation };
 const ja = { ...en, fileSeparator: '、',
   directorFunding: {
+    switching: '切り替え中…',
     title: '残高不足',
     hint: '下書きを保持しました。チャージ後に「続ける」を押して送信してください。',
     topUp: 'チャージ',
@@ -111,6 +112,7 @@ const ja = { ...en, fileSeparator: '、',
 } };
 const ko = { ...en,
   directorFunding: {
+    switching: '전환 중…',
     title: '잔액 부족',
     hint: '초안을 보관했습니다. 충전 후 계속을 눌러 전송하세요.',
     topUp: '충전',
