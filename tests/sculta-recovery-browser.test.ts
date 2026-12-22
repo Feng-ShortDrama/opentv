@@ -29,14 +29,19 @@ test('Sculta retries replace stale setup guidance and show the recovered native 
   const page = await browser.newPage();
   await page.setViewport({ width: 1440, height: 900 });
   let attempts = 0;
+  let statusChecks = 0;
+  let repaired = false;
   const job = { id: 'sculta-retry', kind: 'sculta-build', projectId: project.id, status: 'running' };
   await page.setRequestInterception(true);
   page.on('request', request => {
     const route = new URL(request.url()).pathname;
     const json = (data: unknown, status = 200) => request.respond({ status, contentType: 'application/json', body: JSON.stringify(data) });
-    if (route.endsWith('/3d/sculta/status')) return json(attempts
-      ? { available: true, mode: attempts === 1 ? 'bundled' : 'native', npxAvailable: false }
-      : { available: false, mode: 'missing', issue: 'files', npxAvailable: false });
+    if (route.endsWith('/3d/sculta/status')) {
+      statusChecks++;
+      return json(repaired
+        ? { available: true, mode: attempts < 2 ? 'bundled' : 'native', npxAvailable: false }
+        : { available: false, mode: 'missing', issue: 'files', npxAvailable: false });
+    }
     if (route.endsWith('/3d/sculta/build')) return ++attempts === 1
       ? json({ error: 'Sculta setup [storage]: cannot write' }, 500) : json({ job, jobId: job.id });
     if (route.endsWith('/jobs/' + job.id)) return json({
@@ -55,6 +60,14 @@ test('Sculta retries replace stale setup guidance and show the recovered native 
   const copy = getTranslations(locale).scultaSetup;
   await page.waitForSelector(alert);
   assert.equal(await page.$eval(alert, el => el.textContent), copy.files);
+  const initialChecks = statusChecks;
+  await page.locator(build).click();
+  await page.waitForFunction(text => Array.from(document.querySelectorAll('.otv-toast'))
+    .some(node => node.textContent?.includes(text)), {}, copy.files);
+  assert.equal(statusChecks, initialChecks + 1);
+  assert.equal(attempts, 0);
+  assert.equal(await page.$eval(alert, el => el.textContent), copy.files);
+  repaired = true;
   await page.locator(build).click();
   await page.waitForFunction(() => document.querySelector('[data-testid="sculta-studio-modal"] details') !== null);
   assert.equal(await page.$eval(alert, el => el.textContent), copy.storage);

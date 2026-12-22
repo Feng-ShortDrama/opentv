@@ -73,6 +73,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
 
   const isZh = locale === 'zh-CN';
 
+  const headerRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<ScultaStatus | null>(null);
   const [buildIssue, setBuildIssue] = useState<ScultaStatus['issue']>();
   const issue = buildIssue ?? status?.issue;
@@ -90,9 +91,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
   const [buildError, setBuildError] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<ScultaBuildResult | null>(null);
 
-  const [activeGlbPath, setActiveGlbPath] = useState<string | null>(
-    initialAssetPath ?? null,
-  );
+  const [activeGlbPath, setActiveGlbPath] = useState<string | null>(initialAssetPath ?? null);
   const [lightingPreset, setLightingPreset] = useState<GlbLightingPreset>('studio');
   const [showGrid, setShowGrid] = useState(true);
   const [activeCameraLabel, setActiveCameraLabel] = useState<GlbCameraPreset>('iso');
@@ -183,6 +182,19 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
 
     setBuilding(true);
     setBuildError(null);
+    if (issue === 'files') {
+      // fail-open: keep the repair guidance if the status request itself fails.
+      const checked = await api.getScultaStatus().catch(() => null);
+      if (!headerRef.current) return;
+      if (checked) setStatus(checked);
+      if (!checked?.available) {
+        const problem = checked?.issue ?? issue;
+        setBuildIssue(problem);
+        pushToast(t.scultaSetup[problem], 'error');
+        setBuilding(false);
+        return;
+      }
+    }
     setBuildIssue(undefined);
     try {
       const result = await api.buildSculta3d(project.id, {
@@ -211,8 +223,9 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
       pushToast(outputError ?? (isZh ? '3D 建模失败，请检查建模代码' : 'Could not build the 3D model. Check the code.'), 'error');
     } finally {
       // fail-open: a status refresh must not turn a completed build into a failure.
-      setStatus(await api.getScultaStatus().catch(() => null));
-      setBuilding(false);
+      const latest = headerRef.current && await api.getScultaStatus().catch(() => null);
+      if (headerRef.current && latest) setStatus(latest);
+      if (headerRef.current) setBuilding(false);
     }
   };
 
@@ -413,7 +426,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
     <ModalDialog onDismiss={closeModal} testId="sculta-studio-modal"
       style={{ maxWidth: 1120, width: '96vw', height: '86vh', maxHeight: 820 }}>
         {/* Header */}
-        <div className="otv-modal-header">
+        <div ref={headerRef} className="otv-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)', minWidth: 0 }}>
             <span className="otv-brand-icon" style={{ width: 26, height: 26 }}>
               <RiBox3Line size={15} />
@@ -646,16 +659,11 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
 
                 <Button
                   type="button"
-                  variant="primary"
+                  variant={issue === 'files' ? 'secondary' : 'primary'}
                   size="md"
                   disabled={building || !project || (status?.mode === 'missing' && !issue)}
-                  icon={
-                    building ? (
-                      <RiLoader4Line ref={animateSpinner} size={14} className="otv-spin" aria-hidden="true" />
-                    ) : (
-                      <RiPlayLine size={13} aria-hidden="true" />
-                    )
-                  }
+                  icon={building ? <RiLoader4Line ref={animateSpinner} size={14} className="otv-spin" aria-hidden="true" />
+                    : <RiPlayLine size={13} aria-hidden="true" />}
                   onClick={() => {
                     trackUiClick('stage3d', 'build_scene', {
                       ...(project?.id ? { work_id: project.id } : {}),
@@ -664,15 +672,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   }}
                   data-testid="sculta-build-btn"
                 >
-                  <span>
-                    {building
-                      ? isZh
-                        ? '正在生成 3D...'
-                        : 'Building 3D...'
-                      : isZh
-                        ? '生成 3D 并预览'
-                        : 'Build 3D'}
-                  </span>
+                  <span>{building ? (isZh ? '正在生成 3D...' : 'Building 3D...') : (isZh ? '生成 3D 并预览' : 'Build 3D')}</span>
                 </Button>
               </div>
             </div>
