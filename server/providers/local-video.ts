@@ -1,7 +1,7 @@
 import { probeH3cWeights, readH3Output, resolveH3cExecutable } from './h3-cli.ts';
 import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './local-image.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
-import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow } from './comfy-workflow.ts';
+import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, type PreparedImageWorkflow } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
@@ -66,6 +66,7 @@ export interface LocalVideoGenerationOptions {
 }
 
 export interface LocalImageGenerationOptions {
+  workflow?: PreparedImageWorkflow;
   beforeDispatch?: () => Promise<void>;
   baseUrl?: string;
   apiKey?: string;
@@ -588,9 +589,9 @@ function extractComfyOutputs(
       }
     }
   }
-  // The canvas and saveToPath use the first result. A lower PreviewImage node ID can put a thumbnail first.
+  // Try saved images first so previews are only downloaded as a fallback.
   if (preferImages) {
-    found.sort((a, b) => Number(a.type === 'temp') - Number(b.type === 'temp'));
+    found.sort((a, b) => Number((a.type || 'output') !== 'output') - Number((b.type || 'output') !== 'output'));
   }
   return found;
 }
@@ -670,9 +671,11 @@ async function runComfyPromptAndDownload(opts: {
   }
 
   const outputs: LocalMediaOutput[] = [];
+  let savedImage = false;
   let formalDownloadFailure: Error | undefined, invalidFormalOutput: Error | undefined, tempDownloadFailure: Error | undefined;
   for (const item of outputItems) {
     const filename = item.filename!, itemType = item.type || 'output', isPreview = itemType !== 'output';
+    if (savedImage && isPreview) break;
     const qs = new URLSearchParams({
       filename,
       subfolder: item.subfolder || '',
@@ -702,6 +705,7 @@ async function runComfyPromptAndDownload(opts: {
     const mimeType = matchingComfyMime(buffer, header, filename, opts.preferImages);
     const declaredTarget = matchingComfyMime(Buffer.from([0]), null, filename, opts.preferImages) || matchingComfyMime(Buffer.from([0]), header, '', opts.preferImages);
     if (!mimeType) { if (!isPreview && (declaredTarget || !matchingComfyMime(buffer, header, filename, !opts.preferImages))) invalidFormalOutput ??= new Error('Invalid local output media'); continue; }
+    if (opts.preferImages && !isPreview) savedImage = true;
     outputs.push({ buffer, mimeType, sourceUrl: viewUrl });
   }
   if (!outputs.length) {
@@ -1028,9 +1032,11 @@ export async function generateLocalVideo(
   const fps = 24;
   const frames = Math.max(24, Math.round((opts.duration ?? 5) * fps));
   const seed = opts.seed ?? Math.floor(Math.random() * 2_147_483_647);
+  opts.signal?.throwIfAborted();
   const custom = await prepareComfyVideoWorkflow(workflowSpec('video', env), {
     WIDTH: width, HEIGHT: height, FRAMES: frames, FPS: fps, SEED: seed,
   });
+  opts.signal?.throwIfAborted();
   await opts.beforeDispatch?.();
 
   let firstFrameName: string | undefined;
@@ -1080,16 +1086,23 @@ export async function generateLocalVideo(
   });
 }
 
+export async function prepareLocalImageWorkflow(
+  opts: Pick<LocalImageGenerationOptions, 'notes' | 'baseUrl'>,
+  directCount: number, optionalCount: number, signal?: AbortSignal, env?: NodeJS.ProcessEnv,
+): Promise<PreparedImageWorkflow> {
+  signal?.throwIfAborted();
+  const engine = detectLocalVideoEngine(opts);
+  if (engine !== 'comfyui' && engine !== 'freevideo') return { referenceCount: directCount + optionalCount };
+  return prepareComfyImageWorkflow(workflowSpec('image', env), workflowSpec('edit', env), directCount, optionalCount);
+}
+
 export async function preflightLocalImage(
   opts: Pick<LocalImageGenerationOptions, 'notes' | 'baseUrl' | 'apiKey' | 'model'>,
-  referenceCount: number, signal?: AbortSignal, env?: NodeJS.ProcessEnv,
+  { graph, referenceCount }: PreparedImageWorkflow, signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
   const engine = detectLocalVideoEngine(opts);
   const edit = referenceCount > 0;
-  const graph = engine === 'comfyui' || engine === 'freevideo'
-    ? await prepareComfyImageWorkflow(workflowSpec(edit ? 'edit' : 'image', env), referenceCount)
-    : undefined;
   if (graph || opts.model === 'local/minimax-h3-image' || engine === 'h3c' || engine === 'h3-ncnn') {
     const baseUrl = cleanHttpBaseUrl(opts.baseUrl?.trim() || (engine === 'tela' ? DEFAULT_TELA_URL : undefined));
     await checkLocalImageEndpoint(engine, baseUrl, buildAuthHeaders(opts.apiKey), edit, signal, Boolean(graph));
@@ -1104,7 +1117,8 @@ export async function generateLocalImage(
   const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution, engine === 'tela' ? 32 : 16);
   const references = opts.referenceImages ?? [];
   // Use the exact graph validated before consuming an execution key or uploading references.
-  const graph = await preflightLocalImage(opts, references.length, opts.signal, env);
+  const prepared = opts.workflow ?? await prepareLocalImageWorkflow(opts, references.length, 0, opts.signal, env);
+  const graph = await preflightLocalImage(opts, prepared, opts.signal);
   opts.signal?.throwIfAborted();
   await opts.beforeDispatch?.();
   if (engine === 'tela') {

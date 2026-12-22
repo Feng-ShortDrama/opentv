@@ -28,7 +28,9 @@ For a standard text-to-image checkpoint, copy [the sample graph](./comfy-image.e
 
 For **image-to-image**, export a separate editing graph. Set the `image` input of its `LoadImage` node to `"{{REF_IMAGE_1}}"` and use the same prompt placeholders. Point `OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW` at this file and restart. Text-only jobs continue to use the text-to-image graph.
 
-For two references, use `"{{REF_IMAGE_1}}"` and `"{{REF_IMAGE_2}}"` in the two loaders. Number the slots in canvas input order, followed by any consistency references. Reuse a slot to feed the same image to several nodes. OpenTV checks the slot count and numbering before uploading, then uploads each reference once and binds the filename returned by ComfyUI.
+For two references, use `"{{REF_IMAGE_1}}"` and `"{{REF_IMAGE_2}}"` in the two loaders. Number the slots in canvas input order. OpenTV appends optional character references only when the full set fits the remaining slots. If they do not fit and there are no direct inputs, the job uses the text-to-image graph. Reuse a slot to feed the same image to several nodes. OpenTV checks the slot count and numbering before uploading, then uploads each reference once and binds the filename returned by ComfyUI.
+
+OpenTV keeps saved images in batch order. Temporary previews are used only if no saved image downloads successfully.
 
 Both settings apply to ComfyUI and FreeVideo image jobs in that server process. Use a trusted graph and endpoint. OpenTV sends the graph to the configured server, so keep credentials out of it. Clear both settings and restart to restore the default behavior. Video jobs continue to use `OPENTV_LOCAL_H3_WORKFLOW`.
 

@@ -127,7 +127,7 @@ import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
 import {
   DEFAULT_LOCAL_H3_URL, detectLocalVideoEngine, generateLocalImage, generateLocalVideo,
-  listLocalVideoModels, preflightLocalImage, testLocalVideoConnection,
+  listLocalVideoModels, preflightLocalImage, prepareLocalImageWorkflow, testLocalVideoConnection,
 } from './local-video.ts';
 import {
   clearOpenDesignCaches, withWorkflowAccount, hasWorkflowAccount,
@@ -2760,7 +2760,12 @@ export class ProviderService {
     checkMaskDestination(provider, model, req.resolvedMask);
     if (provider.kind === 'runway') return (await import('./runway.ts')).upscale(req, provider, this.configPath);
     if (req.upscaleReview) throw new NodeValidationError('Runway provider changed.');
-    req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
+    const references = withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths);
+    const directCount = req.referenceImages?.length ?? 0;
+    const workflow = provider.kind === 'local-video'
+      ? await prepareLocalImageWorkflow(provider, directCount, (references?.length ?? 0) - directCount, req.signal)
+      : undefined;
+    req = { ...req, referenceImages: workflow ? references?.slice(0, workflow.referenceCount) : references };
     checkCompatibleLimits(model, req);
     if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
     if (provider.kind !== 'opendesign-account' && provider.kind !== 'openai-compatible' && provider.kind !== 'local-video') await req.beforeDispatch?.();
@@ -2905,6 +2910,7 @@ export class ProviderService {
 
     if (provider.kind === 'local-video') {
       const res = await generateLocalImage({
+        workflow,
         baseUrl: provider.baseUrl, apiKey: provider.apiKey, notes: provider.notes,
         model: model.id, prompt: req.prompt, negativePrompt: req.negativePrompt,
         aspectRatio: req.aspectRatio, resolution: req.resolution,
@@ -3456,10 +3462,12 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           checkMaskDestination(binding.provider, binding.model, context.resolvedMask);
           const paths = withConsistencyImages(binding.model, binding.provider, context.imagePaths, context.consistencyImagePaths);
           if (workflowPreflight && binding.provider.kind === 'local-video' && binding.model.id === 'local/minimax-h3-image') {
-            const referenceCount = paths?.length || (context.hasReferenceImages ? 1 : 0);
-            const probe = JSON.stringify(['local-image', binding.provider.id, referenceCount]);
+            const direct = context.imagePaths?.length || (context.hasReferenceImages ? 1 : 0);
+            const optional = (paths?.length ?? 0) - (context.imagePaths?.length ?? 0);
+            const probe = JSON.stringify(['local-image', binding.provider.id, direct, optional]);
             if (!checked.has(probe)) {
-              await preflightLocalImage({ ...binding.provider, model: binding.model.id }, referenceCount, signal);
+              const workflow = await prepareLocalImageWorkflow(binding.provider, direct, optional, signal);
+              await preflightLocalImage({ ...binding.provider, model: binding.model.id }, workflow, signal);
             }
             checked.add(probe);
           } else if (binding.provider.kind === 'openai-compatible') {

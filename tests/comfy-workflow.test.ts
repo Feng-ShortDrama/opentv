@@ -3,6 +3,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
+import { operationFailure } from '../server/workflows/http-jobs.ts';
 import graph from '../scripts/local-h3/comfy-image.example.json' with { type: 'json' };
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
@@ -140,6 +142,7 @@ test('invalid image workflows fail before upload or submission without leaking t
     await assert.rejects(generateLocalImage({ ...options, referenceImages: [Buffer.from('ref')] },
       { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: spec }), error => {
       assert.ok(error instanceof Error);
+      assert.deepEqual(operationFailure(error), { status: 400, code: 'node_validation_error' });
       assert.match(error.message, /OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW/);
       assert.doesNotMatch(error.message, /private-text/);
       return true;
@@ -156,12 +159,28 @@ test('invalid ComfyUI video graphs leave the dispatch guard and input frames unt
       ...videoOptions, image: VALID_PNG_BUFFER, beforeDispatch: async () => { dispatched++; },
     }, { OPENTV_LOCAL_H3_WORKFLOW: spec }), error => {
       assert.ok(error instanceof Error);
+      assert.deepEqual(operationFailure(error), { status: 400, code: 'node_validation_error' });
       assert.match(error.message, /OPENTV_LOCAL_H3_WORKFLOW/);
       assert.doesNotMatch(error.message, /private-token/);
       return true;
     });
   }
   assert.equal(dispatched, 0);
+  assert.deepEqual(requests, []);
+});
+
+test('cancelling before or during the video graph read leaves the dispatch guard untouched', async t => {
+  const { requests } = backend(t, true);
+  const beforeDispatch = t.mock.fn(async () => {});
+  for (const alreadyAborted of [true, false]) {
+    const controller = new AbortController();
+    if (alreadyAborted) controller.abort();
+    const pending = generateLocalVideo({ ...videoOptions, signal: controller.signal, beforeDispatch },
+      { OPENTV_LOCAL_H3_WORKFLOW: alreadyAborted ? '{}' : videoTemplate });
+    controller.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+  }
+  assert.equal(beforeDispatch.mock.callCount(), 0);
   assert.deepEqual(requests, []);
 });
 
@@ -199,9 +218,8 @@ for (const type of ['image', 'video'] as const) {
     const spec = join(root, type + ' graph.json');
     const configPath = join(root, 'config.json');
     const providerId = 'local-minimax-h3';
-    const env = t.mock.property(process, 'env');
-    env.env = { ...env.env, HOME: root, USERPROFILE: root, OPENTV_HOME: root,
-      OPENTV_TELEMETRY: '0', [setting]: spec };
+    Object.assign(isolateLocalWorkflows(t), { HOME: root, USERPROFILE: root, OPENTV_HOME: root,
+      OPENTV_TELEMETRY: '0', [setting]: spec });
     await writeFile(configPath, JSON.stringify({ providers: [{
       id: providerId, name: 'Local', enabled: true, kind: 'local-video', baseUrl: options.baseUrl, notes: options.notes,
     }] }));
@@ -270,6 +288,7 @@ test('the workflow adapter preserves negative prompts and explicit image seeds i
   const { prompts } = backend(t);
   const dir = await mkdtemp(join(tmpdir(), 'comfy-service-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
+  isolateLocalWorkflows(t);
   const service = new ProviderService(join(dir, 'config.json'));
   const id = 'local-minimax-h3';
   await service.upsertProvider({ id, kind: 'local-video', name: 'Local', enabled: true,
@@ -282,6 +301,31 @@ test('the workflow adapter preserves negative prompts and explicit image seeds i
   const submitted = prompts as Array<Record<string, { inputs: Record<string, unknown> }>>;
   assert.deepEqual(submitted.map(graph => graph['1'].inputs.seed), [0, 1]);
   assert.equal(submitted[0]['1'].inputs.negative_prompt, options.negativePrompt);
+});
+
+test('custom edits only upload optional character images when the whole set fits', async t => {
+  const { prompts, uploads } = backend(t);
+  const root = await mkdtemp(join(tmpdir(), 'comfy-characters-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const character = join(root, 'character.png');
+  await writeFile(character, VALID_PNG_BUFFER);
+  Object.assign(isolateLocalWorkflows(t), { OPENTV_LOCAL_H3_IMAGE_WORKFLOW: JSON.stringify(graph),
+    OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: JSON.stringify({
+      1: { class_type: 'Edit', inputs: { text: '{{PROMPT}}', image: '{{REF_IMAGE_1}}' } },
+    }) });
+  const service = new ProviderService(join(root, 'config.json'));
+  const providerId = 'local-minimax-h3';
+  await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Local', enabled: true,
+    baseUrl: options.baseUrl, notes: options.notes });
+  const request = { providerId, model: options.model, prompt: 'Rain', consistencyImagePaths: [character] };
+  const direct = makeValidPng(255, 0, 0);
+  await service.generateImage({ ...request, consistencyImagePaths: [character, join(root, 'unused.png')] });
+  assert.deepEqual(uploads, []);
+  await service.generateImage({ ...request, referenceImages: [direct] });
+  await service.generateImage(request);
+  assert.deepEqual(uploads, [direct, VALID_PNG_BUFFER]);
+  assert.deepEqual(prompts.map(p => (p as Record<string, { class_type: string }>)['1'].class_type),
+    [graph['1'].class_type, 'Edit', 'Edit']);
 });
 
 test('only an edit workflow enables image references for ComfyUI and FreeVideo', () => {

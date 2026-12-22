@@ -5,9 +5,12 @@ import { ProviderService } from '../server/providers/store.ts';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { it, type TestContext } from 'node:test';
+import { it, beforeEach, type TestContext } from 'node:test';
+import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
 import { generateLocalImage, generateLocalVideo } from '../server/providers/local-video.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
+
+beforeEach(t => { if ('mock' in t) isolateLocalWorkflows(t); });
 
 const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
@@ -86,7 +89,7 @@ it('isolates concurrent requests and retains matching outputs across preview and
   assert.equal(video.outputs[0].mimeType, 'video/mp4');
 });
 
-it('puts saved images before temporary previews without losing either group or changing batch order', async t => {
+it('keeps saved images in batch order and falls back to previews only when no saved image succeeds', async t => {
   const files: Candidate[] = [
     ['small.png', png, 'image/png', 200, 'temp'],
     ['first.png', png, 'image/png', 200, 'output'],
@@ -97,8 +100,9 @@ it('puts saved images before temporary previews without losing either group or c
     const result = await generateLocalImage(await workflow(t, candidates));
     return result.outputs.map(o => new URL(o.sourceUrl!).searchParams.get('filename'));
   };
-  assert.deepEqual(await names(files), ['first.png', 'second.png', 'small.png', 'crop.png']);
-  assert.deepEqual(await names([files[0]]), ['small.png']);
+  assert.deepEqual(await names(files), ['first.png', 'second.png']);
+  assert.deepEqual(await names([files[0], files[2]]), ['small.png', 'crop.png']);
+  assert.deepEqual(await names([files[0], ['missing.png', png, 'image/png', 404]]), ['small.png']);
 });
 
 it('preserves legacy image and video formats without specific MIME headers', async t => {

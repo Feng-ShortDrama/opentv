@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises';
+import { NodeValidationError } from '../../shared/node-validation.ts';
 
 type ComfyNode = { class_type: string; inputs: Record<string, unknown> };
 type Graph = Record<string, ComfyNode>;
+export type PreparedImageWorkflow = { graph?: Graph; referenceCount: number };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -22,9 +24,9 @@ async function readGraph(spec: string, setting: string, numbers?: Record<string,
       Object.hasOwn(numbers, key) ? String(numbers[key]) : token) : json);
   } catch {
     // Filesystem and JSON errors can include local paths or fragments of a private workflow.
-    throw new Error(`Cannot read ${setting}. Provide a readable ComfyUI API JSON file or inline JSON.`);
+    throw new NodeValidationError(`Cannot read ${setting}. Provide a readable ComfyUI API JSON file or inline JSON.`);
   }
-  if (!isGraph(graph)) throw new Error(`Export ${setting} in ComfyUI API format with class_type and inputs per node.`);
+  if (!isGraph(graph)) throw new NodeValidationError(`Export ${setting} in ComfyUI API format with class_type and inputs per node.`);
   return graph;
 }
 
@@ -56,22 +58,31 @@ export async function prepareComfyVideoWorkflow(spec: string | undefined, number
   return (vars: Record<string, string>) => bind(graph, vars) as Graph;
 }
 
-export async function prepareComfyImageWorkflow(spec: string | undefined, referenceCount: number) {
+export async function prepareComfyImageWorkflow(
+  textSpec: string | undefined, editSpec: string | undefined, directCount: number, optionalCount: number,
+): Promise<PreparedImageWorkflow> {
+  let referenceCount = directCount + optionalCount;
+  const spec = referenceCount ? editSpec : textSpec;
   const setting = referenceCount ? 'OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW' : 'OPENTV_LOCAL_H3_IMAGE_WORKFLOW';
   const graph = spec ? await readGraph(spec, setting) : undefined;
   if (graph) {
     const names = new Set<string>();
     for (const node of Object.values(graph)) collectInputs(node.inputs, names);
-    if (!names.has('PROMPT')) throw new Error(`${setting} needs a {{PROMPT}} input.`);
+    if (!names.has('PROMPT')) throw new NodeValidationError(`${setting} needs a {{PROMPT}} input.`);
     const slots = [...names].filter(name => name.startsWith('REF_IMAGE_'));
-    if (!referenceCount && slots.length) throw new Error(`Use {{REF_IMAGE_1}} only in the image edit workflow. Check ${setting}.`);
+    // Keep direct inputs in canvas order. Character references are an optional group.
+    if (optionalCount && slots.length !== referenceCount) {
+      referenceCount = directCount;
+      if (!referenceCount) return prepareComfyImageWorkflow(textSpec, editSpec, 0, 0);
+    }
+    if (!referenceCount && slots.length) throw new NodeValidationError(`Use {{REF_IMAGE_1}} only in the image edit workflow. Check ${setting}.`);
     if (slots.length !== referenceCount || slots.some((_, i) => !names.has('REF_IMAGE_' + (i + 1)))) {
-      throw new Error(`${setting} must have one slot per image, numbered from {{REF_IMAGE_1}} without gaps. Expected ${referenceCount}, found ${slots.length}.`);
+      throw new NodeValidationError(`${setting} must have one slot per image, numbered from {{REF_IMAGE_1}} without gaps. Expected ${referenceCount}, found ${slots.length}.`);
     }
   } else if (referenceCount > 1) {
-    throw new Error(`For multiple references, set ${setting} with slots {{REF_IMAGE_1}}, {{REF_IMAGE_2}} and so on.`);
+    throw new NodeValidationError(`For multiple references, set ${setting} with slots {{REF_IMAGE_1}}, {{REF_IMAGE_2}} and so on.`);
   }
-  return graph;
+  return { graph, referenceCount };
 }
 
 export async function buildComfyImageWorkflow(
