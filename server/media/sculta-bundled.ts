@@ -71,7 +71,11 @@ export async function prepareScultaFolders(root: string, folders: string[]) {
       }
     }
   } catch (cause) {
-    const code = cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : 'SCULTA_STORAGE';
-    throw Object.assign(new ScultaSetupError('storage'), { code, cause });
+    throw scultaStorageError(cause);
   }
+}
+
+export function scultaStorageError(cause: unknown) {
+  const code = cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : 'SCULTA_STORAGE';
+  return Object.assign(new ScultaSetupError('storage'), { code, cause });
 }

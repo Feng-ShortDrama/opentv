@@ -1,7 +1,7 @@
 import { useI18n } from '../../store/useI18n';
 import { ModalDialog, ModalTitle } from './ModalDialog';
 import { animateSpinner } from '@/utils/animateSpinner';
-import { formatUserError, scultaOutputError } from '@/utils/errorDisplay';
+import { formatUserError, scultaOutputError, scultaSetupIssue } from '@/utils/errorDisplay';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiCheckboxCircleLine from 'open-design-ui/icons/checkbox-circle-line';
@@ -74,6 +74,8 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
   const isZh = locale === 'zh-CN';
 
   const [status, setStatus] = useState<ScultaStatus | null>(null);
+  const [buildIssue, setBuildIssue] = useState<ScultaStatus['issue']>();
+  const issue = buildIssue ?? status?.issue;
   const [presets, setPresets] = useState<ScultaPreset[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState<string>('');
 
@@ -137,13 +139,8 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
       }
     })();
 
-    if (project) {
-      void refreshProjectAssets(project.id);
-    }
-
-    return () => {
-      cancelled = true;
-    };
+    if (project) void refreshProjectAssets(project.id);
+    return () => { cancelled = true; };
   }, [project, refreshProjectAssets]);
 
   // Auto-select initialAssetPath or latest existing GLB if none selected yet
@@ -186,6 +183,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
 
     setBuilding(true);
     setBuildError(null);
+    setBuildIssue(undefined);
     try {
       const result = await api.buildSculta3d(project.id, {
         name: modelName.trim() || 'sculta-scene',
@@ -196,7 +194,6 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
         drawBlueprint,
         canvasId: activeCanvasId ?? undefined,
       });
-      if (status?.issue) setStatus({ available: true, mode: 'bundled', npxAvailable: false });
       setLastResult(result);
       setActiveGlbPath(result.glbAsset.relativePath);
       await refreshProjectAssets(project.id);
@@ -208,10 +205,13 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
       );
     } catch (err) {
       if (err instanceof JobCancelledError) return;
+      setBuildIssue(scultaSetupIssue(err));
       const outputError = scultaOutputError(err, t);
       setBuildError(outputError ?? formatUserError(err, locale));
       pushToast(outputError ?? (isZh ? '3D 建模失败，请检查建模代码' : 'Could not build the 3D model. Check the code.'), 'error');
     } finally {
+      // fail-open: a status refresh must not turn a completed build into a failure.
+      setStatus(await api.getScultaStatus().catch(() => null));
       setBuilding(false);
     }
   };
@@ -519,11 +519,11 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 }}
               >
                 <span>{isZh ? '短剧 / 漫剧一键 3D 预设' : '1-Click 3D Scene Presets'}</span>
-                {status?.mode === 'missing' && !status.issue && (
+                {status?.mode === 'missing' && !issue && (
                   <details><summary>{isZh ? '安装说明' : 'Setup instructions'}</summary>{status.hint}</details>
                 )}
               </div>
-              {status?.mode === 'missing' && status.issue && <div role="alert">{t.scultaSetup[status.issue]}</div>}
+              {issue && <div role="alert">{t.scultaSetup[issue]}</div>}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}>
                 {presets.map((preset) => {
                   const active = selectedPresetId === preset.id;
@@ -648,7 +648,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                   type="button"
                   variant="primary"
                   size="md"
-                  disabled={building || !project || (status?.mode === 'missing' && !status.issue)}
+                  disabled={building || !project || (status?.mode === 'missing' && !issue)}
                   icon={
                     building ? (
                       <RiLoader4Line ref={animateSpinner} size={14} className="otv-spin" aria-hidden="true" />

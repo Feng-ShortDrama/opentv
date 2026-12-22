@@ -385,6 +385,9 @@ it('localizes Sculta setup failures without showing internal diagnostics', () =>
       const t = getTranslations(locale);
       const message = scultaOutputError(new Error(`Sculta setup [${issue}]: private detail`), t);
       assert.equal(message, t.scultaSetup[issue]);
+      const raw = `Sculta setup [${issue}]: private detail`;
+      assert.equal(formatUserError(raw, locale, { context: 'toast' }), message);
+      assert.equal(formatUserError(new Error(raw), locale), message);
       assert.doesNotMatch(message, /private detail/);
       messages.add(message);
     }

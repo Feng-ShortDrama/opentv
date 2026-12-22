@@ -1,3 +1,4 @@
+import { scultaSetup } from './sculta-setup.ts';
 import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
 import { transcriptionEn, transcriptionZh, transcriptionJa, transcriptionKo } from './file-transcription.ts';
 import { jaStageActors, koStageActors } from './stage3d.ts';
@@ -79,14 +80,7 @@ const ja = { ...en, fileSeparator: '、', skillCatalog: { overwrite: '上書き�
     invalid: '透明部分のある 4 MiB 未満、1600 万画素以下の PNG を選択してください。',
     summary: (refs: number, masks: number) => `先頭画像 1 · 参照 ${refs} · マスク ${masks} · プロンプト 1`,
   },
-  scultaSetup: {
-    storage: 'プロジェクトに書き込めません。フォルダーの権限とディスクの空き容量を確認して再試行してください。',
-    ready: 'オフラインでモデリング可能',
-    files: 'モデリング用ファイルが見つからないか破損しています。デスクトップアプリを修復して再試行してください。',
-    blocked: 'モデリングツールがブロックされています。ファイルの権限とセキュリティソフトの履歴を確認して再試行してください。',
-    version: 'モデリングツールのバージョンに互換性がありません。デスクトップアプリを再インストールして再試行してください。',
-    runtime: 'モデリングツールを起動できません。セキュリティソフトを確認し、デスクトップアプリを修復して再試行してください。',
-  },
+  scultaSetup: scultaSetup['ja-JP'],
   invalidScultaOutput: (format: string) => `生成された ${format} ファイルの形式が無効なため保存されませんでした。モデリングツールのバージョンを確認して再試行してください。`,
   emptyScultaOutput: (format: string) => `生成された ${format} ファイルが空のため保存されませんでした。モデルを確認して再試行してください。`,
   plugins: { ...en.plugins, repair: '修復', staleSession: 'HTTP セッションの認証情報またはアドレスが無効です。「修復」を選んでこのアプリに再接続してください。' },
@@ -149,14 +143,7 @@ const ko = { ...en, skillCatalog: { overwrite: '덮어쓰고 업데이트', warn
     invalid: '투명 영역이 있는 4 MiB 미만, 1600만 화소 이하의 PNG를 선택하세요.',
     summary: (refs: number, masks: number) => `원본 1 · 참조 ${refs} · 마스크 ${masks} · 프롬프트 1`,
   },
-  scultaSetup: {
-    storage: '프로젝트에 쓸 수 없습니다. 폴더 권한과 디스크 여유 공간을 확인한 후 다시 시도하세요.',
-    ready: '오프라인 모델링 준비 완료',
-    files: '모델링 파일이 없거나 손상되었습니다. 데스크톱 앱을 복구한 후 다시 시도하세요.',
-    blocked: '모델링 도구가 차단되었습니다. 파일 권한과 보안 소프트웨어의 차단 기록을 확인한 후 다시 시도하세요.',
-    version: '모델링 도구 버전이 호환되지 않습니다. 데스크톱 앱을 다시 설치한 후 다시 시도하세요.',
-    runtime: '모델링 도구를 시작할 수 없습니다. 보안 소프트웨어를 확인하고 데스크톱 앱을 복구한 후 다시 시도하세요.',
-  },
+  scultaSetup: scultaSetup['ko-KR'],
   invalidScultaOutput: (format: string) => `생성된 ${format} 파일 형식이 잘못되어 저장되지 않았습니다. 모델링 도구 버전을 확인하고 다시 시도하세요.`,
   emptyScultaOutput: (format: string) => `생성된 ${format} 파일이 비어 있어 저장되지 않았습니다. 모델을 확인하고 다시 시도하세요.`,
   plugins: { ...en.plugins, repair: '복구', staleSession: 'HTTP 세션 인증 정보 또는 주소가 유효하지 않습니다. ‘복구’를 선택해 이 앱에 다시 연결하세요.' },

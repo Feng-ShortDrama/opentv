@@ -2,6 +2,7 @@ import { byok } from '../i18n/byok.ts';
 import { localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
 import { localImageMessage } from '../i18n/local-image.ts';
 import { extractRequiredCredits, localH3WeightMessage, requiredCreditsLabel } from '../../../shared/media-limit.ts';
+import { scultaSetup } from '../i18n/sculta-setup.ts';
 import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
 import { contentPolicyCategory, isInputImageRejection } from '../../../shared/content-policy.ts';
@@ -192,9 +193,14 @@ export function isContentSafetyError(raw: string): boolean {
   return displayPolicy(raw) !== undefined;
 }
 
+export function scultaSetupIssue(input: unknown) {
+  return /Sculta setup \[(files|blocked|version|runtime|storage)\]/.exec(extractRawMessage(input))?.[1] as
+    Exclude<keyof TranslationDict['scultaSetup'], 'ready'> | undefined;
+}
+
 export function scultaOutputError(input: unknown, t: Pick<TranslationDict, 'invalidScultaOutput' | 'emptyScultaOutput' | 'scultaSetup'>) {
-  const issue = /Sculta setup \[(files|blocked|version|runtime|storage)\]/.exec(extractRawMessage(input))?.[1];
-  if (issue) return t.scultaSetup[issue as keyof typeof t.scultaSetup];
+  const issue = scultaSetupIssue(input);
+  if (issue) return t.scultaSetup[issue];
   const match = /Sculta produced an (invalid|empty) (PNG|GLB|SVG) file/.exec(extractRawMessage(input));
   if (!match) return undefined;
   return match[1] === 'empty' ? t.emptyScultaOutput(match[2]) : t.invalidScultaOutput(match[2]);
@@ -208,6 +214,8 @@ export function formatUserError(
   const isZh = locale === 'zh-CN';
   const raw = localizeWorkflowSummary(extractRawMessage(input), locale);
   if (opts?.errorCode === 'input_image_rejected' || isInputImageRejection(raw)) return inputImageNotice[locale];
+  const issue = scultaSetupIssue(raw);
+  if (issue) return scultaSetup[locale][issue];
   const weights = localImageMessage(raw, locale) ?? localH3WeightMessage(raw, isZh);
   if (weights) return weights;
   const context = opts?.context ?? 'general';

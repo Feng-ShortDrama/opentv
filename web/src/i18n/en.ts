@@ -1,3 +1,4 @@
+import { scultaSetup } from './sculta-setup.ts';
 import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
 import { compatibleFailureCopy } from '../../../shared/compatible-failure.ts';
 import { modelAdviceCopy } from '../../../shared/model-advice-copy.ts';
@@ -64,14 +65,7 @@ export const en = {
     restart: 'Restart sign-in',
   },
   modelAdvice: modelAdviceCopy['en-US'],
-  scultaSetup: {
-    storage: 'Cannot write to the project. Check folder permissions and free disk space, then try again.',
-    ready: 'Offline modeling ready',
-    files: 'Some modeling files are missing or damaged. Repair the desktop installation and try again.',
-    blocked: 'Check file permissions and security software for blocked modeling tools, then try again.',
-    version: 'The modeling tool version is incompatible. Reinstall the desktop app and try again.',
-    runtime: 'The modeling tool could not start. Check security software and repair the desktop installation, then try again.',
-  },
+  scultaSetup: scultaSetup['en-US'],
   invalidScultaOutput: (format: string) => `The modeling tool produced an invalid ${format} file. Nothing was saved. Check the tool version and try again.`,
   emptyScultaOutput: (format: string) => `The generated ${format} file is empty. Nothing was saved. Check the model and try again.`,
   videoReferences: {

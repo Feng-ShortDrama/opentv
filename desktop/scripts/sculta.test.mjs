@@ -1,3 +1,4 @@
+import { withScultaOutputs } from '../../server/media/sculta-output.ts';
 import childProcess from 'node:child_process';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -121,4 +122,20 @@ test('Sculta storage errors retain their OS codes and diagnostic categories', as
       return true;
     });
   }
+});
+
+test('a read-only project root gives storage guidance even when asset folders are writable', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sculta-root-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+  const original = fs.mkdtemp;
+  const mock = t.mock.method(fs, 'mkdtemp', async (prefix, options) => {
+    if (path.dirname(prefix) === root) throw Object.assign(new Error('private root'), { code: 'EACCES' });
+    return original(prefix, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  await prepareScultaFolders(root, ['scripts', '3d', 'images']);
+  await assert.rejects(withScultaOutputs(root, async () => assert.fail('must not run the model')), {
+    code: 'EACCES', issue: 'storage', message: /^Sculta setup \[storage\]/,
+  });
 });
