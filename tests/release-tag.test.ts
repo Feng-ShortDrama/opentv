@@ -189,6 +189,39 @@ test('persistent 404 stops before watch and identifies the run and last lookup e
   assert.equal(result.stderr.match(/actions\/runs\/123/g)?.length, 12);
   assert.doesNotMatch(result.stderr, /run watch/);
   assert.match(result.stderr, /run 123 .*attempt 12\/12.*HTTP 404/);
+  assert.equal(result.stderr.match(/^gh: gh: Not Found \(HTTP 404\)$/gm)?.length, 1);
+});
+
+test('unknown lookup errors preserve diagnostics without executing workflow commands', () => {
+  const error = '::warning::first\r\n::error::second\r::notice::third\n  unexpected response';
+  const result = runBuild({ DELAY_ID: '123', ERROR: error });
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stderr, /\r/);
+  assert.deepEqual(result.stderr.split('\n').filter(line => line.startsWith('gh: ') || line.startsWith('::')), [
+    'gh: ::warning::first', 'gh: ::error::second', 'gh: ::notice::third', 'gh:   unexpected response',
+    '::error::Cannot read run 123 (attempt 1/12): gh api exited 1',
+  ]);
+});
+
+test('HTTP 403 logs the original diagnostic before the controlled annotation', () => {
+  const result = runBuild({ DELAY_ID: '123', ERROR: 'Resource not accessible by integration (HTTP 403)' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^gh: Resource not accessible by integration \(HTTP 403\)\n::error::Cannot read run 123 \(attempt 1\/12\): HTTP 403$/m);
+});
+
+test('temporary DNS errors retry silently up to the lookup limit', () => {
+  for (const reason of ['no such host', 'server misbehaving']) {
+    const error = 'dial tcp: lookup api.github.com: ' + reason;
+    const recovered = runBuild({ DELAY_ID: '456', ERROR: error });
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.equal(recovered.stderr.match(/actions\/runs\/456/g)?.length, 2);
+    assert.ok(!recovered.stderr.includes(error));
+    const failed = runBuild({ DELAY_ID: '456', ERROR: error, FAILURES: '999' });
+    assert.equal(failed.status, 1);
+    assert.equal(failed.stderr.match(/actions\/runs\/456/g)?.length, 12);
+    assert.equal(failed.stderr.split('\n').filter(line => line === 'gh: ' + error).length, 1);
+    assert.doesNotMatch(failed.stderr, /run watch 456/);
+  }
 });
 
 test('only transient lookup errors delay watch', () => {
