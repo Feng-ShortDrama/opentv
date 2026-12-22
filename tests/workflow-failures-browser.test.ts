@@ -139,7 +139,7 @@ for (const [locale, status] of [['zh-CN', 'pending'], ['en-US', 'succeeded']] as
 });
 
 for (const [scenario, routes] of [
-  ['batch', ['node', 'list', 'retry', 'workflow']],
+  ['failed batch', ['node', 'list', 'retry', 'workflow']],
   ['pending again', ['node', 'list']],
   ['edited count', ['node', 'list', 'workflow']],
   ['unknown cost', ['node', 'list', 'workflow']],
@@ -208,18 +208,17 @@ for (const [scenario, routes] of [
   await page.waitForSelector('[data-testid="check-video-task"]', { hidden: true });
   const saved = await data();
   assert.equal(saved.takeHistory?.length ?? 0, edited ? 0 : 1);
-  const shot = () => screenshots && page.screenshot({ path: path.join(screenshots,
-    [scenario.replace(' ', '-'), route, locale].join('-') + '.png') });
-  if (saved.status !== 'error') await shot();
   assert.equal(saved.status, 'error');
   await page.waitForFunction(text => document.querySelector('.otv-failure-list')?.textContent?.includes(text),
     { timeout: 5000 }, failureGuide[locale][rejected ? 'policy' : 'other']);
   await page.waitForSelector('.otv-node-error-strip');
-  await shot();
-  assert.equal(saved.batchWarning ?? 0, rejected ? 0 : 2);
-  for (const area of ['.otv-node-error-strip', '.otv-failure-list']) {
-    assert.equal(await page.$eval(area, (el, text) => el.textContent!.includes(text), failureGuide[locale].batch(2)), !rejected);
-  }
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, [scenario.replace(' ', '-'), route, locale].join('-') + '.png') });
+  assert.equal(saved.batchWarning, rejected ? 0 : 2);
+  const warning = failureGuide[locale].batch(2);
+  assert.deepEqual(await page.$$eval('.otv-node-error-strip .otv-batch-warning', els => els.map(el => el.textContent)), rejected ? [] : [warning]);
+  assert.deepEqual(await page.$$eval('.otv-failure-list .otv-batch-warning', els => els.map(el => el.textContent)),
+    rejected ? [] : ['Departure · ' + warning]);
+  assert.ok(!(await page.$eval('.otv-failure-list', el => el.textContent!)).includes(failureGuide[locale].order));
 });
 
 test('node retry keeps the batch warning when the original video download fails again', async t => {

@@ -281,13 +281,13 @@ for (const via of ['check', 'workflow']) test('first video refused after timeout
   assert.equal((await store.getCanvas(...ids)).nodes[0].data.batchWarning, 0);
 });
 
-for (const owner of ['current', 'superseded', 'another job']) test('late failed order after workflow check with ' + owner, async t => {
+for (const owner of ['current', 'current without first receipt', 'superseded', 'another job']) test('late failed order after workflow check with ' + owner, async t => {
   const { store, ids, providers, run } = await fixture(t, 'video', 2);
   let submissions = 0, checks = 0;
   providers.generateVideo = async input => {
     const receipt = { taskId: 'video-' + ++submissions, modelId: 'video', accountHash: 'fixture' };
     if (submissions === 1) {
-      await input.onReceipt!({ ...receipt, status: 'succeeded', actualCostUsd: 1 });
+      if (owner !== 'current without first receipt') await input.onReceipt!({ ...receipt, status: 'succeeded', actualCostUsd: 1 });
       return { outputs: [{ buffer: VALID_MP4_BUFFER, mimeType: 'video/mp4' }], model: 'video' };
     }
     await input.onReceipt!({ ...receipt, status: 'pending', waitTimedOut: true });
@@ -300,7 +300,7 @@ for (const owner of ['current', 'superseded', 'another job']) test('late failed 
   };
   await run();
   await run();
-  const order = (await store.getProject(ids[0])).videoOrders![1];
+  const order = (await store.getProject(ids[0])).videoOrders!.at(-1)!;
   const read = async () => (await store.getCanvas(...ids)).nodes[0].data;
   const waiting = await read();
   assert.equal(waiting.status, 'waiting');
@@ -313,7 +313,7 @@ for (const owner of ['current', 'superseded', 'another job']) test('late failed 
   assert.equal(submissions, 2);
   assert.equal(checks, 2);
   const after = await read();
-  if (owner !== 'current') return assert.deepEqual(after, before);
+  if (owner === 'superseded' || owner === 'another job') return assert.deepEqual(after, before);
   assert.equal(after.status, 'error');
   assert.equal(after.lastJobId, waiting.lastJobId);
   assert.equal(after.errorCode, 'input_image_rejected');

@@ -40,9 +40,12 @@ export function nodeFailure(node: CanvasNode, error: unknown, child?: WorkflowJo
 
 export function recoveryWarning(order: VideoOrder | undefined, orders: VideoOrder[] | undefined,
   refused: boolean, data: CanvasNode['data'], count = Math.min(4, Math.round(data.batchCount ?? 1))) {
-  // The final item shares its job ID with the receipt, just like a single-item run.
-  const job = order?.jobId;
-  if (refused && job && (order.id === `${job}-b0` ||
-      (order.id === job && !orders?.some(other => other.jobId === job && other.id !== job)))) return 0;
+  if (refused && order?.jobId) {
+    const job = order.jobId;
+    if (order.id === `${job}-b0`) return 0;
+    // A final receipt also uses the job ID. Earlier takes may have been saved without a receipt.
+    if (order.id === job && orders && !orders.some(other => other.jobId === job && other.id !== job) &&
+        !data.takeHistory?.some(take => take.createdAt >= order.take.createdAt)) return 0;
+  }
   return data.batchWarning || (count > 1 ? count : 0);
 }
