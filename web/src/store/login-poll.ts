@@ -1,8 +1,26 @@
-import { LOGIN_TIMEOUT_MS } from '../../../shared/account-login.ts';
+import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl } from '../../../shared/account-login.ts';
 import type { AccountStatus } from '../../../shared/types.ts';
 
 declare const __OPENTV_MOUNTED__: boolean;
 const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+
+export const LOGIN_CHANGE_KEY = 'opentv.loginChanged';
+
+export function createLoginFallback(isWeb: () => boolean) {
+  return {
+    id: undefined as string | undefined,
+    open(status: AccountStatus) {
+      // A later poll may already describe another tab's login.
+      if (!this.id || status.loginId !== this.id || !status.loginPending || !status.browserOpenFailed) return;
+      const url = safeAuthorizationUrl(status.authUrl);
+      if (!url || !isWeb()) return;
+      this.id = undefined;
+      try { window.open(url, '_blank', 'noopener,noreferrer'); } catch {
+        // fail-open: the notice still offers the manual link when popups are blocked.
+      }
+    },
+  };
+}
 
 interface LoginState {
   standalone: boolean;
@@ -64,13 +82,14 @@ export function pollBrowserLogin(check: (refresh: boolean) => Promise<boolean>, 
       return;
     }
     win.clearTimeout(timer);
-    if (Date.now() >= deadline) return stop(true);
+    const expired = Date.now() >= deadline;
     checking = true;
     try {
       // The server already verified and cached the account before sending SSE.
       const refresh = !accountUpdated;
       accountUpdated = false;
       if (await check(refresh)) stop();
+      else if (expired && !recheckRequested) stop(true);
     } finally {
       checking = false;
       if (!stopped && recheckRequested) {

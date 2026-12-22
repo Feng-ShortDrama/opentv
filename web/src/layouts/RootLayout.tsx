@@ -31,6 +31,7 @@ import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/path
 import { useDocumentMeta } from '../seo/useDocumentMeta';
 import { BillingNotice } from '../components/common/BillingNotice';
 import { markCanvasPendingTemplateLayout } from '../components/canvas/useTemplateAutoLayout';
+import { LOGIN_CHANGE_KEY } from '../store/login-poll';
 import { ACCOUNT_CHANGE_KEY, confirmCanvasLeave, isCanvasDraftChecking, useAppStore, type HomeTab } from '../store/useAppStore';
 import { useRuntimeConfig } from '../store/useRuntimeConfig';
 import { useI18n } from '../store/useI18n';
@@ -348,7 +349,7 @@ export function RootLayout() {
       scheduled = window.setTimeout(() => void syncAccountOnReturn(), 30);
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== ACCOUNT_CHANGE_KEY) return;
+      if (event.key !== ACCOUNT_CHANGE_KEY && event.key !== LOGIN_CHANGE_KEY) return;
       window.clearTimeout(scheduled);
       void syncAccountOnReturn(true);
     };

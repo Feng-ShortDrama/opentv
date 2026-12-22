@@ -43,7 +43,7 @@ export const en = {
     starting: 'Connecting to OpenDesign…',
     pending: 'Signing in. Confirm access in your browser.',
     cancelled: 'Sign-in cancelled.',
-    timeout: 'Sign-in timed out. Please try again.',
+    timeout: 'This sign-in link has expired.', renew: 'Get a new link',
     network_error: 'Cannot reach the sign-in service. Check your network or proxy.',
     browser_open_error: 'Browser unavailable. Retry and open the link manually.',
     credential_persist_error: 'Could not save credentials. Check keychain or file permissions.',
