@@ -53,6 +53,11 @@ export function loginFailure(status: AccountStatus) {
   return status.loginError ?? (status.connectorInstalled ? 'runtime' : 'vela_binary_missing');
 }
 
+export function loginOutcome(status: AccountStatus) {
+  const failed = !status.signedIn && (status.loginError || status.loginCreateFailed || status.error || !status.connectorInstalled);
+  return { loginNotice: failed ? loginFailure(status) : undefined, loginIncomplete: Boolean(failed) } as const;
+}
+
 // Keep one timer and at most one status request per browser authorization.
 export function pollBrowserLogin(check: (refresh: boolean) => Promise<boolean>, win = window, doc = document, onStop?: (expired: boolean) => void) {
   const deadline = Date.now() + LOGIN_TIMEOUT_MS;

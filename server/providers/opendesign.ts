@@ -7,7 +7,7 @@ import { amrHeaders } from './amr-request.ts';
 import { contentPolicyCategory, inputImageCode, inputImageMessage, isInputImageRejection } from '../../shared/content-policy.ts';
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginDiagnostics, type LoginError } from '../../shared/account-login.ts';
 import {
-  type AccountLoginAttribution, type AccountLoginFinishRecord, loginFields, type PendingLoginState, readLoginOutput, type Reauthorization,
+  type AccountLoginAttribution, type AccountLoginFinishRecord, expireLogin, loginFields, type PendingLoginState, readLoginOutput, type Reauthorization,
   reauthSatisfied, terminateLoginTree, verifyKeptRuntime, VelaLoginProgress, waitForLoginUrl,
 } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
@@ -1119,10 +1119,8 @@ export async function getOpenDesignBearer(options?: GetAccountStatusOptions, exp
 
 class SupersededRefresh extends MissingProviderCredentialsError {}
 
-export async function getAccountStatus(
-  forceRefresh = false,
-  options?: GetAccountStatusOptions,
-): Promise<AccountStatus> {
+export async function getAccountStatus(forceRefresh = false, options?: GetAccountStatusOptions): Promise<AccountStatus> {
+  expireLogin(pendingLogin);
   const bound = workflowAccount.getStore();
   if (bound && !forceRefresh) return (await bound()).status;
   // Only reads started after a successful exit and credential handoff can finish that login.
@@ -1315,14 +1313,13 @@ export function cancelPendingLogin(loginId?: string): Promise<void> {
   return login?.cleanup ?? Promise.resolve();
 }
 
-export function isLoginPending(): boolean {
-  return pendingLogin !== null;
-}
+export function isLoginPending(): boolean { return pendingLogin !== null; }
 
 // Share the initial URL wait as well as the child across Studio and MCP requests.
 let startingLogin: Promise<AccountStatus> | undefined;
 
 export async function startLogin(options?: StartLoginOptions): Promise<AccountStatus> {
+  expireLogin(pendingLogin);
   if (startingLogin) return startingLogin;
   const request = startingLogin = beginLogin(options);
   try {
@@ -1436,11 +1433,12 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   const state: PendingLoginState = {
     get exited() { return child.exitCode !== null || child.signalCode !== null; },
     settled: settled.promise,
-    id: randomUUID(),
+    id: randomUUID(), expiresAt: Date.now() + LOGIN_TIMEOUT_MS,
     progress,
     cleanup: cleanup.promise,
     stop(reason, source) {
       if (pendingLogin !== state) return;
+      if (source === 'login_deadline') startingLogin = undefined;
       state.error = progress.terminalError(reason, source);
       release();
       lastLoginError = state.error;
@@ -1527,6 +1525,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   });
 
   await waitForLoginUrl(initialUrl.promise);
+  expireLogin(state);
   if (pendingLogin === state && state.exited) await state.settled;
   if (options?.requireAuthUrl && !state.authUrl) state.stop('timeout', 'url_deadline');
   if (pendingLogin === state) return { ...current, ...loginFields(state) };

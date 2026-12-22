@@ -31,7 +31,8 @@ import {
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
 import type { WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
-import { LOGIN_CHANGE_KEY, createLoginFallback, checkBrowserLoginOnce, loginFailure, pollBrowserLogin, shareLogin } from './login-poll';
+import { accountAccessChanged, accountUpdate } from './account-update';
+import { LOGIN_CHANGE_KEY, createLoginFallback, checkBrowserLoginOnce, loginFailure, loginOutcome, pollBrowserLogin, shareLogin } from './login-poll';
 declare const __OPENTV_MOUNTED__: boolean;
 const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 import { readLastAgentSelection, writeLastAgentSelection, type RememberedAgentSelection } from '../utils/agentSelectionMemory';
@@ -787,6 +788,7 @@ export interface AppState extends ConfirmationState {
   loginNotice?: 'starting' | 'pending' | 'create_failed' | LoginError;
   cancelLogin: (restart?: boolean) => Promise<void>;
   dismissLoginNotice: () => void;
+  beginPeerLogin: () => boolean;
   retryLogin: () => Promise<boolean>;
   loginIncomplete: boolean;
   billing: BillingSummary;
@@ -1149,29 +1151,6 @@ export function homeDraftKey(account: AccountStatus | null) {
   if (!account) return;
   if (!account.signedIn) return 'homeDraft';
   return account.userId || account.email ? 'homeDraft.' + agentDraftScope(account) : undefined;
-}
-
-function accountAccessChanged(prev: AccountStatus | null, next: AccountStatus) {
-  return prev?.accountScope !== next.accountScope || prev?.signedIn !== next.signedIn || prev?.userId !== next.userId ||
-    prev?.email !== next.email || prev?.workspaceId !== next.workspaceId ||
-    prev?.workspaceRole !== next.workspaceRole || prev?.plan !== next.plan ||
-    prev?.billing?.planStatus !== next.billing?.planStatus;
-}
-
-function accountUpdate(state: AppState, accountStatus: AccountStatus) {
-  const changed = accountAccessChanged(state.accountStatus, accountStatus);
-  return {
-    accountStatus,
-    ...(accountStatus.signedIn ? { loginNotice: undefined } : {}),
-    loginIncomplete: false,
-    sessionExpired: accountStatus.signedIn || changed ? false : state.sessionExpired,
-    ...(changed ? {
-      models: state.models.filter((model) => model.providerKind !== 'opendesign-account'),
-      modelWarnings: state.modelWarnings.filter((warning) => warning.providerId !== 'opendesign-account'),
-      modelsLoaded: false,
-      modelsStatus: 'loading' as const,
-    } : {}),
-  };
 }
 
 function productLocale(locale: string): Locale {
@@ -1611,7 +1590,7 @@ function createAppStore(
         },
         onIncomplete: ({ summary, ...status }) => {
           notifyAccountChange(LOGIN_CHANGE_KEY);
-          set(state => ({ ...accountUpdate(state, status), billing: summary, loginIncomplete: true, loginNotice: loginFailure(status) }));
+          set(state => ({ ...accountUpdate(state, status), billing: summary, ...loginOutcome(status) }));
         },
         onSignedIn: async ({ summary, ...status }) => {
           set(state => ({ ...accountUpdate(state, status), billing: summary }));
@@ -1620,10 +1599,11 @@ function createAppStore(
           await get().refreshModels({ refresh: true });
         },
       }),
-      window, document, expired => set({
-        loginPolling: false,
-        ...(expired && attempt === loginAttempt ? { loginNotice: 'timeout' as const, loginIncomplete: true } : {}),
-      }),
+      window, document, expired => {
+        const timedOut = expired && attempt === loginAttempt;
+        if (timedOut) notifyAccountChange(LOGIN_CHANGE_KEY);
+        set({ loginPolling: false, ...(timedOut ? { loginNotice: 'timeout' as const, loginIncomplete: true } : {}) });
+      },
     );
     fallback.open(status);
     set({ loginPolling: true, loginIncomplete: false, loginNotice: 'pending' });
@@ -3793,22 +3773,20 @@ function createAppStore(
     const summary = billingVersion;
     const result = await accountSnapshot(capabilities, refresh);
     if (version !== accountRequest) return get().accountStatus;
-    if (!result.ok) return null;
+    if (!result.ok) {
+      if (opts?.fromOtherTab && get().loginNotice === 'starting') set({ loginNotice: undefined });
+      return null;
+    }
     const { accountStatus, billing } = result.data;
     const changed = accountAccessChanged(get().accountStatus, accountStatus);
-    if (opts?.fromOtherTab && get().accountStatus?.loginId !== accountStatus.loginId) stopLoginPoll?.();
+    if (opts?.fromOtherTab && (!accountStatus.loginPending || get().accountStatus?.loginId !== accountStatus.loginId)) stopLoginPoll?.();
     set(state => ({
       ...accountUpdate(state, accountStatus),
+      ...(opts?.fromOtherTab && !accountStatus.loginPending ? loginOutcome(accountStatus) : {}),
       billing: summary === billingVersion ? billing : state.billing,
     }));
     syncTrackingIdentity(accountStatus);
     if (accountStatus.loginPending) startLoginPoll(accountStatus);
-    else if (opts?.fromOtherTab) {
-      stopLoginPoll?.();
-      if (!accountStatus.signedIn && (accountStatus.loginError || get().loginNotice === 'pending')) {
-        set({ loginNotice: loginFailure(accountStatus), loginIncomplete: true });
-      }
-    }
     if (changed || !opts?.skipModels) await get().refreshModels({ refresh });
     return version === accountRequest ? accountStatus : get().accountStatus;
   },
@@ -3852,6 +3830,13 @@ function createAppStore(
     else await get().refreshAccount(true, { skipModels: !returning, fromOtherTab });
   },
 
+  beginPeerLogin: () => {
+    if (mountedBuild || !get().standalone || pendingAccountChange || get().accountStatus?.signedIn) return false;
+    ++accountRequest;
+    set({ loginNotice: 'starting', loginIncomplete: false });
+    stopLoginPoll?.();
+    return true;
+  },
   retryLogin: () => get().loginOpenDesign({ hookId: lastLoginHook }),
   dismissLoginNotice: () => set({ loginNotice: undefined }),
   cancelLogin: async (restart = false) => {
@@ -3862,8 +3847,9 @@ function createAppStore(
     stopLoginPoll?.();
     fallback.id = undefined;
     set({ loginNotice: 'starting' });
+    if (restart) notifyAccountChange(LOGIN_CHANGE_KEY, 'starting');
     const cancelled = await api.cancelAccountLogin(id).then(() => true, () => false);
-    if (cancelled) notifyAccountChange(LOGIN_CHANGE_KEY);
+    if (!restart || !cancelled) notifyAccountChange(LOGIN_CHANGE_KEY);
     if (attempt !== loginAttempt) return;
     const current = get().accountStatus;
     if (current?.loginPending && current.loginId && current.loginId !== id) return;
@@ -3879,7 +3865,7 @@ function createAppStore(
     } else {
       const accountStatus = current?.loginId === id
         ? { ...current, loginPending: false, loginId: undefined, authUrl: undefined } : current;
-      set({ accountStatus, loginNotice: 'cancelled', loginIncomplete: true });
+      set({ accountStatus, loginNotice: restart ? undefined : 'cancelled', loginIncomplete: !restart });
       if (restart) await get().loginOpenDesign({ hookId: lastLoginHook });
     }
   },
