@@ -691,9 +691,20 @@ async function runComfyPromptAndDownload(opts: {
     throw new Error(`Local generation timed out waiting for job ${promptId}`);
   }
 
+  // LoadVideo echoes the source and edit nodes emit intermediate MP4s.
+  // Try saved clips first, keeping the original order within each group.
+  let firstPreview: ComfyHistoryOutputItem | undefined;
+  if (!opts.preferImages) {
+    const clips = outputItems.filter(item => item.type !== 'input');
+    const previews = clips.filter(item => item.type === 'temp');
+    firstPreview = previews[0];
+    outputItems = [...clips.filter(item => item.type !== 'temp'), ...previews];
+  }
+
   const outputs: LocalMediaOutput[] = [];
   let formalDownloadFailure: Error | undefined, invalidFormalOutput: Error | undefined, tempDownloadFailure: Error | undefined;
   for (const item of outputItems) {
+    if (item === firstPreview && outputs.length) break;
     const filename = item.filename!, itemType = item.type || 'output', isPreview = itemType !== 'output';
     const qs = new URLSearchParams({
       filename,
