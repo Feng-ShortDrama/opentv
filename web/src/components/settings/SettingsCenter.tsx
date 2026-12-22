@@ -1,3 +1,4 @@
+import { LoginButton } from '../common/LoginButton';
 import { mcpConfigPreview } from '../../utils/mcpConfigPreview';
 import { OPENTV_GITHUB_REPOSITORY } from '../../utils/githubRepository';
 import { BRAND } from '@shared/brand';
@@ -33,9 +34,7 @@ import { api } from '../../api/client';
 import { defaultModelChoices, modelKey, pinnedKey } from '../../platform/models';
 import { showAccountAction, showPricing, planLabel, useAppStore, type ThemeMode } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
-import {
-  trackUiClick,
-} from '../../tracking/tracert';
+import { trackUiClick } from '../../tracking/tracert';
 import { getClientDiagnosticsSnapshot } from '../../diagnostics/clientDiagnostics';
 import { normalizeTrackingAgentId } from '@shared/tracking-config';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
@@ -369,7 +368,7 @@ export function SettingsCenter() {
                       <span>{isZh ? '退出登录' : 'Sign out'}</span>
                     </Button>
                   ) : (
-                    <Button
+                    <LoginButton
                       type="button"
                       variant="primary"
                       size="sm"
@@ -381,7 +380,7 @@ export function SettingsCenter() {
                       onClick={() => void handleAccountLogin()}
                     >
                       <span>{isZh ? '登录 OpenDesign' : 'Sign in'}</span>
-                    </Button>
+                    </LoginButton>
                   )}
                 </div>
               </div>

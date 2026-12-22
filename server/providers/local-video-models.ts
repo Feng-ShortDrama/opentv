@@ -1,5 +1,6 @@
 import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
+import { unavailableLocalImage } from './local-image.ts';
 import type { LocalVideoEngine } from './local-video.ts';
 
 const h3Models = [
@@ -28,6 +29,8 @@ export function routedH3Model(providers: ProviderConfig[], raw: string, provider
   const bound = providers.find(p => p.id === providerId);
   const staleHint = providerId === 'atlascloud' || providerId === 'opendesign-account';
   if (providerId && !staleHint && !bound?.enabled) {
+    if (modality === 'image' && model.modality === 'image' && (providerId === 'local-minimax-h3' ||
+      (bound?.kind === 'local-video' && providerH3Model(bound, raw)?.id === model.id))) unavailableLocalImage(providerId);
     throw new MissingProviderCredentialsError('Bound provider is unavailable or disabled. No fallback is authorized.');
   }
   if (bound && !staleHint && bound.kind !== 'local-video') {

@@ -27,12 +27,17 @@ function backend(t: TestContext, video = false) {
   const requests: string[] = [];
   const prompts: unknown[] = [];
   const uploads: Buffer[] = [];
+  const filenames: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     const route = new URL(url).pathname;
     requests.push(route);
+    if (route === '/system_stats' || route === '/health') return Response.json({ ready: true });
+    if (route === '/object_info/MiniMaxH3ImageGenerate') return Response.json({ MiniMaxH3ImageGenerate: {} });
+    if (init.method === 'OPTIONS') return new Response(null, { headers: { Allow: 'POST' } });
     if (route === '/upload/image') {
       const form = init.body as FormData;
       assert.equal(form.has('overwrite'), false, 'queued jobs may still need a file with the same name');
+      filenames.push((form.get('image') as File).name);
       uploads.push(Buffer.from(await (form.get('image') as Blob).arrayBuffer()));
       const first = video ? 'start "{{LAST_FRAME}}".png' : 'ref "{{WIDTH}}".png';
       return Response.json({ name: uploads.length === 1 ? first : 'ref (1).png', subfolder: 'inputs' });
@@ -48,13 +53,13 @@ function backend(t: TestContext, video = false) {
     if (route === '/view') return new Response(new Uint8Array(video ? VALID_MP4_BUFFER : VALID_PNG_BUFFER));
     assert.fail('Unexpected request to ' + route);
   });
-  return { requests, prompts, uploads };
+  return { requests, prompts, uploads, filenames };
 }
 
 test('binds a ComfyUI image API graph once, preserving numeric fields, links and literal prompt text', async t => {
   const { prompts, requests } = backend(t);
   const result = await generateLocalImage(options, { OPENTV_LOCAL_H3_IMAGE_WORKFLOW: JSON.stringify(graph) });
-  assert.deepEqual(requests, ['/prompt', '/history/job', '/view']);
+  assert.deepEqual(requests, ['/system_stats', '/prompt', '/history/job', '/view']);
   assert.deepEqual(prompts, [{
     ...graph,
     '2': { ...graph['2'], inputs: { clip: ['1', 1], text: options.prompt } },
@@ -78,7 +83,7 @@ test('loads a graph from a path with spaces and binds the returned upload name w
   };
   await writeFile(path, JSON.stringify(template));
   await generateLocalImage({ ...options, referenceImages: [Buffer.from('ref')] }, { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: path, OPENTV_LOCAL_H3_IMAGE_WORKFLOW: 'unused.json' });
-  assert.deepEqual(requests, ['/upload/image', '/prompt', '/history/job', '/view']);
+  assert.deepEqual(requests, ['/system_stats', '/upload/image', '/prompt', '/history/job', '/view']);
   const submitted = prompts[0] as typeof template;
   assert.deepEqual(Object.keys(submitted), Object.keys(template));
   assert.equal(submitted['2'].inputs.text, 'Portrait: ' + options.prompt);
@@ -86,7 +91,7 @@ test('loads a graph from a path with spaces and binds the returned upload name w
 });
 
 test('numbered edit inputs follow canvas order and reuse uploads for repeated slots', async t => {
-  const { prompts, uploads } = backend(t);
+  const { prompts, uploads, filenames } = backend(t);
   const edit = {
     '1': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_2}}' } },
     '2': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_1}}' } },
@@ -96,6 +101,7 @@ test('numbered edit inputs follow canvas order and reuse uploads for repeated sl
   await generateLocalImage({ ...options, referenceImages, prompt: 'literal {{REF_IMAGE_2}}' },
     { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: JSON.stringify(edit) });
   assert.deepEqual(uploads, referenceImages);
+  assert.deepEqual(filenames, ['ref_1.png', 'ref_2.png']);
   const submitted = prompts[0] as typeof edit;
   const first = 'inputs/ref "{{WIDTH}}".png', second = 'inputs/ref (1).png';
   assert.equal(submitted['1'].inputs.image, second);
@@ -224,7 +230,7 @@ for (const type of ['image', 'video'] as const) {
     const repaired = await run();
     assert.ok(!repaired.isError, JSON.stringify(repaired.content));
     assert.equal((await run()).isError, true);
-    assert.deepEqual(requests, [...(video ? ['/upload/image'] : []), '/prompt', '/history/job', '/view']);
+    assert.deepEqual(requests, [...(video ? ['/upload/image'] : ['/system_stats']), '/prompt', '/history/job', '/view']);
   });
 }
 
@@ -239,7 +245,11 @@ test('the image dispatch guard runs before any upload or generation request', as
   const edit = { ...graph, '8': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_1}}' } } };
   await assert.rejects(generateLocalImage({ ...options, beforeDispatch, referenceImages: [VALID_PNG_BUFFER] },
     { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: JSON.stringify(edit) }), err => err === stopped);
-  assert.deepEqual(requests, []);
+  assert.deepEqual(requests, [
+    '/system_stats', '/object_info/MiniMaxH3ImageGenerate',
+    '/system_stats', '/object_info/MiniMaxH3ImageGenerate',
+    '/health', '/v1/images/generations', '/health', '/v1/images/generations', '/system_stats',
+  ]);
 });
 
 test('rejects missing prompt and mismatched references before sending any data', async t => {

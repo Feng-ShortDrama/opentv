@@ -56,29 +56,30 @@ export async function prepareComfyVideoWorkflow(spec: string | undefined, number
   return (vars: Record<string, string>) => bind(graph, vars) as Graph;
 }
 
-export async function buildComfyImageWorkflow(
-  spec: string | undefined,
-  input: { prompt: string; negativePrompt?: string; width: number; height: number; seed: number; beforeDispatch?: () => Promise<void> },
-  uploads: Array<() => Promise<string>>,
-): Promise<Graph> {
-  const { prompt, negativePrompt, width, height, seed } = input;
-  const setting = uploads.length ? 'OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW' : 'OPENTV_LOCAL_H3_IMAGE_WORKFLOW';
+export async function prepareComfyImageWorkflow(spec: string | undefined, referenceCount: number) {
+  const setting = referenceCount ? 'OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW' : 'OPENTV_LOCAL_H3_IMAGE_WORKFLOW';
   const graph = spec ? await readGraph(spec, setting) : undefined;
   if (graph) {
     const names = new Set<string>();
     for (const node of Object.values(graph)) collectInputs(node.inputs, names);
     if (!names.has('PROMPT')) throw new Error(`${setting} needs a {{PROMPT}} input.`);
     const slots = [...names].filter(name => name.startsWith('REF_IMAGE_'));
-    if (!uploads.length && slots.length) throw new Error(`Use {{REF_IMAGE_1}} only in the image edit workflow. Check ${setting}.`);
-    if (slots.length !== uploads.length || uploads.some((_, i) => !names.has('REF_IMAGE_' + (i + 1)))) {
-      throw new Error(`${setting} must have one slot per image, numbered from {{REF_IMAGE_1}} without gaps. Expected ${uploads.length}, found ${slots.length}.`);
+    if (!referenceCount && slots.length) throw new Error(`Use {{REF_IMAGE_1}} only in the image edit workflow. Check ${setting}.`);
+    if (slots.length !== referenceCount || slots.some((_, i) => !names.has('REF_IMAGE_' + (i + 1)))) {
+      throw new Error(`${setting} must have one slot per image, numbered from {{REF_IMAGE_1}} without gaps. Expected ${referenceCount}, found ${slots.length}.`);
     }
-  } else if (uploads.length > 1) {
+  } else if (referenceCount > 1) {
     throw new Error(`For multiple references, set ${setting} with slots {{REF_IMAGE_1}}, {{REF_IMAGE_2}} and so on.`);
   }
+  return graph;
+}
 
-  // A broken local template must not consume an MCP execution key. Guard the first request, including uploads.
-  await input.beforeDispatch?.();
+export async function buildComfyImageWorkflow(
+  graph: Graph | undefined,
+  input: { prompt: string; negativePrompt?: string; width: number; height: number; seed: number },
+  uploads: Array<() => Promise<string>>,
+): Promise<Graph> {
+  const { prompt, negativePrompt, width, height, seed } = input;
   if (graph) {
     const vars: Record<string, string | number> = {
       PROMPT: prompt, NEGATIVE_PROMPT: negativePrompt ?? '', WIDTH: width, HEIGHT: height, SEED: seed,
