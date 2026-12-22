@@ -2345,11 +2345,11 @@ export class WorkflowExecutor {
       }
       if (!inputs && invalidInputs) throw invalidInputs;
       if (!inputs && !pending) throw new NodeValidationError('Video order unavailable / 视频订单不可用');
-      const upstream = inputs?.upstream;
       const videoMode = inputs?.videoMode;
       if (sameImageInputs(rejectedImage, imageInputs)) {
         throw new OpenDesignMediaError(effectiveNode.type === 'video' ? 'video' : 'image', 400, inputImageMessage);
       }
+      if (guarded && pending) await receipt.check(pending.jobId);
       if (guarded && !pending) {
         await receipt.check();
         await receipt.claim(jobId);
@@ -2691,7 +2691,7 @@ export class WorkflowExecutor {
         const isLipsync = videoMode === 'lipsync';
         const isUpscale = videoMode === 'upscale';
         const isTextToVideo = videoMode === 'text-to-video';
-        if (!upstream) throw new Error('Missing video inputs.');
+        const upstream = inputs!.upstream;
         const upstreamAudioPath = upstream.audioTracks[0]?.path;
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
@@ -3028,7 +3028,7 @@ export class WorkflowExecutor {
         }
         updatePatch.outputAssets = savedRefs;
       } else if (effectiveNode.type === 'editor') {
-        if (!upstream) throw new Error('Missing editor inputs.');
+        const upstream = inputs!.upstream;
         const clips =
           upstream.visualClips.length > 0
             ? upstream.visualClips
@@ -3265,7 +3265,9 @@ export class WorkflowExecutor {
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
         : undefined;
-      if (claimed && !priorDispatch && !priorVideoTake && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
+      if (pending && batch?.failed) await receipt.clearIfPending(pending.jobId);
+      if (claimed && batch?.failed) await receipt.release();
+      else if (claimed && !priorDispatch && !priorVideoTake && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }
       const task = job.videoTask;
@@ -3782,8 +3784,8 @@ export class WorkflowExecutor {
         }),
     );
     const images = this.store.imageBatches && initialCanvas.nodes.some(n => n.type === 'image') ? await import('./image-batches.ts') : undefined;
-    const pendingImages = new Map(initialCanvas.nodes.filter(n => activeWorkflowTargets.has(n.id))
-      .map(n => [n.id, images?.pendingImage(project.rootDir, initialCanvas.id, n)] as const));
+    const pendingImages = new Map(images ? initialCanvas.nodes.filter(n => activeWorkflowTargets.has(n.id))
+      .map(n => [n.id, images.pendingImage(project.rootDir, initialCanvas.id, n)] as const) : []);
     for (const id of targetIds ?? known) {
       if (!known.has(id)) throw new NodeValidationError(`Node not found: ${id}`);
       if (options.authorizedNodeIds && !options.authorizedNodeIds.includes(id)) {
@@ -3961,7 +3963,7 @@ export class WorkflowExecutor {
 
     const imageReservations = images && new images.ImageReservations();
     try {
-      await imageReservations?.claim(project.rootDir, initialCanvas, levels.flat(), options, this.providers);
+      if (imageReservations) await imageReservations.claim(project.rootDir, initialCanvas, levels.flat(), options, this.providers);
       // Upfront stale-error clearing across all target levels so waiting downstream
       // nodes never display stale red borders or error strips while earlier nodes run.
       const allPlannedIds = new Set(levels.flat().map((n) => n.id));
@@ -4185,7 +4187,7 @@ export class WorkflowExecutor {
               initialCanvas.id,
               node.id,
               {
-                guarded, editSources, imageReservations,
+                guarded, editSources, ...(imageReservations && { imageReservations }),
                 canAccessProject: options.canAccessProject,
                 referenceReviews: options.referenceReviews,
                 upscales: options.upscales,

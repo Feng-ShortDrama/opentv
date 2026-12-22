@@ -28,6 +28,8 @@ export function imageLedger(root: string, canvasId: string, nodeId: string) {
   return path.join(root, '.opentv', 'images', hash(JSON.stringify([canvasId, nodeId])));
 }
 
+export class ImageNodeBusyError extends Error {}
+
 // A separate, empty SQLite lock survives suspend and is released by the OS on process exit.
 export function reserveImage(file: string) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -38,7 +40,7 @@ export function reserveImage(file: string) {
     guard.close();
     const code = Number((error as { errcode?: number }).errcode) & 255;
     if (code !== 5 && code !== 6) throw error;
-    throw new Error('Image node busy. Check the current run before retrying.', { cause: error });
+    throw new ImageNodeBusyError('Image node busy. Check the current run before retrying.', { cause: error });
   }
   return () => { if (guard.isOpen) guard.close(); };
 }
@@ -165,6 +167,7 @@ export class ImageBatch {
 
   constructor(file: string, node: CanvasNode, total: number, inputFingerprint: string, manual: boolean,
     jobId: string, operation?: string, expected?: Batch) {
+    if (!Number.isInteger(total) || total < 1 || total > 4) throw new Error('Invalid image count.');
     this.file = file;
     this.node = node;
     const last = reconcile(file, node);
@@ -183,11 +186,19 @@ export class ImageBatch {
     }
     const next = last?.items.find(i => i.status !== 'saved');
     if (last && next && (this.lookup || same)) {
+      if (!this.lookup) {
+        last.jobId = jobId;
+        last.operation = operation;
+      }
       this.batch = last;
       this.start = next.index;
       for (const item of last.items.slice(0, next.index)) {
         const assets = attached(node, item);
-        if (assets) this.prior.push(...assets);
+        const own = assets?.filter(a => item.outputs?.some(o => o.id === a.id)) ?? [];
+        if (!this.lookup && (!own.length || own.length !== item.outputs?.length)) {
+          throw new Error('An earlier image is missing from the canvas. Check its version or change the prompt to start over.');
+        }
+        this.prior.push(...own);
       }
       return;
     }
@@ -199,6 +210,8 @@ export class ImageBatch {
     this.batch = { id, jobId, operation, total, inputFingerprint, accountHash: '', model: '',
       items: Array.from({ length: total }, (_, i) => fresh(id, i)) };
   }
+
+  get failed() { return this.current?.status === 'failed'; }
 
   get takeId() { return this.current && 'take-' + this.current.key; }
 
@@ -241,7 +254,9 @@ export class ImageBatch {
         if (typeof taskId !== 'string' || !taskId.trim()) throw unknown();
         item.taskId = taskId;
         item.status = 'submitted';
-        save(this.file, batch);
+        // The write-ahead key remains durable. Keep saving the paid result if the receipt write fails.
+        try { save(this.file, batch); }
+        catch { console.warn('Image receipt write failed. Retrying with the canvas take.'); }
       },
       failed: () => {
         if (replay && !item.taskId) throw unknown();
