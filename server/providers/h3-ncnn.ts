@@ -1,6 +1,6 @@
 import { readH3Output } from './h3-cli.ts';
 import { localFailure } from './local-diagnostics.ts';
-import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
+import { runCommand as execFileAsync, spawnManaged as spawn, stopAndCloseChild } from '../child-processes.ts';
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -307,6 +307,7 @@ export async function generateViaH3NcnnCli(
       : 't2va';
 
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-h3ncnn-'));
+  let stopping: Promise<void> | undefined;
   try {
     const outPath = path.join(tmpDir, 'output.webm');
     let firstImagePath: string | undefined;
@@ -371,7 +372,7 @@ export async function generateViaH3NcnnCli(
       let outputTail = '';
 
       const onAbort = () => {
-        void stopChild(child);
+        stopping = stopAndCloseChild(child);
         reject(new Error('h3-ncnn-vulkan generation cancelled'));
       };
       if (opts.signal?.aborted) onAbort();
@@ -407,6 +408,7 @@ export async function generateViaH3NcnnCli(
       predictionId: `h3ncnn-${Date.now().toString(36)}`,
     };
   } finally {
+    await stopping;
     await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }

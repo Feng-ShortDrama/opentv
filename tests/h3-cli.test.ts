@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { probeH3cWeights, resolveH3cExecutable } from '../server/providers/h3-cli.ts';
 import { generateLocalVideo } from '../server/providers/local-video.ts';
 
@@ -75,7 +76,7 @@ test('h3.c probes preserve unexpected Node errors instead of treating them as mi
 });
 
 for (const engine of ['h3c', 'h3-ncnn']) {
-  test(engine + ' respects cancellation before dispatch and before launching generation', async t => {
+  async function fixture(t: TestContext, launch: (args: string[], opts: childProcess.SpawnOptions) => childProcess.ChildProcess) {
     const home = await mkdtemp(path.join(os.tmpdir(), 'h3-cancel-'));
     t.after(() => rm(home, { recursive: true, force: true }));
     t.mock.method(os, 'homedir', () => home);
@@ -92,12 +93,18 @@ for (const engine of ['h3c', 'h3-ncnn']) {
     const notes = `engine=${engine};${key}Bin=${bin};${key}ModelDir=${models}`;
     const spawn = childProcess.spawn;
     const mock = t.mock.method(childProcess, 'spawn', (file: string, args: string[], opts: childProcess.SpawnOptions) => {
-      if (file === bin && args.includes('--info')) return spawn(process.execPath, ['-e', 'process.exit(0)'], opts);
-      assert.fail('cancelled generation attempted to launch a process');
+      assert.equal(file, bin);
+      if (args.includes('--info')) return spawn(process.execPath, ['-e', 'process.exit(0)'], opts);
+      return launch(args, opts);
     });
     syncBuiltinESMExports();
     t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
 
+    return notes;
+  }
+
+  test(engine + ' respects cancellation before dispatch and before launching generation', async t => {
+    const notes = await fixture(t, () => assert.fail('cancelled generation attempted to launch a process'));
     for (const [phase, expected] of [
       ['reservation', []],
       ['dispatch', ['dispatch']],
@@ -117,5 +124,29 @@ for (const engine of ['h3c', 'h3-ncnn']) {
       await assert.rejects(pending, error => error === controller.signal.reason);
       assert.deepEqual(events, expected);
     }
+  });
+
+  test(engine + ' keeps staged files until the cancelled process exits', async t => {
+    const spawn = childProcess.spawn;
+    const controller = new AbortController();
+    let staged = '';
+    let presentAtExit = false;
+    const notes = await fixture(t, (args, opts) => {
+      staged = args[args.indexOf(engine === 'h3c' ? '--first-frame' : '-i') + 1];
+      const child = spawn(process.execPath, ['-e', `
+        process.on('SIGTERM', () => setTimeout(() => process.exit(0), 100));
+        console.log('ready');
+        setTimeout(() => process.exit(1), 5000);
+      `], opts);
+      child.once('exit', () => { presentAtExit = existsSync(staged); });
+      return child;
+    });
+    await assert.rejects(generateLocalVideo({
+      notes, model: 'local/minimax-h3-fl2va', prompt: 'fixture', signal: controller.signal,
+      image: Buffer.from('first frame'),
+      onProgress: message => { if (message === 'ready') controller.abort(); },
+    }), /generation cancelled/);
+    assert.equal(presentAtExit, true);
+    assert.equal(existsSync(staged), false);
   });
 }

@@ -5,7 +5,7 @@ import { localFailure, localFileFailure, localResponseError } from './local-diag
 import { BRAND } from '../../shared/brand.ts';
 import { comfySystemStats, localModelCount } from './local-probe.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
-import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
+import { runCommand as execFileAsync, spawnManaged as spawn, stopAndCloseChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
 import { bundledH3, bundledMediaEnv, computeH3cDimensions, hasBundledH3, verifyBundledH3 } from './h3-runtime.ts';
@@ -840,6 +840,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
   opts.signal?.throwIfAborted();
 
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-h3c-'));
+  let stopping: Promise<void> | undefined;
   try {
     const outPath = path.join(tmpDir, 'output.mp4');
     const args: string[] = [
@@ -894,7 +895,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
       let outputTail = '';
 
       const onAbort = () => {
-        void stopChild(child);
+        stopping = stopAndCloseChild(child);
         reject(new Error('h3.c generation cancelled'));
       };
       if (opts.signal?.aborted) onAbort();
@@ -934,6 +935,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
       predictionId: `h3c-${Date.now().toString(36)}`,
     };
   } finally {
+    await stopping;
     await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
