@@ -1,5 +1,4 @@
 import { BRAND, MAC_APP_NAME } from '../../shared/brand.ts';
-import { automaticSkillTarget, inspectSkillTarget, readSkillMarker, skillDirectoryKey, type ManagedSkillMarker } from './skill-target.ts';
 import { authorization, isStudioEndpoint, sessionProfile, type McpSession } from './session.ts';
 import { SwitchError } from '../agent-models/error.ts';
 import { isLegacyMacHelper, macHelperNames } from '../../shared/mac-helpers.ts';
@@ -8,7 +7,7 @@ import { fingerprint, lookup, parseConfig, patch } from '../agent-models/engine/
 import { snapshotName, type Change } from '../agent-models/engine/transaction.ts';
 import { hermesProfile, hermesRoot } from '../agent-models/adapters/hermes.ts';
 import { searchDirs } from '../toolchain.ts';
-import { change, InstallTransaction, jsonText, pruneSkill, skillFiles, stageSkill } from './install-transaction.ts';
+import { change, InstallTransaction, jsonText, pruneSkill, stageSkill } from './install-transaction.ts';
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -583,11 +582,15 @@ interface PlannedSkillCopy {
 async function needsAutomaticSkillCopy(
   dir: string, options: { home: string; repoRoot: string; appVersion: string }, skipped: Set<string>,
 ) {
+  const { automaticSkillTarget, hasLocalChanges } = await import('./skill-target.ts');
   const marker = await automaticSkillTarget(dir, OPENTV_INSTALLER_OWNER, options.home, skipped);
   if (marker === 'skip') return false;
-  return marker === 'missing' || !existsSync(path.join(dir, 'SKILL.md')) ||
-    normalizeForMatch(marker.repoRoot ?? '') !== normalizeForMatch(options.repoRoot) ||
-    marker.appVersion !== options.appVersion;
+  if (marker === 'missing') return true;
+  const stale = !marker.files || !existsSync(path.join(dir, 'SKILL.md')) ||
+    normalizeForMatch(marker.repoRoot ?? '') !== normalizeForMatch(options.repoRoot) || marker.appVersion !== options.appVersion;
+  if (!stale || !await hasLocalChanges(dir, marker, path.join(skillResourcesRoot(options.repoRoot), 'skills', path.basename(dir)))) return stale;
+  skipped.add(path.basename(dir));
+  return false;
 }
 
 async function planManagedSkillCopies(options: {
@@ -601,6 +604,7 @@ async function planManagedSkillCopies(options: {
   const sourceSkillsRoot = path.join(skillResourcesRoot(options.repoRoot), 'skills');
   const entries = await listBundledSkills(options.repoRoot);
 
+  const { readSkillMarker, hasLocalChanges, skillFiles } = await import('./skill-target.ts');
   const plan: PlannedSkillCopy[] = [];
   for (const skillName of entries) {
     const srcDir = path.resolve(sourceSkillsRoot, skillName);
@@ -615,8 +619,9 @@ async function planManagedSkillCopies(options: {
     if (options.skipped) {
       if (!await needsAutomaticSkillCopy(targetDir, options, options.skipped)) continue;
     } else if (existsSync(targetDir)) {
-      const marker = await readJsonTolerant<ManagedSkillMarker>(path.join(targetDir, 'opentv-install.json'));
-      if (marker?.managedBy === OPENTV_INSTALLER_OWNER && marker.origin === 'hosted' && !options.force) continue;
+      const marker = await readSkillMarker(targetDir);
+      if (marker?.managedBy === OPENTV_INSTALLER_OWNER && !options.force &&
+        (marker.origin === 'hosted' || marker.origin === 'community' || await hasLocalChanges(targetDir, marker, srcDir))) continue;
       // A rolled-back first installation may leave empty directories.
       if (!marker && (await skillFiles(targetDir)).length === 0) {
         plan.push({ skillName, srcDir, targetDir });
@@ -970,8 +975,9 @@ async function inspectManagedSkillsInDir(options: {
   repoRoot: string;
   appVersion: string;
 }): Promise<{ installedSkills: string[]; upToDate: boolean }> {
+  const { inspectSkillTarget, hasLocalChanges } = await import('./skill-target.ts');
   const installedSkills: string[] = [];
-  let upToDate = options.availableSkills.length > 0;
+  let upToDate = true;
   for (const skillName of options.availableSkills) {
     const targetDir = path.join(options.skillsDirectory, skillName);
     const marker = await inspectSkillTarget(targetDir);
@@ -981,24 +987,14 @@ async function inspectManagedSkillsInDir(options: {
       continue;
     }
     if (marker === 'unavailable') { upToDate = false; continue; }
-    if (marker === 'missing' || !existsSync(path.join(targetDir, 'SKILL.md'))) {
-      if (marker === 'missing' || marker?.managedBy === OPENTV_INSTALLER_OWNER) upToDate = false;
-      continue;
-    }
-    if (marker?.managedBy === OPENTV_INSTALLER_OWNER) {
-      installedSkills.push(skillName);
-      if (marker.origin === 'hosted') continue;
-      if (
-        normalizeForMatch(marker.repoRoot ?? '') !== normalizeForMatch(options.repoRoot) ||
-        marker.appVersion !== options.appVersion
-      ) {
-        upToDate = false;
-      }
-    } else {
-      installedSkills.push(skillName);
-    }
+    if (marker === 'missing') { upToDate = false; continue; }
+    const present = existsSync(path.join(targetDir, 'SKILL.md'));
+    if (present) installedSkills.push(skillName);
+    if (marker?.managedBy !== OPENTV_INSTALLER_OWNER || marker.origin === 'hosted' || marker.origin === 'community') continue;
+    const stale = !present || normalizeForMatch(marker.repoRoot ?? '') !== normalizeForMatch(options.repoRoot) ||
+      marker.appVersion !== options.appVersion;
+    if (stale && !await hasLocalChanges(targetDir, marker, path.join(skillResourcesRoot(options.repoRoot), 'skills', skillName))) upToDate = false;
   }
-  if (options.availableSkills.length === 0) upToDate = true;
   return { installedSkills, upToDate };
 }
 
@@ -1289,6 +1285,7 @@ async function uninstallMcpHostUnlocked(
     : prepared ? defaultHostSkillsDir(host, env) : undefined;
   delete hostsMap[host];
 
+  const { skillDirectoryKey, readSkillMarker, skillFiles } = await import('./skill-target.ts');
   const remainingHosts = Object.values(hostsMap);
   let otherDiskHostUsesLauncher = false;
   let otherDiskHostUsesSameSkillsDir = false;
@@ -1644,6 +1641,7 @@ async function syncInstalledMcpHostsUnlocked(options: SyncOptions): Promise<Sync
   const availableSkills = await listBundledSkills(repoRoot);
   const updatedSkills = new Set<string>();
   const skippedSkills = new Set<string>();
+  const { skillDirectoryKey } = await import('./skill-target.ts');
   const directories = new Map<string, boolean>();
   for (const [host, record] of hostEntries) {
     if (!record.skillsDirectory) continue;
@@ -2006,6 +2004,7 @@ async function bootstrapDetectedMcpHostsUnlocked(
   const failedHosts: SupportedMcpHost[] = [];
   const updatedSkills = new Set<string>();
   const skippedSkills = new Set<string>();
+  const { skillDirectoryKey } = await import('./skill-target.ts');
   const installedDirs = new Set<string>();
   for (const host of detectedHosts) {
     if (Object.hasOwn(hostsMap, host)) {

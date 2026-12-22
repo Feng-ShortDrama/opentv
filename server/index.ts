@@ -88,7 +88,7 @@ import {
 import { confirmRun, reviewRun } from './workflows/run-review.ts';
 import type { RunConfirmation } from '../shared/run-review.ts';
 import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-scope.ts';
-import type { CreateSessionInput, UpdateAgentSessionPatch } from '../shared/agent-session-utils.ts';
+import { validFirstTurn, type CreateSessionInput, type UpdateAgentSessionPatch } from '../shared/agent-session-utils.ts';
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
 import { managedSessionRecovery, syncStartupIntegrations, waitForStartupMcpReady } from './mcp/startup.ts';
@@ -173,7 +173,7 @@ import {
 import { inspectionResult, observeConnection } from './connection-tracking.ts';
 import { resolveProjectCreateTracking } from './tracking-inputs.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
-import { injectUiPreferencesIntoHtml, parseUiPreferenceSource } from '../shared/ui-preferences.ts';
+import { injectUiPreferencesIntoHtml, parseUiLocale, parseUiPreferenceSource } from '../shared/ui-preferences.ts';
 import { lazyRemake, mountLazyRemake } from './remake/lazy.ts';
 import { lazyInteractive, mountLazyInteractive } from './interactive/lazy.ts';
 import { HttpJobs, archiveDisposition, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
@@ -281,7 +281,7 @@ function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput 
   const { content, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions, skillIds,
     selectedNodeIds, expectedRevision, explicitSettings, choiceCardResponse, canvasId, requestId } = body;
   return {
-    content, singleReference: body.singleReference, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions,
+    content, locale: parseUiLocale(body.locale), singleReference: body.singleReference, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions,
     ...(skillIds?.length ? { skillIds: skillIds.map(id => id.trim()) } : {}),
     selectedNodeIds, expectedRevision, explicitSettings, choiceCardResponse, canvasId, requestId,
     attachments: body.attachments?.map(asset => storedAsset(asset, projectId)),
@@ -320,7 +320,7 @@ export async function createServer(
     options.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist'),
   );
 
-  const store = new ProjectStore(options.projectsDir, { hosted: !!options.canAccessProject });
+  const store = new ProjectStore(options.projectsDir, { hosted: !!options.canAccessProject, settingsLocale: async () => (await providers.getUserSettings()).locale });
   const env = process.env;
   const desktopApp = env.OPENTV_DESKTOP_APP === '1';
   const apiToken = desktopApp ? sessionToken() : undefined;
@@ -691,18 +691,20 @@ export async function createServer(
       aspectRatio?: AspectRatio;
       description?: string;
       rootDir?: string;
-      initialPrompt?: string; draftId?: string; source?: string; entryId?: string;
+      locale?: string; initialPrompt?: string; draftId?: string; source?: string; entryId?: string;
       tags?: string[];
     };
 
+    const names = await store.creationNames(body.locale);
     const result = body.rootDir?.trim()
-      ? await store.linkFolder(body.rootDir.trim(), {
+      ? await store.linkFolder(body.rootDir.trim(), { locale: names.locale,
           name: body.name,
           kind: body.kind,
           aspectRatio: body.aspectRatio,
         })
       : await store.createProject({
-          id: body.id, name: body.name || '未命名创作项目', kind: body.kind,
+          locale: names.locale,
+          id: body.id, name: body.name || names.project, kind: body.kind,
           aspectRatio: body.aspectRatio, description: body.description, tags: body.tags,
         });
 
@@ -711,7 +713,7 @@ export async function createServer(
         type: 'director',
         position: { x: 140, y: 140 },
         data: {
-          label: 'AI 导演台',
+          label: names.director,
           prompt: body.initialPrompt.trim(),
           aspectRatio: result.project.aspectRatio,
         },
@@ -719,9 +721,7 @@ export async function createServer(
       result.canvas = updated.canvas;
     }
 
-    if (options.enableWatcher !== false) {
-      watcher.watchProject(result.project);
-    }
+    if (options.enableWatcher !== false) watcher.watchProject(result.project);
 
     emitEvent({
       type: 'project:updated',
@@ -740,7 +740,7 @@ export async function createServer(
 
   api.post('/projects/link', async (c) => {
     const body = (await c.req.json()) as {
-      rootDir: string;
+      rootDir: string; locale?: string;
       name?: string;
       kind?: ProjectMetadata['kind'];
       aspectRatio?: AspectRatio;
@@ -748,14 +748,12 @@ export async function createServer(
     if (!body?.rootDir?.trim()) {
       return c.json({ error: 'rootDir is required' }, 400);
     }
-    const result = await store.linkFolder(body.rootDir.trim(), {
+    const result = await store.linkFolder(body.rootDir.trim(), { locale: body.locale,
       name: body.name,
       kind: body.kind,
       aspectRatio: body.aspectRatio,
     });
-    if (options.enableWatcher !== false) {
-      watcher.watchProject(result.project);
-    }
+    if (options.enableWatcher !== false) watcher.watchProject(result.project);
     emitEvent({
       type: 'project:updated',
       projectId: result.project.id,
@@ -783,12 +781,12 @@ export async function createServer(
       return c.json({ error: 'Failed to receive ZIP file' }, 400);
     }
     const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'import', message: '正在导入项目包', dispose: upload.dispose }, async ({ progress, signal }) => {
-      const result = await store.withProjectCreation(() => importProjectZip(store, upload.file, {
+    return jobs.run(c, { kind: 'import', message: 'progress.import', dispose: upload.dispose }, async ({ progress, signal }) => {
+      const result = await store.withProjectCreation(() => importProjectZip(store, upload.file, { locale: c.req.query('locale'),
         name: upload.name, signal,
-        onProgress: percent => progress(percent, percent < 70 ? '正在解压项目包' : '正在保存项目'),
+        onProgress: percent => progress(percent, percent < 70 ? 'progress.unpack' : 'progress.saveProject'),
       }));
-      progress(90, '正在注册项目');
+      progress(90, 'progress.register');
       if (options.enableWatcher !== false) {
         watcher.watchProject(result.project);
       }
@@ -921,14 +919,14 @@ export async function createServer(
       createMaterialPresets?: boolean;
       model?: string;
     };
-    return jobs.run(c, { kind: 'extract-entities', projectId, canvasId: body.canvasId, cancellable: true, message: '正在提取实体' }, async ({ signal, progress }) => {
+    return jobs.run(c, { kind: 'extract-entities', projectId, canvasId: body.canvasId, cancellable: true, message: 'progress.entities' }, async ({ signal, progress }) => {
       const result = await extractProjectEntities(
         store,
         createWorkflowProviderAdapter(providers),
         projectId,
         {
           signal,
-          onPersist: () => progress(85, '正在保存实体', false),
+          onPersist: () => progress(85, 'progress.saveEntities', false),
           text: body.text,
           canvasId: body.canvasId,
           createCharacterNodes: body.createCharacterNodes,
@@ -976,12 +974,12 @@ export async function createServer(
     }
     const canAccessProject = (id: string) => allowed(c, id);
     const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'export', projectId, exportOptions: exportOpts, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
+    return jobs.run(c, { kind: 'export', projectId, exportOptions: exportOpts, cancellable: true, message: 'progress.pack' }, async ({ jobId, progress, signal }) => {
       const finishExport = tracker.startExport({ workId: projectId, exportKind: 'project_zip', ctx });
       try {
         let result;
         if (jobId) {
-          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts, canAccessProject, signal);
+          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, 'progress.compress'), exportOpts, canAccessProject, signal);
           result = await jobs.archive(jobId, projectId, filename, stream, signal);
         } else {
           const { buffer, filename } = await exportProjectZip(store, projectId, exportOpts, canAccessProject);
@@ -1014,14 +1012,14 @@ export async function createServer(
     const projectId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
       name?: string;
-      duplicateFromCanvasId?: string;
+      duplicateFromCanvasId?: string; locale?: string;
       nodes?: CanvasDocument['nodes'];
       edges?: CanvasDocument['edges'];
     };
     const canvas = body.duplicateFromCanvasId
-      ? await store.duplicateCanvas(projectId, body.duplicateFromCanvasId, body.name)
+      ? await store.duplicateCanvas(projectId, body.duplicateFromCanvasId, body.name, body.locale)
       : await store.createCanvas(projectId, {
-          name: body.name,
+          name: body.name, locale: body.locale,
           nodes: body.nodes,
           edges: body.edges,
         });
@@ -1144,8 +1142,8 @@ export async function createServer(
   api.post('/projects/:id/canvases/:cid/duplicate', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
-    const body = (await c.req.json().catch(() => ({}))) as { name?: string };
-    const canvas = await store.duplicateCanvas(projectId, canvasId, body.name);
+    const body = (await c.req.json().catch(() => ({}))) as { name?: string; locale?: string };
+    const canvas = await store.duplicateCanvas(projectId, canvasId, body.name, body.locale);
     emitEvent({
       type: 'canvas:updated',
       projectId,
@@ -1203,7 +1201,7 @@ export async function createServer(
       .find((item) => item.relativePath === relativePath);
     if (!source) return c.json({ error: 'Source asset not found' }, 404);
     const file = await store.resolveAssetAbsolutePath(sourceProjectId, relativePath);
-    return jobs.run(c, { kind: 'asset-copy', projectId, message: '正在复制素材' }, async () => {
+    return jobs.run(c, { kind: 'asset-copy', projectId, message: 'progress.copyAsset' }, async () => {
       const asset = await store.importAssetFile(projectId, file, {
         filename: source.name,
         kind: source.kind,
@@ -1315,7 +1313,7 @@ export async function createServer(
       return c.json({ error: 'Uploaded file exceeds 50 MB limit' }, 413);
     }
 
-    return jobs.run(c, { kind: 'asset-upload', projectId, canvasId, nodeId, message: '正在保存素材' }, async ({ signal }) => {
+    return jobs.run(c, { kind: 'asset-upload', projectId, canvasId, nodeId, message: 'progress.saveAsset' }, async ({ signal }) => {
       let asset = await store.saveAssetBuffer(projectId, {
         signal,
         buffer,
@@ -1734,7 +1732,7 @@ export async function createServer(
     };
 
     const stitchCtx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'stitch', projectId, canvasId, exportOptions: body, nodeId: body.nodeId, cancellable: true, message: '正在准备合成' }, async ({ jobId: submittedId, signal, progress }) => {
+    return jobs.run(c, { kind: 'stitch', projectId, canvasId, exportOptions: body, nodeId: body.nodeId, cancellable: true, message: 'progress.prepare' }, async ({ jobId: submittedId, signal, progress }) => {
       const stitchStartedMs = Date.now();
       const finishExport = tracker.startExport({ workId: projectId, exportKind: 'video_stitch', ctx: stitchCtx });
       let stitchTracked = false;
@@ -2007,7 +2005,7 @@ export async function createServer(
         cancellable: false, startedAt,
       };
       if (!submittedId) {
-        const job = { ...stitchJob, status: 'running', progress: 30, message: '正在合成视频…' };
+        const job = { ...stitchJob, status: 'running', progress: 30, message: 'progress.stitch' };
         emitEvent({ type: 'job:progress', projectId, canvasId, nodeId: body.nodeId, jobId, payload: { job } });
       }
 
@@ -2015,7 +2013,7 @@ export async function createServer(
       try {
         stitched = await ffmpegMedia.stitchClips({
           signal,
-          onProgress: percent => progress(percent, '正在合成视频…', percent < 95),
+          onProgress: percent => progress(percent, 'progress.stitch', percent < 95),
           clips: absClips,
           sourceProbes,
           audioTracks: absAudios,
@@ -2182,7 +2180,7 @@ export async function createServer(
       });
 
       const completedJob = {
-        ...stitchJob, status: 'completed' as const, progress: 100, message: '成片导出完成',
+        ...stitchJob, status: 'completed' as const, progress: 100, message: 'progress.exported',
         finishedAt: new Date().toISOString(),
       };
       if (!submittedId) {
@@ -2292,13 +2290,13 @@ export async function createServer(
       locale?: string;
     };
     const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'template-project', message: '正在载入模板', cancellable: true }, async ({ signal, progress }) => {
+    return jobs.run(c, { kind: 'template-project', message: 'progress.template', cancellable: true }, async ({ signal, progress }) => {
       const result = await store.withProjectCreation(() => templateStore.instantiateProject(
         store,
         body.templateId,
         {
           name: body.name, locale: body.locale, providers, signal,
-          onPersist: () => progress(70, '正在保存模板', false),
+          onPersist: () => progress(70, 'progress.saveTemplate', false),
         },
       ));
       if (options.enableWatcher !== false) {
@@ -2331,14 +2329,14 @@ export async function createServer(
       locale?: string;
     };
     const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'template-canvas', projectId, message: '正在载入模板', cancellable: true }, async ({ signal, progress }) => {
+    return jobs.run(c, { kind: 'template-canvas', projectId, message: 'progress.template', cancellable: true }, async ({ signal, progress }) => {
       const result = await templateStore.instantiateCanvas(
         store,
         projectId,
         body.templateId,
         {
           name: body.name, locale: body.locale, providers, signal,
-          onPersist: () => progress(70, '正在保存模板', false),
+          onPersist: () => progress(70, 'progress.saveTemplate', false),
         },
       );
       const project = await store.getProject(projectId);
@@ -2534,7 +2532,7 @@ export async function createServer(
       return c.json({ error: 'Sculta-Pipe code is required.' }, 400);
     }
     const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'sculta-build', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
+    return jobs.run(c, { kind: 'sculta-build', projectId, canvasId: body.canvasId, cancellable: true, message: 'progress.model' }, async ({ signal, progress }) => {
       const trace = new GenerationTrace(tracker, {
         workId: projectId,
         nodeType: 'stage3d', scultaAction: 'build', ctx,
@@ -2545,7 +2543,7 @@ export async function createServer(
         const { buildScultaAsset } = await import('./media/sculta.ts');
         const result = await buildScultaAsset(store, projectId, {
           signal,
-          onPersist: () => { trace.move('save'); progress(90, '正在保存素材', false); },
+          onPersist: () => { trace.move('save'); progress(90, 'progress.saveAsset', false); },
           name: body.name,
           code: body.code,
           unit: body.unit,
@@ -2586,7 +2584,7 @@ export async function createServer(
       return c.json({ error: 'glbRelativePath is required.' }, 400);
     }
     const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'sculta-render', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
+    return jobs.run(c, { kind: 'sculta-render', projectId, canvasId: body.canvasId, cancellable: true, message: 'progress.model' }, async ({ signal, progress }) => {
       const trace = new GenerationTrace(tracker, {
         workId: projectId,
         nodeType: 'stage3d', scultaAction: 'render', ctx,
@@ -2597,7 +2595,7 @@ export async function createServer(
         const { renderScultaGlbView } = await import('./media/sculta.ts');
         const result = await renderScultaGlbView(store, projectId, {
           signal,
-          onPersist: () => { trace.move('save'); progress(90, '正在保存素材', false); },
+          onPersist: () => { trace.move('save'); progress(90, 'progress.saveAsset', false); },
           glbRelativePath: body.glbRelativePath,
           views: body.views,
           outputName: body.outputName,
@@ -2861,16 +2859,14 @@ export async function createServer(
 
   api.get('/projects/:id/agent/sessions', async (c) => {
     const canvasId = c.req.query('canvasId')?.trim() || undefined;
-    const sessions = await agentRuntime.listSessions(
-      c.req.param('id'),
-      canvasId ? { canvasId } : undefined,
-    );
+    const sessions = await agentRuntime.listSessions(c.req.param('id'), canvasId ? { canvasId } : undefined);
     return c.json({ sessions });
   });
 
   api.post('/projects/:id/agent/sessions', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as CreateSessionInput;
-    const session = await agentRuntime.createSession(c.req.param('id'), body);
+    if (!body || !validFirstTurn(body.firstTurn)) return c.json({ error: 'Invalid first turn.' }, 400);
+    const session = await agentRuntime.createSession(c.req.param('id'), body, c.req.header('X-OpenTV-Account-Scope'));
     return c.json({ session }, 201);
   });
 
@@ -2922,7 +2918,7 @@ export async function createServer(
     const body = readAgentInput(await c.req.json(), c.req.param('id'));
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const result = await agentRuntime.startTurn(projectId, sessionId, {
-      ...body,
+      ...body, fundingPreview: { scope: c.req.header('X-OpenTV-Account-Scope') },
       ...turnTelemetry(c.req.raw),
     });
     return c.json(result);
@@ -3018,7 +3014,7 @@ export async function createServer(
     const sessionId = c.req.param('sid');
     if (!(await agentRuntime.getSession(projectId, sessionId))) return c.json({ error: 'Session not found' }, 404);
     return jobs.run(c, { kind: 'agent-compact', projectId }, async () => {
-      const session = await agentRuntime.compactSession(projectId, sessionId);
+      const session = await agentRuntime.compactSession(projectId, sessionId, parseUiLocale(c.req.query('locale')));
       if (!session) throw new Error('Session not found');
       return { session };
     });
@@ -3175,7 +3171,7 @@ export async function createServer(
     const boundary: SkillExecutionBoundary | undefined =
       rawBoundary && isSkillExecutionBoundary(rawBoundary) ? rawBoundary : undefined;
     const origin: SkillOrigin | undefined =
-      rawOrigin === 'official' || rawOrigin === 'hosted' || rawOrigin === 'custom'
+      rawOrigin === 'community' || rawOrigin === 'official' || rawOrigin === 'hosted' || rawOrigin === 'custom'
         ? rawOrigin
         : undefined;
 
@@ -3267,9 +3263,9 @@ export async function createServer(
   api.get('/skills/:id/files', async (c) => {
     const id = c.req.param('id');
     const relPath = c.req.query('path') || 'SKILL.md';
-    const { file, bytes } = await skillStore.readSkillFileBytes(id, relPath);
+    const { skill, file, bytes } = await skillStore.readSkillFileBytes(id, relPath);
     const ext = path.extname(file.path).toLowerCase();
-    const isBinary = !ALLOWED_SKILL_TEXT_EXTENSIONS.has(ext);
+    const isBinary = !ALLOWED_SKILL_TEXT_EXTENSIONS.has(ext) && !(skill.origin === 'community' && ext === '.svg');
     return c.json({
       file,
       isBinary,

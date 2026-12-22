@@ -412,7 +412,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   lastCostUsd?: number;
   lastDurationMs?: number;
   errorMessage?: string;
-  errorCode?: 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited' | 'video_concurrency_limit_exceeded';
+  errorCode?: 'input_image_rejected' | 'insufficient_balance' | 'tier_limit_exceeded' | 'auth_expired' | 'rate_limited' | 'video_concurrency_limit_exceeded';
   autoCreateWorkflow?: boolean;
   takeHistory?: NodeTake[];
   activeTakeIndex?: number;
@@ -866,7 +866,7 @@ export interface AgentMessage {
 
 export type AgentExecutionMode = 'auto' | 'plan' | 'canvas-only';
 
-export interface AgentQueuedMessage {
+export interface AgentQueuedMessage extends Pick<UserSettingsConfig, 'locale'> {
   id: string;
   requestId: string;
   content: string;
@@ -1041,24 +1041,7 @@ export interface AppEvent {
   timestamp: string;
 }
 
-export interface ScultaStatus {
-  available: boolean;
-  mode: 'native' | 'npx' | 'missing';
-  binaryPath?: string;
-  version?: string;
-  npxAvailable: boolean;
-  hint?: string;
-}
-
-export interface ScultaPreset {
-  id: string;
-  name: string;
-  nameEn: string;
-  category: 'scene' | 'prop' | 'architecture';
-  description: string;
-  unit?: 'm' | 'mm';
-  code: string;
-}
+export type { ScultaStatus, ScultaPreset } from './sculta.ts';
 
 export interface ScultaBuildResult {
   glbAsset: AssetItem;

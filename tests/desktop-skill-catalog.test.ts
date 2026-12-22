@@ -47,7 +47,7 @@ test('cold offline desktop lists every bundled skill and reads its files', async
   const store = new SkillStore({ ...await fixture(t), env: desktop, fetcher: offline });
   const result = await store.listCatalog();
   assert.equal(result.source.mode, 'bundled-fallback');
-  assert.deepEqual(result.skills.map(s => s.id), bundled.skills.filter(s => s.author?.official === true).map(s => s.id));
+  assert.deepEqual(result.skills.filter(s => s.origin !== 'community').map(s => s.id), bundled.skills.filter(s => s.author?.official === true).map(s => s.id));
   assert.ok((await store.readSkillFileBytes(result.skills[0]!.id)).bytes.length);
 });
 
@@ -65,8 +65,8 @@ test('offline startup filters community entries from an unfiltered legacy disk s
   const result = await store.listCatalog();
   assert.equal(result.source.mode, 'cached');
   assert.equal(result.source.catalogVersion, newer.catalogVersion);
-  assert.deepEqual(result.skills.map(s => s.id), newer.skills.filter(s => s.author?.official === true).map(s => s.id));
-  await assert.rejects(store.readSkillFileBytes('romance-reaction-pacing'), /not found/i);
+  assert.deepEqual(result.skills.filter(s => s.origin !== 'community').map(s => s.id), newer.skills.filter(s => s.author?.official === true).map(s => s.id));
+  assert.equal(result.skills.filter(s => s.origin === 'community').length, 1);
 });
 
 test('slow automatic catalog reads share one short deadline and reuse the fallback', async t => {
@@ -126,7 +126,7 @@ test('older, ambiguous and invalid timestamps cannot replace the bundle over the
     for (const load of [offline, fetcher]) {
       const result = await new SkillStore({ ...options, fetcher: load }).listCatalog();
       assert.equal(result.source.mode, 'bundled-fallback');
-      assert.equal(result.skills.length, bundled.skills.filter(s => s.author?.official === true).length);
+      assert.equal(result.skills.length, bundled.skills.length);
     }
   }
 });
@@ -234,7 +234,7 @@ test('a response between the bundle and disk revisions or conflicting on a tie c
     const list = await from(older);
     assert.equal(list.source.mode, 'cached');
     assert.equal(list.source.catalogVersion, 'latest');
-    assert.equal(list.skills.length, bundled.skills.filter(s => s.author?.official === true).length);
+    assert.equal(list.skills.length, bundled.skills.length);
   }
   const offlineList = await new SkillStore({ ...options, fetcher: offline }).listCatalog();
   assert.equal(offlineList.source.catalogVersion, 'latest');

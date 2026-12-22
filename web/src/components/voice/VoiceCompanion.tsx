@@ -450,12 +450,12 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             const nextState = useAppStore.getState();
             if (isCanvasDraftChecking(nextState)) return;
             const activeSid = resolveActiveSessionId(nextState, target.projectId, target.canvasId);
-            // Omit modelId/agentId so agentSend.ts resolves the workspace's guaranteed-available default model.
-            const ok = await nextState.sendAgentMessage(target.projectId, activeSid, {
-              canvasId: target.canvasId,
-              content: action.prompt.trim(),
-              ...(nextState.selectedNodeIds.length > 0 ? { selectedNodeIds: nextState.selectedNodeIds } : {}),
-            });
+            const session = nextState.sessions[target.projectId]?.find(item => item.id === activeSid);
+            const draft = { canvasId: target.canvasId, content: action.prompt.trim(), selectedNodeIds: nextState.selectedNodeIds.length ? nextState.selectedNodeIds : undefined };
+            const ok = session?.messages.length || session?.compactedSummary
+              ? await nextState.sendAgentMessage(target.projectId, activeSid, draft)
+              : await nextState.startAgentTurn(target.projectId, activeSid, draft, { onShortfall: () => { watchRef.current.active = false; } });
+            if (!ok && !watchRef.current.active) return;
             if (!ok) {
               nextState.pushToast('Agent 发送未生效（请先在右侧 Agent 面板确认模型已就绪）', 'warning');
             }

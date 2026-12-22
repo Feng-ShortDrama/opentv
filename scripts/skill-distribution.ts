@@ -3,7 +3,8 @@ import { json } from 'node:stream/consumers';
 import { BUNDLED_ONLY_SKILLS, type SkillCatalogManifest } from '../shared/skill-catalog.ts';
 import { copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { communityEntries } from '../server/skills/community.ts';
 import { listBundledSkills } from '../server/mcp/hosts.ts';
 import { collectSkillFiles, DEFAULT_SKILLS_DIR, distributionManifest, validateRepositorySkillCatalog } from './skills-catalog.ts';
 
@@ -44,11 +45,19 @@ async function distributionPlan() {
     assert.ok(Array.isArray(skills) && skills.every(file => paths.includes(file)), 'Unexpected skill in ' + host + ' plugin');
     if (host !== 'claude') assert.deepEqual(skills, paths, 'Run npm run skills:sync to update plugin skills');
   }
-  return { manifest, entries, ids, extra };
+  const skills = communityEntries(result.manifest.skills);
+  const objects: Record<string, string> = {};
+  for (const skill of skills) {
+    for (const file of skill.files) {
+      objects[file.sha256] = await readFile(path.join(DEFAULT_SKILLS_DIR, skill.id, file.path), 'base64');
+    }
+  }
+  const community = JSON.stringify({ ...result.manifest, skills, objects });
+  return { manifest, entries, ids, extra, community };
 }
 
 export async function checkSkillBundle(root: string) {
-  const { manifest, ids, extra } = await distributionPlan();
+  const { manifest, ids, extra, community } = await distributionPlan();
   const dir = path.join(root, 'skills');
   assert.deepEqual((await readdir(dir)).sort(), [...ids, 'catalog.json'].sort());
   assert.deepEqual(await listBundledSkills(root), ids);
@@ -56,10 +65,11 @@ export async function checkSkillBundle(root: string) {
   if (!packed.ok) throw new Error(packed.errors.join('\n'));
   assert.deepEqual(packed.manifest, manifest);
   assert.deepEqual(await bundledOnlyEntries(dir), extra);
+  assert.equal(await readFile(path.join(root, 'community-skills.json'), 'utf8'), community);
 }
 
 export async function stageSkills(root: string) {
-  const { manifest, entries } = await distributionPlan();
+  const { manifest, entries, community } = await distributionPlan();
   const dir = path.join(root, 'skills');
   assert.notEqual(path.resolve(dir), DEFAULT_SKILLS_DIR);
   await rm(dir, { recursive: true, force: true });
@@ -72,19 +82,20 @@ export async function stageSkills(root: string) {
     }
   }
   await writeFile(path.join(dir, 'catalog.json'), JSON.stringify(manifest, null, 2) + '\n');
+  await writeFile(path.join(root, 'community-skills.json'), community);
   await checkSkillBundle(root);
   return manifest;
 }
 
 export async function checkNpmSkills(files: string[]) {
   const { entries } = await distributionPlan();
-  const expected = ['dist/skills/catalog.json', ...entries.flatMap(skill =>
+  const expected = ['dist/community-skills.json', 'dist/skills/catalog.json', ...entries.flatMap(skill =>
     skill.files.map(file => 'dist/skills/' + skill.id + '/' + file.path))];
-  const actual = files.filter(file => /^(dist\/)?skills\/|\/SKILL\.md$|\/skills\/catalog\.json$/.test(file));
+  const actual = files.filter(file => file.endsWith('community-skills.json') || /^(dist\/)?skills\/|\/SKILL\.md$|\/skills\/catalog\.json$/.test(file));
   assert.deepEqual(actual.sort(), expected.sort(), 'Unexpected skills in npm package');
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.filename === realpathSync(process.argv[1])) {
   if (process.argv[2] === '--check-npm') {
     const [{ files }] = await json(process.stdin) as Array<{ files: Array<{ path: string }> }>;
     await checkNpmSkills(files.map(file => file.path));

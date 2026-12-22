@@ -40,10 +40,7 @@ import {
   isTelemetryForceDisabled,
   normalizeFeedbackReasons,
   normalizeTracertEnvironment,
-  normalizeTrackingAgentId,
-  normalizeTrackingHostId,
-  normalizeTrackingModelId,
-  normalizeTrackingProvider,
+  normalizeTrackingAgentId, normalizeTrackingHostId, normalizeTrackingModelId, normalizeTrackingProvider,
   normalizeTrackingTemplateId,
   parseBrowserTrackingRuntimeConfig,
   parseTracertEndpoint,
@@ -59,7 +56,7 @@ import {
   sanitizeTrackingProperties,
   toTrackingWorkId,
 } from '../shared/tracking-config.ts';
-import { TRACKING_UI_TIERS, UI_CLICK_REGISTRY, UI_VIEW_REGISTRY } from '../shared/tracking-registry.ts';
+import { agentBalanceExposure, TRACKING_UI_TIERS, UI_CLICK_REGISTRY, UI_VIEW_REGISTRY } from '../shared/tracking-registry.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -397,9 +394,12 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(isAutomatedTestRuntime({}, ['--test-reporter=spec']), true);
     assert.equal(isAutomatedTestRuntime({ NODE_ENV: 'production' }, []), false);
 
+    assert.deepEqual(sanitizeTrackingProperties(agentBalanceExposure(true)), { option_value: 'preflight' });
+    assert.deepEqual(sanitizeTrackingProperties(agentBalanceExposure(false)), { option_value: 'server_402' });
     const sanitized = sanitizeTrackingProperties({
       product: 'opentv',
       duration_ms: 120, install_evidence: 'reported_error', error_category: 'file_busy',
+      node_id: 'private node label', requested_count: 5, succeeded_count: -1, failed_count: 'private',
       badNum: Number.NaN,
       undefKey: undefined,
       prompt: 'secret story prompt',
@@ -2857,14 +2857,14 @@ exec sleep 30`);
       normalizeFeedbackReasons(['off_target', '不合预期', 'too_slow', 'off_target', 'free text']),
       ['off_target', 'too_slow'],
     );
-
-    // Structured error classification splits 402/403/401 accurately
     assert.equal(classifyTrackingError({ billing: { code: 'insufficient_balance' } }), 'insufficient_balance');
     assert.equal(classifyTrackingError({ status: 402 }), 'insufficient_balance');
     assert.equal(classifyTrackingError({ billing: { code: 'tier_limit_exceeded' } }), 'tier_limit_exceeded');
     assert.equal(classifyTrackingError({ status: 403 }), 'tier_limit_exceeded');
     assert.equal(classifyTrackingError({ authExpired: true }), 'auth_expired');
     assert.equal(classifyTrackingError({ status: 401 }), 'auth_expired');
+    assert.equal(classifyTrackingError({ code: 'input_image_rejected' }), 'content_policy');
+    assert.equal(classifyTrackingError(new Error('InputImageSensitiveContentDetected.PrivacyInformation')), 'content_policy');
   });
 
   it('tracks single-emitter executor generations (single + batch zero double-count), external MCP business events, and turn feedback', async (t) => {
@@ -2947,11 +2947,10 @@ exec sleep 30`);
       assert.deepEqual(singleGens.map(e => e.properties?.attempt_no), [1, 2]);
       for (const gen of singleGens) {
         assertNoModelGeneration(gen.properties!);
-        assert.equal(gen.properties?.caller, 'ui');
-        assert.equal(gen.properties?.run_scope, 'single_node');
-        assert.equal(gen.properties?.work_id, project.id);
-        assert.equal(gen.properties?.node_type, 'text');
-        assert.equal(gen.properties?.outcome, 'success');
+        assert.partialDeepStrictEqual(gen.properties, { caller: 'ui', run_scope: 'single_node', work_id: project.id,
+          node_type: 'text', outcome: 'success', requested_count: 1, succeeded_count: 1, failed_count: 0 });
+        assert.match(String(gen.properties?.node_id), /^[0-9a-f]{64}$/);
+        assert.equal(gen.properties?.node_id, singleGens[0].properties?.node_id);
       }
 
       // 4. Batch workflow run -> emits 2 sub-node generation_finished (run_scope='workflow') + 1 workflow_run_finished
@@ -3112,13 +3111,12 @@ exec sleep 30`);
       assert.ok((await runNode(failNodeId)).status >= 400);
       await handle.tracker.flush(3000);
       const failedAttempts = await nodeAttempts(collector.events, 'image', 2);
-      assert.deepEqual(
-        failedAttempts.map((e) => e.properties?.attempt_no),
-        [1, 2],
-        'Failed generation retries must increment attempt_no monotonically',
-      );
+      assert.deepEqual(failedAttempts.map((e) => e.properties?.attempt_no), [1, 2],
+        'Failed generation retries must increment attempt_no monotonically');
+      assert.notEqual(failedAttempts[0].properties?.node_id, singleGens[0].properties?.node_id);
 
       for (const attempt of failedAttempts) {
+        assert.partialDeepStrictEqual(attempt.properties, { requested_count: 1, succeeded_count: 0, failed_count: 1 });
         assert.equal(attempt.properties?.estimated_cost_usd, 'unknown');
         assert.equal(attempt.properties?.estimated_cost_usd_unknown_reason, 'failure');
       }
