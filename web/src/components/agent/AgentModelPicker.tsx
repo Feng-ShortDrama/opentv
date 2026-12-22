@@ -149,7 +149,9 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   const probeCopy = getLocalAgentProbeCopy(isZh ? 'zh-CN' : 'en-US');
 
   const canonicalAgentId = canonicalizeAgentId(agentId);
-  const [open, setOpen] = useState(false);
+  const [requestedOpen, setOpen] = useState(false);
+  const open = !disabled && requestedOpen;
+  useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
   useElementViewed(
     Boolean(open && trackingArea),
     open && trackingArea ? `${trackingArea}:agent_picker` : null,
@@ -378,6 +380,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
     explicitLevel?: string,
     closeAfter?: boolean,
   ) => {
+    if (disabled) return;
     const nextModelId = targetModel ? targetModel.id : 'default';
     const remembered = memory[targetAgent.id];
     const nextReasoning =
@@ -393,10 +396,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
 
     const nextMem = {
       ...memory,
-      [targetAgent.id]: {
-        modelId: nextModelId,
-        reasoning: nextReasoning,
-      },
+      [targetAgent.id]: { modelId: nextModelId, reasoning: nextReasoning },
     };
     setMemory(nextMem);
     try {

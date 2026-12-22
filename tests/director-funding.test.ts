@@ -324,7 +324,10 @@ test('director retains a blocked home draft and checks fresh funding once on dou
         return release.promise.then(() => req.continue());
       }
       if (route === 'local' && pathname === '/api/agents') return req.respond({
-        contentType: 'application/json', body: JSON.stringify({ agents: [{ id: 'codex', label: 'Codex', installed: true, models: ['quick'] }] }),
+        contentType: 'application/json', body: JSON.stringify({ agents: [{
+          id: 'codex', label: 'Codex', installed: true, models: ['quick'],
+          modelItems: [{ id: 'quick', label: 'Quick', reasoning: ['low', 'high'] }],
+        }] }),
       });
       if (pathname.endsWith('/turn')) {
         turns.push(req.url());
@@ -380,9 +383,27 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     await page.waitForSelector('[data-testid="agent-composer-model-picker"][aria-expanded="true"]');
     const composer = '.otv-agent-composer textarea';
     if (route === 'local') {
-      await page.locator('[data-picker-agent="codex"]').click();
-      await page.locator('[data-picker-model="quick"]').click();
-      await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-agent="codex"]');
+      await t.test('a reasoning picker closes during transfer and accepts a level after reopening', async () => {
+        const picker = '[data-testid="agent-composer-model-picker"]';
+        holdSelection = true;
+        await page.locator('[data-picker-agent="codex"]').click();
+        await page.locator('[data-picker-model="quick"]').click();
+        await switching.promise;
+        try {
+          await page.waitForSelector(picker + ':disabled');
+          await capture('reasoning-transfer');
+          assert.equal(await page.$eval(picker, el => el.getAttribute('aria-expanded')), 'false');
+          assert.equal(await page.$('.otv-picker-popover'), null);
+        } finally {
+          release.resolve();
+        }
+        await page.waitForSelector(picker + '[data-agent="codex"]:enabled');
+        assert.equal(await page.$('.otv-picker-popover'), null);
+        await page.click(picker);
+        await page.locator('[data-picker-thinking="high"]').click();
+        await page.waitForSelector(picker + '[data-reasoning="high"]');
+        assert.equal((await handle.agentRuntime.listSessions(projectId))[0].reasoning, 'high');
+      });
       await page.waitForSelector(card, { hidden: true });
       await page.locator(composer).fill('Unrelated message');
       const sent = page.waitForResponse(r => r.url().endsWith('/turn'));
