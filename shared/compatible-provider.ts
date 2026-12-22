@@ -1,7 +1,7 @@
 import { videoUpscaleBase, videoUpscaleProtocol } from './video-upscale.ts';
 import { isSyncHost, syncEndpoint } from './sync-lipsync.ts';
 import { compatibleApiBase, referenceBase, referenceProtocol } from './video-references.ts';
-import type { CompatibleModelDeclaration, CompatibleModelInfo, CompatibleProtocol, ModelDescriptor, ModelModality, ProviderConfig } from './types.ts';
+import type { CompatibleProtocol, ModelDescriptor, ModelModality, ProviderConfig } from './types.ts';
 
 export const KEY_REQUIRED_PRESETS = new Set(['openrouter', 'openai', 'gemini', 'deepseek', 'new-api', 'volcengine-ark']);
 
@@ -78,15 +78,16 @@ export function compatibleVideoResolution(model?: ModelDescriptor, provider?: Pr
     (manual && isManualCompatibleModel(manual) ? manual.capabilities?.defaultResolution : undefined);
 }
 
-export function permitsOpenAIVideo(
-  id: string, declared?: CompatibleModelDeclaration, source?: CompatibleModelInfo['source'],
-) {
-  if (declared?.protocol) return declared.protocol === 'openai-videos';
-  // A custom model whose modality was explicitly set to video is an opt-in to
-  // the generic Videos sender. Name-only catalog matches stay fail-closed so an
-  // Ark or Agnes model is not silently sent to an unrelated endpoint.
-  if (source === 'manual' && !declared?.supportedModes?.length) return true;
-  return !isSeedanceModel(id) && !/^agnes-video-/i.test(id);
+export function permitsOpenAIVideo(id: string, declared?: CompatibleProtocol) {
+  return declared ? declared === 'openai-videos' : !isSeedanceModel(id) && !/^agnes-video-/i.test(id);
+}
+
+export const explicitVideoProtocolReason =
+  'Choose an explicit video protocol. For /v1/videos, select Generate video (openai-videos).';
+
+export function needsExplicitVideoProtocol(id: string, automatic: CompatibleProtocol, declared?: CompatibleProtocol) {
+  // The server also rejects provider-prefixed Agnes IDs on generic relays.
+  return automatic === 'openai-videos' && !declared && (!permitsOpenAIVideo(id) || /\/agnes-video-/i.test(id));
 }
 
 // Dedicated hosts never fall through to the generic Videos API.

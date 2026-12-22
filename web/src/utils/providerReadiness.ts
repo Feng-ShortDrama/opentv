@@ -78,9 +78,7 @@ function isCompatibleVideoReady(
           (node && (node.data.mode !== 'upscale' || node.data.providerId !== provider.id))) return false;
     }
     if (node?.data.mode === 'upscale' && protocol !== 'openrouter-video-upscale' && protocol !== 'runway-video-upscale') return false;
-    if (protocol === 'openai-videos' && !permitsOpenAIVideo(
-      model.id, info?.declared, info?.source,
-    )) return false;
+    if (protocol === 'openai-videos' && !permitsOpenAIVideo(model.id, info?.declared?.protocol)) return false;
     return model.modality === 'video' && model.available !== false && protocol !== 'unsupported' &&
       info?.declared?.available !== false && (!expected || expected === protocol);
   };

@@ -1,5 +1,6 @@
 import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
 import { compatibleFailureCopy } from '../../../shared/compatible-failure.ts';
+import { explicitVideoProtocolReason } from '../../../shared/compatible-provider.ts';
 import { modelAdviceCopy } from '../../../shared/model-advice-copy.ts';
 import { enRemakeInput } from './remake-input.ts';
 import { mcpEn } from './mcp-session.ts';
@@ -83,6 +84,7 @@ export const en = {
     types: { text: 'Text', image: 'Image', video: 'Video', audio: 'Audio' },
     images: 'Max input images', videos: 'Max input videos', invalid: 'Enter a whole number of 0 or more.',
     hint: 'For an unknown image alias, select the edit protocol supported by your gateway. Limits can only restrict supported inputs. Zero disables that input.',
+    explicitVideoProtocol: explicitVideoProtocolReason,
     reviewUrl: 'Saving keeps your model overrides. Review them for the new path or port.',
     syncHint: 'For direct Sync access, add a separate provider with https://api.sync.so/v2 and its own API key. Enter a model such as sync-3.',
     protocols: {

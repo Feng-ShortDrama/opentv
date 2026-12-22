@@ -286,6 +286,48 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
     await page.close();
   });
 
+  it('explains the required video protocol in the editor and on unavailable relay models', async t => {
+    const chromePath = resolveChromePath();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) return t.skip('Requires web/dist and Chrome');
+    const ids = ['seedance-2.0', 'agnes-video-2.5'];
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ data: ids.map(id => ({ id, type: 'video' })) }));
+    const { server } = await createProviderFixture(t, [{
+      id: 'studio', name: 'Studio', kind: 'openai-compatible', enabled: true, baseUrl: 'https://studio.example/v1',
+      apiKey: 'offline', customModels: ids.map(id => ({ id, modality: 'video' })),
+    }]);
+    await server.providers.updateUserSettings({ locale: 'en-US' });
+    const { url } = await server.listen(0, '127.0.0.1');
+    const browser = await launchBrowser(t, { executablePath: chromePath, headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1100, height: 800 });
+    await page.goto(url + '/settings/providers', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => [...document.querySelectorAll('.otv-sc-list-item')].some(el => el.textContent?.includes('Studio')));
+    await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('.otv-sc-list-item')]
+      .find(el => el.textContent?.includes('Studio'))!.click());
+    const click = async (id: string) => (await page.waitForSelector(`[data-testid="${id}"]:not(:disabled)`, { visible: true }))!.click();
+    const editor = '[data-testid="model-declaration"]';
+    const hint = () => page.$eval(editor + ' .otv-sc-connection', el => el.textContent);
+    for (const id of ids) {
+      const row = `[data-model-id="${id}"]`;
+      const badge = row + ' [data-testid="model-unavailable-badge"]';
+      await page.waitForSelector(badge);
+      const reason = await page.$eval(badge, el => el.getAttribute('title') ?? '');
+      assert.match(reason, /explicit video protocol.*openai-videos/i);
+      await page.click(row + ' button[title="Model capabilities"]');
+      await page.waitForSelector(editor);
+      assert.equal(await hint(), reason);
+      assert.ok(await page.$('[data-testid="save-declaration"]:disabled'));
+      await click('declaration-protocol');
+      await click('declaration-protocol-option-openai-videos');
+      assert.notEqual(await hint(), reason);
+      await click('save-declaration');
+      await page.waitForSelector(editor, { hidden: true });
+      await page.waitForSelector(row + '[data-available="true"]');
+      assert.equal(await page.$(badge), null);
+    }
+    await page.close();
+  });
+
   it('promotes only the fields confirmed in the editor and distinguishes path edits from gateway changes', async t => {
     const chromePath = resolveChromePath();
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) return t.skip('Requires web/dist and Chrome');

@@ -2,7 +2,10 @@ import { isSyncHost } from './sync-lipsync.ts';
 import { videoUpscaleCapabilities, videoUpscaleProtocol } from './video-upscale.ts';
 import { referenceProtocol } from './video-references.ts';
 import { arkImageFeatures, standardImageFeatures } from './ark-image.ts';
-import { agnesVideoFeatures, arkVideoModes, compatibleVideoProtocol, isArkProvider, isManualCompatibleModel, permitsOpenAIVideo, runwayFrameCapabilities } from './compatible-provider.ts';
+import {
+  agnesVideoFeatures, arkVideoModes, compatibleVideoProtocol, explicitVideoProtocolReason, isArkProvider,
+  isManualCompatibleModel, needsExplicitVideoProtocol, permitsOpenAIVideo, runwayFrameCapabilities,
+} from './compatible-provider.ts';
 import { canonicalizeImageMode, canonicalizeVideoMode } from './model-capabilities.ts';
 import { customGptSize, gptSizeCapabilities } from './image-ratios.ts';
 import { compatibleProtocols } from './model-types.ts';
@@ -395,7 +398,7 @@ function resolveModel(
       model.supportedModes = ['text-to-video'];
       model.capabilities = agnesVideoFeatures(baseUrl, id)!.capabilities;
     } else if (video === 'openai-videos' && (source === 'manual' || source === 'catalog') &&
-        permitsOpenAIVideo(id, declared, source)) {
+        permitsOpenAIVideo(id, declared.protocol)) {
       info.protocol = video;
       if (permits('text-to-video')) model.supportedModes.push('text-to-video');
       const max = declared.maxInputImages;
@@ -477,6 +480,7 @@ function resolveModel(
   if (declared.available === false || (modality !== 'text' && !model.supportedModes.length)) {
     model.available = false;
     const reason = declared.available === false ? 'Disabled by the provider or model configuration.'
+      : modality === 'video' && needsExplicitVideoProtocol(id, video, declared.protocol) ? explicitVideoProtocolReason
       : declared.protocol === 'elevenlabs-music' || declared.audioTask === 'music'
         ? 'This channel does not support music generation with this model.'
       : isElevenLabsSfx(id) || declared.protocol === 'elevenlabs-sfx' || declared.audioTask === 'sound-effects'

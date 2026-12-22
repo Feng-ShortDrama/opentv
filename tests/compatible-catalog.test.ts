@@ -119,12 +119,31 @@ test('manual and gateway video capabilities only narrow the actual Ark sender mo
   assert.equal(legacy.supportsAudioOutput, false);
 });
 
-test('an explicitly typed custom video model enables the generic Videos sender', () => {
-  const [model] = compatibleCatalog({ ...relay, customModels: [manual('seedance-2.0', 'video')] }, new Map());
-  assert.equal(model.compatible?.source, 'manual');
-  assert.equal(model.compatible?.protocol, 'openai-videos');
-  assert.deepEqual(model.supportedModes, ['text-to-video']);
-  assert.equal(isModelAvailable(model), true);
+test('relay video overrides explain why Automatic cannot route Seedance or Agnes', () => {
+  for (const id of ['seedance-2.0', 'vendor/doubao-seedance-1-5-pro', 'agnes-video-2.5']) {
+    const automatic = manual(id, 'video', {
+      compatible: { source: 'manual', protocol: 'openai-videos', declared: { modality: 'video' } },
+    });
+    const channel = { ...relay, customModels: [automatic] };
+    const [blocked] = compatibleCatalog(channel, new Map());
+    assert.equal(blocked.compatible?.protocol, 'unsupported');
+    assert.equal(isModelAvailable(blocked), false);
+    assert.match(blocked.disabledReason!, /explicit video protocol.*openai-videos/i);
+    assert.equal(blocked.unavailableReason, blocked.disabledReason);
+
+    const explicit = manual(id, 'video', {
+      compatible: { source: 'manual', protocol: 'openai-videos', declared: { protocol: 'openai-videos' } },
+    });
+    const [saved] = compatibleCatalog({ ...relay, customModels: [explicit] }, new Map());
+    const [live] = compatibleCatalog(channel, readCompatibleCatalog([{ id, type: 'video', protocol: 'openai-videos' }]));
+    for (const model of [saved, live]) {
+      assert.equal(isModelAvailable(model), true);
+      assert.deepEqual(model.supportedModes, ['text-to-video']);
+      assert.equal(model.disabledReason, undefined);
+    }
+    const [disabled] = compatibleCatalog(channel, readCompatibleCatalog([{ id, enabled: false }]));
+    assert.match(disabled.disabledReason!, /disabled by the provider/i);
+  }
 });
 
 test('a name-only Seedance catalog row stays disabled without a provider video opt-in', () => {
@@ -132,6 +151,7 @@ test('a name-only Seedance catalog row stays disabled without a provider video o
   assert.equal(model.compatible?.source, 'name');
   assert.equal(model.compatible?.protocol, 'unsupported');
   assert.equal(isModelAvailable(model), false);
+  assert.match(model.unavailableReason!, /explicit video protocol/i);
 });
 
 test('task names cannot grant TTS to music, effects, transcription or unknown speech models', () => {
@@ -341,10 +361,12 @@ test('nested Agnes IDs on a relay require an explicit OpenAI video protocol', as
   ] }));
   const rows = await listCompatibleModels({ ...relay, apiKey: 'mock', preview: true });
   assert.deepEqual(rows.map(isModelAvailable), [false, true]);
+  assert.match(rows[0].disabledReason!, /explicit video protocol/i);
   const customModels = [manual(rows[0].id, 'video'), manual(rows[1].id, 'video', {
     compatible: { source: 'manual', protocol: 'openai-videos', declared: { protocol: 'openai-videos' } },
   })];
   t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
   const saved = await listCompatibleModels({ ...relay, customModels, apiKey: 'mock', preview: true });
   assert.deepEqual(saved.map(isModelAvailable), [false, true]);
+  assert.match(saved[0].unavailableReason!, /explicit video protocol/i);
 });

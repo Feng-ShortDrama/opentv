@@ -1,4 +1,5 @@
 import { compatibleVideoModel } from '../../shared/media-model.ts';
+import { explicitVideoProtocolReason } from '../../shared/compatible-provider.ts';
 import { referenceProtocol } from '../../shared/video-references.ts';
 import { compatibleCatalog, mergeCatalogClaims, readCompatibleDeclaration } from '../../shared/compatible-capabilities.ts';
 import { fluxVideo, videoUpscaleBase } from '../../shared/video-upscale.ts';
@@ -66,7 +67,7 @@ export function resolveModels(opts: Options & { providerId: string; defaultVideo
     model.available = false;
     model.supportedModes = [];
     model.categories = [];
-    model.disabledReason ??= 'This channel does not support the requested generation modes.';
+    model.disabledReason ??= explicitVideoProtocolReason;
     model.unavailableReason ??= model.disabledReason;
   }
   if (!opts.apiKey?.trim()) {

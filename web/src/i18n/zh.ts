@@ -83,6 +83,7 @@ export const zh = {
     types: { text: '文本', image: '图片', video: '视频', audio: '音频' },
     images: '最多输入图片数', videos: '最多输入视频数', invalid: '请输入大于或等于 0 的整数。',
     hint: '未识别的图片别名需选择渠道支持的编辑协议。上限只能收紧已有能力，填 0 表示禁用该输入。',
+    explicitVideoProtocol: '请手动选择视频协议。若渠道支持 /v1/videos，请选「生成视频」（openai-videos）。',
     reviewUrl: '保存后将保留模型声明。请核对声明是否适用于新的路径或端口。',
     syncHint: '直连 Sync 请单独添加渠道，地址填 https://api.sync.so/v2，使用专用密钥。型号可填 sync-3。',
     protocols: {

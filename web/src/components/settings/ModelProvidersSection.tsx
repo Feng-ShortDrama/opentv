@@ -21,7 +21,7 @@ import { api } from '../../api/client';
 import { canBeDefault, modelKey } from '../../platform/models';
 import { useI18n } from '../../store/useI18n';
 import { planLabel, useAppStore } from '../../store/useAppStore';
-import { isArkProvider, isManualCompatibleModel, sameCompatibleGateway } from '@shared/compatible-provider';
+import { explicitVideoProtocolReason, isArkProvider, isManualCompatibleModel, sameCompatibleGateway } from '@shared/compatible-provider';
 import { CompatibleModelEditor } from './CompatibleModelEditor';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
@@ -954,15 +954,15 @@ export function ModelProvidersSection() {
                     const available = isModelAvailable(m);
                     const isDefault = available && defaults[m.modality] === modelKey(m);
                     const typeLabel = t.modelDeclaration.types[m.modality] ?? m.modality;
+                    const reason = m.disabledReason === explicitVideoProtocolReason ? t.modelDeclaration.explicitVideoProtocol : m.disabledReason;
                     const meta = [
                       m.id,
                       m.compatible?.source !== 'fallback' && m.compatible?.protocol !== 'unsupported' && m.compatible?.protocol,
                       m.priceLabel === 'TBD' && isZh ? '估价待定' : m.priceLabel,
-                      !available && m.disabledReason,
+                      !available && reason,
                     ].filter(Boolean).join(' · ');
                     const defaultLabel = isZh ? `将 ${m.name} 设为默认${typeLabel}模型` : `Set ${m.name} as the default ${m.modality} model`;
-                    const unavailableTitle =
-                      m.disabledReason ||
+                    const unavailableTitle = reason ||
                       (isZh ? '当前账号或套餐暂不可用' : 'Currently unavailable for this account or plan');
                     return (
                       <div

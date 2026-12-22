@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from 'open-design-ui/button';
 import { referenceProtocol } from '@shared/video-references';
-import { compatibleVideoProtocol, isManualCompatibleModel } from '@shared/compatible-provider';
+import { compatibleVideoProtocol, isManualCompatibleModel, needsExplicitVideoProtocol } from '@shared/compatible-provider';
 import { compatibleInputLimit, readCompatibleDeclaration } from '@shared/compatible-capabilities';
 import type { CompatibleModelDeclaration, CompatibleProtocol, ModelDescriptor, ModelModality, ProviderConfig } from '@shared/types';
 import { useI18n } from '../../store/useI18n';
@@ -59,12 +59,16 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
   const entry = saved.find(row => row.id?.trim() === id);
   const old = entry && isManualCompatibleModel(entry) ? entry : undefined;
   const prior = old?.compatible?.declared ?? readCompatibleDeclaration(old);
+  const current = models.find(m => m.id === id);
   const [type, setType] = useState<ModelModality>(
-    old?.modality ?? models.find(m => m.id === id)?.modality ?? entry?.modality ?? 'text');
+    old?.modality ?? current?.modality ?? entry?.modality ?? 'text');
   const [protocol, setProtocol] = useState<CompatibleProtocol | undefined>(prior.protocol);
   const showImages = type === 'image' || (type === 'video' && protocol !== 'sync-lipsync');
   const showVideos = type === 'video';
   const automatic = type === 'video' ? compatibleVideoProtocol(provider.id, provider.baseUrl ?? '', id) : 'unsupported';
+  // An existing manual override is not evidence of a protocol supplied by the gateway.
+  const gatewayProtocol = prior.protocol ? undefined : current?.compatible?.declared?.protocol;
+  const explicitProtocolRequired = needsExplicitVideoProtocol(id, automatic, protocol ?? gatewayProtocol);
   const showAudio = showVideos && referenceProtocol(protocol ?? automatic);
   const initialLimit = (key: 'maxInputImages' | 'maxInputVideos' | 'maxInputAudio') =>
     String(compatibleInputLimit(old?.capabilities?.[key], prior[key]) ?? '');
@@ -129,6 +133,7 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
   };
   const invalidLimit = (value: string) => value !== '' && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)));
   const invalid = (showImages && invalidLimit(images)) || (showVideos && invalidLimit(videos)) || (showAudio && invalidLimit(audio));
+  const hint = explicitProtocolRequired ? t.explicitVideoProtocol : protocol === 'sync-lipsync' ? t.syncHint : t.hint;
   return (
     <>
       <div className="otv-sc-form-grid">
@@ -157,12 +162,12 @@ function DeclarationFields({ provider, models, id, busy, onSave, onClose }: Prop
         {showVideos && limit(t.videos, videos, setVideos)}
         {showAudio && limit(t.audio, audio, setAudio)}
       </div>
-      <div className="otv-sc-connection">{invalid ? t.invalid : protocol === 'sync-lipsync' ? t.syncHint : t.hint}</div>
+      <div className="otv-sc-connection" role="status">{invalid ? t.invalid : hint}</div>
       <div className="otv-sc-row-actions" style={{ justifyContent: 'flex-end' }}>
         {entry && <Button type="button" variant="secondary" size="sm" disabled={busy}
           data-testid="remove-declaration" onClick={() => onSave(others)}>{t.remove}</Button>}
         <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onClose}>{app.cancel}</Button>
-        <Button type="button" variant="primary" size="sm" disabled={!id || busy || invalid}
+        <Button type="button" variant="primary" size="sm" disabled={!id || busy || invalid || explicitProtocolRequired}
           data-testid="save-declaration" onClick={submit}>{app.save}</Button>
       </div>
     </>
