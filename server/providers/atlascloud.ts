@@ -297,6 +297,7 @@ export async function fetchAtlasCloudModels(options: {
       signal: options.signal ?? AbortSignal.timeout(15_000),
     });
     if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
       throw new Error(`AtlasCloud models API returned HTTP ${response.status}`);
     }
     const payload = (await response.json()) as { data?: unknown[] };

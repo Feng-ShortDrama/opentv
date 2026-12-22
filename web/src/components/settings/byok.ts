@@ -4,12 +4,13 @@ import type { ProviderKind } from '../../../../shared/types.ts';
 import { byok } from '../../i18n/byok.ts';
 import type { Locale } from '../../i18n/locale.ts';
 
+const geminiEndpoint = 'https://generativelanguage.googleapis.com/v1beta/openai';
 const models = new Map([
   ['https://api.openai.com/v1', 'gpt-4.1-mini'],
   ['https://openrouter.ai/api/v1', 'openai/gpt-4.1-mini'],
-  ['https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-3.8-flash'],
-  ['https://api.deepseek.com/v1', 'deepseek-v4-flash'],
-  ['https://api.deepseek.com', 'deepseek-v4-flash'],
+  [geminiEndpoint, 'gemini-3.8-flash'],
+  ['https://api.deepseek.com/v1', 'deepseek-flash'],
+  ['https://api.deepseek.com', 'deepseek-flash'],
 ]);
 
 const presetHosts = new Set(Array.from(models.keys(), base => new URL(base).hostname));
@@ -22,6 +23,12 @@ export function cleanEndpoint(raw: string) {
 export function suggestedModel(kind: ProviderKind, raw: string) {
   const url = kind === 'openai-compatible' && URL.parse(compatibleApiBase(cleanEndpoint(raw)));
   return url ? models.get(cleanEndpoint(url.href)) : undefined;
+}
+
+export function matchesCatalogId(endpoint: string, a: string, b: string) {
+  if (a === b) return true;
+  if (a !== 'models/' + b && b !== 'models/' + a) return false;
+  return URL.parse(cleanEndpoint(endpoint))?.href === geminiEndpoint;
 }
 
 export function endpointHint(kind: ProviderKind, raw: string, locale: Locale) {
@@ -52,7 +59,7 @@ export function probeHint(message: string, raw: string, kind: ProviderKind, loca
   }
   if (/model_not_found/i.test(message)) return t.missing;
   if (/HTTP 403/.test(message)) return t.denied;
-  if (kind === 'openai-compatible' && /HTTP 404/.test(message) && URL.parse(raw)?.pathname === '/' && !suggestedModel(kind, raw)) return t.version + ' ' + t.unverified;
+  if (kind === 'openai-compatible' && /HTTP 404/.test(message) && URL.parse(cleanEndpoint(raw))?.pathname === '/' && !suggestedModel(kind, raw)) return t.version + ' ' + t.unverified;
   if (/HTTP (404|405|501)|returned 0 models|Failed to fetch the model catalog/.test(message)) return t.unverified;
   if (/Invalid model catalog|HTTP (400|415|422)/.test(message)) return t.protocol;
 }

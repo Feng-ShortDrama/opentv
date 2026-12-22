@@ -80,7 +80,7 @@ type CatalogRequest = {
 const retryDelays = [5000, 10_000, 20_000, 40_000, 80_000];
 
 type CatalogResponse = { data?: Array<{ id?: string }> };
-type CatalogFlight = { waiters: number; request: Promise<CatalogResponse>; controller: AbortController; previewOnly: boolean; manual: boolean };
+type CatalogFlight = { waiters: number; request: Promise<CatalogResponse>; controller: AbortController; previewOnly: boolean; wantErrorCode: boolean; manual: boolean };
 const pending = new Map<string, CatalogFlight>();
 const failures = new Map<string, { count: number; retryAt: number }>();
 
@@ -100,6 +100,7 @@ function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefin
   }
   if (active) {
     active.previewOnly &&= !!opts.preview;
+    active.wantErrorCode ||= !!opts.preview;
     active.manual ||= manual;
     return active;
   }
@@ -117,8 +118,8 @@ function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefin
   const request = (direct ? syncModels(opts, signal, compatibleFetch) :
     requestCompatibleApi({ ...opts, signal }, opts.videoCatalog ? '/videos/models' : '/models')).then(async res => {
     if (!res.ok) {
-      if (opts.videoCatalog) await res.body?.cancel();
-      else if (opts.preview) {
+      if (opts.videoCatalog || !flight.wantErrorCode) void res.body?.cancel().catch(() => {});
+      else {
         const body = await readErrorBody(res) as { error?: { code?: unknown } } | undefined;
         const code = body?.error?.code;
         if (code === 'model_not_found' || code === 'insufficient_quota' || code === 'insufficient_balance' ||
@@ -147,7 +148,7 @@ function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefin
       failures.set(key, { count, retryAt: Date.now() + (retryDelays[count - 1] ?? Infinity) });
     }
   });
-  const flight: CatalogFlight = { waiters: 0, request, controller, previewOnly: !!opts.preview, manual };
+  const flight: CatalogFlight = { waiters: 0, request, controller, previewOnly: !!opts.preview, wantErrorCode: !!opts.preview, manual };
   pending.set(key, flight);
   return flight;
 }

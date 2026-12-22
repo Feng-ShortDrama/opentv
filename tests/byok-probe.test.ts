@@ -89,3 +89,29 @@ test('plain and truncated chat errors retain a bounded, redacted diagnostic', as
     if (body.length > 4096) assert.ok(cancelled);
   }
 });
+
+test('failed catalog reads release response bodies across all four providers', async t => {
+  const { listCompatibleModels } = await import('../server/providers/compatible.ts');
+  const { fetchAtlasCloudModels } = await import('../server/providers/atlascloud.ts');
+  const { listFalModels } = await import('../server/providers/fal.ts');
+  const { listWaveSpeedModels } = await import('../server/providers/wavespeed.ts');
+  let cancelled = 0;
+  t.mock.method(globalThis, 'fetch', async () =>
+    new Response(new ReadableStream({ cancel() { cancelled++; } }), { status: 403 }));
+  const opts = { baseUrl: 'https://release.invalid/v1', apiKey: 'fixture', forceRefresh: true };
+  await listCompatibleModels({ ...opts, providerId: 'release' });
+  await assert.rejects(fetchAtlasCloudModels(opts), /HTTP 403/);
+  await listFalModels(opts);
+  await listWaveSpeedModels(opts);
+  assert.equal(cancelled, 4);
+});
+
+test('a probe joining a pending background catalog retains the approved error code', async t => {
+  const { listCompatibleModels, testCompatibleConnection } = await import('../server/providers/compatible.ts');
+  const opts = { providerId: 'joined', baseUrl: 'https://joined.invalid/v1' };
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ error: { code: 'insufficient_balance', message: 'private' } }, { status: 403 }));
+  const [, result] = await Promise.all([listCompatibleModels(opts), testCompatibleConnection(opts)]);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(result.message, 'insufficient_balance');
+});

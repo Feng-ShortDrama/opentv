@@ -1,3 +1,4 @@
+import { matchesCatalogId } from './byok';
 import { byok } from '../../i18n/byok';
 import { useAppStore } from '../../store/useAppStore';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -51,7 +52,7 @@ export function CompatibleModelEditor(props: Props) {
           value={value} onChange={e => setValue(e.target.value)} />
         <datalist id={list}>{Array.from(ids, key => <option key={key} value={key} />)}</datalist>
       </label>
-      {id && props.models.length > 0 && !ids.has(id) && (
+      {id && props.models.length > 0 && !Array.from(ids).some(key => matchesCatalogId(props.provider.baseUrl ?? '', key, id)) && (
         <div role="status" className="otv-sc-connection">{copy.unlisted}</div>
       )}
       <DeclarationFields {...props} key={id} id={id} />

@@ -15,12 +15,16 @@ test('BYOK preset edits, probes and saves stay on the selected endpoint', async 
   const configPath = join(dir, 'config.json');
   await writeFile(configPath, JSON.stringify({ providers: [
     { id: 'openai', kind: 'openai-compatible', name: 'OpenAI', enabled: false, baseUrl: 'https://api.openai.com/v1' },
+    { id: 'gemini', kind: 'openai-compatible', name: 'Gemini', enabled: true, apiKey: 'fixture', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
     { id: 'atlascloud', name: 'Disabled Atlas', kind: 'atlascloud', enabled: false, apiKey: 'fixture' },
     { id: 'custom-atlas', name: 'Custom Atlas', kind: 'atlascloud', enabled: true, apiKey: 'fixture', baseUrl: 'https://atlas.invalid' },
   ] }));
   const calls: string[] = [];
   let status = 403;
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (String(url).startsWith('https://generativelanguage.googleapis.com/')) {
+      return Response.json({ data: [{ id: 'another' }, { id: 'models/gemini-3.8-flash' }] });
+    }
     if (String(url).startsWith('https://api.openai.com/')) {
       calls.push((init?.method ?? 'GET') + ' ' + new URL(url).pathname);
       if (status !== 200) return Response.json({ error: { message: 'private upstream detail' } }, { status });
@@ -91,4 +95,14 @@ test('BYOK preset edits, probes and saves stay on the selected endpoint', async 
       assert.match(await page.$eval('.otv-go-success', el => el.textContent!), /Preview only/);
     });
   }
+  await t.test('Gemini ranks resource names first and accepts the bare ID in the editor', async () => {
+    await page.evaluate(() => Array.from(document.querySelectorAll<HTMLButtonElement>('.otv-sc-list-item'))
+      .find(item => item.textContent?.includes('Gemini'))!.click());
+    await page.waitForSelector('[data-model-id="models/gemini-3.8-flash"]');
+    assert.equal(await page.$eval('.otv-sc-model-row', row => row.getAttribute('data-model-id')), 'models/gemini-3.8-flash');
+    await page.click('[data-testid="declare-model"]');
+    await page.waitForSelector(model);
+    assert.equal(await page.$eval(model, input => (input as HTMLInputElement).value), 'gemini-3.8-flash');
+    assert.equal(await page.$('[data-testid="model-declaration"] [role=status]'), null);
+  });
 });

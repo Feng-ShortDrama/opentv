@@ -10,7 +10,7 @@ const kind = 'openai-compatible';
 test('suggestions follow the actual official endpoint and leave custom gateways alone', () => {
   for (const [endpoint, id] of [
     ['https://api.openai.com/v1', 'gpt-4.1-mini'],
-    ['https://api.deepseek.com/v1', 'deepseek-v4-flash'],
+    ['https://api.deepseek.com/v1', 'deepseek-flash'],
     ['https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-3.8-flash'],
     ['https://openrouter.ai/api/v1', 'openai/gpt-4.1-mini'],
     ['https://openrouter.ai', 'openai/gpt-4.1-mini'],
@@ -69,4 +69,20 @@ test('DeepSeek beta and case-insensitive official hosts remain valid', () => {
   assert.equal(endpointHint(kind, 'https://api.deepseek.com/beta', 'en-US'), undefined);
   assert.equal(suggestedModel(kind, 'HTTPS://API.OPENAI.COM/v1/'), 'gpt-4.1-mini');
   assert.equal(suggestedModel(kind, 'https://api.openai.com/V1'), undefined);
+});
+
+test('Gemini catalog comparisons accept resource names only on the official compatible endpoint', async () => {
+  const { matchesCatalogId } = await import('../web/src/components/settings/byok.ts');
+  const endpoint = 'https://generativelanguage.googleapis.com/v1beta/openai/';
+  const id = 'gemini-3.8-flash';
+  assert.equal(matchesCatalogId(endpoint, id, 'models/' + id), true);
+  assert.equal(matchesCatalogId(endpoint, 'models/' + id, id), true);
+  assert.equal(matchesCatalogId(endpoint, id, id), true);
+  assert.equal(matchesCatalogId(endpoint, id, 'models/' + id + '-lite'), false);
+  assert.equal(matchesCatalogId('https://relay.invalid/v1', id, 'models/' + id), false);
+});
+
+test('a root URL with trailing slashes still suggests /v1 on 404', () => {
+  const copy = byok['en-US'];
+  assert.equal(probeHint('Catalog HTTP 404', 'https://relay.invalid///', kind, 'en-US'), copy.version + ' ' + copy.unverified);
 });

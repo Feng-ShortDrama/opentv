@@ -1,6 +1,6 @@
 import { ProviderKeyField } from './ProviderKeyField';
 import { byok } from '../../i18n/byok';
-import { cleanEndpoint, endpointHint, probeHint, suggestedModel } from './byok';
+import { cleanEndpoint, endpointHint, matchesCatalogId, probeHint, suggestedModel } from './byok';
 import { BRAND } from '@shared/brand';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
@@ -188,10 +188,10 @@ export function ModelProvidersSection() {
         );
       })
       .sort((a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)));
-    const first = rows.findIndex(row => row.id === recommendation && isModelAvailable(row));
+    const first = rows.findIndex(row => recommendation && matchesCatalogId(endpoint, row.id, recommendation) && isModelAvailable(row));
     if (first > 0) rows.unshift(...rows.splice(first, 1));
     return rows;
-  }, [providerModels, modality, modelQuery, recommendation]);
+  }, [providerModels, modality, modelQuery, recommendation, endpoint]);
 
   const activeProviderWarnings = useMemo(() => {
     if (!activeProvider || result?.preview) return [];

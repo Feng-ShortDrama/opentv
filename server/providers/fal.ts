@@ -62,6 +62,7 @@ export async function listFalModels(options: {
         signal: options.signal ?? AbortSignal.timeout(12_000),
       });
       if (!res.ok) {
+        void res.body?.cancel().catch(() => {});
         if (options.preview) throw new Error(`Catalog HTTP ${res.status}`);
         return [];
       }
