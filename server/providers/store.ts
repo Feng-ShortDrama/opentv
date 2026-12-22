@@ -6,7 +6,7 @@ export type { VideoGenerationRequest } from './video-request.ts';
 import type { NodeModelValidationContext, WorkflowVideoInput } from '../workflows/execution-provider.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
 import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
-import { currentGeneration } from '../generation-tracking.ts';
+import { currentGeneration, generationStep } from '../generation-tracking.ts';
 import { CatalogCache, catalogFresh, type ModelCatalog } from './catalog-cache.ts';
 import type { CatalogQuery } from './catalog-query.ts';
 import { telemetryConsent } from '../../shared/telemetry-consent.ts';
@@ -1397,7 +1397,7 @@ export class ProviderService {
   }
 
   async estimateMediaCostUsd(body: unknown, scope?: string) {
-    return estimateTextToMediaUsd(body, scope, await this.getOpenDesignScopeOptions());
+    return generationStep('quote', async () => estimateTextToMediaUsd(body, scope, await this.getOpenDesignScopeOptions()));
   }
 
   // Suggestions must never trigger discovery, reuse another workflow's account or revive stale rows.
@@ -2825,15 +2825,15 @@ export class ProviderService {
         resolution: res.resolution,
       });
       if (res.actualCostUsd === undefined && estimatedCostUsd > 0) currentGeneration()?.recordCharge(estimatedCostUsd);
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
+      const downloaded = await generationStep('download', () =>
+        Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal }))));
       return {
         modelId: model.id,
         providerId: provider.id,
         imageEdited: Boolean(req.referenceImages?.length),
         predictionId: res.taskId,
         estimatedCostUsd,
-        outputs,
+        outputs: await saveOutputIfRequested(downloaded, req.saveToPath),
       };
     }
 
@@ -2937,11 +2937,11 @@ export class ProviderService {
   async generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult> {
     currentGeneration()?.move('prepare');
     req.signal?.throwIfAborted();
+    currentGeneration()?.frames(!!req.image, !!req.lastImage);
     const { model, provider } = await this.resolveModel(req.model, 'video', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
       mode: req.mode, nodeMode: req.nodeMode ?? req.mode ?? '', videoEditInputs: req.videoEditInputs,
-      hasFirstFrame: Boolean(req.image),
-      hasLastFrame: Boolean(req.lastImage),
+      hasFirstFrame: Boolean(req.image), hasLastFrame: Boolean(req.lastImage),
       hasReferenceImages: Boolean(req.referenceImages?.length),
       hasVideoInput: Boolean(req.video),
       hasAudioInput: Boolean(req.audio),
@@ -2969,7 +2969,7 @@ export class ProviderService {
       throw new Error('当前视频通道仅支持一张参考图，请移除多余图片或切换到支持多参考图的通道。');
     }
     const image = referenceOnly && singleInput ? req.referenceImages?.[0] ?? (engine ? req.image : undefined) : req.image;
-
+    if (singleInput) currentGeneration()?.frames(!!image, engine === 'sglang' && !!req.lastImage);
     if (compatibleVideo && provider.baseUrl) {
       const result = await compatibleVideo.generateCompatibleVideo({
         ...req, beforeDispatch, channel: provider, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
@@ -3216,15 +3216,15 @@ export class ProviderService {
         durationSec: req.duration, charCount: Array.from(req.prompt.trim()).length,
       });
       if (res.actualCostUsd === undefined && estimatedCostUsd > 0) currentGeneration()?.recordCharge(estimatedCostUsd);
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
+      const downloaded = await generationStep('download', () =>
+        Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal }))));
       return {
         modelId: model.id,
         voiceId: res.voiceId,
         providerId: provider.id,
         predictionId: res.taskId,
         estimatedCostUsd,
-        outputs,
+        outputs: await saveOutputIfRequested(downloaded, req.saveToPath),
       };
     }
 
