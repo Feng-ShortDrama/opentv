@@ -2825,15 +2825,15 @@ export class ProviderService {
         resolution: res.resolution,
       });
       if (res.actualCostUsd === undefined && estimatedCostUsd > 0) currentGeneration()?.recordCharge(estimatedCostUsd);
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
+      const downloaded = await generationStep('download', () =>
+        Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal }))));
       return {
         modelId: model.id,
         providerId: provider.id,
         imageEdited: Boolean(req.referenceImages?.length),
         predictionId: res.taskId,
         estimatedCostUsd,
-        outputs,
+        outputs: await saveOutputIfRequested(downloaded, req.saveToPath),
       };
     }
 
@@ -3216,15 +3216,15 @@ export class ProviderService {
         durationSec: req.duration, charCount: Array.from(req.prompt.trim()).length,
       });
       if (res.actualCostUsd === undefined && estimatedCostUsd > 0) currentGeneration()?.recordCharge(estimatedCostUsd);
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
+      const downloaded = await generationStep('download', () =>
+        Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal }))));
       return {
         modelId: model.id,
         voiceId: res.voiceId,
         providerId: provider.id,
         predictionId: res.taskId,
         estimatedCostUsd,
-        outputs,
+        outputs: await saveOutputIfRequested(downloaded, req.saveToPath),
       };
     }
 

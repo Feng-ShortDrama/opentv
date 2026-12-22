@@ -37,3 +37,17 @@ it('source telemetry follows the active platform endpoints', async t => {
   assert.equal(await active({ ...regular, ...login }), true);
   assert.equal(existsSync(path.join(home, 'tracking-identity.json')), false);
 });
+
+it('an injected environment without home paths never consults the host platform profile', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'tracking-host-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(path.join(home, '.amr'));
+  const profile = { apiUrl: 'https://proxy.invalid', controlKey: 'fixture' };
+  await writeFile(path.join(home, '.amr', 'config.json'), JSON.stringify({ profiles: { prod: profile } }));
+  const fallback = t.mock.method(os, 'homedir', () => home);
+  const tracker = new OpenTvTracker({ env: {}, configDir: home, argv: [], execArgv: [],
+    endpoint: 'http://127.0.0.1:9', environment: 'prod', initialTelemetryEnabled: true });
+  t.after(() => tracker.shutdown());
+  assert.equal(fallback.mock.callCount(), 0);
+  assert.equal(tracker.isActive(), true);
+});

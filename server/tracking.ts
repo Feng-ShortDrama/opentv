@@ -120,12 +120,8 @@ export function saveInstallationAttribution(
   utm: UtmTouch | null | undefined,
   options: SaveInstallationAttributionOptions = {},
 ): TrackingIdentity | null {
-  const env = options.env ?? process.env;
-  const execArgv = options.execArgv ?? process.execArgv;
   const runtime = resolveRuntime({
-    env,
-    execArgv,
-    forceAllowInTests: options.forceAllowInTests,
+    env: options.env, execArgv: options.execArgv, forceAllowInTests: options.forceAllowInTests,
   });
   if (!runtime.configured || runtime.locked) return null;
 
@@ -300,7 +296,9 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
     return disabled(devDisabled ? 'dev_mode' : 'unconfigured');
   }
 
-  if (!bundled && environment === 'prod' && sourcePlatform(env) !== 'prod') return disabled('dev_mode');
+  // An injected env without profile paths must not consult the host's Vela config.
+  const checkProfile = options.env === undefined || env.AMR_HOME?.trim() || env.HOME?.trim() || env.USERPROFILE?.trim();
+  if (!bundled && environment === 'prod' && checkProfile && sourcePlatform(env) !== 'prod') return disabled('dev_mode');
   return {
     spmA,
     browserEndpoint,
@@ -345,7 +343,7 @@ export class OpenTvTrackingClient {
     const env = options.env ?? process.env;
     this.env = env;
     this.hasCustomEnv = options.env !== undefined;
-    this.runtime = resolveRuntime({ ...options, env });
+    this.runtime = resolveRuntime(options);
     // Bundled stdio MCP can run outside Electron. An unpackaged sidecar explicitly opts out.
     const unpackaged = env.OPENTV_DESKTOP_PACKAGED === '0';
     this.buildChannel = unpackaged || typeof __OPENTV_UPDATE_CHANNEL__ === 'undefined'

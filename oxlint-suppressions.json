@@ -1551,7 +1551,7 @@
   },
   "server/tracking.ts": {
     "od/no-process-env": {
-      "count": 4
+      "count": 3
     },
     "od/no-swallowed-catch": {
       "count": 2

@@ -13,6 +13,7 @@ import { OpenTvTracker } from '../server/tracking.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
+import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 import { createTv104Fixture } from './helpers/opendesign-workspace-fixture.ts';
 
 function recording(t: TestContext) {
@@ -117,6 +118,33 @@ for (const scenario of ['first', 'both', 'reference', 'style', 'none', 'read', '
     const stage = state.terminalStatus ? 'poll' : scenario === 'reference' ? undefined : scenario;
     assert.deepEqual([props.has_first_frame, props.has_last_frame, props.failure_stage, props.upstream_error_code],
       [first, last, stage, state.terminalStatus ? expectedCode : undefined]);
+  });
+}
+
+for (const nodeType of ['image', 'audio'] as const) {
+  test('platform ' + nodeType + ' reports download when the generated asset returns 404', async t => {
+    const { studio } = await createQuotaFixture(t, { unpricedDownloadFailure: true });
+    const { tracker, events } = recording(t);
+    const trace = new GenerationTrace(tracker, { nodeType });
+    const { providers } = studio;
+    const model = nodeType === 'image' ? 'opendesign:nano-banana-3' : 'opendesign:elevenlabs-sound-v3';
+    if (nodeType === 'audio') {
+      const resolved = await providers.resolveModel('opendesign:nano-banana-3', 'image');
+      t.mock.method(providers, 'resolveModel', async () => ({
+        provider: resolved.provider, model: { ...resolved.model, id: model, modality: nodeType },
+      }));
+    }
+    const request = { model, prompt: 'rain' };
+    await assert.rejects(trace.run(() => nodeType === 'image'
+      ? providers.generateImage(request) : providers.generateAudio(request)), error => {
+      assert.match(String(error), /404/);
+      trace.finish({ outcome: 'failure', error });
+      return true;
+    });
+    const terminal = events().filter(([name]) => name === 'generation_finished');
+    assert.deepEqual(terminal.map(([, props]) => props?.failure_stage), ['download']);
+    assert.equal(terminal[0][1]?.upstream_error_code, undefined);
+    assert.equal(trace.failureDetails(nodeType).failureStage, 'save');
   });
 }
 
