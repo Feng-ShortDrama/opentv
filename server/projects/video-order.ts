@@ -34,13 +34,17 @@ export function settleVideoOrder(project: ProjectMetadata, order: VideoOrder, de
   return deltaUsd;
 }
 
+export function visibleVideoOrder(order: VideoOrder) {
+  return !(order.batch && !order.taskId && order.status === 'failed');
+}
+
 // Recovery identity and guarded execution state stay on the server.
 export function clientProject(project: ProjectMetadata) {
   if (!project.videoOrders) return project;
   return {
     ...project,
     videoOrders: project.videoOrders
-      .filter(order => !(order.batch && !order.taskId && order.status === 'failed'))
+      .filter(visibleVideoOrder)
       .map(order => {
         const { id, jobId, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd, inputKey, supersededBy, take, compatible } = order;
         const waitTimedOut = expiredVideoSubmission(order) ? 'needs_reconciliation' as const : order.waitTimedOut;

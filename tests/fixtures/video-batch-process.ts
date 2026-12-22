@@ -61,7 +61,7 @@ try {
       process.exit(0);
     }
     job = (await workflow).job;
-  } else job = (await executor.runNode(projectId, canvasId, nodeId)).job;
+  } else job = (await executor.runNode(projectId, canvasId, nodeId, route === 'replace' ? { confirmedVideoOrderId: 'job-legacy' } : {})).job;
   if (phase === 'resume') {
     assert.equal(job.status, 'completed');
     assert.equal(job.totalCostUsd, 0.24);

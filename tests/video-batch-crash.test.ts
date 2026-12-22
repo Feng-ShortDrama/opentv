@@ -5,6 +5,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
+import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
 import { MediaNodeBusyError, reserveMediaNode } from '../server/workflows/video-reservation.ts';
 
 async function setup(t: TestContext, batchCount = 1) {
@@ -137,4 +138,27 @@ test('MCP interrupted between takes closes the prior operation before a fresh ru
   const files = await readdir(path.join(project.rootDir, '.opentv', 'executions'));
   assert.equal(files.some(file => file.endsWith('.pending')), false);
   assert.ok(files.includes(original.completionDigest + '.done'));
+});
+
+test('a guarded workflow closes a superseded legacy receipt after a replacement crash', async t => {
+  const { project, args, store, orders, run, keys, current } = await setup(t);
+  const [projectId, canvasId, nodeId] = args;
+  const old = new ExecutionReceipt(project.rootDir, canvasId, nodeId, 'legacy');
+  await old.claim('job-legacy');
+  await store.addProjectCost(projectId, 0, {
+    id: 'job-legacy', jobId: 'job-legacy', completionDigest: old.completionDigest, taskId: 'vwt_old',
+    accountHash: 'old', canvasId, nodeId, status: 'pending', waitTimedOut: true,
+    take: { id: 'legacy', modelId: 'opendesign:old', createdAt: project.createdAt, prompt: 'shot' },
+  });
+  await run('accepted', 42, 'replace');
+  const [original, replacement] = await orders();
+  assert.equal(original.batch, undefined);
+  assert.equal(original.supersededBy, replacement.jobId);
+  assert.equal(await old.pendingJob(), original.jobId);
+  await run('resume', 0, 'workflow');
+  assert.equal(await old.pendingJob(), undefined);
+  await assert.rejects(old.check(), /already completed/);
+  assert.deepEqual(keys(), [replacement.batch!.key]);
+  assert.equal((await orders())[1].status, 'saved');
+  assert.equal((await current()).data.takeHistory?.[0].id, replacement.take.id);
 });

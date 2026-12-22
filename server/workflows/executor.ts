@@ -9,6 +9,7 @@ import { usesRunway, type UpscaleReview } from '../../shared/runway.ts';
 import { imageAspectRatio } from '../../shared/image-ratios.ts';
 import { resolveImageMask } from './image-inputs.ts';
 import { extFromMime, loadVideoResult, recordVideoOrder, saveVideoOutputs } from './video-output.ts';
+import { visibleVideoOrder } from '../projects/video-order.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
 import type { NodeModelBindingInput, NodeModelBindingResult } from '../providers/store.ts';
 import { GenerationTrace, generationStep } from '../generation-tracking.ts';
@@ -2360,7 +2361,8 @@ export class WorkflowExecutor {
           videos?.set(nodeId, { count: (previous?.count ?? 0) + 1, fingerprint: recoveredFingerprint(node), job });
           return { node, canvas, job };
         }
-        const last = supersede && this.store.mediaBatches ? order : latest.videoOrders?.findLast(o => o.canvasId === canvas.id && o.nodeId === nodeId);
+        const last = supersede && this.store.mediaBatches ? order : latest.videoOrders?.findLast(o =>
+          o.canvasId === canvas.id && o.nodeId === nodeId && (!this.store.mediaBatches || visibleVideoOrder(o)));
         if (options.confirmedVideoOrderId && (options.confirmedVideoOrderId !== last?.id || last.supersededBy ||
             (isVideoEditOrder(last) && !last.waitTimedOut && !supersede))) {
           throw new NodeValidationError('Video order changed. Check Jobs again. / 视频订单已变化，请重新核对任务队列。');
@@ -2938,6 +2940,7 @@ export class WorkflowExecutor {
             await saveBatchTake({ outputAssets: batchRefs, outputMetadataSource: videoMetadataSource });
             await recordVideoOrder(this.store, project.id, { ...videoOrder, status: 'saved',
               ...(videoOrder.batch && { take: { ...videoOrder.take, outputAssets: batchRefs, outputMetadataSource: videoMetadataSource } }) });
+            priorVideoTake ||= Boolean(videoOrder.batch);
             videoOrder = undefined;
             job = this.upsertJob({
               ...job,
@@ -3312,7 +3315,9 @@ export class WorkflowExecutor {
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
         : undefined;
-      if (claimed && !priorDispatch && !priorVideoTake && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
+      if (claimed && priorVideoTake && !videoOrder && this.store.mediaBatches) {
+        await finishInterruptedBatch(await this.store.getProject(project.id), receipt, canvas.id, nodeId, jobId);
+      } else if (claimed && !priorDispatch && !priorVideoTake && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }
       const task = job.videoTask;
