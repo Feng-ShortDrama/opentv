@@ -1,4 +1,4 @@
-import { videoOrderOwner } from '../../shared/video-order-inputs.ts';
+import { restoreOrderFailure } from './restore-order-failure.ts';
 import { recoveryWarning, nodeFailure, VideoOrderConfirmationError } from './failure-summary.ts';
 import { classifyNodeStatusPatch, retainOrderState, settledIdleStatus, staleErrorUpdates } from './node-status.ts';
 import { inputImageMessage, inputImageCode } from '../../shared/content-policy.ts';
@@ -2030,7 +2030,7 @@ export class WorkflowExecutor {
     emitEvent({ type: 'project:updated', projectId, payload: { project } });
   }
 
-  async recoverVideoOrder(projectId: string, orderId: string) {
+  async recoverVideoOrder(projectId: string, orderId: string, canAccessProject?: ProjectAccess) {
     const project = await this.store.getProject(projectId);
     const order = project.videoOrders?.find(item => item.id === orderId);
     if (!order || !this.providers.recoverVideo) throw new NodeValidationError('Video order unavailable / 视频订单不可用');
@@ -2045,13 +2045,14 @@ export class WorkflowExecutor {
     if (this.activeNodeJobs.has(key)) throw new NodeValidationError('Video node busy / 视频节点正在运行');
     this.activeNodeJobs.set(key, order.id);
     try {
-      return await this.restoreVideoOrder(project, order, new ExecutionRevision());
+      return await this.restoreVideoOrder(project, order, new ExecutionRevision(), canAccessProject);
     } finally {
       this.activeNodeJobs.delete(key);
     }
   }
 
-  private async restoreVideoOrder(project: ProjectMetadata, order: VideoOrder, revision: ExecutionRevision, signal?: AbortSignal) {
+  private async restoreVideoOrder(project: ProjectMetadata, order: VideoOrder, revision: ExecutionRevision,
+    canAccessProject?: ProjectAccess, signal?: AbortSignal, workflow?: { jobId: string; continueAfterFailure: boolean }) {
     if (!this.providers.recoverVideo) throw new NodeValidationError('Video recovery unavailable / 暂时无法查询视频订单');
     const { canvasId, nodeId, take: { durationSec, resolution } } = order;
     const projectId = project.id;
@@ -2067,14 +2068,9 @@ export class WorkflowExecutor {
       order.take.costUsd = cost ?? order.take.costUsd;
       await this.recordVideoOrder(projectId, order);
     }, signal);
-    if (!buffer && order.status === 'failed' && currentOrder) {
-      const canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'error', existing => ({
-        batchWarning: recoveryWarning(order, project.videoOrders, failureMessage === inputImageCode && !order.actualCostUsd, existing.data),
-        ...(failureMessage === inputImageCode && { errorCode: inputImageCode, rejectedImage: order.imageInputs }),
-        errorMessage: failureMessage === inputImageCode ? inputImageMessage : failureMessage ?? `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
-      }), node => videoOrderOwner(order, node.data), revision);
-      return { status: order.status, canvas, code: failureMessage === inputImageCode ? inputImageCode : undefined };
-    }
+    if (!buffer && order.status === 'failed' && currentOrder) return restoreOrderFailure(this.store, project, order,
+      failureMessage ?? `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
+      revision, this.setNodeStatus.bind(this), canAccessProject, workflow);
     if (!buffer) return { status: order.status, waitTimedOut: order.waitTimedOut };
     signal?.throwIfAborted();
     const current = await this.store.getCanvas(projectId, canvasId);
@@ -2383,15 +2379,18 @@ export class WorkflowExecutor {
           await checkCurrent();
           const { taskId, workspaceId, status, actualCostUsd } = order;
           job = this.upsertJob({ ...job, videoTask: { taskId, workspaceId, status, actualCostUsd } });
-          const result = await this.restoreVideoOrder(latest, order, revision, controller.signal);
+          const continueAfterFailure = switched && !guarded && !order.compatible;
+          const result = await this.restoreVideoOrder(latest, order, revision, options.canAccessProject,
+            controller.signal, preRegisteredOwned ? { jobId, continueAfterFailure } : undefined);
           if (result.status === 'failed') job = { ...job, videoTask: { taskId, workspaceId, status: 'failed', actualCostUsd: order.actualCostUsd } };
-          if (result.code === inputImageCode) {
-            if (!switched || guarded || order.compatible) {
+          if ('code' in result && result.code === inputImageCode) {
+            if (!continueAfterFailure) {
+              if (result.detached) started = false;
               throw new OpenDesignMediaError('video', 200, inputImageMessage, undefined, undefined, 'poll');
             }
             rejectedImage = order.imageInputs;
           }
-          if (result.status === 'failed' && switched && !guarded && !order.compatible) { // Final: submit the changed settings once.
+          if (result.status === 'failed' && continueAfterFailure) { // Final: submit the changed settings once.
             job = this.upsertJob({ ...job, videoTask: undefined });
             recovering = undefined;
             break recheck;

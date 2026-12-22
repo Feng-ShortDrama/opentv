@@ -1560,7 +1560,7 @@ export async function createServer(
   });
 
   api.post('/projects/:id/video-orders/:orderId/recover', async c => {
-    const result = await executor.recoverVideoOrder(c.req.param('id'), c.req.param('orderId'));
+    const result = await executor.recoverVideoOrder(c.req.param('id'), c.req.param('orderId'), id => canReadProject(c, id));
     return assetResponse(c, result);
   });
 
