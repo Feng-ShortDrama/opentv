@@ -835,7 +835,9 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
     if (errorInfo.syscall === 'spawn' || String(errorInfo.syscall ?? '').startsWith('spawn ')) throw localFailure(new Error('h3.c binary could not be started.'), 'executable');
     throw error;
   }
+  opts.signal?.throwIfAborted();
   await opts.beforeDispatch?.();
+  opts.signal?.throwIfAborted();
 
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-h3c-'));
   try {
@@ -886,6 +888,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
 
     await opts.onProgress?.(`Running h3.c (${width}x${height}, ${frames} frames)...`);
 
+    opts.signal?.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
       const child = spawn(bin, args, { cwd, env: bin === bundledH3 ? bundledMediaEnv() : process.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
       let outputTail = '';
@@ -894,13 +897,8 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
         void stopChild(child);
         reject(new Error('h3.c generation cancelled'));
       };
-      if (opts.signal) {
-        if (opts.signal.aborted) {
-          onAbort();
-          return;
-        }
-        opts.signal.addEventListener('abort', onAbort, { once: true });
-      }
+      if (opts.signal?.aborted) onAbort();
+      else opts.signal?.addEventListener('abort', onAbort, { once: true });
 
       const handleChunk = (chunk: Buffer) => {
         const text = chunk.toString('utf8');

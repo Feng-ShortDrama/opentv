@@ -291,7 +291,9 @@ export async function generateViaH3NcnnCli(
   const { width, height } = computeH3NcnnDimensions(opts.aspectRatio, opts.resolution);
   const frames = Math.min(362, Math.max(24, Math.round((opts.duration ?? 5) * 24)));
   // Check weights before committing a guarded attempt, but fence all input I/O and process work.
+  opts.signal?.throwIfAborted();
   await opts.beforeDispatch?.();
+  opts.signal?.throwIfAborted();
   const binDir = path.dirname(cfg.bin);
   const cwd = binDir && binDir !== '.' && existsSync(binDir) ? binDir : undefined;
 
@@ -358,6 +360,7 @@ export async function generateViaH3NcnnCli(
 
     await opts.onProgress?.(`Running h3-ncnn-vulkan (${workflow}, ${width}x${height}, ${frames} frames)...`);
 
+    opts.signal?.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
       const child = spawn(cfg.bin, args, {
         cwd,
@@ -371,13 +374,8 @@ export async function generateViaH3NcnnCli(
         void stopChild(child);
         reject(new Error('h3-ncnn-vulkan generation cancelled'));
       };
-      if (opts.signal) {
-        if (opts.signal.aborted) {
-          onAbort();
-          return;
-        }
-        opts.signal.addEventListener('abort', onAbort, { once: true });
-      }
+      if (opts.signal?.aborted) onAbort();
+      else opts.signal?.addEventListener('abort', onAbort, { once: true });
 
       const handleChunk = (chunk: Buffer) => {
         const text = chunk.toString('utf8');

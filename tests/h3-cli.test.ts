@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { probeH3cWeights, resolveH3cExecutable } from '../server/providers/h3-cli.ts';
+import { generateLocalVideo } from '../server/providers/local-video.ts';
 
 test('resolveH3cExecutable preserves PATH names and resolves path-bearing names once', () => {
   const root = path.join(os.tmpdir(), 'opentv-h3-cli-root');
@@ -72,3 +73,49 @@ test('h3.c probes preserve unexpected Node errors instead of treating them as mi
   t.after(() => { spawnMock.mock.restore(); syncBuiltinESMExports(); });
   await assert.rejects(probeH3cWeights(bin, modelDir), error => (error as NodeJS.ErrnoException).code === 'ERR_INVALID_ARG_TYPE');
 });
+
+for (const engine of ['h3c', 'h3-ncnn']) {
+  test(engine + ' respects cancellation before dispatch and before launching generation', async t => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'h3-cancel-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    t.mock.method(os, 'homedir', () => home);
+    const bin = path.join(home, 'h3');
+    const models = path.join(home, 'models');
+    await writeFile(bin, 'fixture');
+    for (const name of ['processor/vocab.txt', 'vae/decoder', 'audio_vae/decoder', 'transformer/fl2va/transformer-core']) {
+      const file = path.join(models, name);
+      await mkdir(path.dirname(file), { recursive: true });
+      for (const suffix of name.endsWith('.txt') ? [''] : ['.ncnn.param', '.ncnn.bin']) await writeFile(file + suffix, 'fixture');
+    }
+
+    const key = engine === 'h3c' ? 'h3c' : 'h3ncnn';
+    const notes = `engine=${engine};${key}Bin=${bin};${key}ModelDir=${models}`;
+    const spawn = childProcess.spawn;
+    const mock = t.mock.method(childProcess, 'spawn', (file: string, args: string[], opts: childProcess.SpawnOptions) => {
+      if (file === bin && args.includes('--info')) return spawn(process.execPath, ['-e', 'process.exit(0)'], opts);
+      assert.fail('cancelled generation attempted to launch a process');
+    });
+    syncBuiltinESMExports();
+    t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+
+    for (const [phase, expected] of [
+      ['reservation', []],
+      ['dispatch', ['dispatch']],
+      ['progress', ['dispatch', 'progress']],
+    ] as const) {
+      const controller = new AbortController();
+      const events: string[] = [];
+      const pending = generateLocalVideo({
+        notes, model: 'local/minimax-h3-fl2va', prompt: 'fixture', signal: controller.signal,
+        beforeDispatch: async () => {
+          events.push('dispatch');
+          if (phase === 'dispatch') controller.abort();
+        },
+        onProgress: () => { events.push('progress'); controller.abort(); },
+      });
+      if (phase === 'reservation') controller.abort();
+      await assert.rejects(pending, error => error === controller.signal.reason);
+      assert.deepEqual(events, expected);
+    }
+  });
+}
