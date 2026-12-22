@@ -1,3 +1,9 @@
+import { inputImageCode } from '../../shared/content-policy.ts';
+import { NodeValidationError } from '../../shared/node-validation.ts';
+import { expiredVideoSubmission } from '../../shared/video-order-inputs.ts';
+import { VideoPendingError } from '../providers/errors.ts';
+import type { ProviderGatewayLike } from './executor.ts';
+import type { WorkflowJob } from '../../shared/types.ts';
 import type { AssetRef, NodeTake, VideoOrder } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
@@ -87,4 +93,39 @@ export async function recordVideoOrder(store: ProjectStore, projectId: string, o
     await clearFailedVideoReceipt(project, order);
   }
   emitEvent({ type: 'project:updated', projectId, payload: { project } });
+}
+
+// An attached take and a newly downloaded take share the same delivery path.
+// Only a manual single-node run may replay a submission without a task ID.
+export async function loadVideoResult(store: ProjectStore, projectId: string, order: VideoOrder,
+  recover: NonNullable<ProviderGatewayLike['recoverVideo']>, task: WorkflowJob['videoTask'], manual: boolean, signal?: AbortSignal,
+): Promise<{ attached?: NodeTake; buffer?: Buffer; failureMessage?: string }> {
+  const { canvasId, nodeId } = order;
+  if (order.batch && !order.taskId) {
+    if (task?.taskId && task.workspaceId === order.workspaceId) {
+      order.taskId = task.taskId;
+      delete order.batch.requestBody;
+      await recordVideoOrder(store, projectId, order);
+    } else if (store.mediaBatches && expiredVideoSubmission(order)) {
+      throw new VideoPendingError('', 'needs_reconciliation', { orderId: order.id, nodeId });
+    } else if (!manual || !store.mediaBatches) throw new NodeValidationError('Check the original video submission before retrying.');
+  }
+  if (order.batch && (order.status === 'succeeded' || order.status === 'saved')) {
+    const canvas = await store.getCanvas(projectId, canvasId);
+    const attached = canvas.nodes.find(n => n.id === nodeId)?.data.takeHistory?.find(t => t.id === order.take.id);
+    if (attached?.outputAssets?.length) return { attached };
+    if (order.status === 'saved') throw new NodeValidationError('Check the saved video in project assets.');
+  }
+  let failureMessage: string | undefined;
+  const buffer = await recover(order, async (status, cost, upscaleNeedsReview, message) => {
+    if (upscaleNeedsReview) order.take.upscaleNeedsReview = true;
+    failureMessage = message;
+    if (message === inputImageCode) order.waitTimedOut = undefined;
+    order.status = status;
+    order.actualCostUsd = cost;
+    order.take.costUsd = cost ?? order.take.costUsd;
+    await recordVideoOrder(store, projectId, order);
+    if (status === 'failed' && order.batch && !order.taskId) await clearFailedVideoReceipt(await store.getProject(projectId), order);
+  }, signal);
+  return { buffer, failureMessage };
 }

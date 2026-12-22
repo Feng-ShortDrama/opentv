@@ -2896,7 +2896,7 @@ export class ProviderService {
       const { recoverCompatibleVideo } = await import('./compatible-video.ts');
       return recoverCompatibleVideo(order, provider, this.compatibleVideoTasks, update, signal);
     }
-    return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
+    return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update, signal);
   }
 
   async generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult> {

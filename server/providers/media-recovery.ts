@@ -1,3 +1,4 @@
+import { videoSubmission } from './opendesign-video-options.ts';
 import { hasInputImageMarker, inputImageCode, isInputImageRejection, policyFields } from '../../shared/content-policy.ts';
 import { isUnconfirmedVideoTask, NEEDS_RECONCILIATION } from './media-status.ts';
 import { amrFetch } from './link.ts';
@@ -183,17 +184,21 @@ export async function pollMediaResponse(
   throw new Error(`OpenDesign task poll HTTP ${res.status}`);
 }
 
+// An HTTP error may describe the replay itself, not the original request.
+// A task ID always wins. Only an explicit business refusal can close the order.
 export async function replayVideoRequest(batch: NonNullable<VideoOrder['batch']>, url: string, headers: Record<string, string>,
-  parseConflict: (text: string) => { isUnknownState: boolean; taskId?: string }) {
+  parse: Parameters<typeof videoSubmission>[2], signal?: AbortSignal) {
   const { originalVideoRequest } = await import('../workflows/video-batch.ts');
   const { key, body } = originalVideoRequest(batch);
-  const response = await amrFetch(url, {
-    method: 'POST', body, signal: AbortSignal.timeout(90_000),
-    headers: { ...headers, 'Content-Type': 'application/json', 'Idempotency-Key': key },
-  });
-  if (response.ok) return (await response.json()).task_id;
-  if (response.status === 409) {
-    const conflict = parseConflict(await response.text());
-    if (conflict.isUnknownState) return conflict.taskId;
+  try {
+    const response = await amrFetch(url, {
+      method: 'POST', body, signal: combinedSignal(90_000, signal),
+      headers: { ...headers, 'Content-Type': 'application/json', 'Idempotency-Key': key },
+    });
+    return videoSubmission(await response.text(), response.status, parse);
+  } catch {
+    signal?.throwIfAborted();
+    // A network error or unreadable body is not evidence of rejection.
+    return undefined;
   }
 }

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { VIDEO_REPLAY_WINDOW_MS } from '../../shared/video-order-inputs.ts';
 import type { VideoOrder } from '../../shared/types.ts';
 
 type Scope = Pick<VideoOrder, 'workspaceId' | 'accountHash'>;
@@ -53,7 +54,7 @@ export type VideoBatchItem = ReturnType<ReturnType<typeof videoBatchRun>>;
 
 export function originalVideoRequest(batch: Batch, now = Date.now()) {
   const age = now - batch.firstSubmittedAt;
-  if (!batch.requestBody || digest(batch.requestBody) !== batch.requestFingerprint || !(age >= 0 && age < 86_400_000) ||
+  if (!batch.requestBody || digest(batch.requestBody) !== batch.requestFingerprint || !(age >= 0 && age < VIDEO_REPLAY_WINDOW_MS) ||
       batch.key.length > 128 || batch.key !== batch.id + '-b' + batch.index + '-r' + batch.attempt) {
     throw new Error('Video submission not confirmed. Check the original order before retrying.');
   }

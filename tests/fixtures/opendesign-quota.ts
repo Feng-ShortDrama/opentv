@@ -27,6 +27,7 @@ interface QuotaFixtureOptions {
   mediaBatches?: boolean;
   videoQuota?: number;
   missingAssets?: boolean;
+  noIdentity?: boolean;
   unpricedDownloadFailure?: boolean;
   /** Additional video models in the catalog, with the Magi-2 capabilities. */
   extraVideoModels?: string[];
@@ -271,6 +272,11 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
           status: customFault.status,
           images: body.images,
         });
+        if (customFault.status === 0) return res.destroy();
+        if (customFault.body === undefined) {
+          res.writeHead(customFault.status);
+          return res.end('not-json');
+        }
         return json(customFault.body, customFault.status, customFault.headers);
       }
 
@@ -343,7 +349,7 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
           linkUrl: apiUrl + '/link',
           controlKey,
           runtimeKey,
-          user: { id: 'user-a', email: 'creator@test.local' },
+          user: opts.noIdentity ? undefined : { id: 'user-a', email: 'creator@test.local' },
         },
       },
     }),

@@ -498,7 +498,7 @@ export async function createServer(
     const failure = operationFailure(err);
     if (failure) {
       const { status, ...details } = failure;
-      recordServerError(status, (details as { code?: unknown }).code);
+      if (details.code !== 'media_node_busy') recordServerError(status, details.code);
       return c.json({ error: err.message, ...details }, status);
     }
     if (err instanceof ProjectSchemaError) {

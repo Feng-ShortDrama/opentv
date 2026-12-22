@@ -1,3 +1,4 @@
+import { expiredVideoSubmission } from '../../shared/video-order-inputs.ts';
 import { FailedVideoOrderReplayError } from '../providers/errors.ts';
 import type { ProjectMetadata, VideoOrder } from '../../shared/types.ts';
 
@@ -31,4 +32,19 @@ export function settleVideoOrder(project: ProjectMetadata, order: VideoOrder, de
   if (previous) orders[index] = { ...order, supersededBy: order.supersededBy ?? previous.supersededBy };
   else orders.push(order);
   return deltaUsd;
+}
+
+// Recovery identity and guarded execution state stay on the server.
+export function clientProject(project: ProjectMetadata) {
+  if (!project.videoOrders) return project;
+  return {
+    ...project,
+    videoOrders: project.videoOrders.filter(order => !(order.batch && !order.taskId && order.status === 'failed'))
+      .map(order => expiredVideoSubmission(order) ? { ...order, waitTimedOut: 'needs_reconciliation' as const } : order)
+      .map(({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy, take, compatible }) => ({
+      id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy,
+      take: { modelId: take?.modelId, ...(compatible?.protocol === 'openai-videos' && take?.mode === 'video-to-video' && { mode: take.mode }) },
+      compatible: compatible && { providerId: compatible.providerId, protocol: compatible.protocol },
+    })),
+  };
 }

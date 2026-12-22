@@ -33,6 +33,13 @@ declare module './types.ts' {
   }
 }
 
+export const VIDEO_REPLAY_WINDOW_MS = 86_400_000;
+
+export function expiredVideoSubmission(order: VideoOrder) {
+  return Boolean(order.batch && !order.taskId && order.status === 'pending' &&
+    Date.now() - order.batch.firstSubmittedAt >= VIDEO_REPLAY_WINDOW_MS);
+}
+
 // The order a run checks for this node. A superseded order stays recoverable
 // from Jobs, but runs no longer check it.
 export function outstandingVideoOrder(project: Pick<ProjectMetadata, 'videoOrders'>, canvasId: string, nodeId: string) {
@@ -46,7 +53,7 @@ export function videoOrderOwner(order: VideoOrder, data: CanvasNode['data']) {
   return check?.orderId === order.id ? check.jobId : order.jobId ?? order.id;
 }
 
-type OrderInputs = Pick<VideoOrder, 'compatible' | 'inputKey'> & { take: Pick<VideoOrder['take'], 'modelId' | 'mode'> };
+type OrderInputs = Pick<VideoOrder, 'compatible' | 'inputKey'> & Partial<Pick<VideoOrder, 'taskId' | 'waitTimedOut'>> & { take: Pick<VideoOrder['take'], 'modelId' | 'mode'> };
 
 export function isVideoEditOrder(order?: OrderInputs) {
   return order?.compatible?.protocol === 'openai-videos' && order.take?.mode === 'video-to-video';
@@ -112,6 +119,8 @@ export function videoOrderInputsChanged(
   canvas: CanvasDocument | undefined,
   node: CanvasNode,
 ): boolean {
+  // The client receives a reconciliation hint instead of the private batch.
+  if (order.taskId === '' && order.waitTimedOut === 'needs_reconciliation') return true;
   if (order.compatible && node.data.providerId && node.data.providerId !== order.compatible.providerId) return true;
   if (order.inputKey) return order.inputKey !== videoOrderInputKey(project, canvas, node, isVideoEditOrder(order));
   const current = modelKey(node.data.model);

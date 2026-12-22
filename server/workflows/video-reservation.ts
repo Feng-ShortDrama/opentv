@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { MediaNodeBusyError } from '../providers/errors.ts';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { applyNodeOverrides } from '../../shared/node-validation.ts';
@@ -12,11 +13,7 @@ function location(root: string, canvasId: string, nodeId: string) {
   return path.join(root, '.opentv', 'video-locks', digest(JSON.stringify([canvasId, nodeId])));
 }
 
-export class MediaNodeBusyError extends Error {
-  constructor(cause?: unknown) {
-    super('Media node busy. Check the current run before retrying.', { cause });
-  }
-}
+export { MediaNodeBusyError };
 
 export function needsReservation(node: CanvasNode, required?: string, replacement?: string) {
   if (node.type !== 'video') return false;
@@ -30,7 +27,30 @@ export function needsReservation(node: CanvasNode, required?: string, replacemen
 export function reserveMediaNode(root: string, canvasId: string, nodeId: string) {
   const file = location(root, canvasId, nodeId);
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const guard = new DatabaseSync(file + '.guard');
+  return lockGuard(file + '.guard');
+}
+
+// ProjectStore serializes claims with deletion. Probe and close every handle
+// before removing project.json, including on Windows where open files block rm.
+export function removeIdleVideoGuards(root: string) {
+  const dir = path.join(root, '.opentv', 'video-locks');
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  for (const name of names) {
+    if (!/^[0-9a-f]{64}\.guard$/.test(name)) continue;
+    const file = path.join(dir, name);
+    lockGuard(file)();
+    rmSync(file);
+  }
+}
+
+function lockGuard(file: string) {
+  const guard = new DatabaseSync(path.toNamespacedPath(file));
   try {
     guard.exec('BEGIN IMMEDIATE');
   } catch (error) {

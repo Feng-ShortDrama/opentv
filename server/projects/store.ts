@@ -410,18 +410,7 @@ async function writeNewCanvas(file: string, canvas: CanvasDocument) {
   await writeJsonAtomic(file, canvas);
 }
 
-// Recovery identity and guarded execution state stay on the server.
-export function clientProject(project: ProjectMetadata) {
-  if (!project.videoOrders) return project;
-  return {
-    ...project,
-    videoOrders: project.videoOrders.map(({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy, take, compatible }) => ({
-      id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy,
-      take: { modelId: take?.modelId, ...(compatible?.protocol === 'openai-videos' && take?.mode === 'video-to-video' && { mode: take.mode }) },
-      compatible: compatible && { providerId: compatible.providerId, protocol: compatible.protocol },
-    })),
-  };
-}
+export { clientProject } from './video-order.ts';
 
 export interface UserDataScope {
   accountId: string;
@@ -806,12 +795,20 @@ export class ProjectStore {
     });
   }
 
+  // Hold the project lock only while opening guards, never during a provider wait.
+  async claimVideoNodes(projectId: string, claim: (root: string) => void) {
+    await this.withProjectLock(projectId, async () => claim((await this.getProject(projectId)).rootDir));
+  }
+
   async deleteProject(
     projectId: string,
     opts: { deleteFiles?: boolean } = {},
   ): Promise<void> {
     await this.withProjectLock(projectId, async () => {
       const project = await this.getProject(projectId);
+      if (!project.linkedExternal || opts.deleteFiles) {
+        (await import('../workflows/video-reservation.ts')).removeIdleVideoGuards(project.rootDir);
+      }
       await this.updateLinkedRecords(project.id);
       if (!project.linkedExternal || opts.deleteFiles) {
         // Make the project unresolvable before recursive removal reaches the

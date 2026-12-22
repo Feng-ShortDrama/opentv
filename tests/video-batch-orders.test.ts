@@ -162,6 +162,9 @@ test('rejected platform edit replacement rotates its key without consuming confi
   state.faultHandler = () => ({ status: 422, body: { error: 'rejected' } });
   await assert.rejects(confirm);
   assert.equal((await orders())[0].supersededBy, undefined);
+  const visible = clientProject(await store.getProject(args[0])).videoOrders!;
+  assert.equal(visible.at(-1)?.id, 'original');
+  assert.equal(visible.at(-1)?.status, 'pending');
   state.faultHandler = undefined;
   const { job } = await confirm();
   const [old, failed, accepted] = await orders();
