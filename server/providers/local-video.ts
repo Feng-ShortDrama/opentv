@@ -2,6 +2,7 @@ import { probeH3cWeights, readH3Output, resolveH3cExecutable } from './h3-cli.ts
 import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './local-image.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
 import { BRAND } from '../../shared/brand.ts';
+import { comfySystemStats, localModelCount } from './local-probe.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
@@ -271,15 +272,11 @@ export async function testLocalVideoConnection(
           latencyMs: Date.now() - startedAt,
         };
       }
-      const json = (await res.json().catch(() => null)) as { data?: unknown[] } | null;
-      const remoteCount = Array.isArray(json?.data) ? json.data.length : undefined;
+      const remoteCount = await localModelCount(res);
       return {
         ok: true,
-        message:
-          remoteCount !== undefined
-            ? `Connected to SGLang local video server (${remoteCount} server models)`
-            : 'Connected to SGLang local video server',
-        modelCount: Math.max(modelCount, remoteCount ?? 0),
+        message: `Connected to SGLang local video server (${remoteCount} server models)`,
+        modelCount: Math.max(modelCount, remoteCount),
         latencyMs: Date.now() - startedAt,
       };
     }
@@ -297,12 +294,7 @@ export async function testLocalVideoConnection(
         latencyMs: Date.now() - startedAt,
       };
     }
-    const stats = (await res.json().catch(() => null)) as {
-      system?: { comfyui_version?: string };
-      devices?: Array<{ name?: string }>;
-    } | null;
-    const device = stats?.devices?.[0]?.name;
-    const ver = stats?.system?.comfyui_version;
+    const { version: ver, device } = await comfySystemStats(res);
     const meta = [ver ? `v${ver}` : null, device || null].filter(Boolean).join(' · ');
     return {
       ok: true,

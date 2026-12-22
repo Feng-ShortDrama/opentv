@@ -1,4 +1,5 @@
 import { localImageFetch } from './local-image.ts';
+import { localModelCount } from './local-probe.ts';
 import { localResponseError } from './local-diagnostics.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ProviderConfig, ProviderTestResult } from '../../shared/types.ts';
@@ -254,25 +255,21 @@ export async function testTelaConnection(
           return null;
         })) as TelaHealthResponse | null)
       : null;
-    const modelsJson = (await modelsRes.json().catch(() => {
-      // fail-open: /v1/models succeeded with 200; treat unreadable body as unknown count
-      return null;
-    })) as TelaModelsResponse | null;
-    const remoteCount = Array.isArray(modelsJson?.data) ? modelsJson.data.length : undefined;
+    const remoteCount = await localModelCount(modelsRes);
     const version = healthJson?.version || healthJson?.tela_version;
     const gpu = healthJson?.gpu || healthJson?.device;
     const meta = [
       version ? (version.startsWith('v') ? version : `v${version}`) : null,
       gpu || null,
-      remoteCount !== undefined ? `${remoteCount} checkpoints` : null,
+      `${remoteCount} checkpoints`,
     ]
       .filter(Boolean)
       .join(' · ');
 
     return {
       ok: true,
-      message: meta ? `Connected to Tela server (${meta})` : 'Connected to Tela server',
-      modelCount: Math.max(modelCount, remoteCount ?? 0),
+      message: `Connected to Tela server (${meta})`,
+      modelCount: Math.max(modelCount, remoteCount),
       latencyMs: Date.now() - startedAt,
     };
   } catch (err) {
