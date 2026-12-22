@@ -1267,9 +1267,9 @@ function createAppStore(
   const { hasUnsavedChanges } = canvasSaves;
   let pendingAccountChange: Promise<unknown> | undefined;
   let changeSequence = 0;
-  function notifyAccountChange(key = ACCOUNT_CHANGE_KEY) {
+  function notifyAccountChange(key = ACCOUNT_CHANGE_KEY, phase = 'updated') {
     if (capabilities !== standalone || signal.aborted) return;
-    try { localStorage.setItem(key, `${clientSaveId}:${++changeSequence}`); } catch { return; }
+    try { localStorage.setItem(key, `${phase}:${clientSaveId}:${++changeSequence}`); } catch { return; }
   }
 
   function changingAccount<T>(request: Promise<T>) {
@@ -3796,6 +3796,7 @@ function createAppStore(
     if (!result.ok) return null;
     const { accountStatus, billing } = result.data;
     const changed = accountAccessChanged(get().accountStatus, accountStatus);
+    if (opts?.fromOtherTab && get().accountStatus?.loginId !== accountStatus.loginId) stopLoginPoll?.();
     set(state => ({
       ...accountUpdate(state, accountStatus),
       billing: summary === billingVersion ? billing : state.billing,
@@ -3897,6 +3898,7 @@ function createAppStore(
     const version = ++accountRequest;
     if (localLogin) {
       lastLoginHook = hookId;
+      notifyAccountChange(LOGIN_CHANGE_KEY, 'starting');
       set({ loginNotice: 'starting', loginIncomplete: false });
     }
     const result = await changingAccount(capabilities.auth.login(

@@ -31,7 +31,7 @@ import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/path
 import { useDocumentMeta } from '../seo/useDocumentMeta';
 import { BillingNotice } from '../components/common/BillingNotice';
 import { markCanvasPendingTemplateLayout } from '../components/canvas/useTemplateAutoLayout';
-import { LOGIN_CHANGE_KEY } from '../store/login-poll';
+import { LOGIN_CHANGE_KEY, loginInProgress } from '../store/login-poll';
 import { ACCOUNT_CHANGE_KEY, confirmCanvasLeave, isCanvasDraftChecking, useAppStore, type HomeTab } from '../store/useAppStore';
 import { useRuntimeConfig } from '../store/useRuntimeConfig';
 import { useI18n } from '../store/useI18n';
@@ -348,16 +348,42 @@ export function RootLayout() {
       if (document.visibilityState === 'hidden') return;
       scheduled = window.setTimeout(() => void syncAccountOnReturn(), 30);
     };
+    let remoteStart: number | undefined;
+    const reconcile = async () => {
+      const pending = remoteStart;
+      await useAppStore.getState().refreshAccount(true, { skipModels: true, fromOtherTab: true });
+      if (pending === undefined || pending !== remoteStart) return;
+      remoteStart = undefined;
+      const state = useAppStore.getState();
+      if (state.loginNotice === 'starting' && !state.accountStatus?.signedIn) {
+        useAppStore.setState({ loginNotice: 'network_error', loginIncomplete: true });
+      }
+    };
     const onStorage = (event: StorageEvent) => {
       if (event.key !== ACCOUNT_CHANGE_KEY && event.key !== LOGIN_CHANGE_KEY) return;
       window.clearTimeout(scheduled);
-      void syncAccountOnReturn(true);
+      if (event.key === ACCOUNT_CHANGE_KEY && remoteStart === undefined) {
+        void syncAccountOnReturn(true);
+        return;
+      }
+      if (event.newValue?.startsWith('starting:')) {
+        const state = useAppStore.getState();
+        if (state.accountStatus?.signedIn || loginInProgress(state)) return;
+        useAppStore.setState({ loginNotice: 'starting', loginIncomplete: false });
+        // The initiating tab can close before it announces the login response.
+        remoteStart = window.setTimeout(() => void reconcile(), 2500);
+        return;
+      }
+      window.clearTimeout(remoteStart);
+      void reconcile();
     };
     window.addEventListener('focus', onFocusOrVisible);
     if (!hosted) window.addEventListener('storage', onStorage);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       window.clearTimeout(scheduled);
+      window.clearTimeout(remoteStart);
+      remoteStart = undefined;
       window.removeEventListener('focus', onFocusOrVisible);
       window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
