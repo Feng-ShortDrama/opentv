@@ -28,7 +28,7 @@ import { checkFrameChoice, frameReason, frameSnapshot, type FrameChoice, type Qu
 import { ProductionAccountError, productionScope } from './production-scope';
 import { remakeApi, remakeErrorMessage } from '../../api/remake';
 import { ElapsedTime, sourceClock } from './ElapsedTime';
-import { currentObservation, directVideoNotice, reviewNotice, revisionFromIssue, seekFilm, supportsRevision } from './film-review';
+import { currentObservation, directVideoNotice, hasRevisionFrame, reviewNotice, revisionFromIssue, seekFilm, supportsRevision } from './film-review';
 import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
 import { unchangedRejectedImage } from '@shared/rejected-image';
@@ -56,7 +56,8 @@ interface AdaptProductionStageProps {
 const issueKind = { picture: '画面', motion: '动作', sound: '声音', story: '剧情' };
 const isNodeContentSafety = (text: string) => isContentSafetyError(text) || /safety|风控|违规/i.test(text);
 function needsRevision(node?: CanvasNode) {
-  return node?.data.status === 'error' && isNodeContentSafety(node.data.errorMessage || '');
+  return node?.data.status === 'error' &&
+    (node.data.errorCode === 'input_image_rejected' || isNodeContentSafety(node.data.errorMessage || ''));
 }
 export function humanizeNodeError(raw?: string): string {
   if (!raw) return '这一镜生成未成功，可直接点下方按钮重试。';
@@ -251,7 +252,9 @@ export function AdaptProductionStage({
       const result = await api.recoverVideoOrder(workflow.projectId, orderId);
       await refreshCanvas();
       if (result.status === 'failed') {
-        if (mountedRef.current) setStageError('云端确认原订单未完成，可重新拍摄这一镜。');
+        if (mountedRef.current) setStageError(result.code === 'input_image_rejected'
+          ? inputImageNotice[useAppStore.getState().locale]
+          : '云端确认原订单未完成，可重新拍摄这一镜。');
         return;
       }
       if (result.status !== 'saved') {
@@ -315,13 +318,10 @@ export function AdaptProductionStage({
   const canRevise = (num: number) => {
     const card = shotCards[num - 1];
     const script = nodeMap.get('adapt-script')?.data.scriptShots?.find(s => s.index === num && s.videoNodeId === card?.vidNode?.id);
-    const frame = card?.imgNode?.data;
-    const image = frame?.outputAssets?.[0];
-    const hasFrame = script?.imageNodeId === card?.imgNode?.id && frame?.status === 'completed' &&
-      !frame.stale && image?.kind === 'image' && !image.sourceProjectId;
+    if (card?.vidNode && unchangedRejectedImage(canvas, card.vidNode)) return false;
     return Boolean(analysisId && workflow.runId && canvas && card && !card.held && !card.redrawn &&
       script && (script.dialogue ?? '').trim() === card.shot.dialogue.trim() &&
-      supportsRevision(num, direct, card.vidNode?.data, canvas.edges, hasFrame));
+      supportsRevision(num, direct, card.vidNode?.data, canvas.edges, hasRevisionFrame(script, card.imgNode)));
   };
   const failedPrep = prepNodes.find(n => n.data.status === 'error');
   const pendingCheck = shotCards.find(c => c.held || c.redrawn);

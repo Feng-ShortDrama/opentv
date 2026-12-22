@@ -1,4 +1,5 @@
-import type { AdaptProductionSettings, CanvasEdge, CanvasNodeData } from '../../../../shared/types.ts';
+import { isInputImageRejection } from '../../../../shared/content-policy.ts';
+import type { AdaptProductionSettings, CanvasEdge, CanvasNode, CanvasNodeData, ScriptShot } from '../../../../shared/types.ts';
 
 export const directVideoNotice = '纯文生视频不使用参考图，会跳过首帧检查。跨段的人物外观和动作可能不连贯。';
 
@@ -13,9 +14,17 @@ export function reviewNotice(settings: AdaptProductionSettings) {
     : '不会自动重拍。');
 }
 
+export function hasRevisionFrame(script?: ScriptShot, frame?: CanvasNode) {
+  const image = frame?.data.outputAssets?.[0];
+  return script?.imageNodeId === frame?.id && frame?.data.status === 'completed' &&
+    !frame.data.stale && image?.kind === 'image' && !image.sourceProjectId;
+}
+
 export function supportsRevision(number: number, direct: boolean,
-  data: Pick<CanvasNodeData, 'inputAssets' | 'mode'> | undefined, edges: CanvasEdge[], hasFrame: boolean) {
+  data: Pick<CanvasNodeData, 'inputAssets' | 'mode' | 'errorCode' | 'errorMessage'> | undefined, edges: CanvasEdge[], hasFrame: boolean) {
   if (!data || data.inputAssets?.length) return false;
+  // Director adjustments only rewrite the prompt. A rejected frame must change first.
+  if (data.errorCode === 'input_image_rejected' || isInputImageRejection(data.errorMessage ?? '')) return false;
   const inputs = edges.filter(e => e.target === 'adapt-shot-' + number + '-vid');
   return direct ? data.mode === 'text-to-video' && !inputs.length :
     hasFrame && (!data.mode || ['image-to-video', 'first-frame'].includes(data.mode)) &&

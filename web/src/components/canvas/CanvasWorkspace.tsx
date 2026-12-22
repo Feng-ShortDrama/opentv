@@ -581,16 +581,16 @@ const CanvasInner: React.FC = () => {
 
   const workflowDisabledReasonFor = useCallback(
     (targetIds?: string[]): string | undefined => {
-      const nodes = canvas?.nodes ?? [];
-      const targets = targetIds?.length
-        ? nodes.filter((n) => targetIds.includes(n.id))
-        : nodes;
+      if (!canvas) return undefined;
+      const targets = canvas.nodes.filter(node =>
+        (!targetIds?.length || targetIds.includes(node.id)) && !isWorkflowSource(canvas, node),
+      );
+      const plannedNodeIds = new Set(targets.map(node => node.id));
       for (const target of targets) {
-        if (canvas && isWorkflowSource(canvas, target)) continue;
-        const availability = evaluateNodeAvailability(target);
+        const availability = evaluateNodeAvailability(target, plannedNodeIds);
         if (!availability.ready) return `${target.data.label || target.id} · ${availability.reason}`;
       }
-      if (canvas && canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0 && targets.length > 0) {
+      if (canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0 && targets.length > 0) {
         const wfIssue = validateCanvasWorkflowInputs(
           canvas,
           targetIds,

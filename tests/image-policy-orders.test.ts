@@ -3,6 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { eventBus } from '../server/events.ts';
 import { toAssetRef } from '../server/projects/asset-paths.ts';
 import { unchangedRejectedImage } from '../shared/rejected-image.ts';
+import { classifyTrackingError } from '../shared/tracking-config.ts';
 import type { CanvasDocument } from '../shared/types.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
 import { makeValidPng } from './fixtures/media.ts';
@@ -146,3 +147,18 @@ test('ambiguous poll diagnostics cannot close the order or permit a second charg
   assert.equal((await order()).status, 'pending');
   assert.equal(state.videoAttempts.length, 1);
 });
+
+for (const status of [400, 422]) {
+  test('unconfirmed HTTP ' + status + ' poll diagnostics stay generic and private', async t => {
+    const { state, run, order } = await shot(t);
+    const message = 'OpenDesign task poll HTTP ' + status;
+    state.pollFailure = { status, body: { error: 'invalid_request', message: 'Check moderation configuration for private.png' } };
+    await assert.rejects(run, error => {
+      assert.ok(error instanceof Error);
+      assert.deepEqual({ message: error.message, category: classifyTrackingError(error) },
+        { message, category: classifyTrackingError(new Error(message)) });
+      return true;
+    });
+    assert.equal((await order()).status, 'pending');
+  });
+}

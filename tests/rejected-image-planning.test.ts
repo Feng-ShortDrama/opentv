@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { imageInputKey } from '../shared/rejected-image.ts';
+import { imageInputKey, unchangedRejectedImage } from '../shared/rejected-image.ts';
 import type { CanvasDocument, CanvasNode, StoryEntity } from '../shared/types.ts';
 import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nodeModelAvailability.ts';
 
@@ -35,3 +35,14 @@ for (const locked of [false, true]) {
     assert.equal(availability(node.id, frame.id).ready, true);
   });
 }
+
+test('a rejected input stays blocked across Windows and POSIX path separators', () => {
+  const frame = { id: 'ref', kind: 'image' as const, name: 'frame', relativePath: 'assets\\frame.png', createdAt: '' };
+  const shot: CanvasNode = {
+    id: 'shot', type: 'video', position: { x: 0, y: 0 },
+    data: { label: 'Shot', nodeType: 'video', status: 'error', mode: 'image-to-video', inputAssets: [frame] },
+  };
+  shot.data.rejectedImage = { key: imageInputKey(undefined, shot) };
+  frame.relativePath = 'assets/frame.png';
+  assert.ok(unchangedRejectedImage(undefined, shot));
+});

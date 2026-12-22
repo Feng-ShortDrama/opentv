@@ -37,10 +37,11 @@ export function useNodeAvailabilityEvaluator(forExecution = false) {
       undefined,
       { native: true, hostDefaults: standalone ? undefined : modelDefaults },
     );
-    return (node: CanvasNode): NodeModelAvailability =>
+    return (node: CanvasNode, plannedNodeIds?: ReadonlySet<string>): NodeModelAvailability =>
       evaluateCanvasNodeAvailability({
         forExecution, locale,
         canvas,
+        plannedNodeIds,
         projectAspectRatio, entities,
         preferredModelId: node.type === 'image' || node.type === 'audio' || node.type === 'video' ? defaults?.[node.type] : undefined,
         node,

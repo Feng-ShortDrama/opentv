@@ -18,7 +18,10 @@ export function imageInputKey(
 ) {
   const images = collectConsumedNodeMediaRefs(canvas ?? undefined, node, { entities, plannedUpstreamNodeIds })
     .filter(ref => ref.kind === 'image')
-    .map(ref => JSON.stringify([ref.sourceProjectId, ref.relativePath]));
+    .map(ref => {
+      const relativePath = ref.relativePath.trim().replaceAll('\\', '/').replace(/^\/+/, '');
+      return JSON.stringify([ref.sourceProjectId, relativePath]);
+    });
   return JSON.stringify([...new Set(images)].sort());
 }
 

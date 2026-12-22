@@ -2727,9 +2727,10 @@ async function pollOpenDesignTask(
       if ([400, 401, 402, 403, 422].includes(res.status)) {
         const errText = await res.text().catch(() => '');
         const error = new OpenDesignMediaError(modality, res.status, errText, workspaceId, undefined, 'poll');
-        if (confirmedPollRejection(res.status, errText)) await onFailed?.();
+        const confirmed = confirmedPollRejection(res.status, errText);
+        if (confirmed) await onFailed?.();
         else if (error.code) throw new Error(`OpenDesign task poll HTTP ${res.status}`);
-        if (error.policyCategory || ![400, 422].includes(res.status)) throw error;
+        if (confirmed || ![400, 422].includes(res.status)) throw error;
       }
       if (res.status === 409) {
         const bodyText = await res.text().catch(() => '');
