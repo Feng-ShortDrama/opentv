@@ -176,9 +176,14 @@ for (const route of ['node', 'list', 'retry', 'workflow']) test('failed batch ch
   if (route === 'retry') await assert.rejects(studio.executor.runNode(...ids, 'clip'), /failed/);
   else if (route === 'workflow') await run({ all: true });
   else {
-    const response = page.waitForResponse(res => res.url().endsWith('/recover'));
-    await page.click(route === 'node' ? '[data-testid="check-video-task"]' : '.otv-failure-list button:last-child');
-    assert.ok((await response).ok());
+    const selector = route === 'node' ? '[data-testid="check-video-task"]' : '.otv-failure-list button:nth-of-type(2)';
+    await page.waitForSelector(selector + ':enabled', { visible: true });
+    // The saved video's dimensions can move the button during the initial canvas fit.
+    const [response] = await Promise.all([
+      page.waitForResponse(res => res.url().endsWith('/recover')),
+      page.$eval(selector, el => (el as HTMLButtonElement).click()),
+    ]);
+    assert.ok(response.ok());
   }
   await page.waitForSelector('.otv-node-error-strip');
   assert.equal(submissions, 2);
