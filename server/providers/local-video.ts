@@ -4,7 +4,7 @@ import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './loc
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { comfySystemStats, localModelCount } from './local-probe.ts';
-import { readInlineVideo, readLocalVideoDownload } from './local-video-output.ts';
+import { readLocalVideoDownload, readVideoItems } from './local-video-output.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
@@ -706,23 +706,23 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
   const extractDirectOutput = async (
     body: typeof job,
   ): Promise<LocalMediaOutput[] | null> => {
-    if (Array.isArray(body.data) && body.data.length > 0) {
+    const videos = readVideoItems(body.data);
+    if (videos.length) {
       const outs: LocalMediaOutput[] = [];
-      for (const item of body.data) {
-        const inline = readInlineVideo(item, body.data.length);
-        if (inline) {
-          outs.push(inline);
-        } else if (item.url) {
-          const resolvedUrl = new URL(item.url, `${baseUrl}/`).toString();
+      for (const video of videos) {
+        if (typeof video === 'string') {
+          const resolvedUrl = new URL(video, `${baseUrl}/`).toString();
           const dl = await fetch(resolvedUrl, {
             headers: buildAuthHeaders(opts.apiKey),
             signal: withTimeout(opts.signal, 120_000),
           });
           if (!dl.ok) throw localResponseError(dl.status, `Failed to download SGLang video (${dl.status})`, 'output');
           outs.push(await readLocalVideoDownload(dl, resolvedUrl));
+        } else {
+          outs.push(video);
         }
       }
-      if (outs.length > 0) return outs;
+      return outs;
     }
 
     const singleUrl = body.url || body.video_url || body.output_url || body.outputs?.[0];

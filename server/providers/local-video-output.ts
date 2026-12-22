@@ -1,19 +1,29 @@
 import { localFailure } from './local-diagnostics.ts';
 
-// Validate each result before the caller can save a batch or delete the remote job.
+function emptyVideoError() {
+  const error = Object.assign(new Error('Local H3 returned an empty video file.'), { code: 'LOCAL_OUTPUT_INVALID' });
+  return localFailure(error, 'output');
+}
+
 export function requireVideoBytes(buffer: Buffer) {
-  if (!buffer.length) {
-    const error = Object.assign(new Error('Local H3 returned an empty video file.'), { code: 'LOCAL_OUTPUT_INVALID' });
-    throw localFailure(error, 'output');
-  }
+  if (!buffer.length) throw emptyVideoError();
   return buffer;
 }
 
-export function readInlineVideo({ b64_json, url }: { b64_json?: string; url?: string }, itemCount: number) {
-  // A lone placeholder can fall through to the response URL or job content.
-  // In a batch, each empty slot needs its own URL to preserve output order.
-  if (typeof b64_json !== 'string' || (!b64_json && (url || itemCount === 1))) return;
-  return { buffer: requireVideoBytes(Buffer.from(b64_json, 'base64')), mimeType: 'video/mp4' };
+export function readVideoItems(data?: Array<{ b64_json?: string; url?: string } | null>) {
+  const items: Array<string | { buffer: Buffer; mimeType: string }> = [];
+  if (!Array.isArray(data)) return items;
+  for (const item of data) {
+    if (typeof item?.b64_json === 'string' && item.b64_json) {
+      items.push({ buffer: requireVideoBytes(Buffer.from(item.b64_json, 'base64')), mimeType: 'video/mp4' });
+    } else if (typeof item?.url === 'string' && item.url.trim()) {
+      items.push(item.url);
+    }
+  }
+  // All placeholders can still be waiting for polling or a separate download.
+  // Once a result is present, skipping any slot would shift later files.
+  if (items.length && items.length !== data.length) throw emptyVideoError();
+  return items;
 }
 
 export async function readLocalVideoDownload(response: Response, sourceUrl: string) {

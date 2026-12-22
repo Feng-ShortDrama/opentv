@@ -3,7 +3,7 @@ import { localModelCount } from './local-probe.ts';
 import { localResponseError } from './local-diagnostics.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ProviderConfig, ProviderTestResult } from '../../shared/types.ts';
-import { readInlineVideo, readLocalVideoDownload } from './local-video-output.ts';
+import { readLocalVideoDownload, readVideoItems } from './local-video-output.ts';
 import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
 
 export const DEFAULT_TELA_URL = 'http://127.0.0.1:8765';
@@ -338,23 +338,23 @@ export async function generateViaTelaVideo(
   const jobId = job.id;
 
   const extractDirectOutput = async (body: TelaVideoJobResponse): Promise<TelaMediaOutput[] | null> => {
-    if (Array.isArray(body.data) && body.data.length > 0) {
+    const videos = readVideoItems(body.data);
+    if (videos.length) {
       const outs: TelaMediaOutput[] = [];
-      for (const item of body.data) {
-        const inline = readInlineVideo(item, body.data.length);
-        if (inline) {
-          outs.push(inline);
-        } else if (item.url) {
-          const resolvedUrl = new URL(item.url, `${rootUrl}/`).toString();
+      for (const video of videos) {
+        if (typeof video === 'string') {
+          const resolvedUrl = new URL(video, `${rootUrl}/`).toString();
           const dl = await fetch(resolvedUrl, {
             headers: buildHeaders(opts.apiKey),
             signal: withTimeout(opts.signal, 120_000),
           });
           if (!dl.ok) throw localResponseError(dl.status, `Failed to download Tela video (${dl.status})`, 'output');
           outs.push(await readLocalVideoDownload(dl, resolvedUrl));
+        } else {
+          outs.push(video);
         }
       }
-      if (outs.length > 0) return outs;
+      return outs;
     }
     const singleUrl = body.url || body.video_url || body.output_url || body.outputs?.[0];
     if (singleUrl) {
