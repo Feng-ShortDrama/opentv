@@ -64,3 +64,36 @@ test('HTTP uses the active UI language and headless callers read the current set
   await writeFile(configPath, JSON.stringify({ settings: { locale: 'ko-KR' } }));
   assert.equal((await projectStore.createCanvas(project.id)).name, '캔버스 2');
 });
+
+test('HTTP defaults for unnamed projects and standalone canvas copies use the request locale', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'http-language-'));
+  const configPath = join(root, 'config.json');
+  await writeFile(configPath, JSON.stringify({ settings: { locale: 'ja-JP' } }));
+  const server = await createServer({
+    configPath, templatesPath: join(root, 'templates.json'), projectsDir: join(root, 'projects'),
+    enableWatcher: false, writeRuntimeState: false, prismCatalog: { env: 'off' },
+  });
+  t.after(async () => {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const post = async (path: string, body: { locale?: string; name?: string }) => {
+    const response = await server.app.request(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 201);
+    return response.json();
+  };
+  for (const [locale, name, title, suffix] of [
+    ['en-US', '', 'Untitled Project', 'Copy'],
+    ['zh-CN', undefined, '未命名创作项目', '副本'],
+    ['ko-KR', '   ', '제목 없는 프로젝트', '복사본'],
+    [undefined, undefined, '無題のプロジェクト', 'コピー'],
+  ]) {
+    const { project, canvas } = await post('/api/projects', { locale, name });
+    assert.equal(project.name, title);
+    const duplicate = `/api/projects/${project.id}/canvases/${canvas.id}/duplicate`;
+    assert.equal((await post(duplicate, { locale })).canvas.name, canvas.name + ' ' + suffix);
+    assert.equal((await post(duplicate, { locale, name: 'Custom' })).canvas.name, 'Custom');
+  }
+});

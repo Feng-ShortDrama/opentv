@@ -704,7 +704,7 @@ export async function createServer(
         })
       : await store.createProject({
           locale: names.locale,
-          id: body.id, name: body.name || '未命名创作项目', kind: body.kind,
+          id: body.id, name: body.name || names.project, kind: body.kind,
           aspectRatio: body.aspectRatio, description: body.description, tags: body.tags,
         });
 
@@ -1142,8 +1142,8 @@ export async function createServer(
   api.post('/projects/:id/canvases/:cid/duplicate', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
-    const body = (await c.req.json().catch(() => ({}))) as { name?: string };
-    const canvas = await store.duplicateCanvas(projectId, canvasId, body.name);
+    const body = (await c.req.json().catch(() => ({}))) as { name?: string; locale?: string };
+    const canvas = await store.duplicateCanvas(projectId, canvasId, body.name, body.locale);
     emitEvent({
       type: 'canvas:updated',
       projectId,
