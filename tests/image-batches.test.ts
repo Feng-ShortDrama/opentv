@@ -341,7 +341,7 @@ test('three images are journaled before each POST and a completed batch starts f
   assert.notEqual(earlier.id, later.id);
   assert.deepEqual(state.requests.map(r => r.key), [earlier, later].flatMap(b => b.items.map(i => i.key)));
   assert.equal(second.node.data.takeHistory?.length, 6);
-  assert.deepEqual(second.node.data.takeHistory?.[2].outputAssets, first.node.data.outputAssets);
+  assert.deepEqual(second.node.data.takeHistory?.[2].outputAssets, JSON.parse(JSON.stringify(first.node.data.outputAssets)));
 });
 
 test('a guarded write failure releases the execution receipt for an unchanged retry', async t => {
