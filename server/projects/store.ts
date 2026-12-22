@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import { FailedVideoOrderReplayError } from '../providers/errors.ts';
+import { settleVideoOrder } from './video-order.ts';
 import { FileCache } from '../file-cache.ts';
 import { pipeline } from 'node:stream/promises';
 import { commitImportedAsset } from './import-cancellation.ts';
@@ -485,10 +485,13 @@ export class ProjectStore {
     return (await import('./default-names.ts')).creationNames(locale, this.settingsLocale);
   }
 
-  constructor(projectsRoot?: string, options: { hosted?: boolean; settingsLocale?: () => Promise<string | undefined> } = {}) {
+  readonly mediaBatches: boolean;
+
+  constructor(projectsRoot?: string, options: { hosted?: boolean; settingsLocale?: () => Promise<string | undefined> } = {}, env: NodeJS.ProcessEnv = process.env) {
+    this.mediaBatches = env.OPENTV_MEDIA_BATCHES === '1';
     this.settingsLocale = options.settingsLocale;
     this.hosted = options.hosted ?? false;
-    this.projectsRoot = path.resolve(projectsRoot ?? process.env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'));
+    this.projectsRoot = path.resolve(projectsRoot ?? env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'));
   }
 
   // The server and standalone MCP share files but have independent queues.
@@ -791,18 +794,9 @@ export class ProjectStore {
     return this.withProjectLock(projectId, async () => {
       const project = await this.getProject(projectId);
       if (order) {
-        const orders = (project.videoOrders ??= []);
-        const index = orders.findIndex(o => o.taskId === order.taskId && o.accountHash === order.accountHash
-          && o.workspaceId === order.workspaceId);
-        const previous = orders[index];
-        if (previous && previous.id !== order.id) {
-          const Conflict = previous.compatible && previous.status === 'failed' ? FailedVideoOrderReplayError : Error;
-          throw new Conflict('Video order already recorded / 视频订单已记录');
-        }
-        if (previous?.status === 'saved' || previous?.status === 'failed' || (previous?.status === 'succeeded' && order.status === 'pending')) return project;
-        if (previous?.status === 'succeeded' || order.status !== 'succeeded') deltaUsd = 0;
-        if (previous) orders[index] = { ...order, supersededBy: order.supersededBy ?? previous.supersededBy };
-        else orders.push(order);
+        const cost = settleVideoOrder(project, order, deltaUsd, 'Video order already recorded / 视频订单已记录');
+        if (cost === undefined) return project;
+        deltaUsd = cost;
       }
       project.totalCostUsd = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(6));
       project.updatedAt = new Date().toISOString();

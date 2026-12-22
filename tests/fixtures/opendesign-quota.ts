@@ -24,6 +24,7 @@ interface MockVideoAttempt {
 }
 
 interface QuotaFixtureOptions {
+  mediaBatches?: boolean;
   videoQuota?: number;
   missingAssets?: boolean;
   unpricedDownloadFailure?: boolean;
@@ -45,6 +46,8 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
   let taskSeq = 0;
 
   const state = {
+    workspace: 'ws_team',
+    requests: [] as { method: string; url: string; body: string; key?: string; workspace?: string; contentType?: string }[],
     videoQuota: opts.videoQuota ?? 1,
     activeVideoTasks: new Set<string>(),
     completedVideoTasks: new Set<string>(),
@@ -121,7 +124,7 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
       return json({
         items: [
           {
-            workspaceId: 'ws_team',
+            workspaceId: state.workspace,
             workspaceName: 'Nexu Studio',
             workspaceType: 'team',
             role: 'owner',
@@ -134,12 +137,12 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
       });
     }
 
-    if (url === '/api/v1/workspaces/ws_team/billing/snapshot') {
+    if (url === '/api/v1/workspaces/' + state.workspace + '/billing/snapshot') {
       if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
       return json({
         schemaVersion: 1,
         billingMode: 'shared',
-        workspaceId: 'ws_team',
+        workspaceId: state.workspace,
         billing: { billingState: 'active', planId: 'plus' },
         plan: { tier: 'plus', interval: 'monthly', status: 'active' },
         wallet: { balanceUsd: '371.04' },
@@ -245,6 +248,7 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
       if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
       let raw = '';
       for await (const chunk of req) raw += chunk;
+      state.requests.push({ method: req.method, url, body: raw, key: idempotencyKey, workspace: wsHeader, contentType: req.headers['content-type'] });
       const body = JSON.parse(raw) as {
         model?: string;
         prompt?: string;
@@ -345,7 +349,9 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
     }),
   );
 
+  const enabled = opts.mediaBatches ?? runtime.mediaBatches;
   runtime.setEnvironment({
+    ...(enabled && { OPENTV_MEDIA_BATCHES: '1' }),
     HOME: home,
     PATH: '',
     AMR_HOME: amr,
@@ -360,6 +366,7 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
     enableWatcher: false,
   });
   runtime.trackStudio(studio);
+  assert.equal(studio.store.mediaBatches, enabled);
   await studio.providers.getAccountStatus(true);
 
   const createVideoNode = (

@@ -182,3 +182,18 @@ export async function pollMediaResponse(
   }
   throw new Error(`OpenDesign task poll HTTP ${res.status}`);
 }
+
+export async function replayVideoRequest(batch: NonNullable<VideoOrder['batch']>, url: string, headers: Record<string, string>,
+  parseConflict: (text: string) => { isUnknownState: boolean; taskId?: string }) {
+  const { originalVideoRequest } = await import('../workflows/video-batch.ts');
+  const { key, body } = originalVideoRequest(batch);
+  const response = await amrFetch(url, {
+    method: 'POST', body, signal: AbortSignal.timeout(90_000),
+    headers: { ...headers, 'Content-Type': 'application/json', 'Idempotency-Key': key },
+  });
+  if (response.ok) return (await response.json()).task_id;
+  if (response.status === 409) {
+    const conflict = parseConflict(await response.text());
+    if (conflict.isUnknownState) return conflict.taskId;
+  }
+}

@@ -16,6 +16,19 @@ declare module './types.ts' {
      * This order stays recoverable, but runs no longer check it and its video
      * does not replace the newer result. */
     supersededBy?: string;
+    batch?: {
+      id: string;
+      index: number;
+      total: number;
+      attempt: number;
+      key: string;
+      inputFingerprint: string;
+      requestFingerprint: string;
+      firstSubmittedAt: number;
+      requestBody?: string;
+      replaces?: string;
+      awaitingDelivery?: boolean;
+    };
     replacementAttempts?: Record<string, string>;
   }
 }

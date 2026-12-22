@@ -2990,6 +2990,7 @@ export class ProviderService {
     if (provider.kind === 'opendesign-account') {
       const scope = await this.getOpenDesignScopeOptions();
       const res = await generateOpenDesignVideo({
+        ...(req.videoBatch && { videoBatch: req.videoBatch }),
         beforeDispatch: req.beforeDispatch,
         onDispatchRejected: req.onDispatchRejected,
         onTerminalError: req.onTerminalError,
@@ -3013,8 +3014,7 @@ export class ProviderService {
         aspectRatio: req.aspectRatio,
         generateAudio: req.generateAudio,
         idempotencyKey: req.idempotencyKey,
-        queueTicket: req.queueTicket,
-        queueMaxConcurrency: req.queueMaxConcurrency,
+        queueTicket: req.queueTicket, queueMaxConcurrency: req.queueMaxConcurrency,
         queueAbortSignal: req.queueAbortSignal,
         onQueueEntered: req.onQueueEntered,
         ...scope,
@@ -3623,9 +3623,9 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       let vidDirectProgress = false;
       const vidStartedAt = Date.now();
       const res = await service.generateVideo({
+        ...(input.videoBatch && { videoBatch: input.videoBatch }),
         videoReview: input.videoReview, outscale: input.outscale,
-        useModelResolution: input.useModelResolution,
-        useModelDuration: input.useModelDuration,
+        useModelResolution: input.useModelResolution, useModelDuration: input.useModelDuration,
         beforeDispatch: input.beforeDispatch,
         onDispatchRejected: input.onDispatchRejected,
         onTerminalError: input.onTerminalError,

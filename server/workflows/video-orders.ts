@@ -17,10 +17,10 @@ export function recoveringJobId(order?: VideoOrder) {
 }
 
 // Persist the next gateway attempt only after a definite refusal, scoped to the rejecting channel.
-export function editReplacement(order: VideoOrder | undefined, save: (order: VideoOrder) => Promise<void>) {
+export function editReplacement(order: VideoOrder | undefined, save: (order: VideoOrder) => Promise<void>, rotateSync = false) {
   if (!order || !isVideoEditOrder(order)) return;
   return {
-    attempts: order.replacementAttempts,
+    rotateSync, attempts: order.replacementAttempts,
     rejected: (channel: string) => save({ ...order, replacementAttempts: { ...order.replacementAttempts, [channel]: randomUUID() } }),
   };
 }

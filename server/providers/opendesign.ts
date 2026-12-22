@@ -2,7 +2,8 @@ import { parseVideoTokenRates, withoutPrice } from './catalog-pricing.ts';
 import { confirmedMediaQuote, CREDITS_PER_USD } from '../../shared/media-estimate.ts';
 import { draftScope } from '../../shared/canvas-drafts.ts';
 import { currentGeneration, generationStep } from '../generation-tracking.ts';
-import type { OpenDesignVideoOptions } from './opendesign-video-options.ts';
+export type { BeforeVideoDispatch, VideoQueueStateEvent } from './opendesign-video-options.ts';
+import { buildRetryIdempotencyKey, type OpenDesignVideoOptions } from './opendesign-video-options.ts';
 import { amrHeaders } from './amr-request.ts';
 import { contentPolicyCategory, inputImageCode, inputImageMessage, isInputImageRejection } from '../../shared/content-policy.ts';
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginDiagnostics, type LoginError } from '../../shared/account-login.ts';
@@ -3103,6 +3104,8 @@ async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSig
   );
 }
 
+const videoTasksUrl = (auth: VideoAuth) => `${auth.apiUrl}/api/v1/media/videos/tasks`;
+
 export async function recoverOpenDesignVideo(
   order: VideoOrder, scope: GetAccountStatusOptions,
   update: import('./media-recovery.ts').VideoOrderUpdate,
@@ -3114,7 +3117,18 @@ export async function recoverOpenDesignVideo(
       videoAccountHash(auth) !== order.accountHash) {
     throw new VideoRecoveryAccessError(403);
   }
-  const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(order.taskId)}`;
+  if (!order.taskId && order.batch) {
+    const { replayVideoRequest } = await import('./media-recovery.ts');
+    checkChargeAccount(cachedStatus?.status, auth.workspaceId);
+    const taskId = await replayVideoRequest(order.batch, videoTasksUrl(auth), {
+      Authorization: 'Bearer ' + auth.token, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
+    }, parseUnknownRequestState);
+    if (!taskId || typeof taskId !== 'string') throw new VideoSubmissionUnknownError();
+    order.taskId = taskId;
+    delete order.batch.requestBody;
+    await update('pending');
+  }
+  const taskUrl = `${videoTasksUrl(auth)}/${encodeURIComponent(order.taskId)}`;
   if (order.status === 'pending') {
     const { confirmedPollRejection, markPendingVideoOrder, mediaTaskError } = await import('./media-recovery.ts');
     const res = await amrFetch(taskUrl, {
@@ -3142,27 +3156,6 @@ export async function recoverOpenDesignVideo(
     await update('succeeded', videoCost(task));
   }
   return downloadVideo(taskUrl, auth);
-}
-
-export type BeforeVideoDispatch = (
-  submission?: { workspaceId?: string },
-  spec?: Partial<VideoSpec>,
-) => Promise<void>;
-
-export interface VideoQueueStateEvent {
-  status: 'queued' | 'running';
-  queueAhead?: number;
-  queueReason?: 'video_slot' | 'workflow';
-  reason?: 'slot_wait' | 'rate_limited_requeue' | 'accepted' | 'direct';
-}
-
-function buildRetryIdempotencyKey(baseKey: string, attempt: number): string {
-  if (attempt <= 0) return baseKey;
-  const suffix = `:q${attempt}`;
-  if (baseKey.length + suffix.length <= 128) return `${baseKey}${suffix}`;
-  const digest = createHash('sha256').update(baseKey).digest('hex').slice(0, 16);
-  const maxPrefix = Math.max(1, 128 - suffix.length - digest.length - 1);
-  return `${baseKey.slice(0, maxPrefix)}-${digest}${suffix}`;
 }
 
 export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Promise<{ buffers: Buffer[]; taskId: string; actualCostUsd?: number; resolution?: string; duration?: number }> {
@@ -3357,19 +3350,23 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
       await opts.beforeDispatch?.({ workspaceId: activeAuth.workspaceId }, spec);
       checkChargeAccount(cachedStatus?.status, activeAuth.workspaceId);
 
+      const body = JSON.stringify(payload);
+      const key = opts.videoBatch ? await opts.videoBatch.reserve({
+        workspaceId: activeAuth.workspaceId, accountHash: videoAccountHash(activeAuth),
+      }, opts.model, body) : buildRetryIdempotencyKey(baseTaskKey, attempt);
       const postHeaders = {
         Authorization: `Bearer ${activeAuth.token}`,
         'Content-Type': 'application/json',
-        'Idempotency-Key': buildRetryIdempotencyKey(baseTaskKey, attempt),
+        'Idempotency-Key': key,
         ...buildOpenDesignWorkspaceHeaders(activeAuth.workspaceId),
       };
       const images = payload.images ?? [];
       currentGeneration()?.frames(images.some(i => i.role === 'first_frame'), images.some(i => i.role === 'last_frame'));
       currentGeneration()?.move('submit');
-      const submitRes = await amrFetch(`${activeAuth.apiUrl}/api/v1/media/videos/tasks`, {
+      const submitRes = await amrFetch(videoTasksUrl(activeAuth), {
         method: 'POST',
         headers: postHeaders,
-        body: JSON.stringify(payload),
+        body,
         signal: opts.signal ?? AbortSignal.timeout(90_000),
       }).catch(unknownSubmission);
 
@@ -3377,6 +3374,7 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
       if (!submitRes.ok) {
         const errText = await submitRes.text().catch(() => '');
         const retryAfterMs = parseRetryAfterMs(submitRes.headers.get('retry-after'));
+        if ([400, 401, 402, 403, 413, 415, 422, 429].includes(submitRes.status)) await opts.videoBatch?.rejected();
         const parsed409 = submitRes.status === 409 ? parseUnknownRequestState(errText) : undefined;
         if (parsed409?.isUnknownState) {
           if (parsed409.taskId) {
@@ -3434,7 +3432,7 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
     }
   }
 
-  const taskUrl = `${activeAuth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submittedTaskId!)}`;
+  const taskUrl = `${videoTasksUrl(activeAuth)}/${encodeURIComponent(submittedTaskId!)}`;
   const { origin, pathname } = new URL(taskUrl);
   const receipt = {
     taskId: submittedTaskId!,
