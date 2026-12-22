@@ -127,8 +127,9 @@ import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
 import {
   DEFAULT_LOCAL_H3_URL, detectLocalVideoEngine, generateLocalImage, generateLocalVideo,
-  listLocalVideoModels, preflightLocalImage, prepareLocalImageWorkflow, testLocalVideoConnection,
+  listLocalVideoModels, testLocalVideoConnection,
 } from './local-video.ts';
+import { prepareLocalImageRequest, preflightLocalImageRequest } from './local-image-request.ts';
 import {
   clearOpenDesignCaches, withWorkflowAccount, hasWorkflowAccount,
   generateOpenDesignAudio, generateOpenDesignImage, generateOpenDesignText, generateOpenDesignVideo,
@@ -2761,11 +2762,10 @@ export class ProviderService {
     if (provider.kind === 'runway') return (await import('./runway.ts')).upscale(req, provider, this.configPath);
     if (req.upscaleReview) throw new NodeValidationError('Runway provider changed.');
     const references = withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths);
-    const directCount = req.referenceImages?.length ?? 0;
-    const workflow = provider.kind === 'local-video'
-      ? await prepareLocalImageWorkflow(provider, directCount, (references?.length ?? 0) - directCount, req.signal)
+    const local = provider.kind === 'local-video'
+      ? await prepareLocalImageRequest(provider, model.id, req, references)
       : undefined;
-    req = { ...req, referenceImages: workflow ? references?.slice(0, workflow.referenceCount) : references };
+    req = { ...req, referenceImages: local ? local.referenceImages : references };
     checkCompatibleLimits(model, req);
     if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
     if (provider.kind !== 'opendesign-account' && provider.kind !== 'openai-compatible' && provider.kind !== 'local-video') await req.beforeDispatch?.();
@@ -2908,16 +2908,8 @@ export class ProviderService {
       };
     }
 
-    if (provider.kind === 'local-video') {
-      const res = await generateLocalImage({
-        workflow,
-        baseUrl: provider.baseUrl, apiKey: provider.apiKey, notes: provider.notes,
-        model: model.id, prompt: req.prompt, negativePrompt: req.negativePrompt,
-        aspectRatio: req.aspectRatio, resolution: req.resolution,
-        seed: typeof req.extraParams?.seed === 'number' ? req.extraParams.seed : undefined,
-        referenceImages: req.referenceImages, signal: req.signal,
-        beforeDispatch: req.beforeDispatch, onProgress: req.onProgress,
-      });
+    if (local) {
+      const res = await generateLocalImage(local);
       const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
       return {
         modelId: model.id,
@@ -3462,14 +3454,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           checkMaskDestination(binding.provider, binding.model, context.resolvedMask);
           const paths = withConsistencyImages(binding.model, binding.provider, context.imagePaths, context.consistencyImagePaths);
           if (workflowPreflight && binding.provider.kind === 'local-video' && binding.model.id === 'local/minimax-h3-image') {
-            const direct = context.imagePaths?.length || (context.hasReferenceImages ? 1 : 0);
-            const optional = (paths?.length ?? 0) - (context.imagePaths?.length ?? 0);
-            const probe = JSON.stringify(['local-image', binding.provider.id, direct, optional]);
-            if (!checked.has(probe)) {
-              const workflow = await prepareLocalImageWorkflow(binding.provider, direct, optional, signal);
-              await preflightLocalImage({ ...binding.provider, model: binding.model.id }, workflow, signal);
-            }
-            checked.add(probe);
+            await preflightLocalImageRequest(binding.provider, binding.model.id, context, paths?.length ?? 0, checked, signal);
           } else if (binding.provider.kind === 'openai-compatible') {
             if (context.missingImageInput) throw new ModelUnavailableError(binding.model.id, 'Missing source image. 请检查原图文件或先生成上游图片。');
             const params = { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio };
