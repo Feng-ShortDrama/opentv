@@ -401,7 +401,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
     setSelection((prev) => (prev?.key === draftKey ? prev : undefined));
   }, [draftKey]);
 
-  useRejectedDraft({ draftKey, rejected, sending: sending || !!setup, input, mentions, attachments,
+  useRejectedDraft({ draftKey, rejected, sending: sending || (!!setup && !!blocked), input, mentions, attachments,
     setInput, setMentions, setAttachments, setSelection, setFollowUpMode });
 
   // Coalesced sticky auto-scroll during streaming (never fights user scroll-up)
@@ -731,7 +731,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           ctx.setMentions([]);
           ctx.setAttachments([]);
           return session;
-        });
+        }, ctx.activeSession?.id);
         return;
       }
       if (!switchingEngine && next.agentId === 'opentv-native' && ctx.activeSession &&

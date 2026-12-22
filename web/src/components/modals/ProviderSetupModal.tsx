@@ -288,7 +288,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
           onShortfall: () => { shortfall = true; },
         });
         if (!accepted && !shortfall) return;
-        if (shortfall) state.setAgentDock('sidebar');
+        if (shortfall && !home) state.setAgentDock('sidebar');
       }
       pendingAction.onAccepted?.();
       closeModal();

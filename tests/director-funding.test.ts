@@ -161,12 +161,14 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     await page.setRequestInterception(true);
     queries.length = 0;
     let turns = 0;
+    let projectsCreated = 0;
     page.on('request', req => {
       const target = new URL(req.url());
       if (target.origin !== url) return req.abort();
       const reply = (data: unknown) => req.respond({ contentType: 'application/json', body: JSON.stringify(data) });
       const route = target.pathname;
       if (route.endsWith('/turn')) turns++;
+      if (route === '/api/projects' && req.method() === 'POST') projectsCreated++;
       if (route === '/api/account/login') signedIn = true;
       if (route.startsWith('/api/account/')) return reply({ account: { signedIn, connectorInstalled: true } });
       if (route === '/api/providers') return reply({ providers: [
@@ -211,6 +213,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     await page.waitForSelector('[data-testid="provider-setup-modal"]', { hidden: true });
     const id = new URL(page.url()).pathname.split('/')[2];
     assert.ok(id);
+    assert.equal(projectsCreated, homeLaunch ? 1 : 0);
     assert.equal((await handle.agentRuntime.listSessions(id)).length, 0);
     assert.equal(turns, 0);
     assert.equal(queries.length, 1);
@@ -223,7 +226,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
       await page.waitForSelector(card);
     }
     await page.waitForFunction(text => document.querySelector<HTMLTextAreaElement>('.otv-agent-composer textarea')?.value === text, {}, text);
-    const retained = await page.$eval('.otv-agent-composer', el => el.textContent);
+    const retained = await page.$eval('.otv-agent-composer', el => (el as HTMLElement).innerText);
     assert.match(retained ?? '', /Storyboard/);
     assert.match(retained ?? '', filesOnly ? /second.txt/ : /sunrise.txt/);
     if (browserTestConfig.screenshots) await page.screenshot({ path: path.join(browserTestConfig.screenshots, origin + '-recovery.png') });
@@ -268,9 +271,11 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     ['en-US', 'Plan a sunrise scene by the sea', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'funded'],
     ['zh-CN', '为海边日出设计一组分镜', '余额不足', '用本机 Agent', '用自己的密钥', 'funded'],
     ['en-US', 'Plan a scene with my own model', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'byok'],
+    ['en-US', 'Send immediately after selection', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'race'],
     ['en-US', 'Try a local agent', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'local'],
   ] as const) {
-    const byok = route === 'byok';
+    const byok = route === 'byok' || route === 'race';
+    received.length = 0;
     await handle.providers.updateUserSettings({ locale });
     mode = 'empty';
     completions = 0;
@@ -384,10 +389,15 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     assert.equal(completions, 0);
     if (byok) {
       // Hold the selected model's session POST until Enter is already in flight.
-      holdSelection = true;
+      holdSelection = route === 'race';
       await page.click('.otv-agent-composer .otv-picker-trigger');
       await page.locator('.otv-picker-model-select[data-model="' + byokId + '"]').click();
-      await switching.promise;
+      if (holdSelection) await switching.promise;
+      else {
+        await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-value="' + byokId + '"]');
+        await page.waitForFunction(() => document.querySelector('.otv-agent-composer')?.textContent?.includes('scene.txt'));
+        assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), draft + ' 2');
+      }
       await page.click(composer);
       await page.keyboard.press('Enter');
       release.resolve();
@@ -404,7 +414,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
       assert.equal(payloads.length, 1);
       assert.equal(payloads[0].attachments.length, 1);
       assert.equal((payloads[0].mentions[0] as { kind: string }).kind, 'skill');
-      await capture('byok');
+      if (!holdSelection) await capture('byok');
       await page.close();
       continue;
     }

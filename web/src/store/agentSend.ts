@@ -20,6 +20,7 @@ export type PendingSelection = {
   target: { agentId: string; modelId: string };
   result: Promise<AgentSession | null>;
   sending?: boolean;
+  movingFrom?: string;
 };
 
 // A setup preview can be shown in a picker but must never become a binding.
@@ -120,6 +121,7 @@ export async function saveAgentSelection(
   projectId: string, canvasId: string, sessionId: string | undefined,
   target: { agentId: string; modelId: string },
   save: (id?: string) => Promise<AgentSession | null>,
+  movingFrom?: string,
 ) {
   const { store, signal, pendingSelections } = currentAgentContext();
   const key = canvasKey(projectId, canvasId);
@@ -131,7 +133,7 @@ export async function saveAgentSelection(
     else agentNotice(store, 'failed');
     return null;
   });
-  const pending = { sessionId, target, result };
+  const pending = { sessionId, target, result, movingFrom };
   pendingSelections.set(key, pending);
   await result;
   if (pendingSelections.get(key) === pending) pendingSelections.delete(key);
@@ -143,7 +145,7 @@ export function resolveAgentSend(
 ) {
   const context = currentAgentContext();
   const pending = context.pendingSelections.get(canvasKey(projectId, canvasId));
-  return prepareAgentSend(context, projectId, canvasId, expected, pending, draft, options, 'turn',
+  return prepareAgentSend(context, projectId, canvasId, expected, pending, draft, options, 'message',
     context.prepareCanvas(projectId, canvasId));
 }
 
@@ -153,7 +155,7 @@ async function prepareAgentSend(
   { store, signal, setupSignal, pendingSelections }: AgentContext,
   projectId: string, canvasId: string, expected: AgentSession | null | undefined,
   pending: PendingSelection | undefined, draft: Draft, options: SendOptions,
-  delivery: 'turn' | 'message', saving: Promise<string | undefined>, submitting = false,
+  delivery: 'turn' | 'message', saving: Promise<string | undefined>,
 ): Promise<Destination | undefined> {
   if (signal.aborted || pending?.sending) return;
   if (pending) pending.sending = true;
@@ -175,7 +177,8 @@ async function prepareAgentSend(
   const onTarget = state.activeProjectId === projectId && state.activeCanvasId === canvasId;
   if (!onTarget && (!expected || pending || options.resumeRevision)) return;
   const live = activeCanvasSession(state, projectId, canvasId);
-  if (live?.id !== session?.id || (expected && expected.id !== live?.id)) return;
+  const moving = expected && pending?.movingFrom === expected.id && options.retryOf;
+  if (live?.id !== session?.id || (expected && !moving && expected.id !== live?.id)) return;
   const target = pending?.target ?? expected;
   if ((pending?.sessionId && pending.sessionId !== live?.id) ||
       (target && (live?.agentId !== target.agentId || live.modelId !== target.modelId))) {
@@ -207,7 +210,7 @@ async function prepareAgentSend(
   if (live) return { session: live, modelId, revision };
 
   const created = await state.createSession(projectId, {
-    firstTurn: submitting && delivery === 'turn' && agentId === 'opentv-native' ? {
+    firstTurn: delivery === 'turn' && agentId === 'opentv-native' ? {
       models: draft.content.match(/@model:[^\s,;]+/gi)?.join(' ') ?? '',
       mentions: draft.mentions?.filter(item => item.kind === 'model'),
     } : undefined,
@@ -264,7 +267,7 @@ export async function sendMessage(
     : draft;
   let target;
   try {
-    target = await prepareAgentSend(context, projectId, targetCanvasId, expected, pending, input, options, delivery, saving, true);
+    target = await prepareAgentSend(context, projectId, targetCanvasId, expected, pending, input, options, delivery, saving);
   } catch (err) {
     if (err instanceof FundingDenied) return reject(err.message);
     if (!context.signal.aborted) get().pushToast(err instanceof Error ? err.message : 'Session creation failed', 'error');
