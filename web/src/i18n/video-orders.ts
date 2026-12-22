@@ -1,19 +1,14 @@
 import type { VideoOrder, WorkflowJob } from '@shared/types';
 import type { Locale } from './index';
 
+import { formatProgress } from './job-progress';
+
 export function formatQueuedReason(
   job: Pick<WorkflowJob, 'queueReason' | 'queueAhead'> | undefined,
-  isZh: boolean,
+  locale: Locale,
 ): string {
-  if (job?.queueReason === 'video_slot') {
-    if (typeof job.queueAhead === 'number' && job.queueAhead > 0) {
-      return isZh
-        ? `等待视频并发位（前方 ${job.queueAhead} 个）`
-        : `Waiting for video slot (${job.queueAhead} ahead)`;
-    }
-    return isZh ? '等待视频并发位…' : 'Waiting for video slot…';
-  }
-  return isZh ? '排队等待中…' : 'Waiting in queue…';
+  if (job?.queueReason !== 'video_slot') return formatProgress('progress.queue', locale);
+  return formatProgress(job.queueAhead && job.queueAhead > 0 ? `progress.ahead:${job.queueAhead}` : 'progress.slot', locale);
 }
 
 const queueTranslations = {

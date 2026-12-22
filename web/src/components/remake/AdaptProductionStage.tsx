@@ -1,3 +1,4 @@
+import { formatProgress, progressKey } from '@/i18n/job-progress';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { InlineVideo } from '@/components/common/InlineVideo';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
@@ -187,13 +188,12 @@ export function AdaptProductionStage({
         setServerRunning(hasActiveJob);
         setBatchId(activeJobs.find(j => j.kind === 'workflow')?.id);
         const nodeJobs = activeJobs.filter(j => j.kind === 'node' && j.nodeId);
-        const detail = nodeJobs.find(j =>
-          /^(视频已生成，正在(?:重新)?下载|会员权益服务暂时不可用，正在重试|正在核对上一段)/.test(j.message ?? '')) ??
-          nodeJobs.find(j => /^云端(?:排队|生成|处理)中（已等待/.test(j.message ?? ''));
+        const detail = nodeJobs.find(j => ['downloadVideo', 'retryVideo', 'retryImage', 'checkFrame'].includes(progressKey(j.message) ?? '')) ??
+          nodeJobs.find(j => progressKey(j.message)?.startsWith('cloud'));
         const progressNode = detail && next.nodes.find(n => n.id === detail.nodeId);
-        setNodeProgress(progressNode ? progressNode.data.label + ' · ' + detail?.message : undefined);
-        const reviewingFilm = activeJobs.some(j => /正在(?:审片|核对成片|回看成片)/.test(j.message ?? ''));
-        const reviewingFrames = activeJobs.some(j => j.kind === 'workflow' && j.message?.startsWith('正在核对相邻首帧'));
+        setNodeProgress(progressNode ? progressNode.data.label + ' · ' + formatProgress(detail?.message ?? '', useAppStore.getState().locale) : undefined);
+        const reviewingFilm = activeJobs.some(j => ['film', 'reviewRetake'].includes(progressKey(j.message) ?? '') || /正在(?:审片|核对成片|回看成片)/.test(j.message ?? ''));
+        const reviewingFrames = activeJobs.some(j => j.kind === 'workflow' && progressKey(j.message) === 'frames');
         setReviewing(reviewingFilm ? 'film' : reviewingFrames ? 'frames' : undefined);
       }
       return { canvas: next, hasActiveJob };

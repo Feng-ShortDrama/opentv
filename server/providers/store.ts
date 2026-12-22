@@ -2790,7 +2790,7 @@ export class ProviderService {
           await req.onProgress?.(status);
           const elapsedSec = Math.max(0, Math.round((Date.now() - atlasStarted) / 1000));
           const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 30)) * 73) + Math.min(4, atlasPolls));
-          req.onProgressUpdate?.(pct, `生成图片中 (${status} · ${elapsedSec}s)...`);
+          req.onProgressUpdate?.(pct, `progress.image:${status} · ${elapsedSec}s`);
         },
         signal: req.signal,
       });
@@ -3007,7 +3007,7 @@ export class ProviderService {
           await req.onProgress?.(status);
           const elapsedSec = Math.max(0, Math.round((Date.now() - atlasStarted) / 1000));
           const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 90)) * 73) + Math.min(3, atlasPolls));
-          req.onProgressUpdate?.(pct, `生成视频中 (${status} · ${elapsedSec}s)...`);
+          req.onProgressUpdate?.(pct, `progress.video:${status} · ${elapsedSec}s`);
         },
         signal: req.signal,
       });
@@ -3620,7 +3620,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
               imgStatusPolls += 1;
               const elapsedSec = Math.max(0, Math.round((Date.now() - imgStartedAt) / 1000));
               const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 30)) * 70) + Math.min(4, imgStatusPolls));
-              input.onProgress?.(pct, `生成图片中 (${status} · ${elapsedSec}s)...`);
+              input.onProgress?.(pct, `progress.image:${status} · ${elapsedSec}s`);
             }
           : undefined,
         signal: input.signal,
@@ -3679,7 +3679,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
               vidStatusPolls += 1;
               const elapsedSec = Math.max(0, Math.round((Date.now() - vidStartedAt) / 1000));
               const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 90)) * 70) + Math.min(4, vidStatusPolls));
-              input.onProgress?.(pct, `生成视频中 (${status} · ${elapsedSec}s)...`);
+              input.onProgress?.(pct, `progress.video:${status} · ${elapsedSec}s`);
             }
           : undefined,
         model: input.model,

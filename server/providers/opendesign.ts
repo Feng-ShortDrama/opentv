@@ -2641,12 +2641,8 @@ export function createOpenDesignTaskFailureError(
   return new Error(`OpenDesign task ${taskStatus}: ${rawSerialized}${taskRef ?? ''}`);
 }
 
-function formatElapsedZh(elapsedMs: number): string {
-  const sec = Math.max(1, Math.round(elapsedMs / 1000));
-  if (sec < 60) return `${sec} 秒`;
-  const min = Math.floor(sec / 60);
-  const rem = sec % 60;
-  return rem > 0 ? `${min} 分 ${rem} 秒` : `${min} 分钟`;
+function elapsedSeconds(elapsedMs: number): number {
+  return Math.max(1, Math.round(elapsedMs / 1000));
 }
 
 export function resolveUpstreamPollProgress(
@@ -2658,10 +2654,10 @@ export function resolveUpstreamPollProgress(
   const rawStatus = String(task.status ?? '').toLowerCase();
   const stageLabel =
     rawStatus === 'queued' || rawStatus === 'pending' || rawStatus === 'submitted'
-      ? '云端排队中'
+      ? 'cloudQueue'
       : rawStatus === 'downloading' || rawStatus === 'uploading'
-        ? '云端处理中'
-        : '云端生成中';
+        ? 'cloudProcess'
+        : 'cloudGenerate';
 
   const rawProg = task.progress ?? task.percent ?? task.percentage;
   let pct: number | undefined;
@@ -2677,7 +2673,7 @@ export function resolveUpstreamPollProgress(
   pct = Math.max(12, Math.min(90, pct));
   return {
     progress: pct,
-    message: `${stageLabel}（已等待 ${formatElapsedZh(elapsedMs)}）`,
+    message: `progress.${stageLabel}:${elapsedSeconds(elapsedMs)}`,
   };
 }
 
@@ -2714,7 +2710,7 @@ async function pollOpenDesignTask(
         const elapsedMs = Date.now() - startedAt;
         onProgress?.(
           Math.min(88, 15 + Math.round(73 * (1 - Math.exp(-elapsedMs / 90_000)))),
-          `云端轮询中（已等待 ${formatElapsedZh(elapsedMs)}）`,
+          `progress.cloudPoll:${elapsedSeconds(elapsedMs)}`,
         );
         continue;
       }
@@ -2724,7 +2720,7 @@ async function pollOpenDesignTask(
           const elapsedMs = Date.now() - startedAt;
           onProgress?.(
             Math.min(88, 15 + Math.round(73 * (1 - Math.exp(-elapsedMs / 90_000)))),
-            `云端正在确认任务状态（已等待 ${formatElapsedZh(elapsedMs)}）`,
+            `progress.cloudConfirm:${elapsedSeconds(elapsedMs)}`,
           );
           continue;
         }
@@ -2900,7 +2896,7 @@ export async function generateOpenDesignImage(opts: {
       await opts.beforeDispatch?.();
       checkChargeAccount(cachedStatus?.status, auth.workspaceId);
     },
-    opts.signal, () => opts.onProgress?.(12, '会员权益服务暂时不可用，正在重试原图片请求…'),
+    opts.signal, () => opts.onProgress?.(12, 'progress.retryImage'),
   );
   let imageTaskId: string | undefined;
   if (!submitRes.ok) {
@@ -2918,7 +2914,7 @@ export async function generateOpenDesignImage(opts: {
   if (!imageTaskId) throw new Error('OpenDesign did not return task_id');
 
   currentGeneration()?.accepted(imageTaskId);
-  opts.onProgress?.(18, '已提交云端，正在生成图片...');
+  opts.onProgress?.(18, 'progress.submitImage');
   const task = await pollOpenDesignTask(
     `${auth.apiUrl}/api/v1/media/images/tasks/${encodeURIComponent(imageTaskId)}`,
     auth.token,
@@ -2931,7 +2927,7 @@ export async function generateOpenDesignImage(opts: {
   );
   const actualCostUsd = extractUpstreamCostUsd(task);
   currentGeneration()?.recordCharge(actualCostUsd);
-  opts.onProgress?.(92, '图片已生成，正在下载...');
+  opts.onProgress?.(92, 'progress.downloadImage');
   const urls = Array.isArray(task.assets)
     ? task.assets.map((a: any) => a?.url).filter((u: unknown): u is string => typeof u === 'string')
     : [];
@@ -3455,8 +3451,8 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
     opts.onProgress?.(
       15,
       recoveredFromUnknown409
-        ? `云端提交状态确认中（${submittedTaskId}），正在自动同步任务结果...`
-        : '已提交云端，正在排队生成视频...',
+        ? `progress.sync:${submittedTaskId}`
+        : 'progress.submitVideo',
     );
     try {
       task = await pollOpenDesignTask(
@@ -3492,9 +3488,9 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
   const actualCostUsd = videoCost(task);
   currentGeneration()?.recordCharge(actualCostUsd);
   await opts.onReceipt?.({ ...receipt, status: 'succeeded', actualCostUsd }, activeSpec!);
-  opts.onProgress?.(92, '视频已生成，正在下载成片...');
+  opts.onProgress?.(92, 'progress.downloadVideo');
   const buf = await generationStep('download', () => downloadVideo(taskUrl, activeAuth, opts.signal,
-    () => opts.onProgress?.(92, '视频已生成，正在重新下载原视频，无需重拍…'),
+    () => opts.onProgress?.(92, 'progress.retryVideo'),
   ).catch(error => {
     if (opts.signal?.aborted || !opts.onReceipt || error instanceof OpenDesignMediaError) throw error;
     const httpMatch = error instanceof Error ? error.message.match(/\bdownload HTTP (\d{3})\b/) : null;

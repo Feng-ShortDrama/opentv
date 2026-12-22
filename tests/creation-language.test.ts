@@ -3,6 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import JSZip from 'jszip';
+import { importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { TemplateStore } from '../server/projects/templates.ts';
 
@@ -19,6 +21,10 @@ for (const [locale, canvas, director] of [
     assert.equal(result.canvas.name, canvas + ' 1');
     assert.equal(result.canvas.nodes.find(n => n.type === 'director')?.data.label, director);
     const { project } = await store.createProject({ name: 'Test', initialCanvasName: '画布 2' });
+    const archive = new JSZip().file('project.json', JSON.stringify({ ...project, canvases: [] }));
+    const imported = await importProjectZip(store, await archive.generateAsync({ type: 'nodebuffer' }), { locale });
+    assert.equal(imported.canvas.name, canvas + ' 1');
+    assert.equal(imported.project.canvases[0].name, imported.canvas.name);
     const next = await store.createCanvas(project.id, { locale });
     assert.equal(next.name, canvas + ' 3');
     assert.equal((await store.getProject(project.id)).canvases[0].name, '画布 2');

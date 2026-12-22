@@ -2308,8 +2308,8 @@ export class WorkflowExecutor {
           status: deferVideoRunning ? 'queued' : 'running',
           progress: deferVideoRunning ? 0 : 10,
           ...(deferVideoRunning
-            ? { queueReason: 'video_slot' as const, message: '等待视频并发位…' }
-            : { runningStartedAt: startedAt, message: `正在执行 ${targetNode.data.label || targetNode.type}...` }),
+            ? { queueReason: 'video_slot' as const, message: 'progress.slot' }
+            : { runningStartedAt: startedAt, message: `progress.run:${targetNode.data.label || targetNode.type}` }),
           startedAt,
         });
 
@@ -2379,7 +2379,7 @@ export class WorkflowExecutor {
           canvas = result.canvas;
           const node = canvas.nodes.find(n => n.id === nodeId)!;
           job = this.upsertJob({
-            ...job, status: 'completed', progress: 100, message: '已取回原视频 / Original video recovered',
+            ...job, status: 'completed', progress: 100, message: 'progress.recovered',
             videoTask: { taskId, workspaceId, status: 'saved', actualCostUsd: order.actualCostUsd },
             totalCostUsd: order.take.costUsd, finishedAt: new Date().toISOString(),
           });
@@ -2603,7 +2603,7 @@ export class WorkflowExecutor {
           if (origin?.id === state.source.id && origin.source === 'generated' &&
               origin.nodeId === state.sourceNode && origin.model?.startsWith('opendesign:') &&
               origin.canvasId === canvas.id) {
-            reportDirection('正在提取上一段收尾画面，接续同一动作…');
+            reportDirection('progress.extractFrame');
             const source = await this.store.resolveAssetAbsolutePath(project.id, state.source.relativePath);
             tail = await captureEnding(source, controller.signal);
           }
@@ -2800,8 +2800,8 @@ export class WorkflowExecutor {
                   queueReason: qState.queueReason ?? 'video_slot',
                   message:
                     ahead !== undefined && ahead > 0
-                      ? `等待视频并发位（前方 ${ahead} 个）`
-                      : '等待视频并发位…',
+                      ? `progress.ahead:${ahead}`
+                      : 'progress.slot',
                 });
                 if (currentNodeVisualStatus !== 'queued') {
                   currentNodeVisualStatus = 'queued';
@@ -2832,7 +2832,7 @@ export class WorkflowExecutor {
                 progress: Math.max(job.progress ?? 0, 10),
                 queueAhead: undefined,
                 queueReason: undefined,
-                message: `正在执行 ${targetNode.data.label || targetNode.type}...`,
+                message: `progress.run:${targetNode.data.label || targetNode.type}`,
               });
               if (currentNodeVisualStatus !== 'running') {
                 currentNodeVisualStatus = 'running';
@@ -2972,7 +2972,7 @@ export class WorkflowExecutor {
             productionSequence(canvas)?.cuts.some(c => c.left.video.id === nodeId)) {
           const ref = savedRefs[0];
           const file = await this.store.resolveAssetAbsolutePath(project.id, ref.relativePath);
-          reportDirection('正在核对上一段的实际收尾、人物位置和道具…');
+          reportDirection('progress.checkFrame');
           const observed = await noteEnding(canvas, nodeId, ref, file, reader, controller.signal);
           if (observed) updatePatch.adaptContinuity = { ...observed, sourceAssetId: state?.source.id };
         }
@@ -3159,7 +3159,7 @@ export class WorkflowExecutor {
           job = { ...job, cancellable: true };
           const timeline = await filmSequence(this.store, project.id, canvas, upstream.videoClipPaths);
           if (timeline) {
-            reportDirection('正在审片，核对整集动作、声音和镜头衔接…');
+            reportDirection('progress.film');
             const result = await reviewFilm(timeline, absOutputPath, stitched.durationSec, reader, controller.signal);
             updatePatch.adaptFilmReview = { assetId: registered.id, ...result };
           } else {
@@ -3304,7 +3304,7 @@ export class WorkflowExecutor {
         progress: 100,
         queueAhead: undefined,
         queueReason: undefined,
-        message: '生成完成',
+        message: 'progress.generated',
         totalCostUsd: videoOrder && !costUsd ? videoOrder.take.costUsd : costUsd,
         finishedAt: new Date().toISOString(),
       });
@@ -3975,7 +3975,7 @@ export class WorkflowExecutor {
       cancellable: true,
       status: 'running',
       progress: 0,
-      message: `开始运行工作流（共 ${totalNodes} 个节点）`,
+      message: `progress.start:${totalNodes}`,
       startedAt,
       runningStartedAt: startedAt,
     });
@@ -3987,7 +3987,7 @@ export class WorkflowExecutor {
         ...job,
         status: 'completed',
         progress: 100,
-        message: '画布中没有可运行的节点',
+        message: 'progress.empty',
         finishedAt: new Date().toISOString(),
       });
       this.tracker?.trackWorkflowRunFinished({
@@ -4079,7 +4079,7 @@ export class WorkflowExecutor {
           const findings = await reviewKeyframes(
             current, videoIds, rel => this.store.resolveAssetAbsolutePath(project.id, rel),
             this.providers.reviewFrames, signal, () => {
-              job = this.upsertJob({ ...job, message: '正在核对相邻首帧的人物、动作和道具…' });
+              job = this.upsertJob({ ...job, message: 'progress.frames' });
             },
           );
           signal.throwIfAborted();
@@ -4171,7 +4171,7 @@ export class WorkflowExecutor {
             status: 'queued',
             progress: 0,
             queueReason: node.type === 'video' ? 'video_slot' : 'workflow',
-            message: node.type === 'video' ? '等待视频并发位…' : '排队等待中…',
+            message: node.type === 'video' ? 'progress.slot' : 'progress.queue',
             startedAt: new Date().toISOString(),
           });
           const entry: PreRegEntry = {
@@ -4320,7 +4320,7 @@ export class WorkflowExecutor {
             job = this.upsertJob({
               ...job,
               progress: Math.round((succeededNodes / totalNodes) * 100),
-              message: `已完成 ${succeededNodes}/${totalNodes} 个节点`,
+              message: `progress.nodes:${succeededNodes}/${totalNodes}`,
               totalCostUsd: Number(totalCostUsd.toFixed(5)),
             });
           } catch (reason) {
@@ -4552,7 +4552,7 @@ export class WorkflowExecutor {
         status: error ? 'error' : 'completed',
         progress: Math.round((succeededNodes / totalNodes) * 100),
         error,
-        message: error ?? `工作流执行完成 (${succeededNodes}/${totalNodes})`,
+        message: error ?? `progress.finish:${succeededNodes}/${totalNodes}`,
         totalCostUsd: Number(totalCostUsd.toFixed(5)),
         finishedAt: new Date().toISOString(),
       }, { failedNodes: failures.length, succeededNodes, cancelledNodes });
