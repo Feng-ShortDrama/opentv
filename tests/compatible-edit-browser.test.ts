@@ -129,3 +129,69 @@ test('Enter cancels and double clicks submit just one replacement for edits and 
     await page.close();
   }
 });
+
+for (const recovery of [true, false]) {
+  test(recovery ? 'hover Run recovers an edit despite an unavailable draft' :
+    'the dock ignores an edit-like compatible model name without a declaration', async t => {
+    const executablePath = resolveChromeBinary();
+    if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires build and Chrome');
+    const { runtime, studio, url } = await createTv104Fixture(t, await resolveMediaBinaries());
+    const { store, providers } = studio;
+    const providerId = 'studio';
+    const baseUrl = 'https://studio.example.invalid/v1';
+    const protocol = 'openai-videos';
+    const apiKey = 'offline';
+    const model = 'studio/video-to-video';
+    const calls: string[] = [];
+    const original = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const target = new URL(input instanceof Request ? input.url : input);
+      if (target.hostname !== 'studio.example.invalid') return original(input, init);
+      if (target.pathname === '/v1/models') return Response.json({ data: [
+        { id: model, type: 'video', capabilities: { max_input_videos: 1 } }, { id: 'snow', type: 'video-to-video' },
+      ] });
+      calls.push((init?.method ?? 'GET') + ' ' + target.pathname);
+      return Response.json({ id: 'cut-123', status: 'queued' });
+    });
+    await providers.updateUserSettings({ locale: 'zh-CN' });
+    await providers.upsertProvider({ id: providerId, kind: 'openai-compatible', name: 'Studio', enabled: true, baseUrl, apiKey });
+    const { project, canvas } = await store.createProject({ name: 'Snow' });
+    const { node } = await store.addNode(project.id, canvas.id, { type: 'video',
+      data: { label: 'Snow', model: recovery ? 'opendesign:removed' : model, providerId: recovery ? 'opendesign-account' : providerId, prompt: 'Snow' } });
+    delete node.data.mode;
+    await store.updateCanvas(project.id, canvas.id, { nodes: [node] });
+    if (recovery) await store.addProjectCost(project.id, 0, {
+      id: 'order', taskId: 'cut-123', canvasId: canvas.id, nodeId: node.id, status: 'pending',
+      compatible: { providerId, protocol }, accountHash: videoChannelHash(providerId, protocol, baseUrl, apiKey),
+      take: { id: 'cut', createdAt: '', providerId, modelId: 'snow', mode: 'video-to-video', prompt: 'Snow' },
+    });
+    const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 860 });
+    await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id, { waitUntil: 'networkidle2' });
+    const selector = '.react-flow__node[data-id="' + node.id + '"]';
+    await page.waitForSelector(selector);
+    if (recovery) await page.hover(selector);
+    else await page.$eval(selector, el => (el as HTMLElement).click());
+    const control = recovery ? '.otv-node-actions button[aria-label="运行此节点"]' : '[data-testid="dock-modes-btn"]';
+    await page.waitForSelector(control, { visible: true });
+    if (recovery) await page.hover(control);
+    await page.waitForNetworkIdle();
+    const screenshots = browserTestConfig.screenshots;
+    if (screenshots) {
+      await mkdir(screenshots, { recursive: true });
+      await page.screenshot({ path: join(screenshots, recovery ? 'hover.png' : 'mode.png') });
+    }
+    if (recovery) {
+      assert.equal(await page.$eval(control, el => el.matches(':disabled')), false);
+      const checked = page.waitForResponse(response => response.url().endsWith('/video-orders/order/recover'));
+      await page.click(control);
+      assert.ok((await checked).ok());
+      await page.waitForNetworkIdle();
+      assert.deepEqual(calls, ['GET /v1/videos/cut-123']);
+    } else {
+      assert.equal(await page.$eval(control, el => el.textContent?.trim()), '文生视频');
+      assert.deepEqual(calls, []);
+    }
+  });
+}

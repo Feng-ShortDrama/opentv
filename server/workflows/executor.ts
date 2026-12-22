@@ -24,7 +24,7 @@ import type { TakeReviewer } from '../remake/take-observer.ts';
 import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake/keyframe-review.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts'; import { clearFailedVideoReceipt } from './receipt-protection.ts';
 import { MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
-import { isVideoEditOrder, outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
+import { editReplacement, isVideoEditOrder, outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
 import { bindExecutionProvider, requireUpscaleReview, validateBindings, validateInputMedia, type GeneratedMediaOutput, type NodeModelValidationContext, type WorkflowVideoInput } from './execution-provider.ts';
 export type { GeneratedMediaOutput, NodeModelValidationContext } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
@@ -159,7 +159,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
   }>;
 
   recoverVideo?(order: VideoOrder, update: VideoOrderUpdate, signal?: AbortSignal): Promise<Buffer | undefined>;
-  implicitVideoModel?(node: CanvasNode): Promise<ModelDescriptor | undefined>;
+  implicitVideoModel?(node: CanvasNode, canvas: CanvasDocument, planned?: ReadonlySet<string>): Promise<ModelDescriptor | undefined>;
   usesCompatibleVideo?(node: CanvasNode): Promise<boolean>;
   isOpenDesignVideo?(node: CanvasNode, signal?: AbortSignal): Promise<boolean>;
   generateVideo(input: WorkflowVideoInput): Promise<{
@@ -1910,7 +1910,7 @@ export class WorkflowExecutor {
     const conflict = lipsyncInputConflict(canvas, effectiveNode, 'zh-CN', plannedUpstreamNodeIds);
     if (conflict) throw new NodeValidationError(conflict.message, conflict.code);
     const implicit = effectiveNode.type === 'video' && !effectiveNode.data.mode?.trim()
-      ? await this.providers.implicitVideoModel?.(effectiveNode) : undefined;
+      ? await this.providers.implicitVideoModel?.(effectiveNode, canvas, plannedUpstreamNodeIds) : undefined;
     const upstream = await this.collectUpstreamInputs(
       project, canvas, effectiveNode, plannedUpstreamNodeIds, canAccessProject, signal, implicit,
     );
@@ -2794,6 +2794,7 @@ export class WorkflowExecutor {
               if (options.overrides?.resolution === undefined) updatePatch.resolution = resolvedTakeResolution;
               await beforeDispatch(submission);
             },
+            editReplacement: editReplacement(supersededOrder, jobId, order => this.recordVideoOrder(project.id, order)),
             onDispatchRejected: () => {
               dispatched = false;
               if (job.videoDispatch) {
@@ -4115,7 +4116,7 @@ export class WorkflowExecutor {
         // Text-to-video takes in the same topological level have no
         // frame dependency. Keep the bounded workflow pool and OD rate-limit handling.
         const hasSerialVideoModel = isAdaptation && !direct && ready.some(
-          (n) => n.type === 'video' && (n.data.model ?? '').startsWith('opendesign:'),
+          (n) => n.type === 'video' && !recovering(n) && (n.data.model ?? '').startsWith('opendesign:'),
         );
         const levelConcurrency = hasSerialVideoModel ? 1 : concurrency;
         const isAdaptationImageBatch =
@@ -4134,11 +4135,9 @@ export class WorkflowExecutor {
         if (!hasSerialVideoModel && this.providers.checksDispatch && this.providers.isOpenDesignVideo) {
           const odQueue = getOpenDesignVideoQueue();
           for (const node of ready) {
-            if (node.type !== 'video') continue;
-            const bound = bindExecutionProvider(
-              applyNodeOverrides(node, { ...options.reviewedOverrides?.get(node.id) }),
-              options,
-            ).node;
+            if (node.type !== 'video' || recovering(node)) continue;
+            const requested = applyNodeOverrides(node, { ...options.reviewedOverrides?.get(node.id) });
+            const bound = bindExecutionProvider(requested, options).node;
             if (await this.providers.isOpenDesignVideo(bound, signal)) {
               directOdVideoIds.add(node.id);
               directVideoTickets.set(node.id, odQueue.allocateTicket());

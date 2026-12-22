@@ -1,3 +1,4 @@
+import { getOpenDesignVideoQueue } from '../server/providers/opendesign-video-queue.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,7 @@ const model = 'snow';
 const mode = 'video-to-video';
 const baseUrl = 'https://edit.example.invalid/v1';
 
-async function pendingEdit(t: TestContext, inferred = false, firstReplacementStatus?: number) {
+async function pendingEdit(t: TestContext, inferred = false, firstReplacementStatus?: number | 'timeout') {
   const root = await mkdtemp(join(tmpdir(), 'edit-orders-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = new ProjectStore(root);
@@ -27,17 +28,20 @@ async function pendingEdit(t: TestContext, inferred = false, firstReplacementSta
   configureCompatibleProxy({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://127.0.0.1:1' });
   t.after(() => configureCompatibleProxy({}));
   const calls: string[] = [];
+  const keys: (string | null)[] = [];
   const controller = new AbortController();
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === baseUrl + '/models') return Response.json({ data: [{ id: model, type: mode }, { id: 'sun', type: 'video' }] });
     assert.ok('dispatcher' in init, 'submission, polling and download must use the configured proxy');
     calls.push((init.method ?? 'GET') + ' ' + url.slice(baseUrl.length));
     if (init.method === 'POST') {
+      keys.push(new Headers(init.headers).get('Idempotency-Key'));
       if (url.endsWith('/edits')) assert.ok(init.body instanceof FormData && init.body.has('video'));
       if (calls.length === 1) {
         controller.abort();
         return Response.json({ id: 'original', status: 'queued' });
       }
+      if (firstReplacementStatus === 'timeout') throw new DOMException('timeout', 'TimeoutError');
       if (firstReplacementStatus && calls.length === 2) return new Response(null, { status: firstReplacementStatus });
       return Response.json({ id: 'replacement', status: 'completed' });
     }
@@ -58,7 +62,7 @@ async function pendingEdit(t: TestContext, inferred = false, firstReplacementSta
   const [order] = current.videoOrders!;
   assert.equal(order.status, 'pending');
   assert.equal(order.take.mode, mode);
-  return { executor, store, ids, node, replacement, order, current, calls, service };
+  return { executor, store, keys, ids, node, replacement, order, current, calls, service };
 }
 
 for (const workflow of [false, true]) {
@@ -242,5 +246,42 @@ for (const both of [true, false]) {
     assert.deepEqual(calls.sort(), ['GET /videos/original', 'GET /videos/original/content', ...(both
       ? ['GET /videos/second', 'GET /videos/second/content'] : ['POST /videos', 'GET /videos/replacement/content'])].sort());
     assert.deepEqual((await store.getProject(ids[0])).videoOrders?.map(o => o.status), ['saved', 'saved']);
+  });
+}
+
+test('restoring a compatible edit skips OpenDesign model resolution and ticket allocation', async t => {
+  const { service, store, ids, node, calls } = await pendingEdit(t, true);
+  const adapter = createWorkflowProviderAdapter(service);
+  const resolve = t.mock.method(adapter, 'isOpenDesignVideo');
+  const ticket = t.mock.method(getOpenDesignVideoQueue(), 'allocateTicket');
+  Object.assign(node.data, { model: 'opendesign:happywan', providerId: 'opendesign-account', inputAssets: [] });
+  const { node: sibling } = await store.addNode(...ids, { type: 'video', data: {
+    model: 'sun', providerId, mode: 'text-to-video', prompt: 'Sky',
+  } });
+  await store.updateCanvas(...ids, { nodes: [node, sibling] });
+  calls.length = 0;
+  await new WorkflowExecutor(store, adapter).runWorkflow(...ids, { all: true });
+  assert.deepEqual({ models: resolve.mock.calls.map(c => c.arguments[0].data.model), tickets: ticket.mock.callCount() },
+    { models: ['sun'], tickets: 0 });
+  assert.deepEqual(calls.sort(), ['GET /videos/original', 'GET /videos/original/content', 'GET /videos/replacement/content', 'POST /videos']);
+});
+
+for (const outcome of [422, 408, 409, 502, 'timeout'] as const) {
+  test('changed replacement after ' + outcome + ' rotates the gateway key only on definite rejection', async t => {
+    const { executor, store, ids, node, order, replacement, keys, calls } = await pendingEdit(t, true, outcome);
+    node.data.inputAssets = [replacement];
+    await store.updateCanvas(...ids, { nodes: [node] });
+    const confirm = () => executor.runNode(...ids, node.id, { confirmedVideoOrderId: order.id });
+    await assert.rejects(confirm(), new RegExp(String(outcome)));
+    node.data.prompt = 'Rain';
+    await store.updateCanvas(...ids, { nodes: [node] });
+    if (outcome === 422) {
+      await confirm();
+      assert.ok(keys[1] && keys[2]);
+      assert.notEqual(keys[1], keys[2], 'the gateway received the rejected key again');
+    } else {
+      await assert.rejects(confirm(), /outcome unknown/);
+      assert.deepEqual(calls, ['POST /videos/edits', 'POST /videos/edits']);
+    }
   });
 }

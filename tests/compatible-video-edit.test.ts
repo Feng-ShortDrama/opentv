@@ -42,6 +42,7 @@ async function setup(t: TestContext, uncertain = false) {
       { id: 'limit/video-to-video', type: 'video', capabilities: { max_input_videos: 1 } },
       { ...row, id: 'many-styles', capabilities: { ...capabilities, max_input_images: 4 } },
       { ...row, id: 'studio/video-to-video' }, { ...row, id: 'disabled-edit', available: false },
+      { ...row, id: 'mixed-paused', available: false, capabilities: { supported_modes: ['video-to-video', 'text-to-video'] } },
       ...['toggle', 'always-on'].map(audio_control => ({ ...row, id: 'audio-' + audio_control, capabilities: { ...capabilities, audio_control } })),
       row, { ...row, id: 'studio/video-extend' }, { id: 'plain', type: 'video-to-video' }, { id: 'generate', type: 'video' },
       { id: 'no-styles', type: 'video', capabilities: { ...capabilities, edit_reference_images: false, reference_images: true } },
@@ -794,6 +795,37 @@ for (const [channel, id] of [['opendesign-account', 'opendesign:happywan'], ['at
     await assert.rejects(executor.runWorkflow(...ids, { all: true }),
       { name: 'NodeValidationError', message: /^节点「Cut」：/ });
     assert.equal(bindings.mock.callCount(), 0);
+    assert.deepEqual(calls, []);
+  });
+}
+
+for (const mixed of [false, true]) {
+  test('unavailable implicit ' + (mixed ? 'mixed' : 'edit-only') + ' model reports the same validation error on both paths', async t => {
+    const { service, root, calls } = await setup(t);
+    const id = mixed ? 'mixed-paused' : 'disabled-edit';
+    const descriptor = (await service.listModels({ providerId })).find(m => m.id === id);
+    assert.equal(descriptor?.available, false);
+    assert.ok(descriptor?.supportedModes?.includes('video-to-video'));
+    const store = new ProjectStore(root);
+    const { project, canvas } = await store.createProject({ name: 'Paused' });
+    const source = await store.saveAssetBuffer(project.id, { kind: 'video', buffer: video, filename: 'clip.mp4' });
+    const { node } = await store.addNode(project.id, canvas.id, { type: 'video', data: {
+      model: id, providerId, prompt: request.prompt, inputAssets: [source],
+    } });
+    delete node.data.mode;
+    await store.updateCanvas(project.id, canvas.id, { nodes: [node] });
+    const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+    const errors: string[][] = [];
+    for (const run of [
+      () => executor.runNode(project.id, canvas.id, node.id),
+      () => service.generateVideo({ ...request, model: id, mode: undefined }),
+      () => service.generateVideo({ ...request, model: id, mode: 'text-to-video', nodeMode: '' }),
+      () => service.generateVideo({ ...request, model: id, mode: 'text-to-video',
+        videoEditInputs: { videos: 1, audio: false, styles: [], missingStyle: false } }),
+    ]) {
+      await assert.rejects(run(), (e: Error) => { errors.push([e.name, e.message.split('.')[0]]); return true; });
+    }
+    assert.deepEqual(errors, Array(4).fill(['NodeValidationError', 'Model "' + id + '" is currently unavailable']));
     assert.deepEqual(calls, []);
   });
 }

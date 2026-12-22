@@ -2939,7 +2939,7 @@ export class ProviderService {
     req.signal?.throwIfAborted();
     const { model, provider } = await this.resolveModel(req.model, 'video', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
-      mode: req.mode,
+      mode: req.mode, nodeMode: req.nodeMode ?? req.mode ?? '', videoEditInputs: req.videoEditInputs,
       hasFirstFrame: Boolean(req.image),
       hasLastFrame: Boolean(req.lastImage),
       hasReferenceImages: Boolean(req.referenceImages?.length),
@@ -3339,7 +3339,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
   return {
     checksDispatch: true,
     preflightSyncVideo: preflightSyncVideo.bind(null, service),
-    implicitVideoModel: (node: CanvasNode) => implicitVideoModel(service, node),
+    implicitVideoModel: implicitVideoModel.bind(null, service, buildUnavailableModelError),
     usesCompatibleVideo: (node: CanvasNode) => usesCompatibleVideo(service, node),
     withWorkflowAccount: <T>(run: () => Promise<T>) => service.withWorkflowAccount(undefined, run),
     listModels: service.listModels.bind(service),
@@ -3684,7 +3684,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           : undefined,
         model: input.model,
         mode: input.mode,
-        nodeMode: input.nodeMode,
+        nodeMode: input.nodeMode, editReplacement: input.editReplacement,
         providerId: input.providerId,
         prompt: input.prompt,
         frameIssue: input.frameIssue,

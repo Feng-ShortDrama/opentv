@@ -223,10 +223,10 @@ function terminalFailure(job: Job, opts: Pick<Options, 'apiKey' | 'onTerminalErr
   throw error;
 }
 
-async function readJob(response: Response, opts: Pick<Options, 'signal' | 'apiKey'>, rejected?: () => void): Promise<Job> {
+async function readJob(response: Response, opts: Pick<Options, 'signal' | 'apiKey'>, rejected?: () => Promise<void>): Promise<Job> {
   if (!response.ok) {
     const detail = compatibleErrorDetail(await readErrorBody(response), opts.apiKey);
-    if (isSubmissionRejected(response.status)) rejected?.();
+    if (isSubmissionRejected(response.status)) await rejected?.();
     throw new Error(`Compatible video failed (HTTP ${response.status}) ${detail}`);
   }
   const job = await response.json().catch(error => {
@@ -349,7 +349,14 @@ async function submitOpenAIVideo(opts: Options, tasks: VideoSubmissions) {
   const { body, identity } = await videoPayload(opts, ffmpeg, signal);
   const url = compatibleApiBase(opts.baseUrl).trim().replace(/\/+$/, '') + '/videos';
   const headers = compatHeaders(opts.apiKey, typeof body === 'string' ? { 'Content-Type': 'application/json' } : {});
-  if (opts.idempotencyKey) headers['Idempotency-Key'] = createHash('sha256').update(opts.idempotencyKey).digest('hex');
+  const replacement = opts.editReplacement;
+  const channel = replacement && videoChannelHash(opts.providerId ?? '', 'openai-videos', opts.baseUrl, opts.apiKey);
+  const attempt = channel && replacement?.attempts?.[channel];
+  // Keep submitVideoOnce keyed by the original confirmation, independent of draft edits.
+  if (opts.idempotencyKey) {
+    const key = attempt ? opts.idempotencyKey + ':' + attempt : opts.idempotencyKey;
+    headers['Idempotency-Key'] = createHash('sha256').update(key).digest('hex');
+  }
   signal.throwIfAborted();
   await opts.beforeDispatch?.();
   signal.throwIfAborted();
@@ -359,7 +366,10 @@ async function submitOpenAIVideo(opts: Options, tasks: VideoSubmissions) {
     const submitSignal = AbortSignal.any([signal, AbortSignal.timeout(edit ? 300_000 : 60_000)]);
     job = await readJob(await compatibleFetch(edit ? url + '/edits' : url, {
       method: 'POST', headers, body, redirect: 'error', signal: submitSignal,
-    }), { ...opts, signal: submitSignal }, rejected);
+    }), { ...opts, signal: submitSignal }, async () => {
+      rejected();
+      if (channel) await replacement?.rejected(channel);
+    });
     const id = job.id;
     if (typeof id !== 'string' || !id.trim() || id === '.' || id === '..') {
       if (job.error || terminalStatuses.has(job.status ?? '')) terminalFailure(job, opts);

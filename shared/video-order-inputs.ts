@@ -12,6 +12,7 @@ declare module './types.ts' {
      * This order stays recoverable, but runs no longer check it and its video
      * does not replace the newer result. */
     supersededBy?: string;
+    replacementAttempts?: Record<string, string>;
   }
 }
 

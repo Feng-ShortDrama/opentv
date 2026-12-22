@@ -14,3 +14,12 @@ export function restoreOnlyVideoOrder(project: ProjectMetadata, canvas: CanvasDo
 export function recoveringJobId(order?: VideoOrder) {
   return order && (order.compatible || order.status === 'pending' || order.waitTimedOut) ? order.jobId ?? order.id : undefined;
 }
+
+// Persist the next gateway attempt only after a definite refusal, scoped to the rejecting channel.
+export function editReplacement(order: VideoOrder | undefined, jobId: string, save: (order: VideoOrder) => Promise<void>) {
+  if (!order || !isVideoEditOrder(order)) return;
+  return {
+    attempts: order.replacementAttempts,
+    rejected: (channel: string) => save({ ...order, replacementAttempts: { ...order.replacementAttempts, [channel]: jobId } }),
+  };
+}

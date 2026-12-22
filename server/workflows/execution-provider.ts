@@ -91,6 +91,7 @@ export interface WorkflowVideoInput {
   referenceReview?: import('../../shared/video-references.ts').ReferenceReview;
   useModelResolution?: boolean;
   useModelDuration?: boolean;
+  editReplacement?: ReturnType<typeof import('./video-orders.ts').editReplacement>;
   onDispatchRejected?: () => void;
   onTerminalError?: (error: unknown) => void;
   onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
