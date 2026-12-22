@@ -1,5 +1,6 @@
 import { probeH3cWeights, readH3Output, resolveH3cExecutable } from './h3-cli.ts';
 import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './local-image.ts';
+import { cancelComfyPrompt } from './comfy-cancel.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
@@ -654,37 +655,42 @@ async function runComfyPromptAndDownload(opts: {
     throw new Error('Local server /prompt response missing prompt_id');
   }
 
-  await opts.onProgress?.(`Queued local job ${promptId}...`);
-
-  const deadline = Date.now() + 15 * 60_000;
-  let pollDelayMs = 150;
   let outputItems: ComfyHistoryOutputItem[] | undefined;
+  try {
+    await opts.onProgress?.(`Queued local job ${promptId}...`);
 
-  while (Date.now() < deadline) {
-    if (opts.signal?.aborted) {
-      throw new Error('Local generation cancelled by user');
-    }
+    const deadline = Date.now() + 15 * 60_000;
+    let pollDelayMs = 150;
 
-    const histRes = await request(`${opts.baseUrl}/history/${encodeURIComponent(promptId)}`, {
-      method: 'GET',
-      headers: buildAuthHeaders(opts.apiKey, { Accept: 'application/json' }),
-      signal: withTimeout(opts.signal, 15_000),
-    });
+    while (Date.now() < deadline) {
+      opts.signal?.throwIfAborted();
 
-    const history = await readComfyHistoryEntry(histRes, promptId);
-    if (history) {
-      const items = extractComfyOutputs(history.entry, opts.preferImages);
-      if (history.completed || items.length > 0) {
-        outputItems = items;
-        break;
+      const histRes = await request(`${opts.baseUrl}/history/${encodeURIComponent(promptId)}`, {
+        method: 'GET',
+        headers: buildAuthHeaders(opts.apiKey, { Accept: 'application/json' }),
+        signal: withTimeout(opts.signal, 15_000),
+      });
+
+      const history = await readComfyHistoryEntry(histRes, promptId);
+      if (history) {
+        const items = extractComfyOutputs(history.entry, opts.preferImages);
+        if (history.completed || items.length > 0) {
+          outputItems = items;
+          break;
+        }
       }
-    }
 
-    await opts.onProgress?.(`Generating locally (${promptId})...`);
-    await delay(pollDelayMs, undefined, { signal: opts.signal }).catch(() => {
-      throw new Error('Local generation cancelled');
-    });
-    pollDelayMs = Math.min(1500, Math.round(pollDelayMs * 1.6));
+      await opts.onProgress?.(`Generating locally (${promptId})...`);
+      await delay(pollDelayMs, undefined, { signal: opts.signal }).catch(() => {
+        throw new Error('Local generation cancelled');
+      });
+      pollDelayMs = Math.min(1500, Math.round(pollDelayMs * 1.6));
+    }
+  } catch (error) {
+    if (opts.signal?.aborted) {
+      await cancelComfyPrompt(opts.baseUrl, promptId, buildAuthHeaders(opts.apiKey, { 'Content-Type': 'application/json' }));
+    }
+    throw error;
   }
 
   if (!outputItems) {
