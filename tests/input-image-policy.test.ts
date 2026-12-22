@@ -48,9 +48,19 @@ for (const [scenario, detail] of [
     rejected.data.prompt = 'tilt';
     await studio.store.updateCanvas(project.id, canvas.id, { nodes: [rejected] });
     await assert.rejects(run, { code: 'input_image_rejected' });
+    const response = await studio.app.request(`/api/projects/${project.id}/canvases/${canvas.id}/nodes/shot/run?wait=1`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(response.status, 400);
+    const body = await response.json();
+    assert.equal(body.code, 'input_image_rejected');
+    assert.equal(body.retryable, false);
     await assert.rejects(studio.executor.runWorkflow(project.id, canvas.id, { all: true }));
     assert.equal(state.videoAttempts.length, 1);
     const edited = await read();
+    edited.data.inputAssets = [await frame(1)];
+    await studio.store.updateCanvas(project.id, canvas.id, { nodes: [edited] });
+    await assert.rejects(run, { code: 'input_image_rejected' });
+    assert.equal(state.videoAttempts.length, 1);
     edited.data.inputAssets = [await frame(2)];
     await studio.store.updateCanvas(project.id, canvas.id, { nodes: [edited] });
     assert.equal((await run()).job.status, 'completed');
@@ -74,5 +84,7 @@ test('image guidance requires explicit evidence and preserves unrelated messages
     const error = new OpenDesignMediaError('video', 403, JSON.stringify({ error: detail }));
     assert.equal(formatUserError(error, 'en-US'), english);
     assert.equal(error.billing, undefined);
+    assert.match(formatUserError(error, 'ja-JP'), /別の画像/);
+    assert.match(formatUserError(error, 'ko-KR'), /다른 이미지/);
   }
 });

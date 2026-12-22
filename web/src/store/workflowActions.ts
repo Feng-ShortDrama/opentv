@@ -166,7 +166,7 @@ export async function runNode(
     if (!stillOnCanvas(currentCanvas)) return;
     if (!availability.ready) {
       trackUiClick('canvas_run', 'run_blocked', {
-        option_value: 'model_unavailable',
+        option_value: availability.kind === 'input_image_rejected' ? 'content_policy' : 'model_unavailable',
         trigger: 'run_node',
         work_id: activeProjectId,
       });
@@ -437,7 +437,8 @@ export async function runWorkflow(
       }
       if (availability.videoSpec) expectedVideoSpecs[targetNode.id] = availability.videoSpec;
     }
-    if (issues.length) return reportBlockedWorkflow('model_unavailable');
+    const blocked = results.find(row => !row.availability.ready)?.availability;
+    if (blocked && !blocked.ready) return reportBlockedWorkflow(blocked.kind === 'input_image_rejected' ? 'content_policy' : 'model_unavailable');
   }
   if (!stillOnCanvas(canvas) || (!needsReview && !await confirmVideoSettings(targetNodes, expectedVideoSpecs, locale === 'zh-CN', get().requestConfirmation, { models, providers }))) return;
   const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');

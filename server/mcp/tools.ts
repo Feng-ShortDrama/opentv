@@ -1,4 +1,4 @@
-import { diagnosticMessage, mutationMessage, publicSnapshot, toolFailure } from './tool-failure.ts';
+import { diagnosticMessage, mutationMessage, publicSnapshot, rejectedInputImage, toolFailure } from './tool-failure.ts';
 import type { McpRetryAction } from '../tracking-inputs.ts';
 import { isOpenDesignVideoTake } from '../../shared/video-take.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -3745,7 +3745,7 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
     // A failed response cannot prove a write or paid submission did not occur.
     const retryAction: McpRetryAction = deps.signal?.aborted || error instanceof CancelledNodeRun ? 'cancelled'
       : error instanceof CanvasRevisionConflictError ? 'refresh_canvas'
-      : error instanceof z.ZodError ? 'fix_input'
+      : error instanceof z.ZodError || rejectedInputImage(error) ? 'fix_input'
       : attempts === 0 && error instanceof Error && 'code' in error && error.code === 'EBUSY' ? 'retry_later'
       : 'check_state';
     const retry = mutation ? { retryable: retryAction === 'retry_later', retryAction } : {};
