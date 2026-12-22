@@ -527,8 +527,8 @@ export function RootLayout() {
       <LazyModalHost />
       {confirmation && (
         <ConfirmDialog
-          open disablePointerDismissal title={t.app.confirm} description={<span className="otv-confirm-message">{confirmation.message}</span>}
-          confirmLabel={t.app.confirm} cancelLabel={t.app.cancel} closeLabel={t.app.close}
+          open disablePointerDismissal title={confirmation.labels?.title ?? t.app.confirm} description={<span className="otv-confirm-message">{confirmation.message}</span>}
+          confirmLabel={confirmation.labels?.confirmLabel ?? t.app.confirm} cancelLabel={confirmation.labels?.cancelLabel ?? t.app.cancel} closeLabel={t.app.close}
           confirmVariant="primary" testId="app-confirmation" finalFocusRef={{ current: confirmation.trigger }}
           onConfirm={() => confirmation.finish(true)} onCancel={() => confirmation.finish(false)}
         />

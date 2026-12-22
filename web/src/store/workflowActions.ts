@@ -200,8 +200,8 @@ export async function runNode(
   const confirmations: [RunConfirmation?, string?] = confirmation ? [confirmation] : [];
   if (supersede) {
     // Ask only once the new request passed every check. The order may settle meanwhile.
-    const { videoOrders } = await import('../i18n/video-orders');
-    if (!await get().requestConfirmation(videoOrders[locale].confirmNewOnceWarning(lastOrder!.taskId))) return;
+    const { replacementConfirmation, videoOrders } = await import('../i18n/video-orders');
+    if (!await get().requestConfirmation(...replacementConfirmation(videoOrders[locale], lastOrder!))) return;
     await get().refreshProjects();
     const latest = get().getActiveProject()?.videoOrders?.findLast(o => o.canvasId === activeCanvasId && o.nodeId === nodeId);
     if (latest?.id !== lastOrder!.id || latest.status !== 'pending' || latest.supersededBy) {

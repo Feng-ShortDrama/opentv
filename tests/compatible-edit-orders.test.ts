@@ -92,6 +92,17 @@ for (const confirm of [false, true]) {
     assert.equal(Boolean((await store.getProject(ids[0])).videoOrders?.[0].supersededBy), confirm);
     await assert.rejects(executor.runNode(...ids, node.id, { confirmedVideoOrderId: order.id }), /Video order changed/);
     assert.equal(calls.filter(call => call.startsWith('POST')).length, confirm ? 2 : 1);
+    if (confirm) {
+      const before = (await store.getCanvas(...ids)).nodes[0].data;
+      calls.length = 0;
+      await executor.recoverVideoOrder(ids[0], order.id);
+      const after = (await store.getCanvas(...ids)).nodes[0].data;
+      assert.deepEqual(calls, ['GET /videos/original', 'GET /videos/original/content']);
+      assert.equal(after.takeHistory?.length, 2);
+      assert.equal(after.takeHistory?.at(-1)?.id, order.take.id);
+      assert.equal(after.activeTakeIndex, before.activeTakeIndex);
+      assert.deepEqual(after.outputAssets, before.outputAssets);
+    }
   });
 }
 

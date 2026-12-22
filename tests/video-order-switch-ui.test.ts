@@ -217,3 +217,27 @@ test('an unresolved compatible edit precedes invalid draft checks in node and wo
     assert.deepEqual(calls.splice(0), [prior.id, prior.id]);
   }
 });
+
+test('the replacement warning promises a separate version only for recognizable recoverable receipts', async t => {
+  const { store } = await loadUi(t);
+  const protocols = ['openai-videos', 'ark-video', 'agnes-video', 'sync-lipsync', 'runway-video', 'runway-reference',
+    'openrouter-reference', 'runway-video-upscale', 'openrouter-video-upscale'] as const;
+  const cases = [order(), ...protocols.map(protocol => order({ compatible: { providerId: 'studio', protocol } }))];
+  const invalid = [
+    order({ compatible: { providerId: 'studio', protocol: 'unknown' } as VideoOrder['compatible'] }),
+    order({ compatible: { providerId: 'studio', protocol: 'openai-videos' }, take: { ...order().take, modelId: undefined } }),
+    order({ compatible: { providerId: '', protocol: 'sync-lipsync' } }),
+  ];
+  for (const original of [...cases, ...invalid]) {
+    seed(store, film('opendesign:magi-2'), []);
+    const [current] = store.getState().projects as ProjectMetadata[];
+    let warning = '';
+    store.setState({
+      locale: 'en-US', projects: [{ ...current, videoOrders: [original] }],
+      requestConfirmation: async (message: string) => { warning = message; return false; },
+    });
+    await store.getState().runNode('film', undefined, original.id);
+    assert.match(warning, /vwt_old/);
+    assert.equal(/version/i.test(warning), cases.includes(original), String(original.compatible?.protocol));
+  }
+});
