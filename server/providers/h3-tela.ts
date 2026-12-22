@@ -3,6 +3,7 @@ import { localModelCount } from './local-probe.ts';
 import { localResponseError } from './local-diagnostics.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ProviderConfig, ProviderTestResult } from '../../shared/types.ts';
+import { readInlineVideo, readLocalVideoDownload } from './local-video-output.ts';
 import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
 
 export const DEFAULT_TELA_URL = 'http://127.0.0.1:8765';
@@ -340,8 +341,9 @@ export async function generateViaTelaVideo(
     if (Array.isArray(body.data) && body.data.length > 0) {
       const outs: TelaMediaOutput[] = [];
       for (const item of body.data) {
-        if (item.b64_json) {
-          outs.push({ buffer: Buffer.from(item.b64_json, 'base64'), mimeType: 'video/mp4' });
+        const inline = readInlineVideo(item);
+        if (inline) {
+          outs.push(inline);
         } else if (item.url) {
           const resolvedUrl = new URL(item.url, `${rootUrl}/`).toString();
           const dl = await fetch(resolvedUrl, {
@@ -349,11 +351,7 @@ export async function generateViaTelaVideo(
             signal: withTimeout(opts.signal, 120_000),
           });
           if (!dl.ok) throw localResponseError(dl.status, `Failed to download Tela video (${dl.status})`, 'output');
-          outs.push({
-            buffer: Buffer.from(await dl.arrayBuffer()),
-            mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-            sourceUrl: resolvedUrl,
-          });
+          outs.push(await readLocalVideoDownload(dl, resolvedUrl));
         }
       }
       if (outs.length > 0) return outs;
@@ -366,13 +364,7 @@ export async function generateViaTelaVideo(
         signal: withTimeout(opts.signal, 120_000),
       });
       if (!dl.ok) throw localResponseError(dl.status, `Failed to download Tela video (${dl.status})`, 'output');
-      return [
-        {
-          buffer: Buffer.from(await dl.arrayBuffer()),
-          mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-          sourceUrl: resolvedUrl,
-        },
-      ];
+      return [await readLocalVideoDownload(dl, resolvedUrl)];
     }
     return null;
   };
@@ -424,11 +416,10 @@ export async function generateViaTelaVideo(
       if (!contentRes.ok) {
         throw localResponseError(contentRes.status, `Tela video content download failed (HTTP ${contentRes.status})`, 'output');
       }
-      const buffer = Buffer.from(await contentRes.arrayBuffer());
-      const mimeType = contentRes.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4';
+      const output = await readLocalVideoDownload(contentRes, contentUrl);
       await cleanupJob(jobId);
       return {
-        outputs: [{ buffer, mimeType, sourceUrl: contentUrl }],
+        outputs: [output],
         predictionId: jobId,
       };
     }

@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { readdir, readFile } from 'node:fs/promises';
 import { runCommand } from '../child-processes.ts';
-import { localFailure, localFileFailure } from './local-diagnostics.ts';
+import { localFileFailure } from './local-diagnostics.ts';
+import { requireVideoBytes } from './local-video-output.ts';
 
 /** Resolve path-bearing h3.c configuration while preserving PATH lookup for bare names. */
 export function resolveH3cExecutable(bin: string, baseDir = process.cwd()): string {
@@ -46,6 +47,5 @@ export async function probeH3cWeights(
 
 export async function readH3Output(file: string) {
   const buffer = await readFile(file).catch(localFileFailure('output'));
-  if (!buffer.length) throw localFailure(Object.assign(new Error('Local H3 returned an empty video file.'), { code: 'LOCAL_OUTPUT_INVALID' }), 'output');
-  return buffer;
+  return requireVideoBytes(buffer);
 }
