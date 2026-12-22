@@ -3846,8 +3846,7 @@ ${choiceHint}
           }
           continuation.push({
             role: 'user',
-            content:
-              '上一步输出达到长度上限被截断，导致后续工具调用未发出。请不要重复前文，直接调用工具继续完成当前步骤（如果工作流节点较多，请拆分为两次较精简的 batch_build_workflow 或使用 create_canvas_node + connect_nodes）。',
+            content: copy.continueTruncated,
           });
           continue;
         }
@@ -3877,8 +3876,7 @@ ${choiceHint}
         }
         continuation.push({
           role: 'user',
-          content:
-            '当前计划仍有未完成步骤且画布尚未生成工作流节点。请直接调用工具（优先 batch_build_workflow 或 create_canvas_node + connect_nodes）把画布工作流搭建完成并继续执行；若需要用户确认方向，请直接提问或输出 opentv-choice-card。',
+          content: copy.continuePlan,
         });
         continue;
       }
@@ -4669,7 +4667,7 @@ ${choiceHint}
     const effectiveContent =
       input.content.trim() ||
       (input.attachments?.length
-        ? language.copy.files.replace('{files}', () => input.attachments!.map(a => a.name).join(', '))
+        ? language.copy.files.replace('{files}', () => input.attachments!.map(a => a.name).join(language.copy.separator))
         : '');
     const userMsg: AgentMessage = {
       id: `msg-${randomUUID().slice(0, 8)}`, role: 'user', content: effectiveContent,

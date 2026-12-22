@@ -14,8 +14,8 @@ import {
 import type { Locale } from './locale.ts';
 export type { Locale } from './locale.ts';
 
-const en = { skillCatalog: { overwrite: 'Overwrite and update', warning: 'OpenTV will back up the current folder first. Updating replaces all files in the active folder and discards your local edits.', keep: 'Keep local version', backup: 'Backup saved to', local: 'Chat uses your installed copy, including local edits. The files below preview the catalog version.', community: 'Community', install: 'Install', offline: 'Included with OpenTV. You can review and install this skill offline.', preserved: 'An update is available. Your local changes have been preserved.', available: 'Update available' }, ...enBase, fileTranscription: transcriptionEn, canvasDraft: enCanvasDraft, seedanceBanner: enSeedanceBanner };
-const zh = { skillCatalog: { overwrite: '覆盖并更新', warning: 'OpenTV 会先备份当前目录，再替换其中的全部文件。更新后，使用中的版本将丢失本地修改。', keep: '保留本机版本', backup: '备份已保存至', local: '对话使用本机安装的版本，包含你的修改。下方预览的是目录中的版本。', community: '社区投稿', install: '安装', offline: '内容随 OpenTV 提供，离线也可查看和安装。', preserved: '有新版本，已保留你的本地修改。', available: '有新版本' }, ...zhBase, fileTranscription: transcriptionZh, canvasDraft: zhCanvasDraft, seedanceBanner: zhSeedanceBanner };
+const en = { fileSeparator: ', ', skillCatalog: { overwrite: 'Overwrite and update', warning: 'OpenTV will back up the current folder first. Updating replaces all files in the active folder and discards your local edits.', keep: 'Keep local version', backup: 'Backup saved to', local: 'Chat uses your installed copy, including local edits. The files below preview the catalog version.', community: 'Community', install: 'Install', offline: 'Included with OpenTV. You can review and install this skill offline.', preserved: 'An update is available. Your local changes have been preserved.', available: 'Update available' }, ...enBase, fileTranscription: transcriptionEn, canvasDraft: enCanvasDraft, seedanceBanner: enSeedanceBanner };
+const zh = { fileSeparator: '、', skillCatalog: { overwrite: '覆盖并更新', warning: 'OpenTV 会先备份当前目录，再替换其中的全部文件。更新后，使用中的版本将丢失本地修改。', keep: '保留本机版本', backup: '备份已保存至', local: '对话使用本机安装的版本，包含你的修改。下方预览的是目录中的版本。', community: '社区投稿', install: '安装', offline: '内容随 OpenTV 提供，离线也可查看和安装。', preserved: '有新版本，已保留你的本地修改。', available: '有新版本' }, ...zhBase, fileTranscription: transcriptionZh, canvasDraft: zhCanvasDraft, seedanceBanner: zhSeedanceBanner };
 export type TranslationDict = typeof zh;
 
 const jaNavigation = {
@@ -36,7 +36,7 @@ const koNavigation = {
 } satisfies Partial<Record<keyof typeof en.app, string>>;
 
 export const navigationOverrides = { 'ja-JP': jaNavigation, 'ko-KR': koNavigation };
-const ja = { ...en, skillCatalog: { overwrite: '上書きして更新', warning: '現在のフォルダをバックアップしてから、すべてのファイルを置き換えます。使用中のローカル変更は失われます。', keep: 'ローカル版を保持', backup: 'バックアップの保存先', local: 'チャットでは編集内容を含むローカル版を使用します。以下はカタログ版です。', community: 'コミュニティ投稿', install: 'インストール', offline: 'OpenTV に同梱されています。オフラインでも確認・インストールできます。', preserved: '新しいバージョンがあります。ローカルの変更は保持されています。', available: '更新があります' }, fileTranscription: transcriptionJa,
+const ja = { ...en, fileSeparator: '、', skillCatalog: { overwrite: '上書きして更新', warning: '現在のフォルダをバックアップしてから、すべてのファイルを置き換えます。使用中のローカル変更は失われます。', keep: 'ローカル版を保持', backup: 'バックアップの保存先', local: 'チャットでは編集内容を含むローカル版を使用します。以下はカタログ版です。', community: 'コミュニティ投稿', install: 'インストール', offline: 'OpenTV に同梱されています。オフラインでも確認・インストールできます。', preserved: '新しいバージョンがあります。ローカルの変更は保持されています。', available: '更新があります' }, fileTranscription: transcriptionJa,
   login: { ...en.login, timeout: 'ログインリンクの有効期限が切れました。', renew: 'リンクを再取得', dismiss: '閉じる' },
   videoUpscale: {
     checkOutput: '高画質化した動画を保存しました。サイズまたは長さが想定と異なるため、仕上がりを確認してください。',

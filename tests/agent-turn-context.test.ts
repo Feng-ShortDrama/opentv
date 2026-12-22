@@ -196,6 +196,10 @@ test('Studio sends the selected shot, local graph and prior user request to nati
       assert.match(messages[0].content ?? '', /Likely output language: Japanese/);
       assert.match(messages.at(-1)?.content ?? '', /<user_query>添付ファイル（brief.txt）を確認してください。<\/user_query>/);
     }
+    await agentRuntime.sendMessage(project.id, session.id, {
+      content: '', attachments: [...attachments, { ...attachments[0], id: 'two', name: 'script.txt' }], locale: 'ja-JP',
+    });
+    assert.match(messages.at(-1)?.content ?? '', /brief.txt、script.txt/);
   });
 
   await t.test('choice card language follows user notes or the preceding question, ignoring UI headers', async () => {
@@ -212,6 +216,12 @@ test('Studio sends the selected shot, local graph and prior user request to nati
     });
     await agentRuntime.compactSession(project.id, session.id, 'zh-CN');
     assert.match(messages[0].content ?? '', /Likely output language: English/);
+    for (const content of ['按以下确认方案继续：\n- Style: Ink\n\n补充说明：请改用中文做水墨风', 'Start with defaults:\n- Style: Ink']) {
+      await agentRuntime.sendMessage(project.id, session.id, { content, choiceCardResponse, locale: 'ja-JP' });
+      assert.match(messages[0].content ?? '', /Likely output language: Chinese/);
+    }
+    await agentRuntime.compactSession(project.id, session.id, 'ja-JP');
+    assert.match(messages[0].content ?? '', /Likely output language: Chinese/);
   });
 
   for (const agentId of ['opentv-native', 'codex']) {

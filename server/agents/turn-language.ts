@@ -26,7 +26,7 @@ export function attachmentOnly({ content, attachments }: LanguageInput) {
     content === text.replace('{files}', () => files.join(separator)));
 }
 
-export function userLanguageText(input: LanguageInput, history: AgentMessage[]) {
+function authoredText(input: LanguageInput) {
   if (!input.choiceCardResponse) return input.content;
   const [heading, ...lines] = input.content.split('\n');
   if (!cues.choiceHeaders.includes(heading)) {
@@ -37,11 +37,24 @@ export function userLanguageText(input: LanguageInput, history: AgentMessage[]) 
     const text = lines.slice(notes + 1).join('\n').replace(/^(?:补充说明：|Additional notes: )/u, '').trim();
     if (text) return text;
   }
-  return history.findLast(m => m.role === 'user' && !m.choiceCardResponse)?.content ?? lines.join(' ');
+  return '';
+}
+
+export function userLanguageText(input: LanguageInput, history: AgentMessage[]) {
+  const current = authoredText(input);
+  if (current || !input.choiceCardResponse) return current;
+  for (let index = history.length - 1; index >= 0; index--) {
+    const message = history[index];
+    if (message.role !== 'user') continue;
+    const text = authoredText(message);
+    if (text) return text;
+  }
+  return '';
 }
 
 export function turnLanguage(query: string, fallback: TurnLocale) {
-  const text = query.replace(/https?:\/\/\S+|```[\s\S]*?```|`[^`]*`|"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》|^\s*>[^\n]*|@[^\s，。]+/gmu, ' ');
+  const text = query.replace(/https?:\/\/\S+|```[\s\S]*?```|`[^`]*`|"[^"]*"|‘[^’]*’|“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》|^\s*>[^\n]*|@[^\s，。]+/gmu, ' ')
+    .split(/\s+/).filter(token => !/[/\\]|\.[a-z][a-z0-9]{1,7}[.,!?]?$/i.test(token)).join(' ');
   const locale = explicitLanguage(text) ?? detectLanguage(text, fallback);
   const instruction = [
     'Output language: honor an explicit language request first, otherwise follow the language of the current user_query alone.',
@@ -67,21 +80,19 @@ function explicitLanguage(text: string): TurnLocale | undefined {
 }
 
 function detectLanguage(text: string, fallback: TurnLocale): TurnLocale {
-  const tokens = text.trim().split(/\s+/);
-  const words = tokens.filter(word => !/[/\\]/.test(word));
-  const request = words.join(' ');
-  const han = request.match(/\p{Script=Han}/gu)?.length ?? 0;
-  const kana = request.match(/[\p{Script=Hiragana}\p{Script=Katakana}]/gu)?.length ?? 0;
-  const hangul = request.match(/\p{Script=Hangul}/gu)?.length ?? 0;
-  const latin = request.match(/[a-z]/gi)?.length ?? 0;
-  const total = han + kana + hangul + latin;
-  if (hangul > total / 2) return 'ko-KR';
-  if (han + kana > total / 2) return kana ? 'ja-JP' : 'zh-CN';
-  if (latin <= total / 2) return fallback;
-  // A model identifier or a product name plus a version is not a sentence.
-  const prose = words.filter(word => /^[a-z]+[.,!?]?$/i.test(word));
-  if (prose.length === 1 && words.length < tokens.length) return 'en-US';
-  if (prose.length < 2 && !['create', 'continue', 'help', 'hello', 'yes', 'no'].includes(request.toLowerCase())) return fallback;
-  if (prose.length === 2 && words.length > 2 && prose.every(word => /^[A-Z]/.test(word))) return fallback;
-  return 'en-US';
+  // Count ordinary words, excluding model identifiers and capitalized product names.
+  // A request before a source label (e.g. "Keep this dialogue: …") is itself prose.
+  // A bare leading label ("Prompt: …") leaves the following text as the request.
+  const [prefix] = text.split(/\b(?:dialogue|script|prompt):/i, 1);
+  const request = prefix.trim() || text;
+  const tokens = request.match(/[a-z0-9_-]+/gi) ?? [];
+  const words = tokens.filter(word => /^[a-z]+$/.test(word));
+  if (words.length < 3) {
+    if (/\p{Script=Hangul}/u.test(request)) return 'ko-KR';
+    if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(request)) return 'ja-JP';
+    if (/\p{Script=Han}/u.test(request)) return 'zh-CN';
+  }
+  if (words.length) return 'en-US';
+  const first = tokens[0]?.toLowerCase() ?? '';
+  return ['create', 'continue', 'edit', 'help', 'hello', 'yes', 'no'].includes(first) ? 'en-US' : fallback;
 }

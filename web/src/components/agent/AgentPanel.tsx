@@ -1270,7 +1270,9 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   const pendingApprovals = activeSession?.approvals ?? [];
   const activeApproval = pendingApprovals[0] ?? null;
   const hasPendingApproval = Boolean(activeApproval);
-  const queuedMessages = activeSession?.queuedMessages ?? [];
+  const queuedMessages = (activeSession?.queuedMessages ?? []).map(q => ({
+    ...q, display: q.content || q.attachments?.map(file => file.name).join(t.fileSeparator),
+  }));
   const hasNonDefaultSettings =
     currentMode !== 'auto' ||
     currentPermissionMode === 'on-request' ||
@@ -1707,9 +1709,9 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                           setEditingQueueId(q.id);
                           setEditingQueueText(q.content);
                         }}
-                        title={q.content}
+                        title={q.display}
                       >
-                        {q.content}
+                        {q.display}
                       </span>
                     )}
                     <div className="otv-queue-actions">

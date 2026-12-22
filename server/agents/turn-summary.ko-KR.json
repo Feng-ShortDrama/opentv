@@ -23,6 +23,8 @@
   "node": "노드",
   "untitled": "이름 없는 설정",
   "files": "첨부 파일({files})을 확인해 주세요.",
+  "continueTruncated": "이전 출력이 길이 제한으로 잘려 도구 호출이 전송되지 않았습니다. 이전 내용을 반복하지 말고 바로 도구를 호출해 현재 단계를 완료하세요. 노드가 많으면 batch_build_workflow 호출을 두 번으로 나누거나 create_canvas_node + connect_nodes 를 사용하세요.",
+  "continuePlan": "계획에 미완료 단계가 있고 캔버스에 워크플로 노드가 아직 없습니다. 바로 도구를 호출해 워크플로를 완성하고 실행을 계속하세요. batch_build_workflow 또는 create_canvas_node + connect_nodes 를 우선 사용하세요. 확인이 필요하면 직접 질문하거나 opentv-choice-card 를 출력하세요.",
   "truncated": "출력 한도에 도달했습니다. 워크플로를 계속 만들려면 “계속”을 보내 주세요.",
   "empty": "이 에이전트와 캔버스의 대화 기록이 없습니다.",
   "compact": "대화 요약",

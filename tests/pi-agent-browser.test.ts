@@ -322,7 +322,7 @@ test('first stage messages and setup replay persist the actual session destinati
     ['account', 'opendesign:director'], ['home', 'opendesign:director'],
     ['auto', 'opendesign:director'], ['compatible', 'byok:Mini-A:gpt-4o'],
     ['atlas', 'byok:atlascloud:' + preset], ['setup', 'opendesign:director'], ['empty', ''],
-    ['setup-panel', 'opendesign:director'], ['setup-home', 'opendesign:director'],
+    ['setup-files', 'opendesign:director'], ['setup-panel', 'opendesign:director'], ['setup-home', 'opendesign:director'],
     ['setup-reload', 'opendesign:director'], ['setup-deleted', 'opendesign:director'],
     ['setup-empty', ''], ['setup-retry', 'opendesign:director'],
     ['setup-default', 'opendesign:director'], ['setup-local', 'opendesign:director'],
@@ -352,7 +352,8 @@ test('first stage messages and setup replay persist the actual session destinati
       const panel = scenario === 'setup-panel';
       let failCatalog = scenario === 'setup-reload';
       let rejectSend = panel || scenario === 'setup-deleted' || scenario === 'setup-retry' || scenario === 'setup-home';
-      const homeLaunch = scenario === 'setup-home' || scenario === 'home';
+      let uploads = 0;
+      const homeLaunch = scenario === 'setup-files' || scenario === 'setup-home' || scenario === 'home';
       const toggle = scenario === 'account' || scenario === 'auto';
       const savePermission = Promise.withResolvers<void>();
       const response = await fetch(url + '/api/settings', {
@@ -383,6 +384,9 @@ test('first stage messages and setup replay persist the actual session destinati
           account, { ...atlas, hasApiKey: scenario === 'atlas' }, ...(compatible ? [{ ...mini, enabled: configured }] : []),
         ] });
         if (pathname === '/api/projects' && request.method() === 'POST') projectsCreated++;
+        if (scenario === 'setup-files' && pathname.endsWith('/assets') && request.method() === 'POST' && ++uploads === 2) {
+          return request.respond({ status: 503 });
+        }
         if (rejectSend && /\/(turn|messages)$/.test(pathname) && request.method() === 'POST') {
           rejectSend = false;
           return request.respond({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Rejected' }) });
@@ -456,7 +460,13 @@ test('first stage messages and setup replay persist the actual session destinati
           await page.type(input, '@');
           await page.locator('.otv-mention-popover .otv-picker-row').click();
         }
-        await page.type(input, 'Build stage');
+        if (scenario === 'setup-files') {
+          const files = ['brief.txt', 'story.txt'].map(name => path.join(home, name));
+          for (const file of files) await writeFile(file, path.basename(file));
+          const picker = await page.waitForSelector('[data-testid="home-attach-files-input"]');
+          await (await picker!.toElement('input')).uploadFile(...files);
+          await page.focus(input);
+        } else await page.type(input, 'Build stage');
         if (scenario === 'home') {
           await Promise.all([
             page.waitForResponse(res => res.url().endsWith('/turn') && res.ok()),
@@ -528,6 +538,13 @@ test('first stage messages and setup replay persist the actual session destinati
             await page.keyboard.press('Escape');
           }
           await checkUnchanged();
+          if (scenario === 'setup-files') {
+            const failed = page.waitForResponse(res => res.status() === 503 || res.url().endsWith('/turn'));
+            await page.locator(confirm).click();
+            assert.equal((await failed).status(), 503);
+            await page.waitForSelector(confirm + ':enabled');
+            assert.equal(sent.length, before);
+          }
           if (rejectSend) {
             const rejected = page.waitForResponse(res => res.status() === 409);
             await page.locator(confirm).click();
@@ -585,6 +602,21 @@ test('first stage messages and setup replay persist the actual session destinati
           await page.waitForSelector(composer);
           await page.waitForSelector('.react-flow');
           assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), '', 'accepted home turn must not be restored');
+          if (scenario === 'setup-files') {
+            assert.equal(uploads, 3);
+            assert.equal(turns[before].content, '');
+            assert.deepEqual(turns[before].attachments?.map(a => a.name), ['brief.txt', 'story.txt']);
+          }
+          if (scenario === 'home') {
+            created[0].queuedMessages = [{ id: 'q', requestId: 'r', content: '', createdAt: Date.now(), updatedAt: Date.now(),
+              attachments: ['brief.txt', 'story.txt'].map(name => ({ id: name, name, kind: 'script', relativePath: name, createdAt: created[0].createdAt })) }];
+            await runtime.saveSession(created[0]);
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            const label = await page.waitForSelector('.otv-queue-text');
+            assert.deepEqual(await label!.evaluate(el => [el.textContent, el.getAttribute('title')]), ['brief.txt, story.txt', 'brief.txt, story.txt']);
+            await label!.click();
+            assert.equal(await page.$eval('.otv-queue-item input', el => (el as HTMLInputElement).value), '');
+          }
           await page.goBack();
           await page.waitForSelector(input);
           assert.equal(await draft(), '');

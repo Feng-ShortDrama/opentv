@@ -23,6 +23,8 @@
   "node": "节点",
   "untitled": "未命名设定",
   "files": "请查看并处理我附带的文件（{files}）。",
+  "continueTruncated": "上一步输出达到长度上限被截断，导致后续工具调用未发出。请不要重复前文，直接调用工具继续完成当前步骤（如果工作流节点较多，请拆分为两次较精简的 batch_build_workflow 或使用 create_canvas_node + connect_nodes）。",
+  "continuePlan": "当前计划仍有未完成步骤且画布尚未生成工作流节点。请直接调用工具（优先 batch_build_workflow 或 create_canvas_node + connect_nodes）把画布工作流搭建完成并继续执行；若需要用户确认方向，请直接提问或输出 opentv-choice-card。",
   "truncated": "输出达到模型单次长度上限被截断，请回复「继续」以接着完成工作流搭建。",
   "empty": "当前 Agent 与画布暂无可用的历史上下文。",
   "compact": "上下文已压缩（保留关键设定与最近对话）：",

@@ -8,6 +8,7 @@ import type {
   AgentExecutionMode,
   AgentPermissionMode,
   AspectRatio,
+  AssetRef,
   MentionItem,
   NodeType,
 } from '@shared/types';
@@ -126,7 +127,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const [signingIn, setSigningIn] = useState(false);
   const [resuming, setResuming] = useState(false);
   // Keep a created project/session for an explicit retry after a rejected turn.
-  const [homeRetry, setHomeRetry] = useState<SetupLocation & { submission?: AgentTurnInput }>();
+  const [homeRetry, setHomeRetry] = useState<SetupLocation & { uploaded?: AssetRef[]; submission?: AgentTurnInput }>();
   const replay = pendingAction?.kind === 'agent-message' || pendingAction?.kind === 'home-launch' ? pendingAction : undefined;
   const modelsStatus = useAppStore(s => s.modelsStatus);
   const location = replay?.kind === 'agent-message' ? replay : homeRetry;
@@ -247,6 +248,18 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         setHomeRetry(destination);
       }
       const { projectId, canvasId } = destination;
+      const uploaded = [...(homeRetry?.uploaded ?? [])];
+      if (home && pendingAction.files) {
+        for (const file of pendingAction.files.slice(uploaded.length)) {
+          const current = useAppStore.getState();
+          if (setupModelId(current, pendingAction, destination) !== modelId) {
+            pushToast(t.agentFeedback.sendFailed, 'warning');
+            return;
+          }
+          uploaded.push(await current.uploadAsset(projectId, file));
+          setHomeRetry({ ...destination, uploaded: [...uploaded] });
+        }
+      }
       const state = useAppStore.getState();
       if (setupModelId(state, pendingAction, destination) !== modelId) {
         pushToast(t.agentFeedback.sendFailed, 'warning');
@@ -254,6 +267,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       }
       const expected = setupSession(state, destination);
       const draft = { ...pendingAction.draft, canvasId, modelId, agentId: pendingAction.agentId };
+      if (home && uploaded.length) draft.attachments = uploaded;
       const target = await resolveAgentSend(projectId, canvasId, expected, draft, {
         implicitModelId: modelId, launchAgentId: home ? pendingAction.agentId : undefined,
         resumeRevision: home ? undefined : pendingAction.revision,
@@ -262,7 +276,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         pushToast(t.agentFeedback.sendFailed, 'warning');
         return;
       }
-      if (home) setHomeRetry({ projectId, canvasId, sessionId: target.session.id, submission: draft });
+      if (home) setHomeRetry({ projectId, canvasId, sessionId: target.session.id, uploaded, submission: draft });
       else pendingAction.rememberSession(target.session.id);
       const accepted = !home && pendingAction.delivery === 'message'
         ? await sendAgentMessage(projectId, target.session.id, draft, pendingAction.onAccepted, target.revision)

@@ -66,7 +66,7 @@ test('English summaries handle bilingual provider names and Chinese-only catalog
   assert.doesNotMatch(text, /\p{Script=Han}/u);
 });
 
-test('style, narration, source labels, names and paths do not override the request language', () => {
+test('request language across UI locales, ignoring model names, files and quoted text', () => {
   for (const [query, expected] of [
     ['Create a 30s short film in Chinese ink style', 'en-US'],
     ['Build a trailer in Japanese anime style', 'en-US'],
@@ -81,6 +81,20 @@ test('style, narration, source labels, names and paths do not override the reque
     ['请用英文回复，旁白用日语配音', 'en-US'],
     ['日本語で回答してください', 'ja-JP'],
     ['영어로 대답해 주세요', 'en-US'],
-    ['Seedance 2.0 Pro', 'ko-KR'],
-  ] as const) assert.equal(turnLanguage(query, 'ko-KR').locale, expected, query);
+    ['用 Nano Banana Pro 生成封面', 'zh-CN'],
+    ['Nano Banana Pro で画像を作って', 'ja-JP'],
+    ['做个 AI Short Drama 分镜', 'zh-CN'],
+    ['用 Seedance 2.0 Pro 生成视频', 'zh-CN'],
+    ['Seedance 2.0 Pro로 영상 만들어줘', 'ko-KR'],
+    ['Keep this dialogue: 这是台词', 'en-US'],
+    ['Plan a shot with “保留这句台词”', 'en-US'],
+    ['Edit 雨夜街头.mp4', 'en-US'],
+    ['Continue.', 'en-US'], ['Hello!', 'en-US'], ['Yes.', 'en-US'],
+    ['Seedance 2.0 Pro', null], ['Nano Banana Pro', null], ['gpt-4o', null],
+    ['雨夜街头.mp4', null], ['https://example.org/hello', null], ['《长安三万里》', null],
+  ] as const) {
+    for (const ui of ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'] as const) {
+      assert.equal(turnLanguage(query, ui).locale, expected ?? ui, query + ' / ' + ui);
+    }
+  }
 });
