@@ -19,12 +19,20 @@ export function checkModel(bytes) {
 
 export function checkRender(bytes) {
   const { data, width, height } = PNG.sync.read(bytes);
-  let different = 0;
-  for (let i = 4; i < data.length; i += 4) {
-    if (data[i + 3] && (data[i] !== data[0] || data[i + 1] !== data[1] || data[i + 2] !== data[2])) different++;
+  let foreground = 0;
+  // Sculta shades the background vertically. The centered model leaves the left edge clear.
+  const stride = width * 4;
+  for (let row = 0; row < data.length; row += stride) {
+    for (let i = row + 4; i < row + stride; i += 4) {
+      if (data[i + 3] && Math.max(
+        Math.abs(data[i] - data[row]),
+        Math.abs(data[i + 1] - data[row + 1]),
+        Math.abs(data[i + 2] - data[row + 2]),
+      ) > 16) foreground++;
+    }
   }
-  assert.ok(different > 100, 'Blank or uniform Sculta render');
-  return { width, height, different };
+  assert.ok(foreground >= Math.max(100, width * height * 0.01), 'Insufficient Sculta foreground pixels: ' + foreground);
+  return { width, height, foreground };
 }
 
 async function model({ origin, apiToken }, project, client, dir, log) {
@@ -53,8 +61,8 @@ async function model({ origin, apiToken }, project, client, dir, log) {
   const { previewAsset } = await request(base + 'render?wait=1', { glbRelativePath: glbAsset.relativePath, views: 'iso' });
   const png = await readFile(join(project.rootDir, previewAsset.relativePath));
   await writeFile(join(dir, id + '.png'), png);
-  const { width, height, different } = checkRender(png);
-  log(`Rendered iso PNG ${width}x${height} (${png.length} bytes), ${different} visible pixels differ from corner`);
+  const { width, height, foreground } = checkRender(png);
+  log(`Rendered iso PNG ${width}x${height} (${png.length} bytes), ${foreground} foreground pixels`);
 }
 
 export async function offlineSculta(target, installer, reports, version, env, install, launch) {
