@@ -187,7 +187,7 @@ async function legacyMarketplace(t: TestContext) {
   assert.equal(marker.files, undefined);
   const file = path.join(dir, 'opentv-install.json');
   await writeFile(file, JSON.stringify(marker, null, 2) + '\n');
-  return { store, dir, file, marker, home, entry };
+  return { store, dir, file, marker, home, entry, env };
 }
 
 test('pre-digest marketplace installs resync individually and in bulk without a false warning', async t => {
@@ -201,7 +201,7 @@ test('pre-digest marketplace installs resync individually and in bulk without a 
 });
 
 test('pre-digest hosted installs can be verified against their cached revision', async t => {
-  const { store, dir, file, marker, home, entry } = await legacyMarketplace(t);
+  const { store, dir, file, marker, home, entry, env } = await legacyMarketplace(t);
   const old = structuredClone(catalog);
   old.catalogVersion = 'previous';
   const guide = old.skills.find(s => s.id === entry.id)!.files.find(f => f.path === 'SKILL.md')!;
@@ -210,8 +210,12 @@ test('pre-digest hosted installs can be verified against their cached revision',
   guide.bytes = 14;
   await writeFile(path.join(dir, 'SKILL.md'), 'previous guide');
   await writeFile(file, JSON.stringify({ ...marker, origin: 'hosted', catalogVersion: old.catalogVersion }));
-  await mkdir(path.join(home, 'skills-cache'), { recursive: true });
-  await writeFile(path.join(home, 'skills-cache/catalog-0123456789abcdef.json'), JSON.stringify({ manifest: old }));
+  let revision = old;
+  const live = new SkillStore({ env, homeDir: home, sourceMode: 'hosted', fetcher: async () => Response.json(revision) });
+  await live.listCatalog();
+  revision = catalog;
+  await live.listCatalog({ refresh: true });
+  await live.listCatalog({ refresh: true });
   assert.equal((await store.getSkillDetail(entry.id)).updateState, 'available');
   await store.installSkillsToHost({ skillIds: [entry.id] });
   assert.ok(JSON.parse(await readFile(file, 'utf8')).files['SKILL.md']);
@@ -253,4 +257,24 @@ test('corrupt community data cannot hide official skills', async t => {
   const store = new SkillStore({ repoSkillsDir: path.join(root, 'skills'), homeDir: home, env });
   assert.deepEqual((await store.listCatalog()).skills.map(s => s.id).sort(), ids);
   assert.ok(warn.mock.callCount());
+});
+
+test('an older community approval cannot enable an uninstalled revision', async t => {
+  const { home, env } = await fixture(t);
+  const store = new SkillStore({ homeDir: home, env });
+  const id = 'romance-reaction-pacing';
+  const result = await store.installSkillsToHost({ skillIds: [id] });
+  const dir = path.join(result.skillsDirectory, id);
+  const markerFile = path.join(dir, 'opentv-install.json');
+  const marker = JSON.parse(await readFile(markerFile, 'utf8'));
+  marker.files['SKILL.md'] = hash('old');
+  await writeFile(markerFile, JSON.stringify(marker));
+  await writeFile(path.join(dir, 'SKILL.md'), 'local edits');
+  await store.setSkillEnabled(id, false);
+  await assert.rejects(store.setSkillEnabled(id, true), { statusCode: 409 });
+  assert.equal((await store.getSkillDetail(id)).enabled, false);
+  await store.installSkillsToHost({ skillIds: [id], force: true });
+  const updated = await store.setSkillEnabled(id, true);
+  assert.equal(updated.currentInstall, true);
+  assert.equal(updated.enabled, true);
 });

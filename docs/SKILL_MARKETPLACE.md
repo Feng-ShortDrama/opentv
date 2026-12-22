@@ -34,7 +34,11 @@ Each installation uses a single catalog revision for all files. The target's `op
 
 A submission with `author.official: false` and a named author appears as `Community · <author>`. Packaged builds keep its manifest and file contents in `community-skills.json` alongside the automatic skills directory. The marketplace combines these local entries with whichever official catalog is available. Hosted responses and cached snapshots cannot supply community content. Users can read the guide and references offline, then select **Install** for a specific skill. Startup, host setup, bulk installation and hosted publication exclude community submissions.
 
-The installer records per-file hashes. Automatic updates compare local files with the previous installation before replacing any content. Linked files, edits and unknown files are preserved. A missing managed `SKILL.md` can be repaired when the other files still match. The marketplace reports `updateState` as `available` or `preserved` when the catalog files differ from the installed revision.
+Chat and MCP read the installed community guide, including local edits. The detail page previews the catalog revision. A newer revision requires a separate installation. If a user disables an outdated copy, they must update before enabling the current revision.
+
+The installer records per-file hashes. Automatic updates compare local files with the previous installation before replacing any content. Linked files, edits and unknown files are preserved. A missing managed `SKILL.md` can be repaired when the other files still match. For older markers without file hashes, the installer compares the files with the current catalog or a matching cached revision. The cache retains one prior manifest for this comparison. If verification fails, choose **Overwrite and update** and confirm to replace the active files. The installer first renames the previous directory to a hidden sibling named `.opentv-backup-<id>-<suffix>` and reports the backup path. Choosing **Keep local version** cancels the update.
+
+The marketplace reports `updateState` as `available` or `preserved` when the catalog files differ from the installed revision.
 
 ## 2. Skill Package & Execution Boundary Contract
 

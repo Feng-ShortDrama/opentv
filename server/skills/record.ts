@@ -56,7 +56,7 @@ export async function withUpdateState(skill: SkillRecord, targets: SkillInstallT
 export async function installedGuide(dir: string) {
   const marker = await inspectSkillTarget(dir);
   if (!marker || typeof marker === 'string' || marker.managedBy !== OPENTV_INSTALLER_OWNER ||
-      marker.origin !== 'community' || !marker.files?.['SKILL.md']) return false;
+      marker.origin !== 'community' || marker.skillId !== path.basename(dir)) return false;
   const file = await lstat(path.join(dir, 'SKILL.md')).catch(error => {
     if (error.code !== 'ENOENT') console.warn('[skills] Cannot inspect installed guide.');
     return null;
@@ -65,6 +65,8 @@ export async function installedGuide(dir: string) {
 }
 
 async function inspectInstalls(skill: SkillRecord, targets: SkillInstallTargetInfo[], repo: string, cache: string) {
+  delete skill.overwriteHosts;
+  delete skill.updateState;
   const community = skill.origin === 'community';
   if (community) skill.currentInstall = false;
   for (const target of targets) {

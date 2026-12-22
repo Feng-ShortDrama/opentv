@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { decode, hash, readBytes } from '../agent-models/engine/io.ts';
 
 const skillMarker = z.object({
+  skillId: z.string().optional(),
   catalogVersion: z.string().optional(),
   version: z.string().optional(),
   files: z.record(z.string(), z.string()).optional(),

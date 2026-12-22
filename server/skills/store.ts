@@ -1,4 +1,4 @@
-import { installationState } from './installation.ts';
+import { installationState, previousCatalog } from './installation.ts';
 import { readSkillMarker } from '../mcp/skill-target.ts';
 import { installedGuide, skillRecord, withUpdateState } from './record.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -678,7 +678,10 @@ export class SkillStore {
   private async writeCatalogSnapshot(
     file: string, envelope: CachedCatalogEnvelope, bundled: SkillCatalogManifest | null,
   ): Promise<void> {
-    const write = () => writeTextAtomic(file, JSON.stringify(envelope, null, 2) + '\n');
+    const write = async () => {
+      const previous = await previousCatalog(file, envelope.catalogUrl, envelope.manifest.catalogVersion);
+      return writeTextAtomic(file, JSON.stringify({ ...envelope, previous }, null, 2) + '\n');
+    };
     if (!this.packagedDesktop) return write();
     // Fetch outside the lock. Check the latest snapshot again under the lock so concurrent
     // refreshes (including other stores sharing this home) cannot race the atomic rename.
@@ -1106,11 +1109,8 @@ export class SkillStore {
       if (enabled && found.skill.origin === 'community' && !found.skill.currentInstall) {
         throw new SkillStoreError('SKILL_NOT_INSTALLED', 'Install the current community revision before enabling it.', 409);
       }
-      if (enabled) {
-        disabledIds.delete(found.skill.id);
-      } else {
-        disabledIds.add(found.skill.id);
-      }
+      if (enabled) disabledIds.delete(found.skill.id);
+      else disabledIds.add(found.skill.id);
       await this.writeDisabledIds(disabledIds);
       return this.toSkillRecord(found.skill, found.skill.origin, disabledIds);
     });
