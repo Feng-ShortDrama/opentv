@@ -2069,6 +2069,7 @@ export class WorkflowExecutor {
     const buffer = await this.providers.recoverVideo(order, async (status, cost, upscaleNeedsReview, message) => {
       if (upscaleNeedsReview) order.take.upscaleNeedsReview = true;
       failureMessage = message;
+      if (message === inputImageCode) order.waitTimedOut = undefined;
       order.status = status;
       order.actualCostUsd = cost;
       order.take.costUsd = cost ?? order.take.costUsd;
@@ -2079,7 +2080,7 @@ export class WorkflowExecutor {
         ...(failureMessage === inputImageCode && { errorCode: inputImageCode, rejectedImage: order.imageInputs }),
         errorMessage: failureMessage === inputImageCode ? inputImageMessage : failureMessage ?? `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
       }, order.jobId ?? order.id, revision);
-      return { status: order.status, canvas, failureMessage };
+      return { status: order.status, canvas, code: failureMessage === inputImageCode ? inputImageCode : undefined };
     }
     if (!buffer) return { status: order.status, waitTimedOut: order.waitTimedOut };
     signal?.throwIfAborted();
@@ -2369,7 +2370,7 @@ export class WorkflowExecutor {
           const { taskId, workspaceId, status, actualCostUsd } = order;
           job = this.upsertJob({ ...job, videoTask: { taskId, workspaceId, status, actualCostUsd } });
           const result = await this.restoreVideoOrder(latest, order, revision, controller.signal);
-          if (result.failureMessage === inputImageCode) {
+          if (result.code === inputImageCode) {
             throw new OpenDesignMediaError('video', 200, inputImageMessage, undefined, undefined, 'poll');
           }
           if (result.status === 'failed' && switched && !guarded && !order.compatible) { // Final: submit the changed settings once.

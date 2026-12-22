@@ -4,6 +4,7 @@ import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 import { makeValidPng } from './fixtures/media.ts';
 import { toAssetRef } from '../server/projects/asset-paths.ts';
 import { createOpenDesignTaskFailureError, OpenDesignMediaError } from '../server/providers/opendesign.ts';
+import { mediaTaskError } from '../server/providers/media-recovery.ts';
 import { operationFailure } from '../server/workflows/http-jobs.ts';
 import { toolFailure, publicSnapshot } from '../server/mcp/tool-failure.ts';
 import { classifyTrackingError } from '../shared/tracking-config.ts';
@@ -70,6 +71,10 @@ for (const [scenario, detail] of [
 
 test('image guidance requires explicit evidence and preserves unrelated messages', () => {
   const fail = (error: object) => createOpenDesignTaskFailureError('video', 'failed', error);
+  for (const error of ['content_policy_violation', { code: 'content_policy_violation' }]) {
+    const detail = mediaTaskError({ status: 'failed', error, target: 'input_image' });
+    assert.equal(formatUserError(createOpenDesignTaskFailureError('video', 'failed', detail), 'en-US'), english);
+  }
   for (const error of [
     fail({ code: 'InputTextSensitiveContentDetected' }),
     fail({ code: 'content_policy_violation' }),
@@ -95,4 +100,36 @@ test('image guidance requires explicit evidence and preserves unrelated messages
     assert.match(formatUserError(error, 'ja-JP'), /別の画像/);
     assert.match(formatUserError(error, 'ko-KR'), /다른 이미지/);
   }
+});
+
+test('a recovered rejection replaces the pending-order warning and blocks only the original frame', async t => {
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 4 });
+  const { project, canvas } = await studio.store.createProject({ name: 'Recovery' });
+  const frame = async (red: number) => toAssetRef(await studio.store.saveAssetBuffer(project.id, {
+    filename: 'frame.png', kind: 'image', role: 'first_frame', buffer: makeValidPng(red),
+  }));
+  const node = createVideoNode('shot', 'Shot', 'pan', { mode: 'image-to-video', inputAssets: [await frame(1)] });
+  await studio.store.updateCanvas(project.id, canvas.id, { nodes: [node] });
+  const run = () => studio.executor.runNode(project.id, canvas.id, node.id);
+  state.faultHandler = () => ({ status: 409, body: { code: 'request_state_unknown', task_id: 'vwt_recon_1' } });
+  state.pollHandler = taskId => ({ task_id: taskId, status: 'running', phase: 'needs_reconciliation' });
+  await assert.rejects(run(), { timedOut: 'needs_reconciliation' });
+  const order = (await studio.store.getProject(project.id)).videoOrders![0]!;
+  assert.equal(order.status, 'pending');
+  state.faultHandler = undefined;
+  state.pollHandler = taskId => ({ task_id: taskId, status: 'failed', error: { code: upstream } });
+  const res = await studio.app.request(`/api/projects/${project.id}/video-orders/${order.id}/recover`, { method: 'POST' });
+  assert.equal(res.status, 200);
+  const result = await res.json();
+  assert.equal(result.status, 'failed');
+  assert.equal(result.code, 'input_image_rejected');
+  const rejected = (await studio.store.getCanvas(project.id, canvas.id)).nodes[0]!;
+  assert.equal(rejected.data.errorCode, 'input_image_rejected');
+  state.pollHandler = undefined;
+  await assert.rejects(run(), { code: 'input_image_rejected' });
+  assert.equal(state.videoAttempts.length, 1);
+  rejected.data.inputAssets = [await frame(2)];
+  await studio.store.updateCanvas(project.id, canvas.id, { nodes: [rejected] });
+  assert.equal((await run()).job.status, 'completed');
+  assert.equal(state.videoAttempts.length, 2);
 });

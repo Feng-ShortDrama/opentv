@@ -653,7 +653,7 @@ export async function recoverVideoOrder(
     if (result.status === 'pending') {
       get().pushToast(result.waitTimedOut === 'needs_reconciliation' ? copy.reconciling : copy.processing, 'info');
     } else if (result.status === 'failed') {
-      get().pushToast(copy.failed, 'warning');
+      get().pushToast(result.code === 'input_image_rejected' ? formatUserError(result.code, get().locale) : copy.failed, 'warning');
     } else {
       get().pushToast(copy.recovered, 'success');
     }

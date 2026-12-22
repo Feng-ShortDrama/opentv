@@ -119,8 +119,9 @@ export async function downloadVideoContent(
 }
 
 export function mediaTaskError(task: Record<string, unknown>) {
-  if (task.error === 'content_policy_violation' && hasInputImageMarker(task)) {
-    return { code: task.error, target: 'input_image' };
+  const code = task.error && typeof task.error === 'object' && 'code' in task.error ? task.error.code : task.error;
+  if (code === 'content_policy_violation' && hasInputImageMarker(task)) {
+    return { code, target: 'input_image' };
   }
   return task.error;
 }
