@@ -1,5 +1,6 @@
-import { hasLocalChanges, readSkillMarker } from '../mcp/skill-target.ts';
-import { skillRecord, withUpdateState } from './record.ts';
+import { installationState } from './installation.ts';
+import { readSkillMarker } from '../mcp/skill-target.ts';
+import { installedGuide, skillRecord, withUpdateState } from './record.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { endpoints } from '../../shared/api-environment.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -801,7 +802,7 @@ export class SkillStore {
   }
 
   private toSkillRecord(entry: SkillCatalogEntry, origin: SkillOrigin, disabledIds: Set<string>) {
-    return skillRecord(this.includeCustom ? this.getInstallTargets() : [], entry, origin, disabledIds);
+    return skillRecord(this.includeCustom ? this.getInstallTargets() : [], entry, origin, disabledIds, this.repoSkillsDir, this.cacheDir);
   }
 
   private async catalogRecords(bundle: LoadedCatalogBundle): Promise<SkillRecord[]> {
@@ -851,11 +852,21 @@ export class SkillStore {
     });
 
     return {
-      skills: filter.enabledOnly ? filtered : await Promise.all(filtered.map(skill => withUpdateState(skill, this.getInstallTargets()))),
+      skills: filter.enabledOnly ? filtered : await Promise.all(filtered.map(skill => withUpdateState(skill, this.getInstallTargets(), this.repoSkillsDir, this.cacheDir))),
       categories: SKILL_CATEGORY_CATALOG,
       source: { ...bundle.source, generatedAt: bundle.manifest.generatedAt },
       hosts: this.includeCustom ? this.getInstallTargets() : [],
     };
+  }
+
+  async readActiveGuide(skill: SkillRecord) {
+    if (skill.origin !== 'community') return (await this.readSkillFileBytes(skill.id)).bytes;
+    const target = this.getInstallTargets().find(t => t.id === skill.installedHosts[0]);
+    const dir = target && path.join(target.skillsDirectory, skill.id);
+    if (!skill.enabled || !dir || !await installedGuide(dir)) {
+      throw new SkillStoreError('SKILL_NOT_INSTALLED', 'Community skill is unavailable.', 409);
+    }
+    return readSafeFileWithin(dir, 'SKILL.md');
   }
 
   async listEnabledSkills(): Promise<SkillRecord[]> {
@@ -1074,7 +1085,7 @@ export class SkillStore {
     }
 
     return {
-      ...await withUpdateState(skill, this.getInstallTargets()),
+      ...await withUpdateState(skill, this.getInstallTargets(), this.repoSkillsDir, this.cacheDir),
       markdown: entryMarkdown,
       activeFilePath: filePath,
       fileContents: {
@@ -1091,8 +1102,8 @@ export class SkillStore {
         throw new SkillStoreError('SKILL_NOT_FOUND', `Skill not found: ${idOrSlug}`, 404);
       }
       const disabledIds = await this.readDisabledIds();
-      if (enabled && found.skill.origin === 'community' && !found.skill.installedHosts.length) {
-        throw new SkillStoreError('SKILL_NOT_INSTALLED', 'Install the community skill before enabling it.', 409);
+      if (enabled && found.skill.origin === 'community' && !found.skill.currentInstall) {
+        throw new SkillStoreError('SKILL_NOT_INSTALLED', 'Install the current community revision before enabling it.', 409);
       }
       if (enabled) {
         disabledIds.delete(found.skill.id);
@@ -1100,10 +1111,7 @@ export class SkillStore {
         disabledIds.add(found.skill.id);
       }
       await this.writeDisabledIds(disabledIds);
-      return {
-        ...found.skill,
-        enabled,
-      };
+      return this.toSkillRecord(found.skill, found.skill.origin, disabledIds);
     });
   }
 
@@ -1190,7 +1198,7 @@ export class SkillStore {
             }
           } else {
             const marker = await readSkillMarker(targetDir);
-            if (!force && marker?.managedBy === OPENTV_INSTALLER_OWNER && await hasLocalChanges(targetDir, marker)) {
+            if (!force && marker?.managedBy === OPENTV_INSTALLER_OWNER && (await installationState(targetDir, marker, skill, this.repoSkillsDir, this.cacheDir)).modified) {
               if (!options.skillIds) continue;
               throw new SkillStoreError('SKILL_OWNERSHIP_CONFLICT', 'Local changes preserved. Back them up before replacing this skill.', 409);
             }
@@ -1259,7 +1267,7 @@ export class SkillStore {
           }
 
           await rename(stageDir, item.targetDir);
-          if (movedBackup) {
+          if (movedBackup && !force) {
             await rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
           }
         } catch (err) {
@@ -1504,7 +1512,7 @@ export class SkillStore {
     for (const skill of selectedSkills) {
       if (remainingChars <= 0) break;
       try {
-        const { bytes } = await this.readSkillFileBytes(skill.id, 'SKILL.md');
+        const bytes = await this.readActiveGuide(skill);
         const rawText = bytes.toString('utf8').trim();
         const allowed = Math.min(rawText.length, perSkillBudget, remainingChars);
         const excerpt = rawText.length > allowed ? `${rawText.slice(0, allowed)}\n...[truncated]` : rawText;

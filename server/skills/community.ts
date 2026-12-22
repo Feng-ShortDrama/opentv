@@ -7,6 +7,15 @@ export function communityEntries(skills: SkillCatalogEntry[]) {
 }
 
 export async function communityData(dir: string) {
+  try {
+    return await readCommunityData(dir);
+  } catch {
+    console.warn('[skills] Community previews unavailable. Continuing with official skills.');
+    return { skills: [], objects: undefined };
+  }
+}
+
+async function readCommunityData(dir: string) {
   const packed = path.join(dir, '..', 'community-skills.json');
   const archive = await readFile(packed, 'utf8').catch(error => {
     if (error.code !== 'ENOENT') throw error;
@@ -19,7 +28,7 @@ export async function communityData(dir: string) {
   if (!source) return { skills: [] };
   const raw = JSON.parse(source);
   const result = validateSkillCatalogManifest(raw);
-  if (!result.ok) return { skills: [] };
+  if (!result.ok || (archive && !raw.objects)) throw new Error('Invalid community archive');
   return {
     skills: communityEntries(result.manifest.skills),
     objects: archive ? raw.objects as Record<string, string> : undefined,

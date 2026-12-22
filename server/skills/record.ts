@@ -1,4 +1,6 @@
-import { hasLocalChanges, inspectSkillTarget } from '../mcp/skill-target.ts';
+import { installationState } from './installation.ts';
+import { lstat } from 'node:fs/promises';
+import { inspectSkillTarget } from '../mcp/skill-target.ts';
 import { OPENTV_INSTALLER_OWNER } from '../mcp/hosts.ts';
 import { standaloneApiPrefix } from '../../shared/api-prefix.ts';
 import { existsSync } from 'node:fs';
@@ -12,7 +14,7 @@ export async function skillRecord(
   targets: SkillInstallTargetInfo[],
   entry: SkillCatalogEntry,
   origin: SkillOrigin,
-  disabledIds: Set<string>,
+  disabledIds: Set<string>, repo: string, cache: string,
 ): Promise<SkillRecord> {
   if (origin !== 'custom' && entry.author?.official === false) origin = 'community';
   const installedHosts = targets.filter(target =>
@@ -40,34 +42,45 @@ export async function skillRecord(
     ...(coverUrl ? { coverUrl } : {}),
   };
   if (origin === 'community') {
-    const approved = await inspectInstalls(record, targets);
-    record.enabled = approved && record.enabled;
+    await inspectInstalls(record, targets, repo, cache);
+    record.enabled &&= record.installedHosts.length > 0;
   }
   return record;
 }
 
-export async function withUpdateState(skill: SkillRecord, targets: SkillInstallTargetInfo[]) {
-  if (skill.origin !== 'community') await inspectInstalls(skill, targets);
+export async function withUpdateState(skill: SkillRecord, targets: SkillInstallTargetInfo[], repo: string, cache: string) {
+  if (skill.origin !== 'community') await inspectInstalls(skill, targets, repo, cache);
   return skill;
 }
 
-async function inspectInstalls(skill: SkillRecord, targets: SkillInstallTargetInfo[]) {
-  let approved = false;
+export async function installedGuide(dir: string) {
+  const marker = await inspectSkillTarget(dir);
+  if (!marker || typeof marker === 'string' || marker.managedBy !== OPENTV_INSTALLER_OWNER ||
+      marker.origin !== 'community' || !marker.files?.['SKILL.md']) return false;
+  const file = await lstat(path.join(dir, 'SKILL.md')).catch(error => {
+    if (error.code !== 'ENOENT') console.warn('[skills] Cannot inspect installed guide.');
+    return null;
+  });
+  return file?.isFile() && file.size <= 512 * 1024 ? marker : false;
+}
+
+async function inspectInstalls(skill: SkillRecord, targets: SkillInstallTargetInfo[], repo: string, cache: string) {
+  const community = skill.origin === 'community';
+  if (community) skill.currentInstall = false;
   for (const target of targets) {
     if (!skill.installedHosts.includes(target.id)) continue;
     const dir = path.join(target.skillsDirectory, skill.id);
-    const marker = await inspectSkillTarget(dir);
-    if (!marker || typeof marker === 'string' || marker.managedBy !== OPENTV_INSTALLER_OWNER ||
-      (skill.origin === 'community' && marker.origin !== 'community')) {
-      if (skill.origin === 'community') skill.installedHosts = skill.installedHosts.filter(id => id !== target.id);
+    const marker = community ? await installedGuide(dir) : await inspectSkillTarget(dir);
+    if (!marker || typeof marker === 'string' || marker.managedBy !== OPENTV_INSTALLER_OWNER) {
+      if (community) skill.installedHosts = skill.installedHosts.filter(id => id !== target.id);
       continue;
     }
-    if (marker.files && Object.keys(marker.files).length === skill.files.length &&
-      skill.files.every(file => marker.files?.[path.normalize(file.path)] === file.sha256)) {
-      approved = true;
-      continue;
+    const { same, modified } = await installationState(dir, marker, skill, repo, cache);
+    if (modified) (skill.overwriteHosts ??= []).push(target.id);
+    if (community && same) {
+      skill.currentInstall = true;
+      skill.installedHosts = [target.id, ...skill.installedHosts.filter(id => id !== target.id)];
     }
-    if (skill.updateState !== 'preserved') skill.updateState = await hasLocalChanges(dir, marker) ? 'preserved' : 'available';
+    if (!same && skill.updateState !== 'preserved') skill.updateState = modified ? 'preserved' : 'available';
   }
-  return approved;
 }

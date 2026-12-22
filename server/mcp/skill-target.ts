@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { decode, hash, readBytes } from '../agent-models/engine/io.ts';
 
 const skillMarker = z.object({
+  catalogVersion: z.string().optional(),
+  version: z.string().optional(),
   files: z.record(z.string(), z.string()).optional(),
   installHome: z.string().optional(),
   managedBy: z.string().optional(),
@@ -88,10 +90,17 @@ export async function skillFiles(root: string): Promise<string[]> {
 }
 
 // Compare with the previous installation, since a release may rename or remove files.
-export async function hasLocalChanges(dir: string, marker: ManagedSkillMarker) {
-  if (!marker.files?.['SKILL.md']) return true;
+export async function hasLocalChanges(dir: string, marker: ManagedSkillMarker, source?: string) {
   try {
-    const expected = new Map(Object.entries(marker.files));
+    const expected = new Map(Object.entries(marker.files ?? {}));
+    if (!marker.files && source) {
+      for (const file of await skillFiles(source)) {
+        const bytes = await readBytes(file);
+        if (!bytes) return true;
+        expected.set(path.relative(source, file), hash(bytes));
+      }
+    }
+    if (!expected.has('SKILL.md')) return true;
     for (const file of await skillFiles(dir)) {
       const relative = path.relative(dir, file);
       if (relative === 'opentv-install.json') continue;

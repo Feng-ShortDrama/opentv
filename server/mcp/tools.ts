@@ -3605,7 +3605,7 @@ export async function readMcpResourceByUri(
     const matched = allSkills.find((s) => s.resourceSlug === slug || s.id === slug);
     if (matched) {
       if (!matched.enabled) return null;
-      const { bytes } = await store.readSkillFileBytes(matched.id, 'SKILL.md');
+      const bytes = await store.readActiveGuide(matched);
       return {
         uri: matched.resourceUri,
         mimeType: 'text/markdown',

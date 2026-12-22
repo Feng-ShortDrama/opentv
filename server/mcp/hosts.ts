@@ -586,9 +586,9 @@ async function needsAutomaticSkillCopy(
   const marker = await automaticSkillTarget(dir, OPENTV_INSTALLER_OWNER, options.home, skipped);
   if (marker === 'skip') return false;
   if (marker === 'missing') return true;
-  const stale = !existsSync(path.join(dir, 'SKILL.md')) ||
+  const stale = !marker.files || !existsSync(path.join(dir, 'SKILL.md')) ||
     normalizeForMatch(marker.repoRoot ?? '') !== normalizeForMatch(options.repoRoot) || marker.appVersion !== options.appVersion;
-  if (!stale || !await hasLocalChanges(dir, marker)) return stale;
+  if (!stale || !await hasLocalChanges(dir, marker, path.join(skillResourcesRoot(options.repoRoot), 'skills', path.basename(dir)))) return stale;
   skipped.add(path.basename(dir));
   return false;
 }
@@ -620,7 +620,7 @@ async function planManagedSkillCopies(options: {
     } else if (existsSync(targetDir)) {
       const marker = await readJsonTolerant<ManagedSkillMarker>(path.join(targetDir, 'opentv-install.json'));
       if (marker?.managedBy === OPENTV_INSTALLER_OWNER && !options.force &&
-        (marker.origin === 'hosted' || marker.origin === 'community' || await hasLocalChanges(targetDir, marker))) continue;
+        (marker.origin === 'hosted' || marker.origin === 'community' || await hasLocalChanges(targetDir, marker, srcDir))) continue;
       // A rolled-back first installation may leave empty directories.
       if (!marker && (await skillFiles(targetDir)).length === 0) {
         plan.push({ skillName, srcDir, targetDir });
@@ -991,7 +991,7 @@ async function inspectManagedSkillsInDir(options: {
     if (marker?.managedBy !== OPENTV_INSTALLER_OWNER || marker.origin === 'hosted' || marker.origin === 'community') continue;
     const stale = !present || normalizeForMatch(marker.repoRoot ?? '') !== normalizeForMatch(options.repoRoot) ||
       marker.appVersion !== options.appVersion;
-    if (stale && !await hasLocalChanges(targetDir, marker)) upToDate = false;
+    if (stale && !await hasLocalChanges(targetDir, marker, path.join(skillResourcesRoot(options.repoRoot), 'skills', skillName))) upToDate = false;
   }
   return { installedSkills, upToDate };
 }

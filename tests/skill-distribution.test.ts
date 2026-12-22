@@ -146,17 +146,22 @@ test('offline previews include every file and only a named install writes commun
   await writeFile(archive, JSON.stringify(next));
   const upgraded = new SkillStore(options);
   assert.equal((await upgraded.getSkillDetail(id)).updateState, 'available');
-  assert.equal((await upgraded.listEnabledSkills()).some(s => s.id === id), false);
+  assert.equal((await upgraded.listEnabledSkills()).some(s => s.id === id), true);
+  assert.ok((await upgraded.buildMountedSkillsContext([id], '')).promptBlock.includes(preview.markdown.trim().slice(0, 100)));
+  await upgraded.setSkillEnabled(id, false);
+  await assert.rejects(upgraded.setSkillEnabled(id, true), { statusCode: 409 });
   await upgraded.installSkillsToHost();
   assert.equal(await readFile(file, 'utf8'), preview.markdown);
   await upgraded.installSkillsToHost({ skillIds: [id] });
   assert.equal(await readFile(file, 'utf8'), 'new release');
+  assert.equal((await upgraded.setSkillEnabled(id, true)).enabled, true);
   assert.equal((await upgraded.getSkillDetail(id)).updateState, undefined);
   await writeFile(file, 'my edit');
   await stageSkills(root);
   assert.equal((await upgraded.getSkillDetail(id)).updateState, 'preserved');
   await assert.rejects(upgraded.installSkillsToHost({ skillIds: [id] }), /Local changes preserved/);
   assert.equal(await readFile(file, 'utf8'), 'my edit');
+  assert.match((await upgraded.buildMountedSkillsContext([id], '')).promptBlock, /my edit/);
 });
 
 test('npm validation executes through a symlinked checkout and rejects an incomplete package', async t => {
@@ -168,4 +173,84 @@ test('npm validation executes through a symlinked checkout and rejects an incomp
   });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Unexpected skills in npm package/);
+});
+
+async function legacyMarketplace(t: TestContext) {
+  const { root, home, env } = await fixture(t);
+  const store = new SkillStore({ homeDir: home, env });
+  const entry = official[0]!;
+  const dir = path.join(root, '.agents', 'skills', entry.id);
+  await cp(path.join(DEFAULT_SKILLS_DIR, entry.id), dir, { recursive: true });
+  const marker = {
+    managedBy: '@opentv/installer', skillId: entry.id, version: entry.version, host: 'agents',
+    origin: 'official', repoRoot: path.dirname(DEFAULT_SKILLS_DIR), appVersion: '0.1.3',
+    catalogVersion: catalog.catalogVersion, generatedAt: catalog.generatedAt, updatedAt: '2026-12-20T07:28:00.000Z',
+  };
+  const file = path.join(dir, 'opentv-install.json');
+  await writeFile(file, JSON.stringify(marker, null, 2) + '\n');
+  return { store, dir, file, marker, home, entry };
+}
+
+test('pre-digest marketplace installs resync individually and in bulk without a false warning', async t => {
+  const { store, file, marker, entry } = await legacyMarketplace(t);
+  assert.equal((await store.getSkillDetail(entry.id)).updateState, undefined);
+  for (const options of [{ skillIds: [entry.id] }, {}]) {
+    await writeFile(file, JSON.stringify(marker));
+    assert.ok((await store.installSkillsToHost(options)).installedSkills.includes(entry.id));
+    assert.ok(JSON.parse(await readFile(file, 'utf8')).files['SKILL.md']);
+  }
+});
+
+test('pre-digest hosted installs can be verified against their cached revision', async t => {
+  const { store, dir, file, marker, home, entry } = await legacyMarketplace(t);
+  const old = structuredClone(catalog);
+  old.catalogVersion = 'previous';
+  const guide = old.skills.find(s => s.id === entry.id)!.files.find(f => f.path === 'SKILL.md')!;
+  guide.sha256 = hash('previous guide');
+  guide.objectKey = 'objects/' + guide.sha256;
+  guide.bytes = 14;
+  await writeFile(path.join(dir, 'SKILL.md'), 'previous guide');
+  await writeFile(file, JSON.stringify({ ...marker, origin: 'hosted', catalogVersion: old.catalogVersion }));
+  await mkdir(path.join(home, 'skills-cache'), { recursive: true });
+  await writeFile(path.join(home, 'skills-cache/catalog-0123456789abcdef.json'), JSON.stringify({ manifest: old }));
+  assert.equal((await store.getSkillDetail(entry.id)).updateState, 'available');
+  await store.installSkillsToHost({ skillIds: [entry.id] });
+  assert.ok(JSON.parse(await readFile(file, 'utf8')).files['SKILL.md']);
+});
+
+test('unknown legacy content requires explicit replacement and leaves a recoverable backup', async t => {
+  const { store, dir, entry } = await legacyMarketplace(t);
+  await writeFile(path.join(dir, 'SKILL.md'), 'my changes');
+  const options = { skillIds: [entry.id] };
+  await assert.rejects(store.installSkillsToHost(options), /Local changes preserved/);
+  const result = await store.installSkillsToHost({ ...options, force: true });
+  const backup = (await readdir(result.skillsDirectory)).find(name => name.startsWith('.opentv-backup-'));
+  assert.ok(backup);
+  assert.equal(await readFile(path.join(result.skillsDirectory, backup, 'SKILL.md'), 'utf8'), 'my changes');
+});
+
+test('force reinstall ignores user links and never prunes through a linked parent', async t => {
+  const options = { ...await fixture(t), host: 'codex' };
+  const { skillsDirectory } = await installBundledSkillsToDirectory(options);
+  const target = path.join(skillsDirectory, official[0]!.id);
+  const markerPath = path.join(target, 'opentv-install.json');
+  const marker = JSON.parse(await readFile(markerPath, 'utf8'));
+  const outside = path.join(options.root, 'outside');
+  await mkdir(outside);
+  await writeFile(path.join(outside, 'old.md'), 'mine');
+  await symlink(outside, path.join(target, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  marker.files[path.join('link', 'old.md')] = hash('mine');
+  await writeFile(markerPath, JSON.stringify(marker));
+  await installBundledSkillsToDirectory({ ...options, force: true });
+  assert.equal(await readFile(path.join(outside, 'old.md'), 'utf8'), 'mine');
+});
+
+test('corrupt community data cannot hide official skills', async t => {
+  const { root, home, env } = await fixture(t);
+  await stageSkills(root);
+  await writeFile(path.join(root, 'community-skills.json'), '{');
+  const warn = t.mock.method(console, 'warn', () => {});
+  const store = new SkillStore({ repoSkillsDir: path.join(root, 'skills'), homeDir: home, env });
+  assert.deepEqual((await store.listCatalog()).skills.map(s => s.id).sort(), ids);
+  assert.ok(warn.mock.callCount());
 });
