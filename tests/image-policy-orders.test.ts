@@ -114,3 +114,35 @@ test('a text-only task has no rejected image snapshot or permanent lock', async 
   state.faultHandler = undefined;
   assert.equal((await run()).job.status, 'completed');
 });
+
+test('a different path for the same bytes cannot bypass an order rejected during recovery', async t => {
+  const { state, pending, run, change, read, canvas } = await shot(t);
+  await pending();
+  await change(1);
+  state.pollFailure = { status: 422, body: { error: upstream } };
+  await assert.rejects(run, { code: 'input_image_rejected' });
+  assert.equal(state.videoAttempts.length, 1);
+  assert.ok(unchangedRejectedImage(canvas, await read()));
+});
+
+test('HTTP 200 AMR rejection without param leaves the image editable and unlocked', async t => {
+  const { state, run, read } = await shot(t);
+  state.pollHandler = () => ({ status: 'failed', error: { code: 'content_policy_violation' } });
+  await assert.rejects(run, error => formatUserError(error, 'en-US') === generic);
+  const rejected = await read();
+  assert.equal(rejected.data.rejectedImage, undefined);
+  assert.equal(formatUserError(rejected.data.errorMessage, 'en-US'), generic);
+  state.pollHandler = undefined;
+  assert.equal((await run()).job.status, 'completed');
+});
+
+test('ambiguous poll diagnostics cannot close the order or permit a second charge', async t => {
+  const { state, run, order, recover } = await shot(t);
+  state.pollFailure = { status: 400, body: { error: 'invalid_request', message: 'Check moderation configuration' } };
+  await assert.rejects(run);
+  assert.equal((await order()).status, 'pending');
+  state.pollFailure = { status: 422, body: { error: 'invalid_request', message: 'Unknown field ' + upstream } };
+  await assert.rejects(recover);
+  assert.equal((await order()).status, 'pending');
+  assert.equal(state.videoAttempts.length, 1);
+});

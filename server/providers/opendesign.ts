@@ -4,7 +4,7 @@ import { draftScope } from '../../shared/canvas-drafts.ts';
 import { currentGeneration, generationStep } from '../generation-tracking.ts';
 import type { OpenDesignVideoOptions } from './opendesign-video-options.ts';
 import { amrHeaders } from './amr-request.ts';
-import { contentPolicyCategory, inputImageCode, inputImageMessage, isInputImageRejection } from '../../shared/content-policy.ts';
+import { confirmedPollRejection, contentPolicyCategory, inputImageCode, inputImageMessage, isInputImageRejection } from '../../shared/content-policy.ts';
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginDiagnostics, type LoginError } from '../../shared/account-login.ts';
 import {
   type AccountLoginAttribution, type AccountLoginFinishRecord, loginFields, type PendingLoginState, readLoginOutput, type Reauthorization,
@@ -18,8 +18,7 @@ import { writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
 import { API_ENV, desktopEnvironment, endpoints } from '../../shared/api-environment.ts';
-import { confirmedPollRejection, combinedSignal } from './media-recovery.ts';
-import { downloadVideoContent, isUnconfirmedVideoTask, markPendingVideoOrder, mediaLimitCode, mediaTaskError, mediaPollDelay, NEEDS_RECONCILIATION, submitImageWithRecovery, videoPollState, type VideoPollState } from './media-recovery.ts';
+import { combinedSignal, downloadVideoContent, isUnconfirmedVideoTask, markPendingVideoOrder, mediaLimitCode, mediaTaskError, mediaPollDelay, NEEDS_RECONCILIATION, submitImageWithRecovery, videoPollState, type VideoPollState } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -2729,6 +2728,7 @@ async function pollOpenDesignTask(
         const errText = await res.text().catch(() => '');
         const error = new OpenDesignMediaError(modality, res.status, errText, workspaceId, undefined, 'poll');
         if (confirmedPollRejection(res.status, errText)) await onFailed?.();
+        else if (error.code) throw new Error(`OpenDesign task poll HTTP ${res.status}`);
         if (error.policyCategory || ![400, 422].includes(res.status)) throw error;
       }
       if (res.status === 409) {

@@ -71,3 +71,29 @@ export function contentPolicyCategory(text: string) {
     return 'content_policy';
   }
 }
+
+// Closing an accepted order allows a new paid submission. Ignore policy words in
+// diagnostics and echoed request data unless the response identifies a rejection.
+export function confirmedPollRejection(status: number, text: string) {
+  if (![400, 403, 422].includes(status)) return;
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    payload = text.trim();
+  }
+  const body = fields(payload);
+  const error = fields(body?.error) ?? body;
+  const details = fields(error?.details);
+  const code = error?.code ?? error?.type ?? error?.error ?? payload;
+  const codes = [code, error?.provider_code, error?.upstream_code, error?.error_code, details?.code];
+  if (codes.some(value => typeof value === 'string' && /^InputImageSensitiveContentDetected/i.test(value))) {
+    return inputImageCode;
+  }
+  if (typeof code !== 'string') return;
+  if (/^content_policy_violation$/i.test(code)) {
+    return isInputImageRejection(text) ? inputImageCode : 'content_policy_violation';
+  }
+  const side = /^(input|output)(?:_policy(?:_rejected)?|(?:image|text|prompt|audio|video)?sensitivecontentdetected(?:\..*)?)$/i.exec(code);
+  if (side) return side[1].toLowerCase() + '_policy_rejected';
+}

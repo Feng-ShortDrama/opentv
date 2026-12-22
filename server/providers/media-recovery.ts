@@ -1,4 +1,4 @@
-import { hasInputImageMarker, inputImageCode, isInputImageRejection } from '../../shared/content-policy.ts';
+import { hasInputImageMarker } from '../../shared/content-policy.ts';
 import type { MediaLimit } from '../../shared/media-limit.ts';
 import { amrFetch } from './link.ts';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -142,22 +142,4 @@ export function mediaLimitCode(body: string): MediaLimit {
 export function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
-
-// Closing an accepted order permits a new paid submission. A policy keyword
-// in a diagnostic or an echoed prompt alone is not a terminal decision.
-export function confirmedPollRejection(status: number, text: string) {
-  if (![400, 403, 422].includes(status)) return;
-  if (isInputImageRejection(text)) return inputImageCode;
-  let code: unknown;
-  try {
-    const body = JSON.parse(text);
-    code = body?.error?.code ?? body?.code ?? body?.error ?? body?.type;
-  } catch {
-    code = text.trim();
-  }
-  if (typeof code !== 'string') return;
-  if (/^content_policy_violation$/i.test(code)) return 'content_policy_violation';
-  const side = /^(input|output)(?:_policy(?:_rejected)?|(?:image|text|prompt|audio|video)?sensitivecontentdetected(?:\..*)?)$/i.exec(code);
-  if (side) return side[1].toLowerCase() + '_policy_rejected';
 }

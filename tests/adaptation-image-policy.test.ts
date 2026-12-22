@@ -8,13 +8,13 @@ import { createServer } from '../server/index.ts';
 import { toAssetRef } from '../server/projects/asset-paths.ts';
 import { imageInputKey } from '../shared/rejected-image.ts';
 import type { CanvasNode } from '../shared/types.ts';
-import { VALID_PNG_BUFFER } from './fixtures/media.ts';
+import { makeValidPng, VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
 
 test('adaptation blocks both retry and model switching until a rejected input changes', async t => {
   const executablePath = resolveChromeBinary();
   if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
-  const root = await mkdtemp(path.join(tmpdir(), 'opentv-portrait-hint-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'opentv-adapt-retry-'));
   const studio = await createServer({
     projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
     templatesPath: path.join(root, 'templates.json'), webDistDir: path.resolve('web/dist'), enableWatcher: false,
@@ -54,11 +54,19 @@ test('adaptation blocks both retry and model switching until a rejected input ch
           shots: [{ title: 'Test shot', dialogue: '', durationSec: 5, characterIds: [] }] },
       }) });
     });
-    await page.goto(url + '/remake?session=review&run=run');
-    await page.waitForFunction(() => document.body.innerText.includes('HappyWan 重拍'));
-    const states = await page.$$eval('button', buttons => buttons
-      .filter(button => /重试这一镜|HappyWan 重拍/.test(button.innerText)).map(button => button.disabled));
-    assert.deepEqual(states, [true, true]);
+    async function retryStates() {
+      await page.goto(url + '/remake?session=review&run=run');
+      await page.waitForFunction(() => document.body.innerText.includes('HappyWan 重拍'));
+      return page.$$eval('button', buttons => buttons
+        .filter(button => /重试这一镜|HappyWan 重拍/.test(button.innerText)).map(button => button.disabled));
+    }
+    assert.deepEqual(await retryStates(), [true, true]);
+    const replacement = await studio.store.saveAssetBuffer(project.id, {
+      filename: 'new.png', kind: 'image', buffer: makeValidPng(50),
+    });
+    node.data.inputAssets = [toAssetRef(replacement)];
+    await studio.store.updateCanvas(project.id, canvas.id, { nodes: [node] });
+    assert.deepEqual(await retryStates(), [false, false]);
   } finally {
     await browser.close();
   }
