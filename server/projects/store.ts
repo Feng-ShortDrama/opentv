@@ -416,7 +416,7 @@ export function clientProject(project: ProjectMetadata) {
     ...project,
     videoOrders: project.videoOrders.map(({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy, take, compatible }) => ({
       id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy,
-      take: { modelId: take?.modelId },
+      take: { modelId: take?.modelId, ...(compatible?.protocol === 'openai-videos' && take?.mode === 'video-to-video' && { mode: take.mode }) },
       compatible: compatible && { providerId: compatible.providerId, protocol: compatible.protocol },
     })),
   };

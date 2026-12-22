@@ -85,7 +85,7 @@ import {
   normalizeAudioMode,
   normalizeImageMode,
   normalizeVideoMode,
-  resolveCanvasVideoMode,
+  isCompatibleVideoEdit, resolveCanvasVideoMode,
   validateCanvasNodeInputs,
   validateCanvasNodeMediaHealth,
 } from '@shared/node-validation';
@@ -1219,14 +1219,14 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [canvas, node],
   );
   const videoProvider = node.type === 'video'
-    ? providers.find((provider) => provider.id === (node.data.providerId || currentModel?.providerId))
-    : undefined;
+    ? providers.find(provider => provider.id === (node.data.providerId || currentModel?.providerId)) : undefined;
   const arkMode = videoProvider?.kind === 'openai-compatible' && modelId &&
     isArkVideoModel(videoProvider.id, videoProvider.baseUrl ?? '', currentModel?.id ?? modelId)
     ? resolveCanvasVideoMode(canvas, node)
     : undefined;
+  const edit = isCompatibleVideoEdit(node.data, compatibleVideoModel(models, node.data.model, node.data.providerId), videoMediaInputs.videoCount > 0);
   const activeVideoMode = node.type === 'video'
-    ? arkMode ?? normalizeVideoMode(node.data.mode, modelId)
+    ? edit ? 'video-to-video' : arkMode ?? normalizeVideoMode(node.data.mode, modelId)
     : undefined;
   const strictVideoMode =
     node.type === 'video' && isStrictVideoTaskMode(activeVideoMode)

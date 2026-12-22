@@ -34,7 +34,7 @@ export async function captureRunInputs(store: ProjectStore, project: ProjectMeta
     const source = canvas.nodes.find(n => n.id === edge.source);
     return [edge, source?.data.activeTakeIndex, source?.data.outputText, source?.data.outputAssets, source?.data.prompt];
   });
-  canvas = await localizeTemplateInputs(store, project, canvas, node, plannedUpstreamNodeIds, canAccessProject);
+  canvas = await localizeTemplateInputs(store, project, canvas, node, plannedUpstreamNodeIds, canAccessProject, undefined, model);
   const files: string[] = [];
   for (const ref of collectConsumedNodeMediaRefs(canvas, node, { entities: project.entities, plannedUpstreamNodeIds, model })) {
     try {

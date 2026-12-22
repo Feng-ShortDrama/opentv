@@ -71,7 +71,7 @@ export async function runNode(
   const lastOrder = latestOrder?.supersededBy ? undefined : latestOrder;
   // Changed model or video settings: the server checks the original order first
   // and submits nothing new unless it failed or the user confirmed one new order.
-  const { videoOrderInputsChanged } = await import('@shared/video-order-inputs');
+  const { isVideoEditOrder, videoOrderInputsChanged } = await import('@shared/video-order-inputs');
   const changed = Boolean(lastOrder && targetNode && activeProject && currentCanvas &&
     videoOrderInputsChanged(lastOrder, activeProject, currentCanvas, applyNodeOverrides(targetNode, overrides)));
   // If the order or settings changed since the choice, this is an ordinary run.
@@ -79,6 +79,8 @@ export async function runNode(
     lastOrder.status === 'pending' && !lastOrder.supersededBy);
   // Without that choice the server only checks an unconfirmed order and places nothing.
   const checkOnly = changed && lastOrder?.status === 'pending' && !supersede;
+  if (lastOrder && isVideoEditOrder(lastOrder) && !supersede &&
+      (lastOrder.status === 'pending' || lastOrder.status === 'succeeded')) return get().recoverVideoOrder(lastOrder.id);
   const protocol = lastOrder?.compatible?.protocol;
   if (lastOrder && !changed && (lastOrder.waitTimedOut || protocol?.endsWith('-upscale') ||
       protocol === 'sync-lipsync' || referenceProtocol(protocol)) &&
@@ -385,6 +387,11 @@ export async function runWorkflow(
   const activeEntities = get().getActiveProject()?.entities;
   const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
   const requestedIds = new Set(nodeIds ?? activeNodes.map(n => n.id));
+  const { isVideoEditOrder } = await import('@shared/video-order-inputs');
+  const edit = get().getActiveProject()?.videoOrders?.findLast(order => order.canvasId === activeCanvasId &&
+    requestedIds.has(order.nodeId) && !order.supersededBy && isVideoEditOrder(order) &&
+    (order.status === 'pending' || order.status === 'succeeded'));
+  if (edit) return get().recoverVideoOrder(edit.id);
   const needsReview = canvas && activeNodes.some(n =>
     requestedIds.has(n.id) && reviewRow(canvas, n, models, requestedIds, get().getActiveProject()?.aspectRatio).state !== 'run');
   const issues: WorkflowErrors['issues'] = [];

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { compatibleEditRequest, generateOpenAIVideo, validateCompatibleEdit } from '../server/providers/compatible-video.ts';
-import { collectConsumedNodeMediaRefs, mediaHealthKey, NodeValidationError, validateCanvasNodeMediaHealth } from '../shared/node-validation.ts';
+import { collectConsumedNodeMediaRefs, validateCanvasNodeInputs, mediaHealthKey, NodeValidationError, validateCanvasNodeMediaHealth } from '../shared/node-validation.ts';
 import { captureRunInputs } from '../server/workflows/run-review.ts';
 import { reviewModel, reviewRow, videoChoices } from '../shared/run-review.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -39,6 +39,7 @@ async function setup(t: TestContext, uncertain = false) {
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === baseUrl + '/models') return Response.json({ data: [
       { id: 'image-generator', type: 'image' },
+      { id: 'limit/video-to-video', type: 'video', capabilities: { max_input_videos: 1 } },
       { ...row, id: 'many-styles', capabilities: { ...capabilities, max_input_images: 4 } },
       { ...row, id: 'studio/video-to-video' }, { ...row, id: 'disabled-edit', available: false },
       ...['toggle', 'always-on'].map(audio_control => ({ ...row, id: 'audio-' + audio_control, capabilities: { ...capabilities, audio_control } })),
@@ -58,7 +59,7 @@ async function setup(t: TestContext, uncertain = false) {
   return { service, calls, posts, root };
 }
 
-test('edits require an explicit mode and a sender, never imply extension or frame generation', () => {
+test('edits require a declared mode and a sender, never imply extension or frame generation', () => {
   const [edit, limitOnly, disabled, conflict, unknown, denied] = compatibleCatalog({ providerId, baseUrl }, readCompatibleCatalog([
     row, { id: 'limit', type: 'video', capabilities: { max_input_videos: 1 } },
     { ...row, id: 'disabled', capabilities: { ...capabilities, max_input_videos: 0 } },
@@ -318,7 +319,7 @@ test('local MP4 edits validate the original file with an upload-sized deadline a
   await generateOpenAIVideo(edit, tasks);
   assert.ok(spawn.mock.calls.some(call => {
     const args = call.arguments[1] as string[];
-    return args.includes('-abort_on') && args.includes(file);
+    return args.includes('-abort_on') && args.includes(file) && args.includes('-protocol_whitelist') && args.includes('-format_whitelist');
   }));
   assert.equal(timers.mock.calls.filter(call => call.arguments[0] === 300_000).length, 2);
   assert.deepEqual(Buffer.from(await (posts[0].get('video') as File).arrayBuffer()), video);
@@ -472,13 +473,34 @@ test('mixed models still create videos from an implicit first frame', async t =>
   assert.ok(!posts[0].has('video'));
 });
 
-test('an omitted mode never activates editing through a model ID, alias or default', async t => {
+test('a video input, edit-like name and alias cannot authorize editing or silently submit creation', async t => {
+  const { service, calls, root } = await setup(t);
+  const id = 'limit/video-to-video';
+  const { model: descriptor } = await service.resolveModel(id, 'video', providerId);
+  await service.upsertProvider({ id: providerId, customModels: [{ ...descriptor, aliases: ['video-to-video'] }] });
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'No edit declaration' });
+  const source = await store.saveAssetBuffer(project.id, { kind: 'video', buffer: video, filename: 'clip.mp4' });
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  for (const selected of [id, 'video-to-video']) {
+    const { node } = await store.addNode(project.id, canvas.id, { type: 'video', data: {
+      model: selected, providerId, prompt: request.prompt, inputAssets: [source],
+    } });
+    delete node.data.mode;
+    await store.updateCanvas(project.id, canvas.id, { nodes: [node] });
+    await assert.rejects(executor.runNode(project.id, canvas.id, node.id), NodeValidationError);
+    await assert.rejects(service.generateVideo({ ...request, model: selected, mode: undefined }), NodeValidationError);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('an omitted mode uses a declared edit through a model ID, alias or default', async t => {
   const { service, root, calls } = await setup(t);
   const id = 'studio/video-to-video';
   const { model: descriptor } = await service.resolveModel(id, 'video', providerId);
   await service.upsertProvider({ id: providerId, defaultVideoModel: id, customModels: [{ ...descriptor, aliases: ['SnowCut'] }] });
   const store = new ProjectStore(root);
-  const { project, canvas } = await store.createProject({ name: 'Explicit edit mode only' });
+  const { project, canvas } = await store.createProject({ name: 'Inferred edits' });
   const source = await store.saveAssetBuffer(project.id, { kind: 'video', buffer: video, filename: 'clip.mp4' });
   const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
   for (const selected of [id, 'SnowCut', undefined]) {
@@ -487,9 +509,20 @@ test('an omitted mode never activates editing through a model ID, alias or defau
       model: selected, prompt: request.prompt, inputAssets: [source],
     } };
     await store.updateCanvas(project.id, canvas.id, { nodes: [node] });
-    await assert.rejects(executor.runNode(project.id, canvas.id, node.id), NodeValidationError);
-    await assert.rejects(service.generateVideo({ ...request, model: selected, mode: undefined }), NodeValidationError);
-    assert.deepEqual(calls, []);
+    const models = await service.listModels({ providerId });
+    const resolved = reviewModel(node, models);
+    assert.equal(resolved?.id, id);
+    assert.equal(validateCanvasNodeInputs(canvas, { ...node, data: { ...node.data, inputAssets: [] } },
+      { models })?.code, 'video_v2v_missing_video');
+    assert.equal(validateCanvasNodeMediaHealth(canvas, node, { models, mediaHealth: {
+      [mediaHealthKey('video', source.relativePath)]: { kind: 'video', relativePath: source.relativePath, reason: 'missing' },
+    } })?.code, 'media_input_missing');
+    assert.deepEqual(collectConsumedNodeMediaRefs(canvas, node, { model: resolved }).map(ref => ref.relativePath), [source.relativePath]);
+    assert.equal((await captureRunInputs(store, project, canvas, node, undefined, undefined, resolved)).files.length, 1);
+    await executor.runNode(project.id, canvas.id, node.id);
+    await service.generateVideo({ ...request, model: selected, mode: undefined });
+    assert.equal(calls.filter(url => url.endsWith('/videos/edits')).length, 2);
+    calls.length = 0;
   }
 });
 
@@ -522,7 +555,8 @@ for (const scope of ['node', 'workflow']) {
     for (const patch of [
       { model: 'no-styles', inputAssets: [source, style] }, { model: 'generate' },
       { inputAssets: [source, { ...source, id: 'other' }] }, { inputAssets: [source, sound] },
-      { model: 'disabled-edit' }, { inputAssets: [source, style, ...extraStyles] },
+      { model: 'disabled-edit' }, { model: 'disabled-edit', mode: '' }, { mode: '', seed: 5 },
+      { inputAssets: [source, style, ...extraStyles] },
       { model: 'disabled-edit', providerId: undefined }, { model: 'oFfLiNeCuT', providerId: undefined },
       { model: 'disabled-video-extend', providerId: undefined }, { model: 'oFfLiNeUpScAlEr', providerId: undefined },
       { inputAssets: [source, unsupported] },

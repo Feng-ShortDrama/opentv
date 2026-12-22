@@ -12,7 +12,7 @@ import { acceptedVideo, forgetFailedVideo, videoChannelHash, type VideoLookup, i
 import { compatibleVideoProtocol, compatibleVideoResolution, unsupportedRunwayRatio } from '../../shared/compatible-provider.ts';
 import type { VideoOrderUpdate } from './media-recovery.ts';
 import type { ModelDescriptor, VideoOrder, ProviderConfig } from '../../shared/types.ts';
-import { NodeValidationError, normalizeVideoMode, validationMessage } from '../../shared/node-validation.ts';
+import { isCompatibleVideoEdit, NodeValidationError, normalizeVideoMode, validationMessage } from '../../shared/node-validation.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { resolveMediaBinaries, validateMp4Buffer, validateMp4File } from '../media/ffmpeg.ts';
 import { compatibleErrorDetail, compatibleFetch, compatHeaders, generateArkVideo, lookupArkVideo, readCompatibleImage } from './compatible.ts';
@@ -43,22 +43,22 @@ function requestMode(opts: VideoGenerationRequest) {
 // saved mode. Only direct styles belong to the edit route, even when the merged
 // workflow references include locked characters.
 export function compatibleEditRequest(model: ModelDescriptor, opts: VideoGenerationRequest) {
-  const mode = requestMode(opts);
-  const saved = canonicalizeVideoMode(opts.nodeMode);
   const edit = 'video-to-video';
-  // A workflow passes the raw node mode (empty if absent). A direct caller supplies mode.
-  // The executor's normalized mode alone cannot authorize a paid edit.
+  const raw = opts.nodeMode ?? opts.mode;
+  const inferred = !raw?.trim() && isCompatibleVideoEdit({}, model, Boolean(opts.video));
+  const mode = !opts.mode?.trim() && inferred ? edit : requestMode(opts);
+  const saved = inferred ? edit : canonicalizeVideoMode(raw);
   if (!opts.videoEditInputs && mode !== edit && saved !== edit) {
-    if (model.supportedModes?.includes(edit) && (opts.video || !mode || !model.supportedModes.includes(mode))) {
+    if ((!raw?.trim() && opts.video && model.compatible?.protocol === 'openai-videos') ||
+        (model.supportedModes?.includes(edit) && (opts.video || !mode || !model.supportedModes.includes(mode)))) {
       throw new NodeValidationError('Conflicting video edit mode.');
     }
     return;
   }
-  if (mode !== edit || (opts.nodeMode !== undefined && saved !== edit) || normalizeVideoMode(edit, model.id) !== edit) {
+  if (mode !== edit || (raw?.trim() && saved !== edit) || normalizeVideoMode(edit, model.id) !== edit) {
     throw new NodeValidationError('Conflicting video edit mode.');
   }
-  if (model.available === false || model.compatible?.protocol !== 'openai-videos' ||
-      !model.supportedModes?.includes(edit) || model.capabilities?.maxInputVideos !== 1) {
+  if (!isCompatibleVideoEdit({ mode: raw }, model, Boolean(opts.video))) {
     throw new NodeValidationError('Compatible video model does not support video-to-video.');
   }
   const inputs = opts.videoEditInputs;
@@ -66,8 +66,8 @@ export function compatibleEditRequest(model: ModelDescriptor, opts: VideoGenerat
     throw new NodeValidationError('Video editing requires one source video without an audio track input.');
   }
   const styles = inputs?.styles ?? opts.referenceImages ?? [];
-  if (inputs?.missingStyle || (styles.length && (!model.compatible.declared?.supportsVideoEditImages ||
-      !model.supportsReferenceImages || styles.length > (model.capabilities.maxInputImages ?? 0)))) {
+  if (inputs?.missingStyle || (styles.length && (!model.compatible?.declared?.supportsVideoEditImages ||
+      !model.supportsReferenceImages || styles.length > (model.capabilities?.maxInputImages ?? 0)))) {
     throw new NodeValidationError('Compatible video model does not support these style images.');
   }
   checkVideoParameters(opts, NodeValidationError);
@@ -93,7 +93,7 @@ function checkSourceHeader(bytes: Buffer, size: number) {
 async function sourceVideo(input: string | Buffer, ffmpeg: string, signal: AbortSignal, sources?: Map<string, Blob>) {
   if (typeof input !== 'string') {
     checkSourceHeader(input, input.length);
-    await validateMp4Buffer(input, ffmpeg, signal, true);
+    await validateMp4Buffer(input, ffmpeg, signal, true, { selfContained: true });
     return input;
   }
   if (/^(?:https?:|data:)/i.test(input.trim())) throw new NodeValidationError('Video editing requires a local MP4.');
@@ -112,7 +112,7 @@ async function sourceVideo(input: string | Buffer, ffmpeg: string, signal: Abort
   }
   checkSourceHeader(header, blob.size);
   if (!checked) {
-    await validateMp4File(file, ffmpeg, signal, true);
+    await validateMp4File(file, ffmpeg, signal, true, { selfContained: true });
     sources?.set(file, blob);
   }
   return blob;
@@ -354,8 +354,8 @@ async function submitOpenAIVideo(opts: Options, tasks: VideoSubmissions) {
   await opts.beforeDispatch?.();
   signal.throwIfAborted();
   let job: Job | undefined;
+  const edit = canonicalizeVideoMode(opts.mode) === 'video-to-video';
   const id = await submitVideoOnce(tasks, opts, 'openai-videos', identity, async rejected => {
-    const edit = canonicalizeVideoMode(opts.mode) === 'video-to-video';
     const submitSignal = AbortSignal.any([signal, AbortSignal.timeout(edit ? 300_000 : 60_000)]);
     job = await readJob(await compatibleFetch(edit ? url + '/edits' : url, {
       method: 'POST', headers, body, redirect: 'error', signal: submitSignal,
@@ -367,10 +367,10 @@ async function submitOpenAIVideo(opts: Options, tasks: VideoSubmissions) {
     }
     return id;
   });
-  return acceptedVideo(opts, tasks, 'openai-videos', id, signal, context => lookupOpenAIVideo(context, id, ffmpeg, job));
+  return acceptedVideo(opts, tasks, 'openai-videos', id, signal, context => lookupOpenAIVideo(context, id, ffmpeg, edit, job));
 }
 
-async function lookupOpenAIVideo(opts: VideoLookup, id: string, ffmpeg: string, job?: Job) {
+async function lookupOpenAIVideo(opts: VideoLookup, id: string, ffmpeg: string, edit: boolean, job?: Job) {
   const { signal } = opts;
   const url = compatibleApiBase(opts.baseUrl).trim().replace(/\/+$/, '') + '/videos';
   const statusUrl = url + '/' + encodeURIComponent(id);
@@ -396,7 +396,7 @@ async function lookupOpenAIVideo(opts: VideoLookup, id: string, ffmpeg: string, 
   }
   await opts.update('succeeded');
   const buffer = await download(statusUrl + '/content', opts.apiKey, signal);
-  await validateMp4Buffer(buffer, ffmpeg, signal);
+  await validateMp4Buffer(buffer, ffmpeg, signal, false, { selfContained: edit });
   return buffer;
 }
 
@@ -450,5 +450,5 @@ export async function recoverCompatibleVideo(
     const { lookupAgnesVideo } = await import('./agnes-video.ts');
     return lookupAgnesVideo(opts, taskId, ffmpeg);
   }
-  return lookupOpenAIVideo(opts, taskId, ffmpeg, order.status === 'succeeded' ? { status: 'completed' } : undefined);
+  return lookupOpenAIVideo(opts, taskId, ffmpeg, take.mode === 'video-to-video', order.status === 'succeeded' ? { status: 'completed' } : undefined);
 }

@@ -1,12 +1,12 @@
-import { outstandingVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from '../../shared/video-order-inputs.ts';
+import { isVideoEditOrder, outstandingVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from '../../shared/video-order-inputs.ts';
 import type { CanvasDocument, CanvasNode, ProjectMetadata, VideoOrder } from '../../shared/types.ts';
 
-export { outstandingVideoOrder, videoOrderInputKey, videoOrderInputsChanged };
+export { isVideoEditOrder, outstandingVideoOrder, videoOrderInputKey, videoOrderInputsChanged };
 
-// A run only checks the outstanding order while the node requests the same video.
+// Workflow runs cannot confirm a replacement edit. Recover it before validating the new draft.
 export function restoreOnlyVideoOrder(project: ProjectMetadata, canvas: CanvasDocument, node: CanvasNode) {
   const order = node.type === 'video' ? outstandingVideoOrder(project, canvas.id, node.id) : undefined;
-  return order && !videoOrderInputsChanged(order, project, canvas, node) ? order : undefined;
+  return order && (isVideoEditOrder(order) || !videoOrderInputsChanged(order, project, canvas, node)) ? order : undefined;
 }
 
 // Keep the existing manual recovery requirement for settled guarded downloads.

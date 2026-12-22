@@ -1,3 +1,5 @@
+import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
+import { referenceProtocol } from '../../shared/video-references.ts';
 import { videoUpscaleProtocol } from '../../shared/video-upscale.ts';
 import { syncBindingProvider } from '../../shared/sync-lipsync.ts';
 import type { ExpectedVideoSpecs } from '../../shared/workflow-scope.ts';
@@ -119,6 +121,24 @@ export interface WorkflowVideoInput {
   queueAbortSignal?: AbortSignal;
   onQueueEntered?: () => void;
   signal?: AbortSignal;
+}
+
+export async function validateInputMedia(gateway: ProviderGatewayLike, node: CanvasNode, context: NodeModelValidationContext,
+  upstream: { directImagePaths: string[]; missingDirectImages: MediaInputCheckItem[] }, mediaItems: MediaInputCheckItem[],
+  videoMode: string | undefined, inferred: boolean, signal?: AbortSignal) {
+  const deferEditMedia = videoMode === 'video-to-video' && mediaItems.length > 0 &&
+    (inferred || (canonicalizeVideoMode(node.data.mode) === 'video-to-video' && await gateway.usesCompatibleVideo?.(node)));
+  const deferred = deferEditMedia
+    ? mediaItems.filter(item => item.kind === 'video' ? !item.forcedReason : item.kind === 'image' &&
+      !upstream.directImagePaths.includes(item.absPath) && !upstream.missingDirectImages.includes(item)) : [];
+  if (deferred.length) context.providerChecks = deferred;
+  let checks = mediaItems.filter(item => !deferred.includes(item));
+  const reference = videoMode === 'reference-to-video';
+  if (reference && !referenceProtocol(context.referenceReview?.protocol)) {
+    await assertValidMediaInputs(checks.filter(item => item.kind === 'image'), { signal });
+    checks = checks.filter(item => item.kind !== 'image');
+  }
+  await assertValidMediaInputs(checks, { signal, selfContained: reference });
 }
 
 // Compatible edits decode the MP4 themselves and omit lock-only images. Other

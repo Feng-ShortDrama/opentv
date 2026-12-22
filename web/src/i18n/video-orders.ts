@@ -135,6 +135,8 @@ const translations = {
     failed: '平台任务未成功',
     recovered: '已取回原视频',
     recoveryError: '取回失败',
+    switchedEdit: (id: string) => `原视频编辑订单（${id}）仍待确认。当前视频尚未提交，重新下单可能重复扣费。`,
+    newEdit: '用当前视频重新下单',
     switchedPending: (id: string) => `正在查询旧单（${id}），当前模型尚未提交。`,
     orderChanged: '视频订单已变化，未提交新订单。请核对后再操作。',
     checkOriginal: '查询旧单',
@@ -167,6 +169,8 @@ const translations = {
     failed: 'The platform task did not succeed.',
     recovered: 'Original video recovered.',
     recoveryError: 'Recovery failed',
+    switchedEdit: (id: string) => `Video edit ${id} is still pending. The current video hasn’t been submitted. A new order may incur another charge.`,
+    newEdit: 'Order with current video',
     switchedPending: (id: string) => `Checking original task ${id}. The current model has not been submitted.`,
     orderChanged: 'The video order changed. No new order was placed. Check it and try again.',
     checkOriginal: 'Check original order',
@@ -179,6 +183,8 @@ const translations = {
 // Only the model switch copy is translated. Other entries use English.
 const switchCopy = {
   'ja-JP': {
+    switchedEdit: (id: string) => `元の動画編集注文（${id}）は確認待ちです。現在の動画は未送信です。再注文すると追加料金が発生する場合があります。`,
+    newEdit: '現在の動画で再注文',
     switchedPending: (id: string) => `元の注文（${id}）を確認しています。現在のモデルはまだ送信されていません。`,
     orderChanged: '動画の注文が変わりました。新規注文は送信していません。確認してからやり直してください。',
     checkOriginal: '元の注文を確認',
@@ -187,6 +193,8 @@ const switchCopy = {
     superseded: '新しい設定で注文しました。元の注文の動画を取得すると別バージョンとして保存され、現在の動画は上書きされません。',
   },
   'ko-KR': {
+    switchedEdit: (id: string) => `기존 동영상 편집 주문(${id})이 확인 대기 중입니다. 현재 동영상은 아직 전송되지 않았습니다. 다시 주문하면 추가 요금이 부과될 수 있습니다.`,
+    newEdit: '현재 동영상으로 다시 주문',
     switchedPending: (id: string) => `기존 주문(${id})을 확인하는 중입니다. 현재 모델은 아직 제출되지 않았습니다.`,
     orderChanged: '영상 주문이 변경되었습니다. 새 주문은 넣지 않았습니다. 확인한 뒤 다시 시도하세요.',
     checkOriginal: '기존 주문 확인',

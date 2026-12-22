@@ -5,7 +5,7 @@ import { findCuratedModel } from '../../shared/model-presets.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import { ModelUnavailableError } from './errors.ts';
-import type { ProviderService } from './store.ts';
+import type { ProviderService, ResolveModelContext } from './store.ts';
 import type { CanvasNode, ProviderConfig } from '../../shared/types.ts';
 
 export { matchMedia, type MediaRequest } from '../../shared/media-model.ts';
@@ -33,6 +33,18 @@ export function missingMediaModel(providerId: string | undefined, modality: stri
   return `${provider} does not support ${modality} model "${model}". 请在对应渠道中选择可用模型。`;
 }
 
+export async function implicitVideoModel(service: ProviderService, { data }: CanvasNode) {
+  const providers = await service.listProviders();
+  const compatible = providers.filter(p => p.enabled && p.hasApiKey && p.kind === 'openai-compatible');
+  const pinned = compatible.find(p => p.id === data.providerId);
+  if (!compatible.length || (data.providerId && !pinned)) return;
+  const request = mediaRequest(providers, 'video', data.model?.trim() || pinned?.defaultVideoModel, data.providerId);
+  if (!request) return;
+  const select = await service.mediaCatalog([request]);
+  const match = select('video', request);
+  if (!match.conflict && match.entry?.compatible?.protocol === 'openai-videos') return match.entry;
+}
+
 // Pinned channels need no catalog lookup. An unqualified alias can also belong to AtlasCloud or OpenDesign.
 export async function usesCompatibleVideo(service: ProviderService, { data }: CanvasNode) {
   if (data.providerId === 'opendesign-account' || data.providerId === 'atlascloud') return false;
@@ -44,6 +56,11 @@ export async function usesCompatibleVideo(service: ProviderService, { data }: Ca
   if (!request || !compatible.length) return false;
   const select = await service.mediaCatalog([request]);
   return select('video', request).entry?.providerKind === 'openai-compatible';
+}
+
+export function requestedVideoEdit(context?: ResolveModelContext, modes?: readonly string[]) {
+  return context?.videoEditInputs || canonicalizeVideoMode(context?.nodeMode ?? context?.mode) === 'video-to-video' ||
+    (context?.nodeMode === '' && modes?.includes('video-to-video'));
 }
 
 export function videoBindingError(error: unknown, data: CanvasNode['data'], compatible: ProviderConfig[]): never {

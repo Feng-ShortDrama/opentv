@@ -202,3 +202,18 @@ test('reference link edits invalidate the completed node and its descendants onl
   store.getState().updateNode(node.id, { referenceLinks: [] });
   assert.deepEqual(stale(), [true, true]);
 });
+
+test('an unresolved compatible edit precedes invalid draft checks in node and workflow runs', async t => {
+  const { store } = await loadUi(t);
+  const calls: string[] = [];
+  seed(store, film('removed', { prompt: '', providerId: 'studio', mode: 'image-to-video' }), calls);
+  for (const status of ['pending', 'succeeded'] as const) {
+    const prior = order({ status, waitTimedOut: undefined, compatible: { protocol: 'openai-videos', providerId: 'studio' },
+      take: { ...order().take, mode: 'video-to-video' } });
+    store.setState({ projects: [{ ...store.getState().projects[0], videoOrders: [prior] }],
+      recoverVideoOrder: async (id: string) => { calls.push(id); } });
+    await store.getState().runNode('film');
+    await store.getState().runWorkflow({ all: true });
+    assert.deepEqual(calls.splice(0), [prior.id, prior.id]);
+  }
+});

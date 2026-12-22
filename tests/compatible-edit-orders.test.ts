@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { clientProject, ProjectStore } from '../server/projects/store.ts';
+import { configureCompatibleProxy } from '../server/providers/compatible.ts';
+import { reviewRun } from '../server/workflows/run-review.ts';
+import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
+import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { videoOrderInputsChanged } from '../shared/video-order-inputs.ts';
+import { VALID_MP4_BUFFER } from './fixtures/media.ts';
+
+const providerId = 'studio';
+const model = 'snow';
+const mode = 'video-to-video';
+const baseUrl = 'https://edit.example.invalid/v1';
+
+async function pendingEdit(t: TestContext, inferred = false, firstReplacementStatus?: number) {
+  const root = await mkdtemp(join(tmpdir(), 'edit-orders-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const service = new ProviderService(join(root, 'config.json'));
+  await service.upsertProvider({ id: 'opendesign-account', enabled: false });
+  await service.upsertProvider({ id: providerId, kind: 'openai-compatible', apiKey: 'offline', baseUrl });
+  configureCompatibleProxy({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://127.0.0.1:1' });
+  t.after(() => configureCompatibleProxy({}));
+  const calls: string[] = [];
+  const controller = new AbortController();
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === baseUrl + '/models') return Response.json({ data: [{ id: model, type: mode }] });
+    assert.ok('dispatcher' in init, 'submission, polling and download must use the configured proxy');
+    calls.push((init.method ?? 'GET') + ' ' + url.slice(baseUrl.length));
+    if (init.method === 'POST') {
+      assert.ok(init.body instanceof FormData && init.body.has('video'));
+      if (calls.length === 1) {
+        controller.abort();
+        return Response.json({ id: 'original', status: 'queued' });
+      }
+      if (firstReplacementStatus && calls.length === 2) return new Response(null, { status: firstReplacementStatus });
+      return Response.json({ id: 'replacement', status: 'completed' });
+    }
+    return url.endsWith('/content') ? new Response(VALID_MP4_BUFFER) : Response.json({ id: 'original', status: 'completed' });
+  });
+  const { project, canvas } = await store.createProject({ name: 'Orders' });
+  const ids = [project.id, canvas.id] as const;
+  const save = (filename: string) => store.saveAssetBuffer(project.id, { kind: 'video', filename, buffer: VALID_MP4_BUFFER });
+  const source = await save('original.mp4');
+  const replacement = await save('replacement.mp4');
+  const { node } = await store.addNode(...ids, { type: 'video', data: { model, providerId, mode, prompt: 'Snow', inputAssets: [source] } });
+  if (inferred) delete node.data.mode;
+  await store.updateCanvas(...ids, { nodes: [node] });
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  await assert.rejects(executor.runNode(...ids, node.id, { signal: controller.signal }), () => controller.signal.aborted);
+  assert.deepEqual(calls, ['POST /videos/edits']);
+  const current = await store.getProject(project.id);
+  const [order] = current.videoOrders!;
+  assert.equal(order.status, 'pending');
+  assert.equal(order.take.mode, mode);
+  return { executor, store, ids, node, replacement, order, current, calls };
+}
+
+for (const workflow of [false, true]) {
+  for (const draft of [{ seed: 7 }, { model: 'removed', mode: 'text-to-video' }]) {
+    test((workflow ? 'workflow' : 'node') + ' retrieves an edit before checking draft ' + JSON.stringify(draft), async t => {
+      const { executor, store, ids, node, replacement, calls } = await pendingEdit(t);
+      Object.assign(node.data, draft, { inputAssets: [replacement] });
+      await store.updateCanvas(...ids, { nodes: [node] });
+      if (workflow) await executor.runWorkflow(...ids, { nodeIds: [node.id] });
+      else await executor.runNode(...ids, node.id);
+      assert.deepEqual(calls, ['POST /videos/edits', 'GET /videos/original', 'GET /videos/original/content']);
+      assert.equal((await store.getProject(ids[0])).videoOrders?.[0].status, 'saved');
+    });
+  }
+}
+
+for (const confirm of [false, true]) {
+  test('replacement source ' + (confirm ? 'places exactly one confirmed edit' : 'only checks the original edit'), async t => {
+    const { executor, store, ids, node, replacement, order, current, calls } = await pendingEdit(t, true);
+    const visible = clientProject(current).videoOrders![0];
+    for (const receipt of [order, visible]) {
+      assert.equal(videoOrderInputsChanged(receipt, current, undefined, node), false);
+    }
+    node.data.inputAssets = [replacement];
+    node.data.batchCount = 3;
+    await store.updateCanvas(...ids, { nodes: [node] });
+    for (const receipt of [order, visible]) assert.equal(videoOrderInputsChanged(receipt, current, undefined, node), true);
+    await executor.runNode(...ids, node.id, { confirmedVideoOrderId: confirm ? order.id : undefined });
+    assert.deepEqual(calls, ['POST /videos/edits', ...(confirm
+      ? ['POST /videos/edits', 'GET /videos/replacement/content']
+      : ['GET /videos/original', 'GET /videos/original/content'])]);
+    assert.equal(Boolean((await store.getProject(ids[0])).videoOrders?.[0].supersededBy), confirm);
+    await assert.rejects(executor.runNode(...ids, node.id, { confirmedVideoOrderId: order.id }), /Video order changed/);
+    assert.equal(calls.filter(call => call.startsWith('POST')).length, confirm ? 2 : 1);
+  });
+}
+
+for (const status of [422, 502]) {
+  test('replacement confirmation after HTTP ' + status + ' retries only a definite rejection', async t => {
+    const { executor, store, ids, node, replacement, order, calls } = await pendingEdit(t, true, status);
+    node.data.inputAssets = [replacement];
+    await store.updateCanvas(...ids, { nodes: [node] });
+    const confirm = () => executor.runNode(...ids, node.id, { confirmedVideoOrderId: order.id });
+    await assert.rejects(confirm(), new RegExp(String(status)));
+    if (status === 422) await confirm();
+    else await assert.rejects(confirm(), /outcome unknown/);
+    assert.equal(calls.filter(call => call === 'POST /videos/edits').length, status === 422 ? 3 : 2);
+  });
+}
+
+test('a mixed model binds the source bytes to review only when the draft uses editing', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'edit-review-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const service = new ProviderService(join(root, 'config.json'));
+  await service.upsertProvider({ id: providerId, kind: 'openai-compatible', apiKey: 'offline', baseUrl, defaultVideoModel: model });
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, baseUrl + '/models');
+    return Response.json({ data: [{ id: model, type: 'video', capabilities: { supported_modes: [mode, 'text-to-video'] } }] });
+  });
+  const models = await service.listModels({ providerId });
+  const { project, canvas } = await store.createProject({ name: 'Review' });
+  const ids = [project.id, canvas.id] as const;
+  const source = await store.saveAssetBuffer(project.id, { kind: 'video', filename: 'original.mp4', buffer: VALID_MP4_BUFFER });
+  const { node } = await store.addNode(...ids, { type: 'video', data: { providerId, prompt: 'Snow', inputAssets: [source] } });
+  delete node.data.mode;
+  delete node.data.model;
+  await store.updateCanvas(...ids, { nodes: [node] });
+  const review = async () => reviewRun(store, ...ids, { all: true }, (await store.getCanvas(...ids)).revision!, models, () => true, service);
+  const original = await review();
+  assert.equal(original.rows[0].state, 'run');
+  const file = join(project.rootDir, source.relativePath);
+  await writeFile(file, Buffer.concat([VALID_MP4_BUFFER, Buffer.from('new')]));
+  assert.notEqual((await review()).signature, original.signature);
+  node.data.mode = 'text-to-video';
+  await store.updateCanvas(...ids, { nodes: [node] });
+  const creation = await review();
+  await writeFile(file, VALID_MP4_BUFFER);
+  assert.equal((await review()).signature, creation.signature);
+});

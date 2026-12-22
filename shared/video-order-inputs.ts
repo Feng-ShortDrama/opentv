@@ -22,6 +22,12 @@ export function outstandingVideoOrder(project: Pick<ProjectMetadata, 'videoOrder
     !order.supersededBy && (order.status === 'pending' || order.status === 'succeeded'));
 }
 
+type OrderInputs = Pick<VideoOrder, 'compatible' | 'inputKey'> & { take: Pick<VideoOrder['take'], 'modelId' | 'mode'> };
+
+export function isVideoEditOrder(order?: OrderInputs) {
+  return order?.compatible?.protocol === 'openai-videos' && order.take?.mode === 'video-to-video';
+}
+
 function modelKey(model?: string) {
   return model?.trim().replace(/^opendesign:/i, '').toLowerCase() || undefined;
 }
@@ -32,9 +38,11 @@ function modelKey(model?: string) {
  * The prompt is excluded, so a rerun with an edited prompt still only checks the
  * original order. The key is stored on the order and compared on the next run.
  */
-export function videoOrderInputKey(project: ProjectInputs, canvas: CanvasDocument | undefined, node: CanvasNode): string {
+export function videoOrderInputKey(project: ProjectInputs, canvas: CanvasDocument | undefined, node: CanvasNode, edit = false): string {
+  // A receipt identifies the original operation even if the catalog is now unavailable.
+  if (edit && !node.data.mode?.trim()) node = { ...node, data: { ...node.data, mode: 'video-to-video' } };
   const { model, mode, durationSec, resolution, aspectRatio, generateAudio } = node.data;
-  const media = collectConsumedNodeMediaRefs(canvas, node, { entities: project.entities })
+  const media = collectConsumedNodeMediaRefs(canvas, node, { entities: edit ? undefined : project.entities })
     .map(ref => [ref.sourceProjectId ?? '', ref.kind, ref.relativePath]);
   const protocol = videoUpscaleProtocol(model);
   if (protocol) {
@@ -61,13 +69,13 @@ export function videoOrderInputKey(project: ProjectInputs, canvas: CanvasDocumen
  * before the key was stored only compare an explicitly selected model.
  */
 export function videoOrderInputsChanged(
-  order: Pick<VideoOrder, 'inputKey' | 'take' | 'compatible'>,
+  order: OrderInputs,
   project: ProjectInputs,
   canvas: CanvasDocument | undefined,
   node: CanvasNode,
 ): boolean {
   if (order.compatible && node.data.providerId && node.data.providerId !== order.compatible.providerId) return true;
-  if (order.inputKey) return order.inputKey !== videoOrderInputKey(project, canvas, node);
+  if (order.inputKey) return order.inputKey !== videoOrderInputKey(project, canvas, node, isVideoEditOrder(order));
   const current = modelKey(node.data.model);
   return Boolean(current && current !== modelKey(order.take?.modelId));
 }
