@@ -116,8 +116,13 @@ test('busy video conflicts are HTTP 409 and retry_later on external MCP', async 
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
     assert.equal(response.status, 409);
     assert.equal((await response.json() as { code: string }).code, 'media_node_busy');
+    const attempts: unknown[] = [];
+    const tracker = {
+      trackToolCallFinished: ({ mutation }: Parameters<OpenTvTracker['trackToolCallFinished']>[0]) => attempts.push(mutation),
+    } as unknown as OpenTvTracker;
     const result = await callOpenTvMcpTool('opentv_run_node', { projectId, canvasId, nodeId },
-      { projectStore: store, executor, providers: studio.providers });
+      { projectStore: store, executor, providers: studio.providers, tracker, onFailure: () => assert.fail('Unexpected diagnostic') });
+    assert.deepEqual(attempts, [{ attempts: 1, keyed: false, action: 'retry_later' }]);
     assert.equal(result.structuredContent?.retryAction, 'retry_later');
     assert.equal(result.structuredContent?.retryable, true);
   } finally { release(); }
@@ -168,7 +173,7 @@ test('node and workflow reservation conflicts do not count as generation failure
     trackGenerationFinished: () => events.push('generation'),
     trackWorkflowRunFinished: () => events.push('workflow'),
   } as unknown as OpenTvTracker;
-  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(studio.providers), {}, tracker);
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(studio.providers), {}, tracker, () => events.push('diagnostics'));
   const release = reserveMediaNode(project.rootDir, args[1], args[2]);
   try {
     await assert.rejects(executor.runNode(...args), MediaNodeBusyError);
@@ -188,3 +193,50 @@ for (const status of [401, 429]) {
     assert.deepEqual(state.requests[1], state.requests[0]);
   });
 }
+
+for (const status of [401, 429]) {
+  test('a guarded HTTP ' + status + ' preserves the original operation until manual recovery', async t => {
+    const { executor, args, project, run, state, receipt } = await setup(t);
+    const guarded = () => executor.runNode(...args, { guarded: true, idempotencyKey: 'external' });
+    state.faultHandler = () => ({ status, body: { error: 'unavailable' } });
+    await assert.rejects(guarded);
+    state.faultHandler = undefined;
+    await run();
+    assert.equal(await receipt.pendingJob(), undefined);
+    await assert.rejects(new ExecutionReceipt(project.rootDir, args[1], args[2], 'external').check(), /already completed/);
+    await assert.rejects(guarded);
+    assert.equal(state.requests.length, 2);
+  });
+}
+
+test('aborting replay leaves the original key and reservation in place', async t => {
+  const { state, unknown, orders, args, executor } = await setup(t);
+  const order = await unknown();
+  const controller = new AbortController();
+  state.faultHandler = () => {
+    controller.abort(new Error('Stopped replay'));
+    return { status: 200, body: { task_id: 'vwt_late' } };
+  };
+  await assert.rejects(executor.runNode(...args, { signal: controller.signal }), /Stopped replay/);
+  assert.deepEqual((await orders())[0], order);
+  assert.deepEqual(state.requests[1], state.requests[0]);
+});
+
+test('a replacement recovered after a crash settles only the superseded guarded receipt', async t => {
+  const { args, project, orders, state, executor, store, receipt, run } = await setup(t);
+  state.faultHandler = () => ({ status: 409, body: { code: 'request_state_unknown' } });
+  await assert.rejects(executor.runNode(...args, { guarded: true, idempotencyKey: 'old' }));
+  const [original] = await orders();
+  assert.equal(await receipt.pendingJob(), original.jobId);
+  original.batch!.firstSubmittedAt -= 86_400_000;
+  await store.addProjectCost(project.id, 0, original);
+  state.faultHandler = undefined;
+  state.pollFailure = { status: 402, body: {} };
+  await assert.rejects(executor.runNode(...args, { confirmedVideoOrderId: original.id }));
+  state.pollFailure = undefined;
+  await run();
+  assert.equal((await orders()).at(-1)?.status, 'saved');
+  assert.equal(await receipt.pendingJob(), undefined);
+  await assert.rejects(new ExecutionReceipt(project.rootDir, args[1], args[2], 'old').check(), /already completed/);
+  assert.equal(state.requests.length, 2);
+});

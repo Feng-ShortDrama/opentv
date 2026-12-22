@@ -1,6 +1,6 @@
 import { ExecutionReceipt } from './execution-guard.ts';
-import type { ProjectMetadata } from '../../shared/types.ts';
-import type { VideoOrder } from '../../shared/types.ts';
+import type { ProjectMetadata, VideoOrder } from '../../shared/types.ts';
+
 export async function clearFailedVideoReceipt(project: ProjectMetadata, order: VideoOrder) {
   const jobId = order.jobId ?? order.id;
   if (project.videoOrders?.some(other => (other.jobId ?? other.id) === jobId && other.status !== 'failed')) return;
@@ -14,7 +14,7 @@ export async function finishInterruptedBatch(project: ProjectMetadata, receipt: 
   const pending = await receipt.pendingJob();
   if (!pending) return;
   const orders = project.videoOrders?.filter(o => o.canvasId === canvasId && o.nodeId === nodeId && o.jobId === pending);
-  if (!orders?.length || !orders.every(o => o.batch && (o.status === 'saved' || o.status === 'failed'))) return;
-  const saved = orders.find(o => o.status === 'saved');
-  await receipt.finishRecovered(pending, saved?.completionDigest);
+  if (!orders?.length || !orders.every(o => o.batch && (o.supersededBy || o.status === 'saved' || o.status === 'failed'))) return;
+  const consumed = orders.find(o => o.supersededBy || o.status === 'saved');
+  await receipt.finishRecovered(pending, consumed?.completionDigest);
 }

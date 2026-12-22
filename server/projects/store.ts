@@ -806,7 +806,7 @@ export class ProjectStore {
   ): Promise<void> {
     await this.withProjectLock(projectId, async () => {
       const project = await this.getProject(projectId);
-      if (!project.linkedExternal || opts.deleteFiles) {
+      if ((!project.linkedExternal || opts.deleteFiles) && existsSync(path.join(project.rootDir, '.opentv', 'video-locks'))) {
         (await import('../workflows/video-reservation.ts')).removeIdleVideoGuards(project.rootDir);
       }
       await this.updateLinkedRecords(project.id);

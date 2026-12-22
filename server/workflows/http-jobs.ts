@@ -349,7 +349,7 @@ export class HttpJobs {
         ...this.executor.settledJob(id)!, status: controller.signal.aborted ? 'cancelled' : pending ? 'waiting' : 'error',
         queueReason: undefined, queueAhead: undefined, ...(pending ? { progress: 100 } : {}),
         message, error: error instanceof VideoPendingError ? undefined : message, finishedAt: new Date().toISOString(),
-      });
+      }, error);
     } finally {
       this.active.delete(controller);
       this.activeNodes.delete(controller);

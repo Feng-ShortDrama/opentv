@@ -28,7 +28,8 @@ import { repairOnce } from '../remake/retake.ts';
 import { captureEnding, filmSequence, noteEnding, priorState, productionSequence, reviewFilm, shootingSchedule } from '../remake/production-review.ts';
 import type { TakeReviewer } from '../remake/take-observer.ts';
 import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake/keyframe-review.ts';
-import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts'; import { clearFailedVideoReceipt, finishInterruptedBatch } from './receipt-protection.ts';
+import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
+import { clearFailedVideoReceipt, finishInterruptedBatch } from './receipt-protection.ts';
 import { MediaNodeBusyError, MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { deliveryOrder, editReplacement, isVideoEditOrder, outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
 import { bindExecutionProvider, requireUpscaleReview, validateBindings, validateInputMedia, type GeneratedMediaOutput, type NodeModelValidationContext, type WorkflowVideoInput } from './execution-provider.ts';
@@ -705,16 +706,16 @@ export class WorkflowExecutor {
   settledJob = (id: string) => this.settled.get(id) ?? this.jobs.get(id);
 
   // HTTP completion is published only once its result is readable.
-  finishJob(job: WorkflowJob) {
+  finishJob(job: WorkflowJob, failure?: unknown) {
     const outcome = this.managed.get(job.id);
     this.managed.delete(job.id);
     this.settled.delete(job.id);
     this.abortControllers.delete(job.id);
-    this.upsertJob(job, outcome);
+    this.upsertJob(job, outcome, failure);
     this.retain(job.id);
   }
 
-  private upsertJob(job: WorkflowJob, outcome?: WorkflowOutcome): WorkflowJob {
+  private upsertJob(job: WorkflowJob, outcome?: WorkflowOutcome, failure?: unknown): WorkflowJob {
     if (outcome && this.managed.has(job.id)) this.managed.set(job.id, outcome);
     const current = this.jobs.get(job.id);
     if (job.finishedAt && this.managed.has(job.id) && current?.status !== 'cancelled') return this.settled.set(job.id, job), job;
@@ -726,7 +727,7 @@ export class WorkflowExecutor {
     const stamped: WorkflowJob = { ...job, seq: ++this.jobSeq };
     if (stamped.finishedAt) this.retain(stamped.id);
     this.jobs.set(stamped.id, stamped);
-    if (stamped.status === 'error' && current?.status !== 'error') this.onFailure?.(stamped.error);
+    if (!(failure instanceof MediaNodeBusyError) && stamped.status === 'error' && current?.status !== 'error') this.onFailure?.(stamped.error);
     emitEvent({
       type: 'job:progress',
       projectId: stamped.projectId,
@@ -2313,7 +2314,7 @@ export class WorkflowExecutor {
         const latest = await this.store.getProject(project.id);
         if (this.store.mediaBatches) project = latest;
         const order = deliveryOrder(latest, canvas.id, nodeId, this.store.mediaBatches);
-        if (!order && (releaseVideo || options.videoReservations?.has(nodeId))) {
+        if ((!order || order.batch?.replaces) && (releaseVideo || options.videoReservations?.has(nodeId))) {
           await finishInterruptedBatch(latest, receipt, canvas.id, nodeId);
         }
         if (outstanding && order?.id !== outstanding.id) {
@@ -2758,6 +2759,7 @@ export class WorkflowExecutor {
           const videoBatch = batch?.(batchIdx, draft, makeTake, async order => {
             if (!releaseVideo && !options.videoReservations?.has(nodeId)) throw new NodeValidationError('Video reservation unavailable.');
             await recordVideoOrder(this.store, project.id, order);
+            videoOrder = order.status === 'pending' ? order : undefined;
           });
           const res = await this.providers.generateVideo({
             ...(videoBatch && { videoBatch }),
@@ -3301,8 +3303,11 @@ export class WorkflowExecutor {
           ? error.message
           : String(error);
       const imageRejection = error instanceof OpenDesignMediaError && error.code === inputImageCode;
-      const rejected = imageRejection || ((error instanceof OpenDesignMediaError && error.phase === 'submit') || error instanceof LinkError)
-        && [400, 401, 402, 403, 429].includes(error.status ?? 0);
+      // An authentication or rate-limit response may precede idempotency lookup.
+      // Keep the guarded operation bound to any still-unconfirmed reservation.
+      const unconfirmed = videoOrder?.batch && !videoOrder.taskId;
+      const rejected = !unconfirmed && (imageRejection || ((error instanceof OpenDesignMediaError && error.phase === 'submit') || error instanceof LinkError)
+        && [400, 401, 402, 403, 429].includes(error.status ?? 0));
       const rejectionCode = rejected || (error instanceof OpenDesignMediaError && (error.phase === 'download' || error.authExpired))
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
@@ -3355,7 +3360,7 @@ export class WorkflowExecutor {
         ...(isCancelled || error instanceof VideoPendingError ? {} : { error: msg }),
         batchWarning: warning, message: msg,
         finishedAt: new Date().toISOString(),
-      });
+      }, undefined, error);
       if (savedTakeCost > 0) {
         await recordCost(savedTakeCost).catch(() => console.warn('Could not record partial batch cost'));
       }
@@ -3833,6 +3838,9 @@ export class WorkflowExecutor {
       if (guarded) {
         const key = options.idempotencyKey?.trim();
         const order = deliveryOrder(project, initialCanvas.id, id, this.store.mediaBatches);
+        // A replacement can be accepted before the original receipt is closed.
+        // Defer its check until the per-node lock protects receipt reconciliation.
+        if (order?.batch?.replaces && order.taskId) continue;
         const last = this.store.mediaBatches && !order ? project.videoOrders?.findLast(o => o.canvasId === initialCanvas.id && o.nodeId === id) : undefined;
         await new ExecutionReceipt(project.rootDir, initialCanvas.id, id, key ? `${key}:${id}` : undefined)
           .check(recoveringJobId(order) ?? (last?.batch ? last.jobId : undefined), Boolean(order?.batch));
@@ -4567,7 +4575,7 @@ export class WorkflowExecutor {
         progress: Math.round((succeededNodes / totalNodes) * 100),
         ...(isCancelled || error instanceof VideoPendingError ? {} : { error: msg }),
         message: msg, finishedAt: new Date().toISOString(),
-      }, { failedNodes: failedNodes + heldNodes, succeededNodes, cancelledNodes });
+      }, { failedNodes: failedNodes + heldNodes, succeededNodes, cancelledNodes }, error);
       if (!(error instanceof MediaNodeBusyError) && !(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
         this.tracker?.trackWorkflowRunFinished({
           ...workflowTracking,

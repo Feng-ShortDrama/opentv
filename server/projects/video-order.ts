@@ -39,12 +39,16 @@ export function clientProject(project: ProjectMetadata) {
   if (!project.videoOrders) return project;
   return {
     ...project,
-    videoOrders: project.videoOrders.filter(order => !(order.batch && !order.taskId && order.status === 'failed'))
-      .map(order => expiredVideoSubmission(order) ? { ...order, waitTimedOut: 'needs_reconciliation' as const } : order)
-      .map(({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy, take, compatible }) => ({
-      id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy,
-      take: { modelId: take?.modelId, ...(compatible?.protocol === 'openai-videos' && take?.mode === 'video-to-video' && { mode: take.mode }) },
-      compatible: compatible && { providerId: compatible.providerId, protocol: compatible.protocol },
-    })),
+    videoOrders: project.videoOrders
+      .filter(order => !(order.batch && !order.taskId && order.status === 'failed'))
+      .map(order => {
+        const { id, jobId, taskId, workspaceId, canvasId, nodeId, status, actualCostUsd, inputKey, supersededBy, take, compatible } = order;
+        const waitTimedOut = expiredVideoSubmission(order) ? 'needs_reconciliation' as const : order.waitTimedOut;
+        return {
+          id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy,
+          take: { modelId: take?.modelId, ...(compatible?.protocol === 'openai-videos' && take?.mode === 'video-to-video' && { mode: take.mode }) },
+          compatible: compatible && { providerId: compatible.providerId, protocol: compatible.protocol },
+        };
+      }),
   };
 }

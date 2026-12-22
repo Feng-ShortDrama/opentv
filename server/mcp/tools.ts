@@ -3746,14 +3746,14 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
     const retryAction: McpRetryAction = deps.signal?.aborted || error instanceof CancelledNodeRun ? 'cancelled'
       : error instanceof CanvasRevisionConflictError ? 'refresh_canvas'
       : error instanceof z.ZodError || rejectedInputImage(error) ? 'fix_input'
-      : error instanceof MediaNodeBusyError || attempts === 0 && error instanceof Error && 'code' in error && error.code === 'EBUSY' ? 'retry_later'
+      : error instanceof MediaNodeBusyError || (attempts === 0 && error instanceof Error && 'code' in error && error.code === 'EBUSY') ? 'retry_later'
       : 'check_state';
     const retry = mutation ? { retryable: retryAction === 'retry_later', retryAction } : {};
     const message = needsLogin(error) && retryAction !== 'cancelled' ? accountHint(deps)
       : mutation ? mutationMessage(error, retryAction, name === 'opentv_import_asset')
       : diagnosticMessage(error, Boolean(deps.turn)) +
         (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
-    deps.onFailure?.(error);
+    if (!(error instanceof MediaNodeBusyError)) deps.onFailure?.(error);
     deps.turn?.progress.recordToolFailure(name, message);
     report('failure', mutation && retryAction === 'cancelled' ? new Error('Cancelled') : error, retryAction);
     return toolFailure(error, message, retry);

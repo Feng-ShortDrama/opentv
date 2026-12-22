@@ -3,14 +3,14 @@ import { NodeValidationError } from '../../shared/node-validation.ts';
 import { expiredVideoSubmission } from '../../shared/video-order-inputs.ts';
 import { VideoPendingError } from '../providers/errors.ts';
 import type { ProviderGatewayLike } from './executor.ts';
-import type { WorkflowJob } from '../../shared/types.ts';
-import type { AssetRef, NodeTake, VideoOrder } from '../../shared/types.ts';
+import type { AssetRef, NodeTake, VideoOrder, WorkflowJob } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import type { GeneratedMediaOutput } from './execution-provider.ts';
-import { clearFailedVideoReceipt } from './receipt-protection.ts';
+import { ExecutionReceipt } from './execution-guard.ts';
+import { clearFailedVideoReceipt, finishInterruptedBatch } from './receipt-protection.ts';
 
 export function extFromMime(mimeType: string | undefined, fallbackExt: string): string {
   if (!mimeType) return fallbackExt;
@@ -89,6 +89,10 @@ export async function recordVideoOrder(store: ProjectStore, projectId: string, o
         !['EBUSY', 'ELOCKED', 'EIO', 'EMFILE', 'EPERM'].includes(error?.code)) throw error;
     return save();
   });
+  if (order.batch && (order.supersededBy || (order.batch.replaces && order.taskId))) {
+    const receipt = new ExecutionReceipt(project.rootDir, order.canvasId, order.nodeId);
+    await finishInterruptedBatch(project, receipt, order.canvasId, order.nodeId);
+  }
   if (order.status === 'failed' && order.taskId) {
     await clearFailedVideoReceipt(project, order);
   }
