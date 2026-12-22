@@ -7,6 +7,7 @@ import { CURATED_MODELS } from '../shared/model-presets.ts';
 import { listMcpToolCatalog } from '../server/mcp/tools.ts';
 import {
   ALLOWED_SKILL_FILE_EXTENSIONS,
+  BUNDLED_ONLY_SKILLS,
   DEFAULT_HOSTED_SKILLS_ORIGIN,
   DEFAULT_HOSTED_SKILLS_PREFIX,
   detectSkillCoverImage,
@@ -244,16 +245,16 @@ export async function validateRepositorySkillCatalog(
     );
   }
 
-  // Ensure every non-hidden directory in skills/ is registered in catalog.json,
-  // excluding SOP bundles served through a custom static MCP resource loader.
-  const staticOnlySkillDirs = new Set(['opentv-drama-adaptation']);
   const diskDirs = (await readdir(skillsDir, { withFileTypes: true }))
-    .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !staticOnlySkillDirs.has(e.name))
+    .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
     .map((e) => e.name)
     .sort();
   const manifestIds = new Set(manifest.skills.map((s) => s.id));
+  for (const id of BUNDLED_ONLY_SKILLS) {
+    if (manifestIds.has(id)) errors.push('Bundled-only skill cannot appear in the marketplace: ' + id);
+  }
   for (const dirName of diskDirs) {
-    if (!manifestIds.has(dirName)) {
+    if (!manifestIds.has(dirName) && !BUNDLED_ONLY_SKILLS.includes(dirName)) {
       errors.push(`Unregistered skill directory found on disk: skills/${dirName}`);
     }
   }

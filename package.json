@@ -36,7 +36,7 @@
     "local-first"
   ],
   "private": true,
-  "files": ["cli", "mcp", "server", "shared", "scripts", "web/dist", "examples", "dist/skills", "dist/creative-sop.json", "NOTICE"],
+  "files": ["cli", "mcp", "server", "shared", "scripts", "web/dist", "examples", "dist/skills", "NOTICE"],
   "type": "module",
   "engines": {
     "node": ">=22.19.0",

@@ -415,7 +415,8 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
     read: async () => {
       // MCP clients cannot follow relative filesystem links inside SKILL.md.
       const sop = loadCreativeSopBundle();
-      return [sop.skillMarkdown, sop.breakdownSop, sop.screenwritingSop, sop.directorSop].filter(Boolean).join('\n\n');
+      const introduction = await readSkillMarkdown('opentv-drama-adaptation');
+      return [introduction, sop.breakdownSop, sop.screenwritingSop, sop.directorSop].filter(Boolean).join('\n\n');
     },
   },
   {

@@ -16,6 +16,7 @@
     "./skills/opentv-cli",
     "./skills/opentv-comic-drama",
     "./skills/opentv-director",
+    "./skills/opentv-drama-adaptation",
     "./skills/opentv-short-drama",
     "./skills/product-hero-commercial",
     "./skills/prompt-diagnose-aspect-reframe",

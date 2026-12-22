@@ -14,7 +14,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { desktopEnvironment } from '../../shared/api-environment.ts';
-import { isOfficialSkill, type SkillCatalogManifest } from '../../shared/skill-catalog.ts';
+import { bundledSkillIds, type SkillCatalogManifest } from '../../shared/skill-catalog.ts';
 import { mcpArgs, REPO_ROOT, skillResourcesRoot } from '../paths.ts';
 import type { StdioMcpTransportConfig } from './doctor.ts';
 import { DEFAULT_OPENTV_PORT, resolveOpenTvHome } from './runtime-state.ts';
@@ -568,7 +568,7 @@ export async function listBundledSkills(repoRoot = OPENTV_REPO_ROOT): Promise<st
   const sourceSkillsRoot = path.join(skillResourcesRoot(repoRoot), 'skills');
   const catalog = await readJsonTolerant<SkillCatalogManifest>(path.join(sourceSkillsRoot, 'catalog.json'));
   if (!Array.isArray(catalog?.skills)) return [];
-  const allowed = new Set(catalog.skills.filter(isOfficialSkill).map(skill => skill.id));
+  const allowed = bundledSkillIds(catalog);
   return (await readdir(sourceSkillsRoot, { withFileTypes: true }))
     .filter(entry => entry.isDirectory() && allowed.has(entry.name) && existsSync(path.join(sourceSkillsRoot, entry.name, 'SKILL.md')))
     .map(entry => entry.name).sort();
