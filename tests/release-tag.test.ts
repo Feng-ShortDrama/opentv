@@ -188,11 +188,11 @@ test('persistent 404 stops before watch and identifies the run and last lookup e
   assert.equal(result.stderr.match(/\/dispatches/g)?.length, 1);
   assert.equal(result.stderr.match(/actions\/runs\/123/g)?.length, 12);
   assert.doesNotMatch(result.stderr, /run watch/);
-  assert.match(result.stderr, /run 123 .*12 attempts.*HTTP 404/);
+  assert.match(result.stderr, /run 123 .*attempt 12\/12.*HTTP 404/);
 });
 
 test('only transient lookup errors delay watch', () => {
-  for (const error of ['gh: Bad Gateway (HTTP 502)', 'dial tcp: i/o timeout', 'connection reset by peer', '']) {
+  for (const error of ['gh: Bad Gateway (HTTP 502)', 'dial tcp: i/o timeout', 'connection reset by peer', 'Get "https://example.test": EOF', '']) {
     const result = runBuild({ DELAY_ID: '456', ERROR: error, LOOKUP_STATUS: error ? '1' : '124' });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stderr.match(/actions\/runs\/456/g)?.length, 2);
