@@ -1,4 +1,4 @@
-import { readH3Output, writeH3Input } from './h3-cli.ts';
+import { h3ReferenceImages, readH3Output, writeH3Input } from './h3-cli.ts';
 import { localFailure } from './local-diagnostics.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { existsSync, statSync } from 'node:fs';
@@ -321,7 +321,7 @@ export async function generateViaH3NcnnCli(
         lastImagePath = await writeH3Input(tmpDir, 'last', last);
       }
     } else if (workflow === 'ref2va') {
-      const refs = [...(opts.image ? [opts.image] : []), ...(opts.referenceImages ?? [])];
+      const refs = h3ReferenceImages(opts.image, opts.referenceImages);
       for (let i = 0; i < refs.length; i++) {
         const ref = await opts.resolveMedia(refs[i], `ref-${i}.png`, opts.signal);
         referenceImagePaths.push(await writeH3Input(tmpDir, `ref-${i}`, ref));

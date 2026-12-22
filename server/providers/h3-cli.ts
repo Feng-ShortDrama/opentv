@@ -9,6 +9,12 @@ export function resolveH3cExecutable(bin: string, baseDir = process.cwd()): stri
   return path.resolve(baseDir, bin);
 }
 
+// The canvas also includes the first frame in its ordered references. Keep
+// those picture numbers intact, and prepend a separately supplied image only once.
+export function h3ReferenceImages(image?: string | Buffer, references: Array<string | Buffer> = []) {
+  return image && !references.includes(image) ? [image, ...references] : references;
+}
+
 // Different source directories can contain the same filename. Both CLIs read all inputs after staging.
 export async function writeH3Input(
   dir: string, slot: 'first' | 'last' | `ref-${number}`, media: { filename: string; buffer: Buffer },

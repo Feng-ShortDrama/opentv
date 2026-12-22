@@ -69,4 +69,23 @@ for (const engine of ['h3c', 'h3-ncnn'] as const) {
       assert.deepEqual(paths.map(file => readFileSync(file)), images);
     });
   }
+
+  test(engine + ' passes each Ref2VA image once when the canvas also supplies a first frame', async t => {
+    const { paths, inputs, images, notes } = await fixture(t, engine, true);
+    const flag = engine === 'h3c' ? '--ref-image' : '-i';
+    for (const [referenceImages, expected] of [
+      [[], [0]],
+      [paths, [0, 1]],
+      [[paths[1]], [0, 1]],
+      [[paths[1], paths[0]], [1, 0]],
+    ] as const) {
+      inputs.length = 0;
+      await generateLocalVideo({
+        notes, prompt: 'test', model: 'local/minimax-h3-ref2va',
+        image: paths[0], referenceImages: [...referenceImages],
+      });
+      assert.deepEqual(inputs.map(input => input.flag), expected.map(() => flag));
+      assert.deepEqual(inputs.map(input => input.bytes), expected.map(i => images[i]));
+    }
+  });
 }
