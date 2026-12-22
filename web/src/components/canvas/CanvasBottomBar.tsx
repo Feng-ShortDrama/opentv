@@ -80,7 +80,9 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
 
   const copy = getInteractiveStudioCopy(locale).toolbar;
   const nodeCount = canvas?.nodes.length ?? 0;
-  const isWorkflowRunning = Boolean(
+  const recoveringRef = React.useRef(false);
+  const [recovering, setRecovering] = useState(false);
+  const isWorkflowRunning = recovering || Boolean(
     canvas?.nodes.some((n) => n.data.status === 'running' || n.data.status === 'queued'),
   );
   const currentIds = directorBranches ? [...directorBranches.current] : undefined;
@@ -98,6 +100,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
     : copy.runAll;
 
   const handleRun = async (scope: WorkflowScope) => {
+    if (recoveringRef.current) return;
     const currentShots = 'nodeIds' in scope;
     trackUiClick('canvas_run', currentShots ? 'run_selected' : 'run_all', {
       ...(activeProjectId ? { work_id: activeProjectId } : {}),
@@ -105,8 +108,15 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
     });
     // Keep a blocked workflow off the submission path even if its orders change after render.
     if (!currentShots && recoveries) {
-      const { recoverVideoOrder } = useAppStore.getState();
-      for (const id of recoveries) await recoverVideoOrder(id);
+      recoveringRef.current = true;
+      setRecovering(true);
+      try {
+        const { recoverVideoOrder } = useAppStore.getState();
+        for (const id of recoveries) await recoverVideoOrder(id);
+      } finally {
+        recoveringRef.current = false;
+        setRecovering(false);
+      }
       return;
     }
     void runWorkflow(scope);
@@ -468,7 +478,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                 <RiPlayLine size={12} aria-hidden="true" />
               )
             }
-            onClick={() => handleRun(currentIds ? { nodeIds: currentIds } : { all: true })}
+            onClick={() => void handleRun(currentIds ? { nodeIds: currentIds } : { all: true })}
             aria-label={runLabel}
             aria-describedby={workflowDisabledReason && !isWorkflowRunning && !anyMenuOpen ? 'canvas-run-reason' : undefined}
             title={workflowDisabledReason ?? (currentIds
@@ -514,7 +524,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                   title={allDisabledReason}
                   onClick={() => {
                     setRunMenuOpen(false);
-                    handleRun({ all: true });
+                    void handleRun({ all: true });
                   }}
                 >
                   {copy.runAllCount(nodeCount)}

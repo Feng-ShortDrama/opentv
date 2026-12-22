@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { eventBus } from '../server/events.ts';
 import { videoChannelHash } from '../server/providers/video-submission.ts';
 import { videoOrderInputKey } from '../shared/video-order-inputs.ts';
 import { VALID_MP4_BUFFER } from './fixtures/media.ts';
@@ -130,14 +131,15 @@ test('Enter cancels and double clicks submit just one replacement for edits and 
   }
 });
 
-const scenarios = ['hover', 'dock', 'menu', 'all', 'mixed', 'undeclared', 'removed', 'unpinned'];
+const scenarios = ['changed', 'hover', 'dock', 'menu', 'all', 'mixed', 'undeclared', 'removed', 'unpinned'];
 const languages = [
   { locale: 'zh-CN', run: '运行此节点', mode: '文生视频' },
   { locale: 'en-US', run: 'Run node', mode: 'Text to Video' },
 ] as const;
 for (const { scenario, locale, run, mode } of languages.flatMap(copy => scenarios.map(scenario => ({ scenario, ...copy })))) {
-  const recovery = ['hover', 'dock', 'menu', 'all', 'mixed'].includes(scenario);
-  const title = scenario === 'mixed' ? 'Run All stays disabled when another target could place an order'
+  const recovery = ['changed', 'hover', 'dock', 'menu', 'all', 'mixed'].includes(scenario);
+  const title = scenario === 'changed' ? 'Check original order never submits a valid draft after the order fails'
+    : scenario === 'mixed' ? 'Run All stays disabled when another target could place an order'
     : recovery ? scenario + ' recovers an edit despite an unavailable draft'
     : 'the dock ignores an edit-like compatible model name when ' + scenario;
   test(title + ' in ' + locale, async t => {
@@ -156,7 +158,7 @@ for (const { scenario, locale, run, mode } of languages.flatMap(copy => scenario
       const target = new URL(input instanceof Request ? input.url : input);
       if (target.hostname !== 'studio.example.invalid') return original(input, init);
       if (target.pathname === '/v1/models') return Response.json({ data: [
-        { id: model, type: 'video', capabilities: { max_input_videos: 1 } }, { id: 'snow', type: 'video-to-video' },
+        { id: model, type: 'video', capabilities: { max_input_videos: 1 } }, { id: 'snow', type: 'video-to-video' }, { id: 'sun', type: 'video' },
       ] });
       calls.push((init?.method ?? 'GET') + ' ' + target.pathname);
       return Response.json({ id: 'cut-123', status: 'queued' });
@@ -169,6 +171,7 @@ for (const { scenario, locale, run, mode } of languages.flatMap(copy => scenario
       data: { label: 'Snow', model: recovery ? 'opendesign:removed' : removed ? 'studio/removed-video-to-video' : model,
         providerId: recovery ? 'opendesign-account' : providerId, prompt: 'Snow' } });
     delete node.data.mode;
+    if (scenario === 'changed') Object.assign(node.data, { model: 'sun', providerId, mode: 'text-to-video', durationSec: 5 });
     if (scenario === 'unpinned') delete node.data.providerId;
     await store.updateCanvas(project.id, canvas.id, { nodes: [node] });
     if (scenario === 'mixed') await store.addNode(project.id, canvas.id, {
@@ -210,9 +213,48 @@ for (const { scenario, locale, run, mode } of languages.flatMap(copy => scenario
       page.on('request', req => {
         if (req.method() === 'POST' && req.url().endsWith('/run')) submissions.push(req.url());
       });
-      const checked = page.waitForResponse(response => response.url().endsWith('/video-orders/order/recover'));
-      await page.click(control);
-      assert.ok((await checked).ok());
+      const recover = '/video-orders/order/recover';
+      const requests: string[] = [];
+      if (scenario === 'changed' || scenario === 'all') {
+        await page.setRequestInterception(true);
+        const hold = scenario === 'changed' ? '/workflowActions-' : recover;
+        page.on('request', req => {
+          if (req.url().endsWith(recover)) requests.push(req.url());
+          if (!req.url().includes(hold)) void req.continue();
+        });
+        const paused = page.waitForRequest(req => req.url().includes(hold), { timeout: 5000 });
+        assert.equal(await page.$eval('[data-testid="dock-run-btn"]', el => el.textContent?.trim()), expected[locale].check);
+        await page.click(control);
+        const held = await paused;
+        try {
+          if (scenario === 'changed') {
+            const order = (await store.getProject(project.id)).videoOrders![0];
+            const updated = await store.addProjectCost(project.id, 0, { ...order, status: 'failed' });
+            eventBus.emit({ type: 'project:updated', projectId: project.id, payload: { project: updated } });
+            await page.waitForFunction((selector, text) => {
+              const button = document.querySelector(selector);
+              return button && !button.matches(':disabled') && button.textContent?.trim() !== text;
+            }, { timeout: 5000 }, control, expected[locale].check);
+          } else {
+            await page.click(control);
+            assert.equal(await page.$eval(control, el => el.matches(':disabled')), true);
+          }
+        } finally {
+          await held.continue();
+        }
+        await page.waitForNetworkIdle();
+        assert.deepEqual(submissions, []);
+        assert.equal(requests.length, 1);
+        if (scenario === 'changed') {
+          assert.deepEqual(calls, []);
+          return;
+        }
+        assert.equal(await page.$eval(control, el => el.matches(':disabled')), false);
+      } else {
+        const checked = page.waitForResponse(response => response.url().endsWith(recover));
+        await page.click(control);
+        assert.ok((await checked).ok());
+      }
       await page.waitForNetworkIdle();
       assert.deepEqual(submissions, []);
       assert.deepEqual(calls, ['GET /v1/videos/cut-123']);

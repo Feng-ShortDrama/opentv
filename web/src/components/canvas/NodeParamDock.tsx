@@ -854,6 +854,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const models = useAppStore((s) => s.models);
   const defaultModels = useAppStore((s) => s.userSettings.defaultModels);
   const modelsStatus = useAppStore((s) => s.modelsStatus);
+  const completeCatalog = useAppStore(s => s.modelsStatus === 'ready' && s.modelsLoaded &&
+    !s.modelWarnings.some(w => !w.modality || w.modality === 'video'));
   const refreshModels = useAppStore((s) => s.refreshModels);
   const refreshAccount = useAppStore((s) => s.refreshAccount);
   const providers = useAppStore((s) => s.providers);
@@ -1152,8 +1154,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     ? (isZh ? '正在检查模型' : 'Checking model')
     : (isZh ? '目录加载失败' : 'Catalog error');
   const validationIssue = useMemo(() => node.type === 'editor' ? null : validateCanvasNodeInputs(canvas, node, {
-    locale, entities: activeProjectEntities, models, mediaHealth: canvasMediaHealth,
-  }), [canvas, node, locale, activeProjectEntities, models, canvasMediaHealth]);
+    locale, entities: activeProjectEntities, models, completeCatalog, mediaHealth: canvasMediaHealth,
+  }), [canvas, node, locale, activeProjectEntities, models, completeCatalog, canvasMediaHealth]);
   const input = useRunInput(node.id, validationIssue?.code, promptEditorRef);
   const conflict = input.workflowConflict ?? (
     validationIssue?.code === 'video_frame_reference_conflict' || validationIssue?.code === 'video_lipsync_model_conflict' ||
@@ -1165,11 +1167,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const mediaIssue = useMemo(
     () =>
       validateCanvasNodeMediaHealth(canvas, node, {
-        locale,
-        entities: activeProjectEntities,
-        models, mediaHealth: canvasMediaHealth,
+        locale, entities: activeProjectEntities, models, completeCatalog, mediaHealth: canvasMediaHealth,
       }),
-    [canvas, node, locale, activeProjectEntities, models, canvasMediaHealth],
+    [canvas, node, locale, activeProjectEntities, models, completeCatalog, canvasMediaHealth],
   );
   const isAudioNode = node.type === 'audio';
   const audioMode =
@@ -1225,13 +1225,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     isArkVideoModel(videoProvider.id, videoProvider.baseUrl ?? '', currentModel?.id ?? modelId)
     ? resolveCanvasVideoMode(canvas, node) : undefined;
   const resolved = compatibleVideoModel(models, node.data.model, node.data.providerId);
-  const implicit = !node.data.mode?.trim();
   const fallback = arkMode ?? normalizeVideoMode(node.data.mode, modelId);
   const activeVideoMode = node.type !== 'video' ? undefined
-    : implicit && (resolved?.compatible?.protocol === 'openai-videos' || (!node.data.providerId && !currentModel && !resolved && fallback === 'video-to-video'))
-      ? resolveCanvasVideoMode(canvas, node, videoMediaInputs.imageCount > 0, resolved, videoMediaInputs.videoCount > 0)
-      : implicit && videoProvider?.kind === 'openai-compatible' && fallback === 'video-to-video'
-        ? normalizeVideoMode(undefined, undefined, videoMediaInputs.imageCount > 0) : fallback;
+    : !node.data.mode?.trim() && (resolved?.compatible?.protocol === 'openai-videos' || fallback === 'video-to-video')
+      ? resolveCanvasVideoMode(canvas, node, videoMediaInputs.imageCount > 0, resolved, videoMediaInputs.videoCount > 0,
+          completeCatalog ? models : undefined) : fallback;
   const strictVideoMode = activeVideoMode && isStrictVideoTaskMode(activeVideoMode) ? activeVideoMode : undefined;
   const sync = strictVideoMode === 'lipsync' && currentModel?.compatible?.protocol === 'sync-lipsync';
   const filteredModels = useMemo(() => {
@@ -1576,7 +1574,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     }
     runInFlightRef.current = true;
     if (node.type === 'editor') setStitching(true);
-    const task = node.type === 'editor' ? stitchCanvas(timelineStitchOptions(node.id, editorTimeline)) : runNode(node.id);
+    const task = recoverEdit ? useAppStore.getState().recoverVideoOrder(recoverEdit)
+      : node.type === 'editor' ? stitchCanvas(timelineStitchOptions(node.id, editorTimeline)) : runNode(node.id);
     void Promise.resolve(task).finally(() => {
       runInFlightRef.current = false;
       if (node.type === 'editor') setStitching(false);
@@ -3345,7 +3344,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         const stillInvalid = validateCanvasNodeMediaHealth(canvas, node, {
                           locale,
                           entities: activeProjectEntities,
-                          models, mediaHealth: nextHealth,
+                          models, completeCatalog, mediaHealth: nextHealth,
                         });
                         if (stillInvalid) {
                           pushToast(stillInvalid.message, 'warning');
