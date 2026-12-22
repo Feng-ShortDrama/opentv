@@ -1208,6 +1208,82 @@
       "coverImage": "assets/cover.webp"
     },
     {
+      "id": "spanish-drama-adaptation",
+      "resourceSlug": "spanish-drama-adaptation",
+      "slashCommand": "/spanish-adaptation",
+      "version": "1.0.0",
+      "category": "short-drama",
+      "mediaType": "text",
+      "executionBoundary": "plan-only",
+      "triggersGenerationCost": false,
+      "estimatedCostHint": "$0.00 (纯文本改编分镜)",
+      "titleZh": "西语 / 拉美短剧本土化改编",
+      "titleEn": "LatAm & Spanish Short-Drama Adaptation",
+      "summaryZh": "把英文或中文短剧剧本改编为地道西班牙语竖屏分镜，统一地区称谓（tú/vos/usted）并按西语音节语速控制口型与字幕节奏。",
+      "summaryEn": "Adapt vertical short-drama scripts into natural LatAm or Peninsular Spanish with consistent register, realistic syllable-rate lip-sync, and clean 9:16 subtitles.",
+      "applicableScenariosZh": [
+        "将英文或中文爆款短剧改编为墨西哥、拉美中性或西班牙本土自然对白",
+        "控制西语更长音节带来的口型同步压力与 9:16 双行字幕安全区"
+      ],
+      "applicableScenariosEn": [
+        "Localize English or Chinese short-drama scripts into natural LatAm or Peninsular Spanish dialogue",
+        "Manage Spanish syllable expansion for accurate lip-sync and readable 9:16 two-line subtitles"
+      ],
+      "requiredInputsZh": [
+        "一段剧本或场景大纲，注明目标地区（拉美中性/墨西哥/阿根廷/西班牙）与人物关系"
+      ],
+      "requiredInputsEn": [
+        "A script or scene premise with target region (Neutral LatAm, Mexico, Rioplatense, Colombia, or Spain) and character relationships"
+      ],
+      "expectedDeliverablesZh": [
+        "地区方言与称谓表、逐句地道西语改编及音节/口型备注、带时间码的 9:16 分镜字幕表，以及一个备选方言版本"
+      ],
+      "expectedDeliverablesEn": [
+        "Dialect and register map, line-by-line Spanish adaptation with syllable/lip-sync cues, timed 9:16 shot & subtitle table, and one alternate regional variant"
+      ],
+      "starterPromptZh": "请把下面这场 15 秒短剧改编为自然地道的墨西哥西语竖屏分镜，锁定位阶称谓并控制口型音节与双行字幕。",
+      "starterPromptEn": "Adapt this 15-second vertical drama into natural Mexican Spanish with locked pronoun register, syllable-aware lip-sync cues, and clean 9:16 subtitles.",
+      "mcpTools": [],
+      "recommendedModels": [
+        "deepseek-ai/deepseek-v4.1-flash",
+        "xiaomi/mimo-v2.6-pro"
+      ],
+      "aspectRatios": [
+        "9:16"
+      ],
+      "tags": [
+        "西语短剧",
+        "拉美本土化",
+        "口型同步",
+        "Spanish",
+        "LatAm",
+        "Localization"
+      ],
+      "author": {
+        "name": "sn41lz",
+        "official": false
+      },
+      "featured": false,
+      "entryFile": "SKILL.md",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "bytes": 5498,
+          "sha256": "2da2e5ce392ec3b4224c865b89fa0612a422e449571a5c554f83d5618a23d785",
+          "mediaType": "text/markdown; charset=utf-8",
+          "objectKey": "objects/2da2e5ce392ec3b4224c865b89fa0612a422e449571a5c554f83d5618a23d785"
+        },
+        {
+          "path": "assets/cover.webp",
+          "bytes": 40932,
+          "sha256": "0732ac1ca1d008860dff3a9f4a7dd8c0d00d0476e1c9c9838e77cbed84be5743",
+          "mediaType": "image/webp",
+          "objectKey": "objects/0732ac1ca1d008860dff3a9f4a7dd8c0d00d0476e1c9c9838e77cbed84be5743"
+        }
+      ],
+      "coverImage": "assets/cover.webp"
+    },
+    {
       "id": "anime-keyframe-motion-director",
       "resourceSlug": "anime-keyframe-motion-director",
       "slashCommand": "/anime-motion",
