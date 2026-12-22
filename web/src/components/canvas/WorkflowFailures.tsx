@@ -3,6 +3,7 @@ import failureCss from './workflow-failures.css?inline';
 import React, { useRef, useState } from 'react';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
+import { videoOrderOwner } from '@shared/video-order-inputs';
 import type { NodeFailure } from '@shared/workflow-scope';
 import { failureGuide, warningCount } from '@/i18n/workflow-failure';
 import { videoOrders } from '@/i18n/video-orders';
@@ -34,14 +35,15 @@ export function WorkflowFailures({ noticeRef }: { noticeRef: React.Ref<HTMLDivEl
     const label = displayNodeLabel(node.data) || nodeId;
     if (reason === 'order' && taskId) {
       const order = project.videoOrders?.findLast(o => o.canvasId === canvas.id && o.nodeId === nodeId && o.taskId === taskId);
-      if (order?.status === 'failed' && jobId && order.jobId === jobId && node.data.lastJobId === jobId) {
+      if (order?.status === 'failed' && !order.supersededBy && jobId && node.data.lastJobId === jobId &&
+          videoOrderOwner(order, node.data) === jobId) {
         reason = node.data.errorCode === 'input_image_rejected' ? 'policy'
           : node.data.errorCode === 'insufficient_balance' ? 'balance' : 'other';
       }
       if (order?.status === 'saved' && node.data.status === 'completed') continue;
       if (order?.status === 'pending' || order?.status === 'succeeded') queries.set(order.id, label);
     }
-    if (batchWarning && node.data.lastJobId === jobId &&
+    if ((batchWarning || reason !== original) && node.data.lastJobId === jobId &&
         (node.data.status === 'waiting' || (node.data.status === 'error' && node.data.batchWarning))) {
       const count = warningCount(node.data.batchCount);
       const labels = warnings.get(count) ?? [];

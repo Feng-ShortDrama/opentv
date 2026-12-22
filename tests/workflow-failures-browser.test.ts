@@ -138,13 +138,22 @@ for (const [locale, status] of [['zh-CN', 'pending'], ['en-US', 'succeeded']] as
   await page.waitForSelector('.otv-failure-list', { hidden: true });
 });
 
-for (const route of ['node', 'list', 'retry', 'workflow']) test('failed batch check via ' + route, async t => {
+for (const [scenario, routes] of [
+  ['batch', ['node', 'list', 'retry', 'workflow']],
+  ['pending again', ['node', 'list']],
+  ['edited count', ['node', 'list', 'workflow']],
+  ['unknown cost', ['node', 'list', 'workflow']],
+] as const) for (const route of routes) test(scenario + ' check via ' + route, async t => {
   const { executablePath, screenshots } = browserTestConfig;
   if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires build and Chrome');
   const locale = route === 'list' ? 'en-US' : 'zh-CN';
+  const edited = scenario === 'edited count' || scenario === 'unknown cost';
+  const rejected = scenario === 'edited count';
+  const pendingAgain = scenario === 'pending again';
+  const taskId = edited ? 'clip-1' : 'clip-2';
   const { studio, store, ids, page, run, open } = await setup(t, locale, executablePath);
   await store.addNode(...ids, { id: 'clip', type: 'video', position: { x: 100, y: 150 },
-    data: { label: 'Departure', batchCount: 2, mode: 'text-to-video', prompt: 'Train departs' } });
+    data: { label: 'Departure', batchCount: edited ? 1 : 2, mode: 'text-to-video', prompt: 'Train departs' } });
   let submissions = 0, checks = 0;
   const unexpected = async () => { throw new Error('Unexpected generation'); };
   studio.executor['providers'] = {
@@ -153,7 +162,7 @@ for (const route of ['node', 'list', 'retry', 'workflow']) test('failed batch ch
       const taskId = 'clip-' + ++submissions;
       const receipt = { taskId, modelId: 'video', accountHash: 'fixture' };
       await input.onReceipt!({ ...receipt, status: 'pending' });
-      if (submissions === 1) {
+      if (!edited && submissions === 1) {
         await input.onReceipt!({ ...receipt, status: 'succeeded', actualCostUsd: 1 });
         return { outputs: [{ buffer: VALID_MP4_BUFFER, mimeType: 'video/mp4' }], model: 'video' };
       }
@@ -161,19 +170,27 @@ for (const route of ['node', 'list', 'retry', 'workflow']) test('failed batch ch
       throw new VideoPendingError(taskId, true);
     },
     recoverVideo: async (order, update) => {
-      assert.equal(order.taskId, 'clip-2');
-      checks++;
-      await update('failed', 0);
+      assert.equal(order.taskId, taskId);
+      if (++checks === 1 && pendingAgain) return undefined;
+      await update('failed', scenario === 'unknown cost' ? undefined : 0, undefined, rejected ? 'input_image_rejected' : undefined);
       return undefined;
     },
   };
   const data = async () => (await store.getCanvas(...ids)).nodes[0].data;
-  await assert.rejects(run({ all: true }), { status: 409, body: { status: 409, code: 'video_pending', taskId: 'clip-2', timedOut: true } });
-  assert.deepEqual((await store.getProject(ids[0])).videoOrders?.map(o => o.status), ['saved', 'pending']);
-  assert.equal((await data()).status, 'waiting');
-  assert.equal((await data()).batchWarning, 2);
+  const timeout = { status: 409, body: { status: 409, code: 'video_pending', taskId, timedOut: true } };
+  await assert.rejects(run({ all: true }), timeout);
+  assert.deepEqual((await store.getProject(ids[0])).videoOrders?.map(o => o.status), edited ? ['pending'] : ['saved', 'pending']);
+  const original = await data();
+  assert.equal(original.status, 'waiting');
+  assert.equal(original.batchWarning, edited ? undefined : 2);
+  if (edited) await store.updateNode(...ids, 'clip', { data: { batchCount: 2 } });
+  if (pendingAgain) {
+    await assert.rejects(run({ all: true }), timeout);
+    assert.notEqual((await data()).lastJobId, original.lastJobId);
+    assert.equal((await data()).status, 'waiting');
+  }
   await open();
-  await page.waitForSelector('.otv-failure-list .otv-batch-warning');
+  await page.waitForSelector(edited ? '.otv-failure-list' : '.otv-failure-list .otv-batch-warning');
   if (route === 'retry') await assert.rejects(studio.executor.runNode(...ids, 'clip'), /failed/);
   else if (route === 'workflow') await run({ all: true });
   else {
@@ -186,17 +203,23 @@ for (const route of ['node', 'list', 'retry', 'workflow']) test('failed batch ch
     ]);
     assert.ok(response.ok());
   }
-  await page.waitForSelector('.otv-node-error-strip');
-  assert.equal(submissions, 2);
-  assert.equal(checks, 1);
+  assert.equal(submissions, edited ? 1 : 2);
+  assert.equal(checks, pendingAgain ? 2 : 1);
+  await page.waitForSelector('[data-testid="check-video-task"]', { hidden: true });
   const saved = await data();
-  assert.equal(saved.takeHistory?.length, 1);
+  assert.equal(saved.takeHistory?.length ?? 0, edited ? 0 : 1);
+  const shot = () => screenshots && page.screenshot({ path: path.join(screenshots,
+    [scenario.replace(' ', '-'), route, locale].join('-') + '.png') });
+  if (saved.status !== 'error') await shot();
   assert.equal(saved.status, 'error');
   await page.waitForFunction(text => document.querySelector('.otv-failure-list')?.textContent?.includes(text),
-    { timeout: 5000 }, failureGuide[locale].other);
-  if (screenshots) await page.screenshot({ path: path.join(screenshots, 'check-' + route + '-' + locale + '.png') });
-  assert.equal(saved.batchWarning, 2);
-  assert.equal(await page.$eval('.otv-node-error-strip .otv-batch-warning', el => el.textContent), failureGuide[locale].batch(2));
+    { timeout: 5000 }, failureGuide[locale][rejected ? 'policy' : 'other']);
+  await page.waitForSelector('.otv-node-error-strip');
+  await shot();
+  assert.equal(saved.batchWarning ?? 0, rejected ? 0 : 2);
+  for (const area of ['.otv-node-error-strip', '.otv-failure-list']) {
+    assert.equal(await page.$eval(area, (el, text) => el.textContent!.includes(text), failureGuide[locale].batch(2)), !rejected);
+  }
 });
 
 test('node retry keeps the batch warning when the original video download fails again', async t => {

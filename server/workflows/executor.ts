@@ -1,5 +1,6 @@
-import { firstBatchOrder, nodeFailure, VideoOrderConfirmationError } from './failure-summary.ts';
-import { classifyNodeStatusPatch, settledIdleStatus, staleErrorUpdates } from './node-status.ts';
+import { videoOrderOwner } from '../../shared/video-order-inputs.ts';
+import { recoveryWarning, nodeFailure, VideoOrderConfirmationError } from './failure-summary.ts';
+import { classifyNodeStatusPatch, retainOrderState, settledIdleStatus, staleErrorUpdates } from './node-status.ts';
 import { inputImageMessage, inputImageCode } from '../../shared/content-policy.ts';
 import { imageInputSnapshot, sameImageInputs } from '../../shared/rejected-image.ts';
 import type { ReferenceReview } from '../../shared/video-references.ts';
@@ -764,7 +765,7 @@ export class WorkflowExecutor {
     return incomingNodes.map((incoming) => {
       const prev = existingById.get(incoming.id);
       if (!prev) return incoming;
-      if (incoming.data.batchWarning !== prev.data.batchWarning) incoming = { ...incoming, data: { ...incoming.data, batchWarning: prev.data.batchWarning } };
+      incoming = retainOrderState(incoming, prev.data);
       if (prev.data.rejectedImage) incoming = { ...incoming, data: { ...incoming.data, rejectedImage: prev.data.rejectedImage } };
       const incomingClaimsActive =
         incoming.data.status === 'running' || incoming.data.status === 'queued';
@@ -886,7 +887,7 @@ export class WorkflowExecutor {
     nodeId: string,
     status: NodeStatus | ((existing: CanvasNode) => NodeStatus),
     patch: Partial<CanvasNodeData> | ((node: CanvasNode) => Partial<CanvasNodeData>) = {},
-    expectedJobId?: string,
+    expectedJobId?: string | ((node: CanvasNode) => string),
     revision = new ExecutionRevision(),
     runId?: string,
   ): Promise<CanvasDocument> {
@@ -904,11 +905,8 @@ export class WorkflowExecutor {
               throw new Error(`Node not found: ${nodeId}`);
             }
             const existing = latest.nodes[idx];
-            if (
-              expectedJobId &&
-              existing.data.lastJobId &&
-              existing.data.lastJobId !== expectedJobId
-            ) {
+            const owner = typeof expectedJobId === 'function' ? expectedJobId(existing) : expectedJobId;
+            if (owner && existing.data.lastJobId && existing.data.lastJobId !== owner) {
               return { patch: {}, meta: { updatedNode: null } };
             }
             const resolvedStatus = typeof status === 'function' ? status(existing) : status;
@@ -2058,6 +2056,7 @@ export class WorkflowExecutor {
     const { canvasId, nodeId, take: { durationSec, resolution } } = order;
     const projectId = project.id;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
+    const currentOrder = outstandingVideoOrder(project, canvasId, nodeId)?.id === order.id;
     let failureMessage: string | undefined;
     const buffer = await this.providers.recoverVideo(order, async (status, cost, upscaleNeedsReview, message) => {
       if (upscaleNeedsReview) order.take.upscaleNeedsReview = true;
@@ -2068,12 +2067,12 @@ export class WorkflowExecutor {
       order.take.costUsd = cost ?? order.take.costUsd;
       await this.recordVideoOrder(projectId, order);
     }, signal);
-    if (!buffer && order.status === 'failed') {
+    if (!buffer && order.status === 'failed' && currentOrder) {
       const canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'error', existing => ({
-        batchWarning: (failureMessage === inputImageCode && !order.actualCostUsd && firstBatchOrder(order)) ? 0 : existing.data.batchWarning,
+        batchWarning: recoveryWarning(order, project.videoOrders, failureMessage === inputImageCode && !order.actualCostUsd, existing.data),
         ...(failureMessage === inputImageCode && { errorCode: inputImageCode, rejectedImage: order.imageInputs }),
         errorMessage: failureMessage === inputImageCode ? inputImageMessage : failureMessage ?? `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
-      }), order.jobId ?? order.id, revision);
+      }), node => videoOrderOwner(order, node.data), revision);
       return { status: order.status, canvas, code: failureMessage === inputImageCode ? inputImageCode : undefined };
     }
     if (!buffer) return { status: order.status, waitTimedOut: order.waitTimedOut };
@@ -2438,7 +2437,7 @@ export class WorkflowExecutor {
       const initialVisualStatus: NodeStatus = deferVideoRunning ? 'queued' : 'running';
       if (!preRegisteredOwned || initialVisualStatus !== currentNodeVisualStatus || options.frameReview || effectiveNode.data.adaptFrameReview) {
         canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, initialVisualStatus, {
-          lastJobId: jobId,
+          lastJobId: jobId, videoOrderCheck: undefined,
           errorMessage: undefined,
           ...(options.frameReview || effectiveNode.data.adaptFrameReview
             ? { adaptFrameReview: options.frameReview } : {}),
@@ -3343,11 +3342,11 @@ export class WorkflowExecutor {
       const task = job.videoTask;
       const refused = task?.status === 'failed' && !task.actualCostUsd &&
         (imageRejection || (error instanceof OpenDesignMediaError && error.status === 402));
-      const possibleCharge = recovering
-        ? !(refused && firstBatchOrder(outstanding))
-        : succeededCount > 0 || costUsd !== undefined || (!refused && (!!videoOrder || (dispatched && !rejected)));
+      const possibleCharge = succeededCount > 0 || costUsd !== undefined || (!refused && (!!videoOrder || (dispatched && !rejected)));
       const warningCount = (recovering && targetNode.data.batchWarning) || requestedCount;
-      const warning = warningCount > 1 && !isCancelled && possibleCharge ? warningCount : 0;
+      const warning = isCancelled ? 0 : recovering
+        ? recoveryWarning(outstanding, project.videoOrders, refused, targetNode.data, requestedCount)
+        : requestedCount > 1 && possibleCharge ? requestedCount : 0;
       // A digest match can reject a reimport before a new job owns the node.
       const refreshImage = imageRejection && !isCancelled && !recovering && imageInputs;
       if ((started || refreshImage) && !(error instanceof CanvasRevisionConflictError)) {
@@ -3361,6 +3360,7 @@ export class WorkflowExecutor {
             errorCode: isCancelled ? undefined : imageRejection ? inputImageCode : rejectionCode,
             ...(refreshImage && { rejectedImage: imageInputs }),
             batchWarning: warningCount > 1 && !isCancelled ? warning : undefined,
+            videoOrderCheck: recovering && outstanding && task && started && !isCancelled ? { orderId: outstanding.id, jobId } : undefined,
             lastDurationMs: Date.now() - startMs,
             stale: false, staleReason: undefined, staleSince: undefined,
           },
@@ -4204,7 +4204,7 @@ export class WorkflowExecutor {
           queuePatch.set(node.id, {
             status: 'queued',
             extra: {
-              lastJobId: childJobId,
+              lastJobId: childJobId, videoOrderCheck: undefined,
               batchWarning: recovering(node) ? node.data.batchWarning : undefined,
               errorMessage: undefined,
               errorCode: undefined,
