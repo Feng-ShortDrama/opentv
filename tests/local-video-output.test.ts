@@ -19,6 +19,7 @@ for (const engine of ['tela', 'sglang'] as const) {
     await writeFile(second, 'second take');
     const valid = VALID_MP4_BUFFER.toString('base64');
     let result: object = {};
+    let contentReady = false;
     const calls: string[] = [];
     const server = createServer((req, res) => {
       req.resume();
@@ -27,7 +28,10 @@ for (const engine of ['tela', 'sglang'] as const) {
       if (route === 'GET /v1/models') return json({ data: [] });
       calls.push(route);
       if (route === 'POST /v1/videos') return json({ id: 'job', status: 'completed', ...result });
-      if (route === 'GET /valid.mp4') return res.writeHead(200, { 'Content-Type': 'video/mp4; charset=binary' }).end(VALID_MP4_BUFFER);
+      if (route === 'GET /v1/videos/job') return json({ status: 'completed', data: [{ b64_json: '' }] });
+      if (route === 'GET /valid.mp4' || (route === 'GET /v1/videos/job/content' && contentReady)) {
+        return res.writeHead(200, { 'Content-Type': 'video/mp4; charset=binary' }).end(VALID_MP4_BUFFER);
+      }
       if (route === 'GET /empty.mp4') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end();
       if (route === 'GET /v1/videos/job/content') return res.writeHead(204).end();
       if (route === 'DELETE /v1/videos/job') return res.writeHead(204).end();
@@ -55,6 +59,7 @@ for (const engine of ['tela', 'sglang'] as const) {
       [{ data: [{ b64_json: '  ' }] }, []],
       [{ data: [{ b64_json: valid }, { b64_json: '' }] }, []],
       [{}, ['GET /v1/videos/job/content']],
+      [{ data: [{ b64_json: '' }] }, ['GET /v1/videos/job/content']],
     ] as const) {
       result = body;
       calls.length = 0;
@@ -66,6 +71,24 @@ for (const engine of ['tela', 'sglang'] as const) {
       assert.deepEqual(calls, ['POST /v1/videos', ...downloads]);
       assert.equal(await readFile(target, 'utf8'), 'first take');
       assert.equal(await readFile(second, 'utf8'), 'second take');
+    }
+
+    // A single empty inline field can be a placeholder for a separate download.
+    contentReady = true;
+    const data = [{ b64_json: '' }];
+    for (const [body, downloads] of [
+      [{ data, video_url: '/valid.mp4' }, ['GET /valid.mp4']],
+      [{ data }, ['GET /v1/videos/job/content']],
+      [{ data, status: 'queued' }, ['GET /v1/videos/job', 'GET /v1/videos/job/content']],
+    ] as const) {
+      result = body;
+      calls.length = 0;
+      await writeFile(target, 'first take');
+      const { outputs } = await run();
+      assert.equal(outputs.length, 1);
+      assert.deepEqual(await readFile(target), VALID_MP4_BUFFER);
+      assert.equal(await readFile(second, 'utf8'), 'second take');
+      assert.deepEqual(calls, ['POST /v1/videos', ...downloads, ...(engine === 'tela' ? ['DELETE /v1/videos/job'] : [])]);
     }
 
     result = { data: [{ b64_json: valid }, { b64_json: '', url: '/valid.mp4' }] };

@@ -709,7 +709,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
     if (Array.isArray(body.data) && body.data.length > 0) {
       const outs: LocalMediaOutput[] = [];
       for (const item of body.data) {
-        const inline = readInlineVideo(item);
+        const inline = readInlineVideo(item, body.data.length);
         if (inline) {
           outs.push(inline);
         } else if (item.url) {
