@@ -10,7 +10,7 @@ import type {
   AgentToolEvent,
 } from './agent-types.ts';
 import type { AgentMessage, LocalAgentInfo } from './types.ts';
-import { mediaLimitMessage } from './media-limit.ts';
+import { mediaLimitMessage, requiredCreditsLabel } from './media-limit.ts';
 import { isOpenDesignVideoDownloadError, videoDownloadAuthExpiredMessage, videoDownloadFailureMessage } from './video-download-error.ts';
 export {
   isSessionSnapshotStale,
@@ -1447,9 +1447,9 @@ function humanizeRawAgentError(raw: string, isZh: boolean): string | undefined {
   if (/\btier_limit_exceeded\b/i.test(trimmed)) {
     return mediaLimitMessage('tier_limit_exceeded', isZh);
   }
-  if (/\binsufficient_balance\b|\bHTTP\s*402\b/i.test(trimmed)) {
+  if (trimmed === mediaLimitMessage('insufficient_balance', false) ||
+      /\binsufficient_balance\b|\bHTTP\s*402\b/i.test(trimmed) || requiredCreditsLabel.test(trimmed))
     return mediaLimitMessage('insufficient_balance', isZh);
-  }
   if (/\bCANVAS_REVISION_CONFLICT\b/i.test(trimmed)) {
     return mediaLimitMessage('CANVAS_REVISION_CONFLICT', isZh);
   }
@@ -1502,7 +1502,7 @@ export function formatConsumerAgentError(
   if (friendlyLimit) {
     return {
       summary: friendlyLimit,
-      detail: trimmed,
+      detail: requiredCreditsLabel.test(trimmed) ? undefined : trimmed,
     };
   }
   return { summary: trimmed };

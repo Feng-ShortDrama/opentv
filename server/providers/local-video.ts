@@ -1,4 +1,5 @@
 import { probeH3cWeights, readH3Output, resolveH3cExecutable } from './h3-cli.ts';
+import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './local-image.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
@@ -26,7 +27,7 @@ import {
   testTelaConnection,
   validateHttpEndpointUrl,
 } from './h3-tela.ts';
-import { matchingComfyMime } from './comfy-output.ts';
+import { matchingComfyMime, readComfyHistoryEntry } from './comfy-output.ts';
 import { buildLocalVideoModels } from './local-video-models.ts';
 export { buildH3NcnnArgs, computeH3NcnnDimensions, hasH3NcnnWeights, resolveH3NcnnConfig };
 export { DEFAULT_TELA_URL, isTelaEndpointUrl, pickTelaCheckpointId, validateHttpEndpointUrl };
@@ -64,6 +65,7 @@ export interface LocalVideoGenerationOptions {
 }
 
 export interface LocalImageGenerationOptions {
+  beforeDispatch?: () => Promise<void>;
   baseUrl?: string;
   apiKey?: string;
   notes?: string;
@@ -112,13 +114,8 @@ function cleanHttpBaseUrl(baseUrl?: string): string {
 }
 
 function buildAuthHeaders(apiKey?: string, extra: Record<string, string> = {}): Record<string, string> {
-  const headers: Record<string, string> = {
-    'User-Agent': 'OpenTV/1.0',
-    ...extra,
-  };
-  if (apiKey?.trim()) {
-    headers.Authorization = `Bearer ${apiKey.trim()}`;
-  }
+  const headers: Record<string, string> = { 'User-Agent': 'OpenTV/1.0', ...extra };
+  if (apiKey?.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
   return headers;
 }
 
@@ -631,7 +628,8 @@ async function runComfyPromptAndDownload(opts: {
   const clientId = `opentv-${randomUUID()}`;
   await opts.onProgress?.('Submitting workflow to local server...');
 
-  const promptRes = await fetch(`${opts.baseUrl}/prompt`, {
+  const request = opts.preferImages ? localImageFetch : fetch;
+  const promptRes = await request(`${opts.baseUrl}/prompt`, {
     method: 'POST',
     headers: buildAuthHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ prompt: opts.workflow, client_id: clientId }),
@@ -648,6 +646,7 @@ async function runComfyPromptAndDownload(opts: {
     node_errors?: Record<string, unknown>;
   };
   if (promptJson.error) {
+    if (opts.preferImages) throw new LocalImageError('invalid_request');
     throw new Error(`Local server rejected prompt: ${JSON.stringify(promptJson.error)}`);
   }
   const promptId = promptJson.prompt_id;
@@ -659,35 +658,25 @@ async function runComfyPromptAndDownload(opts: {
 
   const deadline = Date.now() + 15 * 60_000;
   let pollDelayMs = 150;
-  let completedEntry: Record<string, unknown> | null = null;
+  let outputItems: ComfyHistoryOutputItem[] | undefined;
 
   while (Date.now() < deadline) {
     if (opts.signal?.aborted) {
       throw new Error('Local generation cancelled by user');
     }
 
-    const histRes = await fetch(`${opts.baseUrl}/history/${encodeURIComponent(promptId)}`, {
+    const histRes = await request(`${opts.baseUrl}/history/${encodeURIComponent(promptId)}`, {
       method: 'GET',
       headers: buildAuthHeaders(opts.apiKey, { Accept: 'application/json' }),
       signal: withTimeout(opts.signal, 15_000),
     });
 
-    if (histRes.ok) {
-      const histJson = (await histRes.json().catch(() => null)) as Record<string, Record<string, unknown>> | null;
-      const entry = histJson?.[promptId];
-      if (entry && typeof entry === 'object') {
-        const statusObj = entry.status as { status_str?: string; completed?: boolean; messages?: unknown[] } | undefined;
-        const statusStr = statusObj?.status_str?.toLowerCase();
-        if (statusStr === 'error' || statusStr === 'failed') {
-          throw new Error(
-            `Local generation failed (${promptId}): ${JSON.stringify(statusObj?.messages ?? statusObj)}`,
-          );
-        }
-        const items = extractComfyOutputs(entry, opts.preferImages);
-        if (statusObj?.completed === true || statusStr === 'success' || items.length > 0) {
-          completedEntry = entry;
-          break;
-        }
+    const history = await readComfyHistoryEntry(histRes, promptId);
+    if (history) {
+      const items = extractComfyOutputs(history.entry, opts.preferImages);
+      if (history.completed || items.length > 0) {
+        outputItems = items;
+        break;
       }
     }
 
@@ -698,11 +687,10 @@ async function runComfyPromptAndDownload(opts: {
     pollDelayMs = Math.min(1500, Math.round(pollDelayMs * 1.6));
   }
 
-  if (!completedEntry) {
+  if (!outputItems) {
     throw new Error(`Local generation timed out waiting for job ${promptId}`);
   }
 
-  const outputItems = extractComfyOutputs(completedEntry, opts.preferImages);
   const outputs: LocalMediaOutput[] = [];
   let formalDownloadFailure: Error | undefined, invalidFormalOutput: Error | undefined, tempDownloadFailure: Error | undefined;
   for (const item of outputItems) {
@@ -1104,12 +1092,20 @@ export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Pro
   });
 }
 
-export async function generateLocalImage(
-  opts: LocalImageGenerationOptions,
-): Promise<LocalGenerationResult> {
-  const engine = detectLocalVideoEngine({ baseUrl: opts.baseUrl, notes: opts.notes });
-  const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution, engine === 'tela' ? 32 : 16);
+export function preflightLocalImage(opts: Pick<LocalImageGenerationOptions, 'notes' | 'baseUrl' | 'apiKey'>, edit: boolean, signal?: AbortSignal) {
+  const engine = detectLocalVideoEngine(opts);
+  const baseUrl = cleanHttpBaseUrl(opts.baseUrl?.trim() || (engine === 'tela' ? DEFAULT_TELA_URL : undefined));
+  return checkLocalImageEndpoint(engine, baseUrl, buildAuthHeaders(opts.apiKey), edit, signal);
+}
 
+export async function generateLocalImage(opts: LocalImageGenerationOptions): Promise<LocalGenerationResult> {
+  const engine = detectLocalVideoEngine(opts);
+  const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution, engine === 'tela' ? 32 : 16);
+  if (opts.model === 'local/minimax-h3-image' || engine === 'h3c' || engine === 'h3-ncnn') {
+    await preflightLocalImage(opts, Boolean(opts.referenceImages?.length), opts.signal);
+  }
+  opts.signal?.throwIfAborted();
+  await opts.beforeDispatch?.();
   if (engine === 'tela') {
     return generateViaTelaImage({
       ...opts,
@@ -1122,7 +1118,7 @@ export async function generateLocalImage(
   if (engine === 'sglang') {
     const baseUrl = cleanHttpBaseUrl(opts.baseUrl);
     const imagesUrl = baseUrl.endsWith('/v1') ? `${baseUrl}/images/generations` : `${baseUrl}/v1/images/generations`;
-    const res = await fetch(imagesUrl, {
+    const res = await localImageFetch(imagesUrl, {
       method: 'POST',
       headers: buildAuthHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
@@ -1132,10 +1128,6 @@ export async function generateLocalImage(
       }),
       signal: withTimeout(opts.signal, 120_000),
     });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw localResponseError(res.status, `Local /v1/images/generations failed (HTTP ${res.status}): ${errText.slice(0, 300)}`);
-    }
     const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
     const outputs: LocalMediaOutput[] = [];
     for (const item of json.data ?? []) {
@@ -1157,10 +1149,6 @@ export async function generateLocalImage(
     }
     if (!outputs.length) throw new Error('Local image endpoint returned no images');
     return { outputs };
-  }
-
-  if (engine === 'h3c' || engine === 'h3-ncnn') {
-    throw localFailure(new Error(`${engine} CLI engine only supports video generation. Use FreeVideo/ComfyUI or a cloud image model for still images.`), 'unsupported');
   }
 
   // ComfyUI / FreeVideo image workflow

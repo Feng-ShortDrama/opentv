@@ -1,3 +1,4 @@
+import { initializeUpscale, upscalePatch } from './upscalePatch';
 import { createConfirmationRequest, type ConfirmationState } from './appConfirmation';
 import { BRAND } from '../../../shared/brand.ts';
 import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
@@ -30,7 +31,7 @@ import {
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
 import type { WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
-import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
+import { checkBrowserLoginOnce, loginFailure, pollBrowserLogin, shareLogin } from './login-poll';
 declare const __OPENTV_MOUNTED__: boolean;
 const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 import { readLastAgentSelection, writeLastAgentSelection, type RememberedAgentSelection } from '../utils/agentSelectionMemory';
@@ -52,7 +53,6 @@ import {
 } from '@shared/canvas-ports';
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
-import { atlasUpscalerId } from '@shared/atlas-upscaler';
 import { formatUserError as standaloneError } from '../utils/errorDisplay';
 import {
   isModelAvailable,
@@ -102,7 +102,7 @@ import type { LinkBilling } from '@shared/link-billing';
 import { pricingPageAreas, type OpenPricingPage } from '../tracking/pricing';
 import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
 import { matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
-import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricing';
+import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricingErrors';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
 import { parseOpenTvHookId, parseTrackingUuid, type OpenTvHookId } from '@shared/tracking-config';
@@ -121,7 +121,7 @@ import { clearUploadPreviewUrl } from '../utils/uploadPreviewCache';
 import { sanitizeUserErrorMessage } from '@shared/media-limit';
 import { linkBilling, parseLinkBilling } from '../utils/linkBilling';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
-import type { WorkflowErrors } from './runPreflight';
+import type { WorkflowErrors, RunInputFocus } from './runPreflight';
 import type { WorkflowActionContext } from './workflowActions';
 export type { ThemeMode };
 export type { HomeTab, ViewMode };
@@ -208,7 +208,7 @@ export type ModalState =
   | { kind: 'missing-assets'; items: MissingArchiveAsset[] }
   | { kind: 'sculta-3d'; initialAssetPath?: string }
   | { kind: 'director-3d'; nodeId: string }
-  | { kind: 'video-editor'; nodeId: string }
+  | { kind: 'video-editor'; nodeId: string; initialTimeline?: CanvasNodeData['editorTimeline'] }
   | { kind: 'provider-setup'; pendingAction?: ProviderSetupPendingAction };
 
 export interface RefreshTemplatesResult {
@@ -284,7 +284,7 @@ const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
   'mode',
   'aspectRatio',
   'resolution',
-  'outscale',
+  'outscale', 'videoUpscaleUrl',
   'durationSec',
   'generateAudio',
   'voiceId',
@@ -292,7 +292,7 @@ const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
   'audioTrackKind',
   'seed',
   'presets',
-  'inputAssets',
+  'inputAssets', 'imageMask', 'referenceLinks',
   'scriptShots',
   'outputAssets',
   'outputText',
@@ -701,7 +701,7 @@ function makeDefaultNodeData(
     if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = mode;
-    Object.assign(base, reconcileNodeParamsForModel('image', base, picked));
+    Object.assign(base, reconcileNodeParamsForModel('image', base, picked, 'select'));
   } else if (nodeType === 'video') {
     const mode = requestedMode || 'image-to-video';
     base.mode = mode;
@@ -784,7 +784,7 @@ export interface AppState extends ConfirmationState {
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   loginPolling: boolean;
-  loginNotice?: 'starting' | 'pending' | LoginError;
+  loginNotice?: 'starting' | 'pending' | 'create_failed' | LoginError;
   cancelLogin: (restart?: boolean) => Promise<void>;
   dismissLoginNotice: () => void;
   retryLogin: () => Promise<boolean>;
@@ -804,6 +804,7 @@ export interface AppState extends ConfirmationState {
   activeSessionId: Record<string, string>;
   agentTasks: AgentTaskSummary[];
   focusNodeId: string | null;
+  runInputFocus?: RunInputFocus;
   workflowErrors?: WorkflowErrors;
   locateWorkflowError: (next?: boolean) => void;
   dismissWorkflowErrors: () => void;
@@ -905,6 +906,7 @@ export interface AppState extends ConfirmationState {
     opts?: { silentError?: boolean },
   ) => Promise<{ ok: boolean; activeCanvasId: string | null; cancelled?: boolean; error?: string }>;
   getActiveCanvas: () => CanvasDocument | undefined;
+  stillOnCanvas: WorkflowActionContext['stillOnCanvas'];
   getActiveProject: () => ProjectMetadata | undefined;
 
   setNodes: (nodes: CanvasNode[], persist?: boolean, recordHistory?: boolean) => void;
@@ -987,7 +989,7 @@ export interface AppState extends ConfirmationState {
   addUserPreset: (preset: Omit<MaterialPreset, 'id' | 'source'>) => void;
   deleteUserPreset: (id: string) => void;
 
-  refreshProviders: () => Promise<void>;
+  refreshProviders: (signal?: AbortSignal) => Promise<boolean>;
   saveProvider: (provider: ProviderSaveInput) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: typeof api.testProvider;
@@ -1105,7 +1107,7 @@ export interface AppState extends ConfirmationState {
     hookId?: OpenTvHookId,
   ) => void;
   openDirector3D: (nodeId: string) => void;
-  openVideoEditor: (nodeId: string) => void;
+  openVideoEditor: (nodeId: string, initialTimeline?: CanvasNodeData['editorTimeline']) => void;
   closeModal: () => void;
 
   pushToast: (message: string, kind?: ToastItem['kind'], billing?: LinkBilling) => void;
@@ -1352,10 +1354,8 @@ function createAppStore(
     return false;
   }
 
-  function stillOnCanvas(doc?: CanvasDocument) {
-    if (signal.aborted || !doc) return false;
-    return matchesSavedCanvas(acknowledged, doc, store.getState().getActiveCanvas());
-  }
+  const stillOnCanvas = (doc?: CanvasDocument) =>
+    !!doc && !signal.aborted && matchesSavedCanvas(acknowledged, doc, store.getState().getActiveCanvas());
 
   async function runExpandedWorkflow(nodeId?: string) {
     const canvas = store.getState().getActiveCanvas();
@@ -1415,9 +1415,8 @@ function createAppStore(
           doc.nodes.some(
             (n) =>
               n?.data &&
-              ((n.data.inputAssets?.length ?? 0) > 0 ||
-                (n.data.outputAssets?.length ?? 0) > 0 ||
-                (n.data.stage3d?.cameras?.length ?? 0) > 0),
+              (n.data.imageMask || n.data.inputAssets?.length ||
+                n.data.outputAssets?.length || n.data.stage3d?.cameras?.length),
           )),
     );
   async function probeCanvasMediaHealth(
@@ -1493,7 +1492,7 @@ function createAppStore(
     ++loginAttempt;
     ++accountRequest;
     ++billingVersion;
-    const local = next === standalone;
+    const local = !mountedBuild && next === standalone;
     store.setState({
       standalone: local,
       canLogin: Boolean(next.auth?.login),
@@ -1618,7 +1617,7 @@ function createAppStore(
           set({ accountStatus: status, billing: summary, loginNotice: 'pending' });
         },
         onIncomplete: ({ summary, ...status }) => {
-          set(state => ({ ...accountUpdate(state, status), billing: summary, loginIncomplete: true, loginNotice: status.loginError ?? 'runtime' }));
+          set(state => ({ ...accountUpdate(state, status), billing: summary, loginIncomplete: true, loginNotice: loginFailure(status) }));
         },
         onSignedIn: async ({ summary, ...status }) => {
           set(state => ({ ...accountUpdate(state, status), billing: summary }));
@@ -1818,7 +1817,7 @@ function createAppStore(
           const nextSettings = settingsR.status === 'fulfilled' ? settingsSnapshot(settingsR.value, settingsVersion) : state.userSettings;
           return {
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
-            modelDefaults: state.standalone ? modelDefaults(state.models, nextSettings.defaultModels) : state.modelDefaults,
+            modelDefaults: !mountedBuild && state.standalone ? modelDefaults(state.models, nextSettings.defaultModels) : state.modelDefaults,
             providers: providersR.status === 'fulfilled' ? providersR.value : state.providers,
             userSettings: nextSettings,
             defaultAspectRatio: nextSettings.defaultAspectRatio ?? state.defaultAspectRatio,
@@ -2401,6 +2400,7 @@ function createAppStore(
     }
   },
 
+  stillOnCanvas,
   getActiveCanvas: () => {
     const { activeProjectId, activeCanvasId, canvases } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
@@ -2602,10 +2602,7 @@ function createAppStore(
         nodeType,
       },
     };
-    if (atlasUpscalerId(nodeType, newNode.data) && opts?.data?.resolution === undefined) {
-      newNode.data.resolution = nodeType === 'video' ? '1080p' : undefined;
-      if (nodeType === 'image') newNode.data.outscale ??= 2;
-    }
+    initializeUpscale(newNode, opts?.data?.resolution, get().models);
     if (nodeType === 'audio') {
       const providerId = opts?.data?.model ? opts.data.providerId : newNode.data.providerId;
       const model = selectAudioNodeModel(get(), newNode.data.model, providerId);
@@ -2709,17 +2706,7 @@ function createAppStore(
     const existingNode = current.nodes.find((n) => n.id === nodeId);
     if (!existingNode) return;
 
-    if (dataPatch.model && dataPatch.model !== existingNode.data.model) {
-      const previous = atlasUpscalerId(existingNode.type, existingNode.data);
-      const upscaler = atlasUpscalerId(existingNode.type, { ...existingNode.data, ...dataPatch });
-      if (upscaler && !previous && dataPatch.resolution === undefined) {
-        dataPatch = existingNode.type === 'image'
-          ? { ...dataPatch, resolution: undefined, outscale: dataPatch.outscale ?? 2 }
-          : { ...dataPatch, resolution: '1080p' };
-      } else if (!upscaler && existingNode.data.outscale !== undefined) {
-        dataPatch = { ...dataPatch, outscale: undefined };
-      }
-    }
+    dataPatch = upscalePatch(existingNode, dataPatch, get().models);
 
     if (existingNode.type === 'audio' && ['model', 'providerId', 'mode', 'voiceId', 'speakerVoice'].some(key => Object.hasOwn(dataPatch, key))) {
       const model = selectAudioNodeModel(get(), dataPatch.model ?? existingNode.data.model, dataPatch.providerId ?? existingNode.data.providerId);
@@ -2806,8 +2793,7 @@ function createAppStore(
         'info',
       );
     }
-    if (
-      dataPatch.inputAssets !== undefined ||
+    if (Object.hasOwn(dataPatch, 'imageMask') || dataPatch.inputAssets !== undefined ||
       dataPatch.outputAssets !== undefined ||
       dataPatch.stage3d !== undefined
     ) {
@@ -3357,7 +3343,7 @@ function createAppStore(
     if (!await flushBeforeMutation(activeProjectId, activeCanvasId)) return undefined;
     const { silentToast, ...stitchOpts } = opts ?? {};
     try {
-      const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts ? stitchOpts : undefined, onSubmitted);
+      const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts ? stitchOpts : undefined, onSubmitted, get().locale);
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
@@ -3723,13 +3709,13 @@ function createAppStore(
     set({ userPresets: next });
   },
 
-  refreshProviders: async () => {
+  refreshProviders: async (signal) => {
     try {
-      const providers = await api.listProviders();
+      const providers = await api.listProviders(signal);
+      if (signal?.aborted) return false;
       set({ providers });
-    } catch {
-      // ignore
-    }
+      return true;
+    } catch { return false; }
   },
 
   saveProvider: async (provider) => {
@@ -3879,35 +3865,34 @@ function createAppStore(
     stopLoginPoll?.();
     fallbackLoginId = undefined;
     set({ loginNotice: 'starting' });
-    try {
-      await api.cancelAccountLogin(id);
-    } catch {
-      if (attempt === loginAttempt) {
-        set({ loginNotice: 'network_error' });
-        void get().refreshAccount(true, { skipModels: true });
-      }
-      return;
-    }
+    const cancelled = await api.cancelAccountLogin(id).then(() => true, () => false);
     if (attempt !== loginAttempt) return;
     const current = get().accountStatus;
-    if (current?.loginId === id) {
-      set({ accountStatus: { ...current, loginPending: false, loginId: undefined, authUrl: undefined },
-        loginNotice: 'cancelled', loginIncomplete: true });
+    if (current?.loginPending && current.loginId && current.loginId !== id) return;
+    // A refresh can restart polling before a second refresh clears the login ID.
+    ++loginAttempt;
+    ++accountRequest;
+    stopLoginPoll?.();
+    if (current?.signedIn) {
+      set({ loginNotice: undefined, loginIncomplete: false });
+    } else if (!cancelled) {
+      set({ loginNotice: 'network_error' });
+      void get().refreshAccount(true, { skipModels: true });
+    } else {
+      const accountStatus = current?.loginId === id
+        ? { ...current, loginPending: false, loginId: undefined, authUrl: undefined } : current;
+      set({ accountStatus, loginNotice: 'cancelled', loginIncomplete: true });
+      if (restart) await get().loginOpenDesign({ hookId: lastLoginHook });
     }
-    if (restart) await get().loginOpenDesign({ hookId: lastLoginHook });
   },
 
-  loginOpenDesign: async (opts) => {
+  loginOpenDesign: shareLogin<Parameters<AppState['loginOpenDesign']>[0]>(get, async (opts) => {
     if (!capabilities.auth?.login) return false;
     const localLogin = !mountedBuild && get().standalone;
     const hookId: OpenTvHookId = opts?.hookId ?? 'settings_account_signin';
     const entryId = parseTrackingUuid(opts?.entryId) ?? createTrackingEntryId();
     const entryOccurredAt = new Date().toISOString();
-    trackUiClick('account', 'signin_click', {
-      hook_id: hookId,
-      entry_id: entryId,
-      entry_occurred_at: entryOccurredAt,
-    });
+    trackUiClick('account', 'signin_click', { hook_id: hookId, entry_id: entryId, entry_occurred_at: entryOccurredAt });
     cancelCloudBalanceRefresh();
     stopLoginPoll?.();
     cancelCheckout();
@@ -3937,24 +3922,25 @@ function createAppStore(
     }
     if (!started || !account || version !== accountRequest) return started;
     const snapshot = await snapshotFor(capabilities, account);
-    if (attempt !== loginAttempt || version !== accountRequest) return started;
+    if (attempt !== loginAttempt || version !== accountRequest) {
+      if (localLogin && attempt === loginAttempt && get().loginNotice === 'starting') set({ loginNotice: undefined });
+      return started;
+    }
     const { accountStatus } = snapshot;
     set(state => ({ ...accountUpdate(state, accountStatus), billing: snapshot.billing, sessionExpired: false }));
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
       await get().refreshModels({ refresh: true });
     } else {
-      if (!get().modelsLoaded) {
-        void get().refreshModels();
-      }
+      if (!get().modelsLoaded) void get().refreshModels();
       if (localLogin && (accountStatus.loginError || accountStatus.error || !accountStatus.connectorInstalled)) {
-        set({ loginNotice: accountStatus.loginError ?? (accountStatus.connectorInstalled ? 'runtime' : 'vela_binary_missing'), loginIncomplete: true });
+        set({ loginNotice: loginFailure(accountStatus), loginIncomplete: true });
         return false;
       }
       startLoginPoll(accountStatus, attempt);
     }
     return started;
-  },
+  }),
 
   logoutOpenDesign: async () => {
     if (!capabilities.auth?.logout) return;
@@ -4016,7 +4002,7 @@ function createAppStore(
       const userSettings = settingsSnapshot(await api.getSettings(), version);
       set({
         userSettings,
-        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
+        modelDefaults: !mountedBuild && get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
@@ -4040,7 +4026,7 @@ function createAppStore(
       const userSettings = toggling ? saved : settingsSnapshot(saved, version);
       set({
         userSettings,
-        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
+        modelDefaults: !mountedBuild && get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
@@ -4614,8 +4600,7 @@ function createAppStore(
     navigateApp(buildWorkspacePath(projectId, get().viewMode, targetCanvasId));
   },
 
-  requestFocusNode: (nodeId) => set({ focusNodeId: nodeId }),
-
+  requestFocusNode: (nodeId) => set({ focusNodeId: nodeId, runInputFocus: undefined }),
   locateWorkflowError: (next = false) => {
     const errors = get().workflowErrors;
     if (!errors) return;
@@ -4755,9 +4740,9 @@ function createAppStore(
     trackUiClick('overlay', 'open_modal', { modal_kind: 'director-3d' });
     set({ modal: { kind: 'director-3d', nodeId } });
   },
-  openVideoEditor: (nodeId) => {
+  openVideoEditor: (nodeId, initialTimeline) => {
     trackUiClick('overlay', 'open_modal', { modal_kind: 'video-editor' });
-    set({ modal: { kind: 'video-editor', nodeId } });
+    set({ modal: { kind: 'video-editor', nodeId, initialTimeline } });
   },
   closeModal: () => set({ modal: null }),
 

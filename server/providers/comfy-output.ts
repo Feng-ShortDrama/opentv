@@ -1,4 +1,28 @@
 import path from 'node:path';
+import { localResponseError } from './local-diagnostics.ts';
+
+export async function readComfyHistoryEntry(response: Response, promptId: string) {
+  if (!response.ok) {
+    await response.body?.cancel();
+    // The polling loop reuses the same credentials for the life of the job.
+    if (response.status === 401 || response.status === 403) {
+      throw localResponseError(response.status, `Local ComfyUI/FreeVideo /history failed (HTTP ${response.status})`);
+    }
+    return null;
+  }
+
+  // fail-open: retry an incomplete history response on the next poll of the same job.
+  const history = (await response.json().catch(() => null)) as Record<string, Record<string, unknown>> | null;
+  const entry = history?.[promptId];
+  if (!entry || typeof entry !== 'object') return null;
+
+  const status = entry.status as { status_str?: string; completed?: boolean; messages?: unknown[] } | undefined;
+  const state = status?.status_str?.toLowerCase();
+  if (state === 'error' || state === 'failed') {
+    throw new Error(`Local generation failed (${promptId}): ${JSON.stringify(status?.messages ?? status)}`);
+  }
+  return { entry, completed: status?.completed === true || state === 'success' };
+}
 
 function inferMimeTypeFromFilename(filename: string): string {
   const ext = path.extname(filename).toLowerCase();

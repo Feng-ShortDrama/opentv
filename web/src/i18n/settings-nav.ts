@@ -1,6 +1,8 @@
 import { BRAND, DISPLAY_NAMES } from '../../../shared/brand.ts';
 export type SettingsNavLocale = 'zh-CN' | 'en-US';
 
+const localH3Keywords = 'local minimax h3 video freevideo comfyui sglang h3c gpu 本地视频 H3 本地 视频 免费 tela serve tela :8765';
+
 export const settingsNav = {
   'zh-CN': {
     searchPlaceholder: '搜索设置...',
@@ -36,7 +38,7 @@ export const settingsNav = {
         account: 'account login opendesign oauth profile 账号 登录',
         usage: 'subscription & usage billing plan credits cost 订阅与用量 订阅 用量 积分',
         providers: 'model providers models atlascloud fal wavespeed openai byok api key 模型供应商 供应商 模型',
-        'local-h3': 'local minimax h3 video freevideo comfyui sglang h3c gpu 本地视频 H3 本地 视频 免费',
+        'local-h3': localH3Keywords,
         openskydive: 'openskydive opendive voice vision dexter qwen vl mlx 语音 操控 看屏 本地模型 权限',
         defaults: 'default agent & models text image video audio 默认 Agent 与模型 默认 模型',
         local: 'local agents opendesign go codex claude antigravity agy opencode hermes cursor gemini 本机 Agent 本地 本机',
@@ -83,7 +85,7 @@ export const settingsNav = {
         account: 'account login opendesign oauth profile 账号 登录',
         usage: 'subscription & usage billing plan credits cost 订阅与用量 订阅 用量 积分',
         providers: 'model providers models atlascloud fal wavespeed openai byok api key 模型供应商 供应商 模型',
-        'local-h3': 'local minimax h3 video freevideo comfyui sglang h3c gpu 本地视频 H3 本地 视频 免费',
+        'local-h3': localH3Keywords,
         openskydive: 'openskydive opendive voice vision dexter qwen vl mlx 语音 操控 看屏 本地模型 权限',
         defaults: 'default agent & models text image video audio 默认 Agent 与模型 默认 模型',
         local: 'local agents opendesign go codex claude antigravity agy opencode hermes cursor gemini 本机 Agent 本地 本机',
