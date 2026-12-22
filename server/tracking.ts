@@ -1,8 +1,9 @@
+import { sourcePlatform } from './providers/vela-tracking.ts';
 import { dshDiagnostics } from './agents/dsh-errors.ts';
 import { localDiagnostics } from './providers/local-diagnostics.ts';
 import type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
 export type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
-import { scultaFailure, workflowFailure } from './failure-diagnostics.ts';
+import { generationDiagnostics, workflowFailure } from './failure-diagnostics.ts';
 import { mcpMutationProperties, type TurnFinished, type ToolCallFinished, type GenerationFinished, type ExportFinished, type WorkCreated, type WorkflowRunFinished } from './tracking-inputs.ts';
 import { preferenceVersion, readTelemetryPreferenceFileSync } from './tracking-preference.ts';
 import { telemetryConsent } from '../shared/telemetry-consent.ts';
@@ -96,9 +97,7 @@ interface ResolvedTrackerRuntime {
 
 function readPackageVersion(): string {
   const pkg = packageJson as { version?: unknown };
-  return typeof pkg?.version === 'string' && pkg.version.trim()
-    ? pkg.version.trim()
-    : '0.1.0';
+  return typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '0.1.0';
 }
 
 function defaultTrackingConfigDir(
@@ -121,12 +120,8 @@ export function saveInstallationAttribution(
   utm: UtmTouch | null | undefined,
   options: SaveInstallationAttributionOptions = {},
 ): TrackingIdentity | null {
-  const env = options.env ?? process.env;
-  const execArgv = options.execArgv ?? process.execArgv;
   const runtime = resolveRuntime({
-    env,
-    execArgv,
-    forceAllowInTests: options.forceAllowInTests,
+    env: options.env, execArgv: options.execArgv, forceAllowInTests: options.forceAllowInTests,
   });
   if (!runtime.configured || runtime.locked) return null;
 
@@ -301,6 +296,9 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
     return disabled(devDisabled ? 'dev_mode' : 'unconfigured');
   }
 
+  // An injected env without profile paths must not consult the host's Vela config.
+  const checkProfile = options.env === undefined || env.AMR_HOME?.trim() || env.HOME?.trim() || env.USERPROFILE?.trim();
+  if (!bundled && environment === 'prod' && checkProfile && sourcePlatform(env) !== 'prod') return disabled('dev_mode');
   return {
     spmA,
     browserEndpoint,
@@ -345,7 +343,7 @@ export class OpenTvTrackingClient {
     const env = options.env ?? process.env;
     this.env = env;
     this.hasCustomEnv = options.env !== undefined;
-    this.runtime = resolveRuntime({ ...options, env });
+    this.runtime = resolveRuntime(options);
     // Bundled stdio MCP can run outside Electron. An unpackaged sidecar explicitly opts out.
     const unpackaged = env.OPENTV_DESKTOP_PACKAGED === '0';
     this.buildChannel = unpackaged || typeof __OPENTV_UPDATE_CHANNEL__ === 'undefined'
@@ -759,7 +757,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
         task_id_source: input.taskId ? 'platform' : 'local',
         http_status: input.httpStatus,
         ...(input.billingRoute === 'local' ? localDiagnostics(input.localEngine, input.error, input.outcome === 'failure') : {}),
-        ...scultaFailure(input), requeue_429_count: input.requeues,
+        ...generationDiagnostics(input), requeue_429_count: input.requeues,
         t1_ms: input.stages[0], t2_ms: input.stages[1], t3_ms: input.stages[2],
         t4_ms: input.stages[3], t5_ms: input.stages[4],
         ...(workId ? { work_id: workId } : {}),

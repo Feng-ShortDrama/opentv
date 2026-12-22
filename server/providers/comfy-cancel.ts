@@ -1,7 +1,23 @@
+interface AcceptedPrompt {
+  baseUrl: string;
+  promptId: string;
+  headers: Record<string, string>;
+  signal?: AbortSignal;
+  request: typeof fetch;
+}
+
+// Only the wait between acceptance and completion owns a cancellable prompt.
+export async function withComfyPromptCancellation<T>(job: AcceptedPrompt, wait: () => Promise<T>): Promise<T> {
+  try {
+    return await wait();
+  } catch (error) {
+    if (job.signal?.aborted) await cancelComfyPrompt(job);
+    throw error;
+  }
+}
+
 // Cleanup must outlive the caller's aborted signal, but never hold up cancellation indefinitely.
-export async function cancelComfyPrompt(
-  baseUrl: string, promptId: string, headers: Record<string, string>, request: typeof fetch = fetch,
-) {
+async function cancelComfyPrompt({ baseUrl, promptId, headers, request }: AcceptedPrompt) {
   if (typeof promptId !== 'string' || !promptId.trim() || promptId === '.' || promptId === '..') return;
   const signal = AbortSignal.timeout(2_000);
   const post = async (url: string, body?: string) => {

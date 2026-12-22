@@ -62,6 +62,38 @@ for (const status of [404, 405, 403, 500]) {
   });
 }
 
+test('image cancellation can still remove a queued prompt on a legacy server', async t => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled after acceptance');
+  let deletion: unknown;
+  const calls = backend(t, (path, init) => {
+    if (path === '/prompt') return Response.json({ prompt_id: 'image' });
+    if (path === '/queue') deletion = JSON.parse(String(init.body));
+    return new Response(null, { status: path === '/queue' ? 200 : 404 });
+  });
+  await assert.rejects(generateLocalImage({ ...options, signal: controller.signal,
+    onProgress: message => {
+      if (message.startsWith('Queued local job')) {
+        controller.abort(reason);
+        throw reason;
+      }
+    },
+  }), error => error === reason);
+  assert.deepEqual(calls, ['/prompt', '/api/jobs/image/cancel', '/queue']);
+  assert.deepEqual(deletion, { delete: ['image'] });
+});
+
+test('aborting submission without an accepted ID never requests cancellation', async t => {
+  const controller = new AbortController();
+  const calls = backend(t, (_path, init) => {
+    controller.abort();
+    init.signal?.throwIfAborted();
+    return new Response(null);
+  });
+  await assert.rejects(generateLocalVideo({ ...options, signal: controller.signal }), { name: 'AbortError' });
+  assert.deepEqual(calls, ['/prompt']);
+});
+
 test('cancelling just after submission survives an unreachable cancellation endpoint', async t => {
   const controller = new AbortController();
   const calls = backend(t, path => {
