@@ -18,6 +18,7 @@ import { writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
 import { API_ENV, desktopEnvironment, endpoints } from '../../shared/api-environment.ts';
+import { confirmedPollRejection, combinedSignal } from './media-recovery.ts';
 import { downloadVideoContent, isUnconfirmedVideoTask, markPendingVideoOrder, mediaLimitCode, mediaTaskError, mediaPollDelay, NEEDS_RECONCILIATION, submitImageWithRecovery, videoPollState, type VideoPollState } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
@@ -2640,11 +2641,6 @@ export function createOpenDesignTaskFailureError(
   return new Error(`OpenDesign task ${taskStatus}: ${rawSerialized}${taskRef ?? ''}`);
 }
 
-function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
-
 function formatElapsedZh(elapsedMs: number): string {
   const sec = Math.max(1, Math.round(elapsedMs / 1000));
   if (sec < 60) return `${sec} 秒`;
@@ -2732,6 +2728,7 @@ async function pollOpenDesignTask(
       if ([400, 401, 402, 403, 422].includes(res.status)) {
         const errText = await res.text().catch(() => '');
         const error = new OpenDesignMediaError(modality, res.status, errText, workspaceId, undefined, 'poll');
+        if (confirmedPollRejection(res.status, errText)) await onFailed?.();
         if (error.policyCategory || ![400, 422].includes(res.status)) throw error;
       }
       if (res.status === 409) {
@@ -3140,9 +3137,12 @@ export async function recoverOpenDesignVideo(
       signal: AbortSignal.timeout(30_000),
     });
     if (!res.ok) {
-      if (res.status === 409) {
-        const bodyText = await res.text().catch(() => '');
-        if (parseUnknownRequestState(bodyText).isUnknownState) return;
+      const bodyText = await res.text().catch(() => '');
+      if (res.status === 409 && parseUnknownRequestState(bodyText).isUnknownState) return;
+      const rejection = confirmedPollRejection(res.status, bodyText);
+      if (rejection) {
+        await update('failed', undefined, undefined, rejection);
+        return;
       }
       throw new Error(`OpenDesign task poll HTTP ${res.status}`);
     }

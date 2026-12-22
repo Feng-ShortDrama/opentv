@@ -1,3 +1,4 @@
+import { toAssetRef } from '../server/projects/asset-paths.ts';
 import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { createOpenDesignTaskFailureError } from '../server/providers/opendesign.ts';
@@ -85,8 +86,11 @@ for (const transport of ['http', 'stdio'] as const) {
         code: 'InputImageSensitiveContentDetected.PrivacyInformation', message: 'private-canary.png',
       });
     });
+    const frame = await f.deps.projectStore.saveAssetBuffer(f.base.projectId, {
+      kind: 'image', filename: 'reference.png', buffer: VALID_PNG_BUFFER,
+    });
     await f.deps.projectStore.addNode(f.base.projectId, f.base.canvasId, {
-      id: 'rejected', type: 'image', data: { prompt: 'blue' },
+      id: 'rejected', type: 'image', data: { prompt: 'blue', inputAssets: [toAssetRef(frame)] },
     });
     for (const id of [2, 3]) {
       const result = await f.call(id, 'opentv_run_node', { nodeId: 'rejected', idempotencyKey: 'attempt-' + id });

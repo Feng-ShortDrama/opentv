@@ -1014,7 +1014,7 @@ export function evaluateCanvasNodeAvailability(params: Omit<EvaluateNodeModelAva
     textModels,
     selectedTextModelId,
   });
-  if (params.forExecution && unchangedRejectedImage(params.canvas, node, params.entities)) {
+  if (params.forExecution && unchangedRejectedImage(params.canvas, node, params.entities, params.plannedNodeIds)) {
     return { ready: false, catalogState: result.catalogState, kind: 'input_image_rejected',
       reason: inputImageNotice[params.locale ?? 'en-US'] };
   }

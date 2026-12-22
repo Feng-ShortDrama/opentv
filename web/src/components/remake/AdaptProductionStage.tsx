@@ -1341,7 +1341,7 @@ export function AdaptProductionStage({
                             variant="ghost"
                             size="sm"
                             icon={<VideoGenerate size={13} aria-hidden="true" />}
-                            disabled={busy}
+                            disabled={busy || unchangedRejectedImage(canvas, errNode)}
                             onClick={() =>
                               void handleRunSingleNode(errNode.id, { model: fallbackVideoModel })
                             }

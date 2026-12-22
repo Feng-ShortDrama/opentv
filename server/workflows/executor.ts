@@ -1,6 +1,6 @@
-import { classifyNodeStatusPatch } from './node-status.ts';
+import { classifyNodeStatusPatch, settledIdleStatus } from './node-status.ts';
 import { inputImageMessage, inputImageCode } from '../../shared/content-policy.ts';
-import { imageInputKey } from '../../shared/rejected-image.ts';
+import { imageInputSnapshot, sameImageInputs } from '../../shared/rejected-image.ts';
 import type { ReferenceReview } from '../../shared/video-references.ts';
 import { workflowLevels, referencePlan, withReferenceDependencies } from '../../shared/canvas-inputs.ts';
 import { usesRunway, type UpscaleReview } from '../../shared/runway.ts';
@@ -433,17 +433,6 @@ function cancellationMessage(job?: WorkflowJob) {
   return job?.videoTask || job?.videoDispatch
     ? '仅停止本地等待，仍可能扣费 / Stopped locally. Charges may still apply.'
     : '已取消';
-}
-
-function hasNodeOutput(node: CanvasNode): boolean {
-  return Boolean(
-    (node.data.outputAssets && node.data.outputAssets.length > 0) ||
-      (typeof node.data.outputText === 'string' && node.data.outputText.length > 0),
-  );
-}
-
-function settledIdleStatus(node: CanvasNode): NodeStatus {
-  return hasNodeOutput(node) ? 'completed' : 'idle';
 }
 
 type CanvasTransitionKind = 'transient' | 'reconcile' | 'node_output' | 'graph_mutation';
@@ -2262,7 +2251,8 @@ export class WorkflowExecutor {
       ? await captureRunInputs(this.store, project, canvas, effectiveNode, options.canAccessProject, undefined, editModel).catch(() => undefined)
       : undefined;
     const imageInputs = !accepted && (effectiveNode.type === 'video' || effectiveNode.type === 'image')
-      ? { key: imageInputKey(canvas, effectiveNode, project.entities), digest: reviewInputs?.imageDigest } : undefined;
+      ? imageInputSnapshot(canvas, effectiveNode, project.entities, reviewInputs?.imageDigest) : undefined;
+    let rejectedImage = targetNode.data.rejectedImage;
     const jobId = options.jobId ?? `job-${randomUUID()}`;
     const nodeExecKey = this.nodeExecutionKey(project.id, canvas.id, nodeId);
     const receipt = new ExecutionReceipt(project.rootDir, canvas.id, nodeId, options.idempotencyKey?.trim());
@@ -2371,7 +2361,10 @@ export class WorkflowExecutor {
           job = this.upsertJob({ ...job, videoTask: { taskId, workspaceId, status, actualCostUsd } });
           const result = await this.restoreVideoOrder(latest, order, revision, controller.signal);
           if (result.code === inputImageCode) {
-            throw new OpenDesignMediaError('video', 200, inputImageMessage, undefined, undefined, 'poll');
+            if (!switched || guarded || order.compatible) {
+              throw new OpenDesignMediaError('video', 200, inputImageMessage, undefined, undefined, 'poll');
+            }
+            rejectedImage = order.imageInputs;
           }
           if (result.status === 'failed' && switched && !guarded && !order.compatible) { // Final: submit the changed settings once.
             job = this.upsertJob({ ...job, videoTask: undefined });
@@ -2408,9 +2401,7 @@ export class WorkflowExecutor {
       if (!inputs && invalidInputs) throw invalidInputs;
       if (!inputs) throw new NodeValidationError('Video order unavailable / 视频订单不可用');
       const { upstream, videoMode } = inputs;
-      const rejectedImage = targetNode.data.rejectedImage;
-      if (rejectedImage && imageInputs && (rejectedImage.key === imageInputs.key ||
-          (imageInputs.digest && rejectedImage.digest === imageInputs.digest))) {
+      if (sameImageInputs(rejectedImage, imageInputs)) {
         throw new OpenDesignMediaError(effectiveNode.type === 'video' ? 'video' : 'image', 400, inputImageMessage);
       }
       if (guarded) {
@@ -3361,7 +3352,9 @@ export class WorkflowExecutor {
       if (claimed && !priorDispatch && !priorVideoTake && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }
-      if (started && !(error instanceof CanvasRevisionConflictError)) {
+      // A digest match can reject a reimport before a new job owns the node.
+      const refreshImage = imageRejection && !isCancelled && !recovering && imageInputs;
+      if ((started || refreshImage) && !(error instanceof CanvasRevisionConflictError)) {
         const failed = await this.setNodeStatus(
           project.id,
           canvas.id,
@@ -3370,13 +3363,13 @@ export class WorkflowExecutor {
           {
             errorMessage: isCancelled || error instanceof VideoPendingError ? undefined : msg,
             errorCode: isCancelled ? undefined : imageRejection ? inputImageCode : rejectionCode,
-            ...(!isCancelled && !recovering && imageRejection && { rejectedImage: imageInputs }),
+            ...(refreshImage && { rejectedImage: imageInputs }),
             lastDurationMs: Date.now() - startMs,
             stale: false,
             staleReason: undefined,
             staleSince: undefined,
           },
-          jobId,
+          started ? jobId : targetNode.data.lastJobId,
           revision,
           runId,
         ).catch(() => undefined);
