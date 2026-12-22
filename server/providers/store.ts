@@ -143,7 +143,7 @@ import {
 } from './opendesign.ts';
 import { DEFAULT_WAVESPEED_BASE_URL, generateWaveSpeedMedia, listWaveSpeedModels } from './wavespeed.ts';
 import { listImagineArtModels } from './imagineart.ts';
-import { checkImagineArtPreflight, generateImagineArtImage, generateImagineArtVideo, imagineArtDefaultProvider, resolveImagineArtModel, testImagineArtConnection, validateImagineArtImage, validateImagineArtVideo } from './imagineart-store.ts';
+import { checkImagineArtLocalMedia, checkImagineArtPreflight, generateImagineArtImage, generateImagineArtVideo, imagineArtDefaultProvider, resolveImagineArtModel, testImagineArtConnection, validateImagineArtImage, validateImagineArtVideo } from './imagineart-store.ts';
 
 export interface CustomAgentConfig {
   id: string;
@@ -495,9 +495,16 @@ export type { ProviderTestResult } from '../../shared/types.ts';
 
 let envLoaded = false;
 let loadedEnvCwd: string | undefined;
+const processEnv = process.env;
+
+// The raw environment, without loading .env into it. Test save/restore
+// uses this so loading .env partway through cannot change saved values.
+export function rawProcessEnv(): NodeJS.ProcessEnv {
+  return processEnv;
+}
 
 export function loadLocalEnvOnce(cwd = process.cwd()): NodeJS.ProcessEnv {
-  const env = process.env;
+  const env = processEnv;
   if (envLoaded) return env;
   envLoaded = true;
   loadedEnvCwd = cwd;
@@ -2604,6 +2611,7 @@ export class ProviderService {
   }
 
   async generateText(req: TextGenerationRequest): Promise<TextGenerationResult> {
+    checkImagineArtPreflight(req.model, req.providerId, 'text');
     if (hasWorkflowAccount()) return this.dispatchText(req);
     // Direct Agent, prompt optimization and entity calls can await model discovery before dispatch.
     return withWorkflowAccount(await this.getOpenDesignScopeOptions(), undefined, () => this.dispatchText(req),
@@ -3398,6 +3406,27 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         // earlier paid node in the workflow runs.
         const boundProvider = providers.find((p) => p.id === data.providerId);
         checkImagineArtPreflight(rawModel, boundProvider?.kind === 'imagineart' ? 'imagineart' : data.providerId, modality);
+        if ((type === 'image' || type === 'video') &&
+          (boundProvider?.kind === 'imagineart' || rawModel.startsWith('imagineart:'))) {
+          checkImagineArtLocalMedia(rawModel, data.label || id, [
+            ...(context.imagePaths ?? []),
+            ...(context.consistencyImagePaths ?? []),
+            context.resolvedMask?.path,
+            context.videoInputs?.image,
+            context.videoInputs?.lastImage,
+            ...(context.videoInputs?.referenceImages ?? []),
+            context.videoInputs?.video,
+            ...(context.videoInputs?.references?.videos ?? []),
+            ...(context.videoInputs?.references?.audio ?? []),
+            ...(context.videoInputs?.references?.links.map((link) => link.url) ?? []),
+            // Without a validation context, attached assets are the only
+            // signal; with one, its paths are what generation will use.
+            ...(!context.imagePaths && !context.videoInputs ? (data.inputAssets ?? [])
+              .filter((asset) => asset.kind === 'image' || asset.kind === 'video' || asset.kind === 'audio')
+              .map((asset) => asset.url && /^https:\/\//i.test(asset.url) ? asset.url : asset.relativePath) : []),
+            ...(data.referenceLinks ?? []).map((link) => link.url),
+          ]);
+        }
         if (type === 'audio' && audioMode === 'text-to-speech') {
           const { model } = await service.resolveModel(rawModel || undefined, type, data.providerId, signal, context);
           const state = speechVoiceState(model, data);

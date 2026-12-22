@@ -22,7 +22,31 @@ let cachedCatalog: {
   models: ModelDescriptor[];
   specs: Map<string, ImagineArtInputSpec[]>;
 } | null = null;
-const specsByConnection = new Map<string, Map<string, ImagineArtInputSpec[]>>();
+const SPECS_CACHE_LIMIT = 8;
+const specsByConnection = new Map<string, { fetchedAt: number; specs: Map<string, ImagineArtInputSpec[]> }>();
+
+function freshSpecs(key: string) {
+  const entry = specsByConnection.get(key);
+  if (!entry) return undefined;
+  if (Date.now() - entry.fetchedAt >= CATALOG_TTL_MS) {
+    specsByConnection.delete(key);
+    return undefined;
+  }
+  return entry;
+}
+
+function rememberSpecs(key: string, specs: Map<string, ImagineArtInputSpec[]>, fetchedAt: number) {
+  for (const [other, entry] of specsByConnection) {
+    if (Date.now() - entry.fetchedAt >= CATALOG_TTL_MS) specsByConnection.delete(other);
+  }
+  specsByConnection.delete(key);
+  specsByConnection.set(key, { fetchedAt, specs });
+  while (specsByConnection.size > SPECS_CACHE_LIMIT) {
+    const oldest = specsByConnection.keys().next().value;
+    if (oldest === undefined) break;
+    specsByConnection.delete(oldest);
+  }
+}
 
 function headers(apiKey: string, extra: Record<string, string> = {}): Record<string, string> {
   return { Authorization: `Bearer ${apiKey}`, 'User-Agent': 'OpenTV/1.0', ...extra };
@@ -63,7 +87,11 @@ export async function listImagineArtModels(options: {
   const fetcher = options.fetcher ?? globalThis.fetch;
   const key = connectionKey(options.baseUrl, options.apiKey);
   const cached = !options.preview && !options.forceRefresh && cachedCatalog?.key === key ? cachedCatalog : null;
-  if (cached && Date.now() - cached.fetchedAt < CATALOG_TTL_MS) return cached.models;
+  if (cached && Date.now() - cached.fetchedAt < CATALOG_TTL_MS) {
+    // A schema entry evicted by the size cap is restored from the catalog.
+    if (!freshSpecs(key)) rememberSpecs(key, cached.specs, cached.fetchedAt);
+    return cached.models;
+  }
 
   const models: ModelDescriptor[] = [];
   const specs = new Map<string, ImagineArtInputSpec[]>();
@@ -79,7 +107,9 @@ export async function listImagineArtModels(options: {
       const json = (await readJson(res)) as { data?: ImagineArtModelRow[]; pagination?: { has_more?: boolean; next_cursor?: string | null } };
       for (const row of Array.isArray(json?.data) ? json.data : []) {
         if (!row?.id || (row.type !== 'image' && row.type !== 'video')) continue;
-        if (Array.isArray(row.inputs)) specs.set(row.id, row.inputs);
+        // Record every listed model, even with no inputs, so "loaded with
+        // no inputs" stays distinct from "catalog not loaded".
+        specs.set(row.id, Array.isArray(row.inputs) ? row.inputs : []);
         models.push({
           id: `imagineart:${row.id}`,
           name: row.id,
@@ -98,10 +128,14 @@ export async function listImagineArtModels(options: {
   } catch (error) {
     // A failure on a later page must not look like a complete catalog.
     options.onCatalogError?.(error);
-    return cached?.models ?? [];
+    return cached && Date.now() - cached.fetchedAt < CATALOG_TTL_MS ? cached.models : [];
   }
-  specsByConnection.set(key, specs);
-  if (!options.preview) cachedCatalog = { key, fetchedAt: Date.now(), models, specs };
+  // Previewing a draft connection must not write schemas other calls trust.
+  if (!options.preview) {
+    const fetchedAt = Date.now();
+    rememberSpecs(key, specs, fetchedAt);
+    cachedCatalog = { key, fetchedAt, models, specs };
+  }
   return models;
 }
 
@@ -120,15 +154,11 @@ function extractOutputs(data: any, modality: ModelModality): string[] {
 }
 
 const TERMINAL_FAILURES = ['failed', 'cancelled', 'canceled', 'error', 'expired'];
-// Fields a cold start (no catalog schema cached yet) may send. The same set
-// the warm path keeps for the avatar model, so both paths filter alike.
-const COLD_FIELDS = [
-  'prompt', 'aspect_ratio', 'resolution', 'duration', 'generate_audio',
+const MEDIA_FIELDS = [
   'image_url', 'image_urls', 'reference_image_urls', 'end_image_url',
   'last_image_url', 'audio_url', 'reference_audio_urls', 'video_url',
   'reference_video_urls',
 ];
-const MEDIA_FIELDS = COLD_FIELDS.slice(5);
 
 function requireHttpsUrl(value: unknown, field: string): string {
   if (typeof value === 'string' && /^https:\/\//i.test(value.trim())) return value.trim();
@@ -196,32 +226,27 @@ export async function prepareImagineArtInput(
     }
   }
 
-  let specs = specsByConnection.get(connectionKey(opts.baseUrl, opts.apiKey))?.get(modelId);
-  if (!specs?.length) {
+  // Fail closed: without a loaded catalog schema the input has not really
+  // been checked, so nothing may reach dispatch or submission.
+  const key = connectionKey(opts.baseUrl, opts.apiKey);
+  let entry = freshSpecs(key);
+  if (!entry) {
+    let catalogError: unknown;
     await listImagineArtModels({
       apiKey: opts.apiKey, baseUrl: opts.baseUrl, signal: opts.signal, fetcher: opts.fetcher,
+      onCatalogError: (error) => { catalogError = error; },
     });
-    specs = specsByConnection.get(connectionKey(opts.baseUrl, opts.apiKey))?.get(modelId);
+    entry = freshSpecs(key);
+    if (!entry) {
+      const detail = catalogError instanceof Error ? ` (${catalogError.message})` : '';
+      throw new Error(
+        `ImagineArt catalog could not be loaded, so model "${modelId}" inputs were not checked; nothing was submitted.${detail}`,
+      );
+    }
   }
-  if (!specs?.length) {
-    // No catalog schema to check against: keep every supplied medium in the
-    // cold-start field set rather than dropping any of it.
-    if (firstImage) candidate.image_url = firstImage;
-    if (referenceImages.length) {
-      candidate.image_urls = [...referenceImages, ...((candidate.image_urls as string[] | undefined) ?? [])];
-    }
-    if (lastImage) candidate.end_image_url = lastImage;
-    if (audio) candidate.audio_url = audio;
-    if (video) candidate.video_url = video;
-    const input = Object.fromEntries(
-      Object.entries(candidate).filter(([key, value]) => COLD_FIELDS.includes(key) && value !== undefined),
-    );
-    if (modelId === 'imagineart-frame-1.0') {
-      input.resolution ??= '720p';
-      const missing = ['image_url', 'audio_url'].filter((key) => !input[key]);
-      if (missing.length) throw new Error(`ImagineArt model "${modelId}" requires input(s): ${missing.join(', ')}`);
-    }
-    return input;
+  const specs = entry.specs.get(modelId);
+  if (!specs) {
+    throw new Error(`ImagineArt model "${modelId}" is not in the loaded catalog; nothing was submitted.`);
   }
 
   const allowed = new Map(specs.map((spec) => [spec.name, spec]));
@@ -233,21 +258,28 @@ export async function prepareImagineArtInput(
   for (const field of extraMedia) input[field] = candidate[field];
 
   const imageListField = ['image_urls', 'reference_image_urls'].find((field) => allowed.has(field));
-  const allReferences = [
+  // Every supplied image counts once: duplicates are removed first, and a
+  // distinct extraParams.image_url is never overwritten by a reference.
+  const primaryImage = firstImage ?? (input.image_url as string | undefined);
+  const extraReferences = [...new Set([
     ...(firstImage && input.image_url && input.image_url !== firstImage ? [input.image_url as string] : []),
     ...referenceImages,
     ...((input.image_urls as string[] | undefined) ?? []),
     ...((input.reference_image_urls as string[] | undefined) ?? []),
-  ];
-  if (firstImage || allReferences.length) {
+  ])].filter((url) => url !== primaryImage);
+  if (primaryImage || extraReferences.length) {
     if (imageListField) {
-      const merged = [...(firstImage && !allowed.has('image_url') ? [firstImage] : []), ...allReferences];
-      if (merged.length) input[imageListField] = [...new Set(merged)];
+      const merged = primaryImage && !allowed.has('image_url')
+        ? [primaryImage, ...extraReferences]
+        : extraReferences;
+      if (merged.length) input[imageListField] = merged;
+      else delete input[imageListField];
       if (imageListField !== 'image_urls') delete input.image_urls;
       if (imageListField !== 'reference_image_urls') delete input.reference_image_urls;
-      if (firstImage && allowed.has('image_url')) input.image_url = firstImage;
+      if (primaryImage && allowed.has('image_url')) input.image_url = primaryImage;
+      else delete input.image_url;
     } else if (allowed.has('image_url')) {
-      const single = [firstImage, ...allReferences].filter(Boolean) as string[];
+      const single = [...new Set([primaryImage, ...extraReferences].filter(Boolean) as string[])];
       if (single.length > 1) throw unsupportedMedia(modelId, `${single.length} reference images`);
       if (single.length) input.image_url = single[0];
     } else {

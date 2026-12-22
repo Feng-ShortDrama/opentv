@@ -2,7 +2,7 @@ import type { ModelDescriptor, ModelModality, ProviderConfig, ProviderKind } fro
 import { buildProviderConnectionFailure, classifyProviderConnectionError } from '../../shared/provider-errors.ts';
 import { downloadMediaOutput } from './atlascloud.ts';
 import { checkSavedKey } from './desktop-secrets.ts';
-import { MissingProviderCredentialsError } from './errors.ts';
+import { MissingProviderCredentialsError, ModelUnavailableError } from './errors.ts';
 import { DEFAULT_IMAGINEART_BASE_URL, generateImagineArtMedia, listImagineArtModels, prepareImagineArtInput } from './imagineart.ts';
 import type { ImagineArtMediaOptions } from './imagineart.ts';
 
@@ -201,5 +201,23 @@ export function checkImagineArtPreflight(modelId: string | undefined, providerId
   if ((modality === 'text' || modality === 'audio') &&
     (providerId === 'imagineart' || modelId?.startsWith('imagineart:'))) {
     throw new MissingProviderCredentialsError(`Provider "imagineart" does not support ${modality} generation.`);
+  }
+}
+
+// ImagineArt only accepts public HTTPS media URLs. Reject local canvas
+// files during workflow preflight, before earlier paid nodes run, instead
+// of failing when the run reaches this node.
+export function checkImagineArtLocalMedia(
+  modelId: string,
+  label: string,
+  media: Array<string | undefined>,
+) {
+  const local = media.find((value) => value !== undefined && value.trim() !== '' &&
+    !/^https:\/\//i.test(value.trim()));
+  if (local !== undefined) {
+    throw new ModelUnavailableError(
+      modelId || 'imagineart',
+      `${label}: ImagineArt needs public https:// URLs for input media, so local canvas files cannot be used yet. Remove the local input or choose another provider.`,
+    );
   }
 }

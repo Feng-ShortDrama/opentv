@@ -540,14 +540,14 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
         assert.equal(valAfterEmptyClear, '');
 
         // Typing matching query shows filtered items & inline clear button restores full list
-        await page.type(inputSel, 'h3');
-        await page.waitForSelector(clearBtnSel, { timeout: 5_000 });
-        assert.equal(await page.$(emptySel), null);
-        await page.click(clearBtnSel);
-        await page.waitForFunction(
-          () => !document.querySelector('[data-testid="settings-nav-search-clear"]'),
-          { timeout: 5_000 },
-        );
+        for (const query of ['h3', 'Tela', 'tela serve', 'Tela :8765', '8765']) {
+          await page.type(inputSel, query);
+          await page.waitForSelector(clearBtnSel, { timeout: 5_000 });
+          assert.equal(await page.$(emptySel), null, query);
+          assert.ok(await page.$('[data-testid="settings-nav-local-h3"]'), query);
+          await page.click(clearBtnSel);
+          await page.waitForSelector(clearBtnSel, { hidden: true, timeout: 5_000 });
+        }
 
         // Escape clears search without closing settings
         await page.click(inputSel);

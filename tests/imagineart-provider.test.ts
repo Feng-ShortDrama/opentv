@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nodeModelAvailability.ts';
-import { generateImagineArtMedia, listImagineArtModels } from '../server/providers/imagineart.ts';
+import { generateImagineArtMedia, listImagineArtModels, prepareImagineArtInput } from '../server/providers/imagineart.ts';
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -61,26 +61,115 @@ describe('ImagineArt provider', () => {
     assert.deepEqual(submit?.body, { model: 'imagineart-2.0', input: { prompt: 'a cat', aspect_ratio: '16:9' } });
   });
 
-  it('keeps the reference image when no catalog schema is cached', async () => {
-    const calls: Array<{ url: string; body?: any }> = [];
-    globalThis.fetch = (async (url: any, init: any) => {
-      const body = init?.body ? JSON.parse(init.body) : undefined;
-      calls.push({ url: String(url), body });
-      if (String(url).endsWith('/image/generate')) {
-        return jsonResponse({ status: 'success', data: { id: 'gen-2', status: 'pending' } }, 202);
-      }
-      return jsonResponse({ status: 'success', data: { id: 'gen-2', status: 'completed', images: [{ url: 'https://cdn.example/b.png' }] } });
+  it('fails closed when the catalog cannot load, and tells loaded-no-inputs apart', async () => {
+    let posts = 0;
+    const failing = (async (url: any) => {
+      if (String(url).includes('/generate')) posts += 1;
+      return jsonResponse({ message: 'boom' }, 500);
     }) as typeof fetch;
-    const result = await generateImagineArtMedia({
-      apiKey: 'test-key', model: 'imagineart:partner-edit-1', modality: 'image',
-      prompt: 'make it blue', image: 'https://cdn.example/ref.png', pollMs: 1,
+    await assert.rejects(
+      generateImagineArtMedia({
+        apiKey: 'fail-key', model: 'imagineart:partner-edit-1', modality: 'image',
+        prompt: 'make it blue', image: 'https://cdn.example/ref.png', pollMs: 1, fetcher: failing,
+      }),
+      /catalog could not be loaded.*nothing was submitted/,
+    );
+    assert.equal(posts, 0);
+
+    // Loaded catalog: a model with no inputs rejects media explicitly, and
+    // a model missing from the catalog is not treated as unchecked.
+    const bare = (async () => jsonResponse({
+      data: [{ id: 'bare-1', type: 'image', inputs: [] }],
+      pagination: { has_more: false },
+    })) as typeof fetch;
+    await listImagineArtModels({ apiKey: 'bare-key', fetcher: bare, forceRefresh: true });
+    await assert.rejects(
+      prepareImagineArtInput({
+        apiKey: 'bare-key', model: 'bare-1', modality: 'image', prompt: 'x',
+        image: 'https://cdn.example/ref.png', fetcher: bare,
+      }),
+      /does not accept reference images/,
+    );
+    assert.deepEqual(
+      await prepareImagineArtInput({
+        apiKey: 'bare-key', model: 'bare-1', modality: 'image', prompt: 'x', fetcher: bare,
+      }),
+      {},
+    );
+    await assert.rejects(
+      prepareImagineArtInput({
+        apiKey: 'bare-key', model: 'not-listed-1', modality: 'image', prompt: 'x', fetcher: bare,
+      }),
+      /not in the loaded catalog/,
+    );
+  });
+
+  it('dedupes reference images and never overwrites an extraParams image_url', async () => {
+    const fetcher = (async () => jsonResponse({
+      data: [
+        { id: 'edit-single', type: 'image', inputs: [
+          { name: 'prompt', required: true }, { name: 'image_url', kind: 'url' }] },
+        { id: 'edit-list', type: 'image', inputs: [
+          { name: 'prompt', required: true }, { name: 'image_urls', kind: 'url_list' }] },
+      ],
+      pagination: { has_more: false },
+    })) as typeof fetch;
+    await listImagineArtModels({ apiKey: 'dedupe-key', fetcher, forceRefresh: true });
+    const a = 'https://cdn.example/a.png';
+    const b = 'https://cdn.example/b.png';
+    // A distinct extraParams image plus a reference cannot fit image_url.
+    await assert.rejects(
+      prepareImagineArtInput({
+        apiKey: 'dedupe-key', model: 'edit-single', modality: 'image', prompt: 'x',
+        images: [a], extraParams: { image_url: b }, fetcher,
+      }),
+      /does not accept 2 reference images/,
+    );
+    // The same URL supplied three ways counts once.
+    assert.deepEqual(
+      await prepareImagineArtInput({
+        apiKey: 'dedupe-key', model: 'edit-single', modality: 'image', prompt: 'x',
+        images: [a, a], extraParams: { image_url: a }, fetcher,
+      }),
+      { prompt: 'x', image_url: a },
+    );
+    assert.deepEqual(
+      await prepareImagineArtInput({
+        apiKey: 'dedupe-key', model: 'edit-list', modality: 'image', prompt: 'x',
+        images: [a, a, b], fetcher,
+      }),
+      { prompt: 'x', image_urls: [a, b] },
+    );
+  });
+
+  it('expires and caps cached schemas, and previews do not write them', async () => {
+    const catalog = (async () => jsonResponse({
+      data: [{ id: 'edit-1', type: 'image', inputs: [
+        { name: 'prompt', required: true }, { name: 'image_url', kind: 'url' }] }],
+      pagination: { has_more: false },
+    })) as typeof fetch;
+    const offline = (async () => { throw new Error('offline'); }) as typeof fetch;
+    const prepare = (apiKey: string) => prepareImagineArtInput({
+      apiKey, model: 'edit-1', modality: 'image', prompt: 'x', fetcher: offline,
     });
-    assert.deepEqual(result.urls, ['https://cdn.example/b.png']);
-    const submit = calls.find((c) => c.url.endsWith('/image/generate'));
-    assert.deepEqual(submit?.body, {
-      model: 'partner-edit-1',
-      input: { prompt: 'make it blue', image_url: 'https://cdn.example/ref.png' },
-    });
+
+    await listImagineArtModels({ apiKey: 'preview-key', fetcher: catalog, preview: true });
+    await assert.rejects(prepare('preview-key'), /catalog could not be loaded/);
+
+    for (let i = 0; i < 12; i++) {
+      await listImagineArtModels({ apiKey: `cap-key-${i}`, fetcher: catalog, forceRefresh: true });
+    }
+    await assert.rejects(prepare('cap-key-0'), /catalog could not be loaded/);
+    assert.deepEqual(await prepare('cap-key-11'), { prompt: 'x' });
+
+    await listImagineArtModels({ apiKey: 'expiry-key', fetcher: catalog, forceRefresh: true });
+    const realNow = Date.now;
+    try {
+      Date.now = () => realNow() + 16 * 60_000;
+      await assert.rejects(prepare('expiry-key'), /catalog could not be loaded/);
+    } finally {
+      Date.now = realNow;
+    }
   });
 
   it('names missing required inputs for the avatar video model', async () => {
@@ -188,23 +277,33 @@ describe('ImagineArt provider', () => {
   });
 
   it('treats cancelled and expired as terminal and truncates upstream errors', async () => {
+    const catalog = () => jsonResponse({
+      data: [{ id: 'imagineart-2.0', type: 'image', inputs: [{ name: 'prompt', required: true }] }],
+      pagination: { has_more: false },
+    });
     for (const status of ['cancelled', 'canceled', 'error', 'expired']) {
-      const fetcher = (async (url: any) => String(url).includes('/generate')
-        ? jsonResponse({ data: { id: 'gen-4', status: 'pending' } }, 202)
-        : jsonResponse({ data: { id: 'gen-4', status } })) as typeof fetch;
+      const fetcher = (async (url: any) => String(url).endsWith('/models?limit=100')
+        ? catalog()
+        : String(url).includes('/generate')
+          ? jsonResponse({ data: { id: 'gen-4', status: 'pending' } }, 202)
+          : jsonResponse({ data: { id: 'gen-4', status } })) as typeof fetch;
       await assert.rejects(
         generateImagineArtMedia({ apiKey: 'k', model: 'imagineart-2.0', modality: 'image', prompt: 'x', pollMs: 1, fetcher }),
         new RegExp(`generation ${status}`),
       );
     }
-    const fetcher = (async () => new Response('x'.repeat(1000), { status: 400 })) as typeof fetch;
+    const fetcher = (async (url: any) => String(url).endsWith('/models?limit=100')
+      ? catalog()
+      : new Response('x'.repeat(1000), { status: 400 })) as typeof fetch;
     await assert.rejects(
       generateImagineArtMedia({ apiKey: 'k', model: 'imagineart-2.0', modality: 'image', prompt: 'x', fetcher }),
       (error: Error) => error.message.length < 400,
     );
-    const pollFetcher = (async (url: any) => String(url).includes('/generate')
-      ? jsonResponse({ data: { id: 'gen-5', status: 'pending' } }, 202)
-      : new Response('<html>nope</html>', { status: 200 })) as typeof fetch;
+    const pollFetcher = (async (url: any) => String(url).endsWith('/models?limit=100')
+      ? catalog()
+      : String(url).includes('/generate')
+        ? jsonResponse({ data: { id: 'gen-5', status: 'pending' } }, 202)
+        : new Response('<html>nope</html>', { status: 200 })) as typeof fetch;
     await assert.rejects(
       generateImagineArtMedia({ apiKey: 'k', model: 'imagineart-2.0', modality: 'image', prompt: 'x', pollMs: 1, fetcher: pollFetcher }),
       /non-JSON/,
@@ -230,6 +329,13 @@ describe('ImagineArt provider', () => {
       await assert.rejects(
         service.generateAudio({ model: 'imagineart:imagineart-2.0', providerId: 'imagineart', prompt: 'hi', beforeDispatch }),
         /does not support audio/i,
+      );
+      await assert.rejects(
+        service.generateText({
+          model: 'imagineart:imagineart-2.0', providerId: 'imagineart',
+          messages: [{ role: 'user', content: 'hi' }], beforeDispatch,
+        }),
+        /does not support text/i,
       );
       assert.equal(dispatched, false);
     } finally {
@@ -306,6 +412,31 @@ describe('ImagineArt provider', () => {
         data: { label: 'Voice', nodeType: 'audio', status: 'idle',
           model: 'imagineart:imagineart-2.0', providerId: 'imagineart', mode: 'text-to-speech' },
       } as any]), /does not support audio/i);
+
+      // Local canvas media is rejected in preflight, before earlier paid
+      // nodes run; a public HTTPS reference passes.
+      const imageNode = {
+        id: 'img', type: 'image', position: { x: 0, y: 0 },
+        data: { label: 'Edit', nodeType: 'image', status: 'idle',
+          model: 'imagineart:edit-1', providerId: 'imagineart', mode: 'image-to-image' },
+      } as any;
+      await assert.rejects(adapter.validateMediaBindings([imageNode], undefined, new Map([
+        ['img', { mode: 'image-to-image', hasReferenceImages: true, imagePaths: ['/tmp/ref.png'] }],
+      ])), /public https:\/\/ URLs/);
+      const videoNode = {
+        id: 'vid', type: 'video', position: { x: 0, y: 0 },
+        data: { label: 'Clip', nodeType: 'video', status: 'idle',
+          model: 'imagineart:vid-1', providerId: 'imagineart', mode: 'image-to-video' },
+      } as any;
+      await assert.rejects(adapter.validateMediaBindings([videoNode], undefined, new Map([
+        ['vid', { mode: 'image-to-video', videoInputs: {
+          image: 'assets/first.png', referenceImages: [],
+        } }],
+      ])), /public https:\/\/ URLs/);
+      await adapter.validateMediaBindings([imageNode], undefined, new Map([
+        ['img', { mode: 'image-to-image', hasReferenceImages: true,
+          imagePaths: ['https://cdn.example/ref.png'] }],
+      ]));
     } finally {
       await rm(root, { recursive: true, force: true });
     }
