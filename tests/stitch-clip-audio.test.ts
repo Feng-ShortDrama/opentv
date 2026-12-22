@@ -43,7 +43,7 @@ test('clip sound that ends before its picture neither shifts later sound nor sho
       const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length / 2);
       const peak = (from: number, to: number) =>
         samples.subarray(from * rate, to * rate).reduce((max, sample) => Math.max(max, Math.abs(sample)), 0);
-      return { frames: Number(frames), peak };
+      return { frames: Number(frames), peak, outputPath };
     };
 
     await t.test('added music keeps every frame and plays to the end', async () => {
@@ -62,12 +62,36 @@ test('clip sound that ends before its picture neither shifts later sound nor sho
     });
 
     await t.test('the next clip is heard with its own picture after a transition', async () => {
-      const { peak } = await render('transition', {
+      const { frames, peak } = await render('transition', {
         clips: [{ path: short }, { path: full, transitionIn: 'fade', transitionDurationSec: 0.5 }],
       });
+      assert.equal(frames, 6 * fps);
       assert.ok(peak(0.2, 0.8) > 1000);
-      assert.ok(peak(1.2, 2.4) < 50, 'silent until the second clip fades in at 2.5s');
-      assert.ok(peak(3.2, 5.2) > 1000);
+      assert.ok(peak(1.2, 2.95) < 50, 'the second clip must not be audible before its cut');
+      assert.ok(peak(3.05, 3.2) > 1000);
+      assert.ok(peak(5.8, 5.95) > 1000);
+    });
+
+    await t.test('consecutive transitions and a hard cut keep a late voiceover on the timeline', async () => {
+      const clip = { path: full, muted: true, trimStartSec: 0.5, trimEndSec: 1.5 };
+      const { frames, peak, outputPath } = await render('mixed-cuts', {
+        clips: [
+          clip,
+          { ...clip, brightness: 1, transitionIn: 'dissolve' },
+          { ...clip, brightness: -1, transitionIn: 'wipeleft', transitionDurationSec: 2 },
+          clip,
+          { ...clip, transitionIn: 'slideleft', transitionDurationSec: 0.2 },
+        ],
+        audioTracks: [{ path: music, role: 'voiceover', startSec: 4.5 }],
+      });
+      assert.equal(frames, 5 * fps);
+      assert.ok(peak(0, 4.45) < 50);
+      assert.ok(peak(4.55, 4.95) > 1000);
+      const { stdout: halves } = await exec(ffmpeg!, [
+        '-v', 'error', '-ss', '2.2', '-i', outputPath, '-frames:v', '1',
+        '-vf', 'scale=2:1:flags=area', '-pix_fmt', 'gray', '-f', 'rawvideo', '-',
+      ], { encoding: 'buffer' });
+      assert.ok(Math.abs(halves[0] - halves[1]) > 150, 'both clips must be visible during the wipe');
     });
 
     await t.test('a trim past the end of the sound still mixes', async () => {
