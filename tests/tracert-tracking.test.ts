@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 import './helpers/connection-results.ts';
 import { assertTurnMetrics, startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
 import { assertEmptyStitches, assertLocalDiagnostics, assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
+import { triggerProviderGateFromDock } from './helpers/tracking-dock.ts';
 import { checkBrowserIdentity } from './helpers/tracking-identity.ts';
 import { launchBrowser } from './helpers/browser.ts';
 import { reportHome } from '../desktop/src/firstFrame.ts';
@@ -2572,11 +2573,7 @@ exec sleep 30`);
       assert.equal(opens()[0].properties?.trigger, 'floating_pill');
 
       await page.click('.otv-empty-card:nth-child(2)');
-      await page.waitForSelector('[data-testid="dock-run-btn"]', { visible: true });
-      // The dock validates empty prompts before calling the store's runNode.
-      await page.locator('[data-testid="dock-run-btn"]').click();
-      await page.type('.otv-dock-prompt-input', 'private-gate-prompt');
-      await page.click('[data-testid="dock-run-btn"]');
+      await triggerProviderGateFromDock(page);
       await page.waitForSelector('[data-testid="provider-setup-modal"] [role="dialog"][aria-modal="true"]');
       await page.keyboard.press('Escape');
       await page.click('.otv-canvas-bottom-bar button:has(.otv-bar-run-label)');
