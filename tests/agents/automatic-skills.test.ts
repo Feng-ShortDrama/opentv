@@ -266,13 +266,3 @@ test('a malformed marker field cannot abort setup or authorize overwriting an ex
   await uninstallMcpHost({ ...options, host: 'codex' });
   assert.equal(await readFile(path.join(dir, 'SKILL.md'), 'utf8'), 'mine');
 });
-
-test('upgrades preserve edited managed skills while refreshing untouched siblings', async t => {
-  const { options, other } = await fixture(t);
-  await bootstrapDetectedMcpHosts(options);
-  await writeFile(other, 'my edits');
-  const result = await syncInstalledMcpHosts({ ...options, appVersion: '0.1.11' });
-  assert.equal(await readFile(other, 'utf8'), 'my edits');
-  assert.deepEqual(result.updatedSkills, ['opentv-director']);
-  assert.deepEqual(result.skippedSkills, ['another']);
-});

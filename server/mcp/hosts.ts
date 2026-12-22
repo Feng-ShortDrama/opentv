@@ -8,7 +8,7 @@ import { fingerprint, lookup, parseConfig, patch } from '../agent-models/engine/
 import { snapshotName, type Change } from '../agent-models/engine/transaction.ts';
 import { hermesProfile, hermesRoot } from '../agent-models/adapters/hermes.ts';
 import { searchDirs } from '../toolchain.ts';
-import { change, hasSkillEdits, InstallTransaction, matchesInstalledFile, jsonText, pruneSkill, skillFiles, stageSkill } from './install-transaction.ts';
+import { change, InstallTransaction, jsonText, pruneSkill, skillFiles, stageSkill } from './install-transaction.ts';
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -584,14 +584,10 @@ async function needsAutomaticSkillCopy(
   dir: string, options: { home: string; repoRoot: string; appVersion: string }, skipped: Set<string>,
 ) {
   const marker = await automaticSkillTarget(dir, OPENTV_INSTALLER_OWNER, options.home, skipped);
-  if (typeof marker === 'string') return marker === 'missing';
-  const needsUpdate = !existsSync(path.join(dir, 'SKILL.md')) ||
+  if (marker === 'skip') return false;
+  return marker === 'missing' || !existsSync(path.join(dir, 'SKILL.md')) ||
     normalizeForMatch(marker.repoRoot ?? '') !== normalizeForMatch(options.repoRoot) ||
     marker.appVersion !== options.appVersion;
-  if (!needsUpdate) return false;
-  if (!await hasSkillEdits(dir, marker, options.repoRoot)) return true;
-  skipped.add(path.basename(dir));
-  return false;
 }
 
 async function planManagedSkillCopies(options: {
@@ -620,8 +616,7 @@ async function planManagedSkillCopies(options: {
       if (!await needsAutomaticSkillCopy(targetDir, options, options.skipped)) continue;
     } else if (existsSync(targetDir)) {
       const marker = await readJsonTolerant<ManagedSkillMarker>(path.join(targetDir, 'opentv-install.json'));
-      if (!options.force && marker?.managedBy === OPENTV_INSTALLER_OWNER &&
-          (marker.origin === 'hosted' || (marker.installHome === options.home && await hasSkillEdits(targetDir, marker, options.repoRoot)))) continue;
+      if (marker?.managedBy === OPENTV_INSTALLER_OWNER && marker.origin === 'hosted' && !options.force) continue;
       // A rolled-back first installation may leave empty directories.
       if (!marker && (await skillFiles(targetDir)).length === 0) {
         plan.push({ skillName, srcDir, targetDir });
@@ -1340,8 +1335,13 @@ async function uninstallMcpHostUnlocked(
         for (const file of await skillFiles(skillDir)) {
           const relative = path.relative(skillDir, file);
           const removal = await change(file, null);
-          if (relative !== 'opentv-install.json' && (!removal.before ||
-              !await matchesInstalledFile(marker, repoRoot, entry.name, relative, removal.before))) continue;
+          if (relative !== 'opentv-install.json') {
+            // Early markers predate file digests. Only remove files still
+            // identical to their bundled counterparts in that case.
+            const source = path.join(skillResourcesRoot(repoRoot), 'skills', entry.name, relative);
+            const expected = marker.files ? marker.files[relative] : await readBytes(source).then(b => b && hash(b));
+            if (!removal.before || hash(removal.before) !== expected) continue;
+          }
           changes.push(removal);
         }
         removedSkills.push(entry.name);

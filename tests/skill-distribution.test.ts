@@ -28,11 +28,6 @@ test('MCP installs the 17 official catalog skills plus the first-party adaptatio
   const result = await installBundledSkillsToDirectory({ ...options, host: 'codex' });
   assert.deepEqual((await readdir(result.skillsDirectory)).sort(), bundled);
   assert.deepEqual(result.installedSkills, bundled);
-  const file = path.join(result.skillsDirectory, ids[0]!, 'SKILL.md');
-  await writeFile(file, 'local edits');
-  const repeat = await installBundledSkillsToDirectory({ ...options, host: 'codex' });
-  assert.deepEqual(repeat.installedSkills, bundled.slice(1));
-  assert.equal(await readFile(file, 'utf8'), 'local edits');
 });
 
 test('adaptation stays available through Codex and Cursor without expanding the Claude plugin', async () => {
