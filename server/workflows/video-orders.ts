@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isVideoEditOrder, outstandingVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from '../../shared/video-order-inputs.ts';
 import type { CanvasDocument, CanvasNode, ProjectMetadata, VideoOrder } from '../../shared/types.ts';
 
@@ -16,10 +17,10 @@ export function recoveringJobId(order?: VideoOrder) {
 }
 
 // Persist the next gateway attempt only after a definite refusal, scoped to the rejecting channel.
-export function editReplacement(order: VideoOrder | undefined, jobId: string, save: (order: VideoOrder) => Promise<void>) {
+export function editReplacement(order: VideoOrder | undefined, save: (order: VideoOrder) => Promise<void>) {
   if (!order || !isVideoEditOrder(order)) return;
   return {
     attempts: order.replacementAttempts,
-    rejected: (channel: string) => save({ ...order, replacementAttempts: { ...order.replacementAttempts, [channel]: jobId } }),
+    rejected: (channel: string) => save({ ...order, replacementAttempts: { ...order.replacementAttempts, [channel]: randomUUID() } }),
   };
 }

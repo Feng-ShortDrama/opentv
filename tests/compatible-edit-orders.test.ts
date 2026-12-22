@@ -18,7 +18,7 @@ const model = 'snow';
 const mode = 'video-to-video';
 const baseUrl = 'https://edit.example.invalid/v1';
 
-async function pendingEdit(t: TestContext, inferred = false, firstReplacementStatus?: number | 'timeout') {
+async function pendingEdit(t: TestContext, inferred = false, firstReplacementStatus?: number | 'timeout', secondReplacementStatus?: number) {
   const root = await mkdtemp(join(tmpdir(), 'edit-orders-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = new ProjectStore(root);
@@ -43,6 +43,7 @@ async function pendingEdit(t: TestContext, inferred = false, firstReplacementSta
       }
       if (firstReplacementStatus === 'timeout') throw new DOMException('timeout', 'TimeoutError');
       if (firstReplacementStatus && calls.length === 2) return new Response(null, { status: firstReplacementStatus });
+      if (secondReplacementStatus && calls.length === 3) return new Response(null, { status: secondReplacementStatus });
       return Response.json({ id: 'replacement', status: 'completed' });
     }
     return url.endsWith('/content') ? new Response(VALID_MP4_BUFFER) : Response.json({ id: url.split('/').at(-1), status: 'completed' });
@@ -278,10 +279,32 @@ for (const outcome of [422, 408, 409, 502, 'timeout'] as const) {
     if (outcome === 422) {
       await confirm();
       assert.ok(keys[1] && keys[2]);
-      assert.notEqual(keys[1], keys[2], 'the gateway received the rejected key again');
+      assert.ok(keys[1] !== keys[2], 'the gateway received the rejected key again');
     } else {
       await assert.rejects(confirm(), /outcome unknown/);
       assert.deepEqual(calls, ['POST /videos/edits', 'POST /videos/edits']);
     }
   });
 }
+
+test('a new source after 422 gets one fresh attempt that remains guarded after 502', async t => {
+  const { executor, store, ids, node, order, replacement, keys } = await pendingEdit(t, true, 422, 502);
+  node.data.inputAssets = [replacement];
+  await store.updateCanvas(...ids, { nodes: [node] });
+  const confirm = () => executor.runNode(...ids, node.id, { confirmedVideoOrderId: order.id });
+  await assert.rejects(confirm(), /422/);
+  const current = await store.getProject(ids[0]);
+  const attempts = current.videoOrders![0].replacementAttempts;
+  assert.equal(Object.keys(attempts ?? {}).length, 1);
+  assert.equal(Object.hasOwn(clientProject(current).videoOrders![0], 'replacementAttempts'), false);
+  node.data.inputAssets = [await store.saveAssetBuffer(ids[0], { kind: 'video', filename: 'third.mp4',
+    buffer: Buffer.concat([VALID_MP4_BUFFER, Buffer.from('change')]) })];
+  await store.updateCanvas(...ids, { nodes: [node] });
+  await assert.rejects(confirm(), /502/);
+  node.data.prompt = 'Snow again';
+  await store.updateCanvas(...ids, { nodes: [node] });
+  await assert.rejects(confirm(), /outcome unknown/);
+  assert.deepEqual((await store.getProject(ids[0])).videoOrders![0].replacementAttempts, attempts);
+  assert.equal(keys.length, 3);
+  assert.ok(keys[1] && keys[2] && keys[1] !== keys[2]);
+});

@@ -130,9 +130,10 @@ test('Enter cancels and double clicks submit just one replacement for edits and 
   }
 });
 
-for (const recovery of [true, false]) {
+for (const scenario of ['recovery', 'undeclared', 'removed']) {
+  const recovery = scenario === 'recovery';
   test(recovery ? 'hover Run recovers an edit despite an unavailable draft' :
-    'the dock ignores an edit-like compatible model name without a declaration', async t => {
+    'the dock ignores an edit-like compatible model name when ' + scenario, async t => {
     const executablePath = resolveChromeBinary();
     if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires build and Chrome');
     const { runtime, studio, url } = await createTv104Fixture(t, await resolveMediaBinaries());
@@ -157,7 +158,8 @@ for (const recovery of [true, false]) {
     await providers.upsertProvider({ id: providerId, kind: 'openai-compatible', name: 'Studio', enabled: true, baseUrl, apiKey });
     const { project, canvas } = await store.createProject({ name: 'Snow' });
     const { node } = await store.addNode(project.id, canvas.id, { type: 'video',
-      data: { label: 'Snow', model: recovery ? 'opendesign:removed' : model, providerId: recovery ? 'opendesign-account' : providerId, prompt: 'Snow' } });
+      data: { label: 'Snow', model: recovery ? 'opendesign:removed' : scenario === 'removed' ? 'removed/video-to-video' : model,
+        providerId: recovery ? 'opendesign-account' : providerId, prompt: 'Snow' } });
     delete node.data.mode;
     await store.updateCanvas(project.id, canvas.id, { nodes: [node] });
     if (recovery) await store.addProjectCost(project.id, 0, {
@@ -180,7 +182,7 @@ for (const recovery of [true, false]) {
     const screenshots = browserTestConfig.screenshots;
     if (screenshots) {
       await mkdir(screenshots, { recursive: true });
-      await page.screenshot({ path: join(screenshots, recovery ? 'hover.png' : 'mode.png') });
+      await page.screenshot({ path: join(screenshots, recovery ? 'hover.png' : scenario + '.png') });
     }
     if (recovery) {
       assert.equal(await page.$eval(control, el => el.matches(':disabled')), false);

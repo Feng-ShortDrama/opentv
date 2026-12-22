@@ -2794,7 +2794,7 @@ export class WorkflowExecutor {
               if (options.overrides?.resolution === undefined) updatePatch.resolution = resolvedTakeResolution;
               await beforeDispatch(submission);
             },
-            editReplacement: editReplacement(supersededOrder, jobId, order => this.recordVideoOrder(project.id, order)),
+            editReplacement: editReplacement(supersededOrder, order => this.recordVideoOrder(project.id, order)),
             onDispatchRejected: () => {
               dispatched = false;
               if (job.videoDispatch) {
