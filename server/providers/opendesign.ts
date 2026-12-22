@@ -2382,7 +2382,7 @@ async function listOpenDesignMediaModelsDetailed(
         models.push(normalized);
       }
     }
-    if (missingPrices.length) await generationStep('quote', () => Promise.all(missingPrices.map(model => fillFixedLitePrice(model, auth))));
+    await generationStep('quote', () => Promise.all(missingPrices.map(model => fillFixedLitePrice(model, auth))));
 
     const catalog = { key, fetchedAt: Date.now(), models };
     if (!hasWorkflowAccount() && epoch === cacheEpoch) cachedModels = catalog;
@@ -3004,7 +3004,7 @@ export function buildOpenDesignVideoPayload(
     generateAudio?: boolean;
   },
   modelDesc?: ModelDescriptor,
-): Record<string, unknown> & { resolution?: string; duration?: number } {
+): Record<string, unknown> & { resolution?: string; duration?: number; images?: { role: string; asset_id: string }[] } {
   const caps = modelDesc?.capabilities;
   const images = opts.images ?? [];
   const videos = opts.videos ?? [];
@@ -3183,13 +3183,13 @@ function buildRetryIdempotencyKey(baseKey: string, attempt: number): string {
 }
 
 export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Promise<{ buffers: Buffer[]; taskId: string; actualCostUsd?: number; resolution?: string; duration?: number }> {
+  const treatFirstImageAsStyleRef = Boolean(opts.video && !opts.lastImage);
+  currentGeneration()?.frames(!!opts.image && !treatFirstImageAsStyleRef, !!opts.lastImage);
   const isExtension = canonicalizeVideoMode(opts.mode) === 'video-extend';
   if (isExtension && !opts.video) {
     throw new Error('OpenDesign video extension requires a source video.');
   }
   const modelId = stripProviderPrefix(opts.model);
-  const treatFirstImageAsStyleRef = Boolean(opts.video && !opts.lastImage);
-  currentGeneration()?.frames(!!opts.image && !treatFirstImageAsStyleRef, !!opts.lastImage);
   const uniqueRefs = dedupeOpenDesignVideoReferenceImages(opts);
   const frameCount = Number(Boolean(opts.image) && !treatFirstImageAsStyleRef) + Number(Boolean(opts.lastImage));
   const referenceCount = uniqueRefs.length + Number(Boolean(opts.image) && treatFirstImageAsStyleRef);
@@ -3380,7 +3380,8 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
         'Idempotency-Key': buildRetryIdempotencyKey(baseTaskKey, attempt),
         ...buildOpenDesignWorkspaceHeaders(activeAuth.workspaceId),
       };
-      currentGeneration()?.frames(uploadedImages.some(i => i.role === 'first_frame'), uploadedImages.some(i => i.role === 'last_frame'));
+      const images = payload.images ?? [];
+      currentGeneration()?.frames(images.some(i => i.role === 'first_frame'), images.some(i => i.role === 'last_frame'));
       currentGeneration()?.move('submit');
       const submitRes = await amrFetch(`${activeAuth.apiUrl}/api/v1/media/videos/tasks`, {
         method: 'POST',

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { it } from 'node:test';
 import { OpenTvTracker } from '../../server/tracking.ts';
+import { sharedVelaHome } from '../../server/providers/vela-paths.ts';
 import { API_ENDPOINTS } from '../../shared/api-environment.ts';
 
 it('source telemetry follows the active platform endpoints', async t => {
@@ -28,5 +29,11 @@ it('source telemetry follows the active platform endpoints', async t => {
   assert.equal(await active({ apiUrl: 'http://127.0.0.1:9010' }), false);
   assert.equal(await active({ linkBaseUrl: 'https://proxy.invalid' }), false);
   assert.equal(await active({ linkUrl: 'https://proxy.invalid' }, {}, 'test'), true);
+  const shared = sharedVelaHome(env);
+  await mkdir(shared, { recursive: true });
+  const login = { controlKey: 'fixture' };
+  await writeFile(path.join(shared, 'config.json'), JSON.stringify({ profiles: { prod: { ...login, linkUrl: 'https://proxy.invalid' } } }));
+  assert.equal(await active(regular), false);
+  assert.equal(await active({ ...regular, ...login }), true);
   assert.equal(existsSync(path.join(home, 'tracking-identity.json')), false);
 });

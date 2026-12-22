@@ -181,6 +181,7 @@ export async function createTv104Fixture(t: TestContext, binaries?: { ffprobe?: 
   const state: {
     videoFault?: string;
     taskError?: unknown;
+    videoErrorBody?: Record<string, string>;
     rejectUpload?: boolean;
     chatAttempts: number;
     taskKeys: Set<string>;
@@ -390,7 +391,7 @@ export async function createTv104Fixture(t: TestContext, binaries?: { ffprobe?: 
       state.submitStarted = true;
       await state.holdSubmit;
       if (res.destroyed) return;
-      if (state.rejectSubmit) return json({ code: 'insufficient_balance' }, 503);
+      if (state.rejectSubmit) return json(state.videoErrorBody ?? {}, 503);
       state.taskKeys.add(String(req.headers['idempotency-key']));
       state.videoSubmissions.push({
         model: String(body.model ?? ''),
@@ -417,7 +418,7 @@ export async function createTv104Fixture(t: TestContext, binaries?: { ffprobe?: 
     if (req.method === 'GET' && /^\/api\/v1\/media\/videos\/tasks\/[^/]+\/content$/.test(url)) {
       if (state.videoCost !== undefined && wsHeader !== 'ws_plus') return json({}, 403);
       state.videoReads.push(url);
-      if (state.contentStatus) return json({ code: 'invalid_token' }, state.contentStatus);
+      if (state.contentStatus) return json(state.videoErrorBody ?? {}, state.contentStatus);
       if (state.videoFault === 'download') {
         state.videoFault = undefined;
         return json({}, 503);

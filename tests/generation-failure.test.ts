@@ -3,13 +3,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { GenerationTrace } from '../server/generation-tracking.ts';
+import { startMockCollector } from './helpers/tracking-collector.ts';
+import { ProviderService } from '../server/providers/store.ts';
+import { GenerationTrace, generationStep } from '../server/generation-tracking.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { ModelUnavailableError } from '../server/providers/errors.ts';
 import { generateOpenDesignVideo } from '../server/providers/opendesign.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
-import { VALID_PNG_BUFFER } from './fixtures/media.ts';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { createTv104Fixture } from './helpers/opendesign-workspace-fixture.ts';
 
 function recording(t: TestContext) {
@@ -56,26 +59,35 @@ for (const scope of ['single_node', 'workflow', 'resolved']) {
 }
 
 const secret = 'https://private.example.com/image /users/private/file.png private-prompt';
-for (const scenario of ['first', 'both', 'reference', 'none', 'read', 'upload', 'submit', 'download']) {
+for (const scenario of ['first', 'both', 'reference', 'style', 'none', 'read', 'upload', 'submit', 'download']) {
   test('platform video telemetry follows the wire request and failure in ' + scenario, async t => {
-    const { state, home } = await createTv104Fixture(t);
-    const { tracker, events } = recording(t);
+    const style = scenario === 'style';
+    const { state, home } = await createTv104Fixture(t, style ? await resolveMediaBinaries() : undefined);
+    const collector = await startMockCollector();
+    t.after(() => collector.close());
+    const tracker = new OpenTvTracker({
+      configDir: home, env: {}, endpoint: collector.url, environment: 'test', forceAllowInTests: true,
+      initialTelemetryEnabled: true, readMachineId: () => null,
+    });
+    t.after(() => tracker.shutdown());
     const trace = new GenerationTrace(tracker, { nodeType: 'video', runScope: 'single_node' });
     const model = 'opendesign:magi-2';
     trace.resolved(model, 'opendesign-account');
     const first = ['first', 'both', 'read', 'upload'].includes(scenario);
     const last = scenario === 'both';
     const code = scenario === 'first' ? 'plan_required' : secret;
-    if (['first', 'both', 'none'].includes(scenario)) {
+    if (['first', 'both', 'none', 'style'].includes(scenario)) {
       state.terminalStatus = 'failed';
-      state.taskError = { code, message: secret };
+      state.taskError = style ? 'content_policy_violation' : { code, message: secret };
     }
     if (scenario === 'upload') state.rejectUpload = true;
     if (scenario === 'submit') state.rejectSubmit = true;
-    if (scenario === 'download') state.contentStatus = 403;
+    state.videoErrorBody = { code: scenario === 'submit' ? 'insufficient_balance' : 'invalid_token', message: secret };
+    if (scenario === 'download') state.contentStatus = 402;
     const result = trace.run(() => generateOpenDesignVideo({
       model, prompt: secret, workspaceId: 'ws_plus',
-      image: scenario === 'read' ? path.join(home, 'missing.png') : first ? VALID_PNG_BUFFER : undefined,
+      image: scenario === 'read' ? path.join(home, 'missing.png') : first || style ? VALID_PNG_BUFFER : undefined,
+      video: style ? VALID_MP4_BUFFER : undefined,
       lastImage: last ? VALID_PNG_BUFFER : undefined,
       referenceImages: scenario === 'reference' ? [VALID_PNG_BUFFER] : undefined,
     }));
@@ -88,15 +100,53 @@ for (const scenario of ['first', 'both', 'reference', 'none', 'read', 'upload', 
         return true;
       });
     }
-    const props = events().find(([name]) => name === 'generation_finished')![1]!;
-    assert.doesNotMatch(JSON.stringify(props), /private|file\.png|missing\.png|https?:\/\//);
+    await tracker.flush();
+    const terminal = collector.events.filter(e => e.event === 'generation_finished');
+    assert.equal(terminal.length, 1);
+    const props = terminal[0].properties!;
+    assert.doesNotMatch(JSON.stringify(collector.batches), /private|file\.png|missing\.png|https?:\/\//);
+    if (scenario === 'both' || scenario === 'download') assert.equal(props.error_category, 'runtime');
+    if (scenario === 'submit') assert.equal(props.error_category, 'server_error');
     const roles = (state.videoSubmissions[0]?.body.images as { role: string }[] | undefined)?.map(i => i.role) ?? [];
     if (state.videoSubmissions.length) {
       assert.equal(roles.includes('first_frame'), first);
       assert.equal(roles.includes('last_frame'), last);
     }
+    if (style) assert.deepEqual(roles, ['reference']);
+    const expectedCode = style ? 'content_policy_violation' : scenario === 'first' ? code : 'other';
     const stage = state.terminalStatus ? 'poll' : scenario === 'reference' ? undefined : scenario;
     assert.deepEqual([props.has_first_frame, props.has_last_frame, props.failure_stage, props.upstream_error_code],
-      [first, last, stage, state.terminalStatus ? (scenario === 'first' ? code : 'other') : undefined]);
+      [first, last, stage, state.terminalStatus ? expectedCode : undefined]);
   });
 }
+
+test('quote failures stay with the failed operation and never overwrite another failure', async t => {
+  const service = new ProviderService();
+  const failure = new Error('private pricing context');
+  t.mock.method(service, 'getOpenDesignScopeOptions', async () => { throw failure; });
+  for (const fatal of [true, false]) {
+    const { tracker, events } = recording(t);
+    const trace = new GenerationTrace(tracker, { nodeType: 'video' });
+    await trace.run(async () => {
+      await assert.rejects(service.estimateMediaCostUsd({}), error => error === failure);
+      trace.finish({ outcome: 'failure', error: fatal ? failure : new Error('different error') });
+    });
+    const props = events().at(-1)![1]!;
+    assert.equal(props.failure_stage, fatal ? 'quote' : 'prepare');
+    assert.equal(props.error_category, 'runtime');
+    assert.doesNotMatch(JSON.stringify(props), /private/);
+  }
+});
+
+test('concurrent media failures preserve the rejecting step and workflow timing stage', async t => {
+  const { tracker, events } = recording(t);
+  const trace = new GenerationTrace(tracker, { nodeType: 'video' });
+  await trace.run(async () => {
+    const results = await Promise.allSettled((['read', 'upload'] as const).map(step =>
+      generationStep(step, async () => { throw new Error('private media'); })));
+    assert.equal(results[0].status, 'rejected');
+    trace.finish({ outcome: 'failure', error: results[0].reason });
+  });
+  assert.equal(events().at(-1)![1]!.failure_stage, 'read');
+  assert.equal(trace.failureDetails('video').failureStage, 'prepare');
+});
