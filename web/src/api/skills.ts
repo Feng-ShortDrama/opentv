@@ -124,3 +124,7 @@ export async function deleteSkill(id: string): Promise<void> {
     method: 'DELETE',
   });
 }
+
+export function skillImageUrl(id: string, file: string) {
+  return apiUrl(`/skills/${encodeURIComponent(id)}/asset?path=${encodeURIComponent(file)}`);
+}

@@ -12,7 +12,7 @@ import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-d
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import {
-  isSkillTextFilePath,
+  isSkillRasterImagePath, isSkillTextFilePath,
   publicSkillTrackingId,
   type SkillCategory,
   type SkillDetail,
@@ -20,7 +20,7 @@ import {
   type SkillRecord,
 } from '@shared/skill-catalog';
 import { LazyStyle } from '@/components/common/LazyStyle';
-import { getSkillDetail, getSkillFile, resolveSkillAssetUrl } from '../../api/skills';
+import { getSkillDetail, getSkillFile, resolveSkillAssetUrl, skillImageUrl } from '../../api/skills';
 import { PortalContainer } from '../../productRoot';
 import { homeTabToPath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
@@ -300,10 +300,7 @@ export function SkillsView() {
     }
   };
 
-  const detailTextFiles = useMemo(
-    () => (detailSkill ? detailSkill.files.filter((f) => isSkillTextFilePath(f.path)) : []),
-    [detailSkill],
-  );
+  const detailTextFiles = detailSkill?.files.filter(f => detailSkill.origin === 'community' || isSkillTextFilePath(f.path)) ?? [];
 
   const detailCoverSrc = detailSkill ? resolveSkillAssetUrl(detailSkill.coverUrl) : undefined;
   const community = detailSkill?.origin === 'community';
@@ -531,6 +528,7 @@ export function SkillsView() {
                       <span className="otv-skills-slash-quiet">{skill.slashCommand}</span>
                     )}
                   </div>
+                  {skill.updateState && <span className="otv-skills-state-quiet">{t.skillCatalog[skill.updateState]}</span>}
                   <p className="otv-skills-card-desc" title={summary}>
                     {summary}
                   </p>
@@ -589,6 +587,7 @@ export function SkillsView() {
                 </div>
 
                 <div className="otv-skills-guide" data-testid="skill-guide">
+                  {detailSkill.updateState && <p>{t.skillCatalog[detailSkill.updateState]}</p>}
                   {community && (
                     <section className="otv-skills-guide-section">
                       <h3 className="otv-skills-guide-heading">{t.skillCatalog.community} · {detailSkill.author?.name}</h3>
@@ -756,7 +755,9 @@ export function SkillsView() {
                       <div className="otv-skills-loading">
                         <RiLoader4Line size={18} className="otv-spin" aria-hidden="true" />
                       </div>
-                    ) : rawMode ? (
+                    ) : community && isSkillRasterImagePath(activeFilePath) ? (
+                      <img src={skillImageUrl(detailSkill.id, activeFilePath)} alt={activeFilePath} className="otv-skills-cover-img" />
+                    ) : rawMode || activeFilePath.endsWith('.svg') ? (
                       <pre className="otv-code-block otv-skill-source-pre" data-testid="skill-source-code">{activeFileContent}</pre>
                     ) : (
                       <SkillMarkdownView content={activeFileContent} filePath={activeFilePath} />
@@ -846,7 +847,7 @@ export function SkillsView() {
                           >
                             {isZh ? '安装到 Claude Code' : 'Install to Claude Code'}
                           </DropdownItem>
-                          <DropdownItem onClick={() => void handleToggleEnabled(detailSkill)}>
+                          <DropdownItem disabled={community && !isDetailInstalled} onClick={() => void handleToggleEnabled(detailSkill)}>
                             {detailSkill.enabled
                               ? isZh
                                 ? '停用此技能'
@@ -871,6 +872,7 @@ export function SkillsView() {
                       type="button"
                       variant="secondary"
                       size="lg"
+                      data-testid="skill-install"
                       loading={installingId === `${detailSkill.id}:agents`}
                       onClick={() => void handleInstallOne(detailSkill, 'agents')}
                     >

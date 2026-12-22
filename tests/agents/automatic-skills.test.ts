@@ -266,3 +266,31 @@ test('a malformed marker field cannot abort setup or authorize overwriting an ex
   await uninstallMcpHost({ ...options, host: 'codex' });
   assert.equal(await readFile(path.join(dir, 'SKILL.md'), 'utf8'), 'mine');
 });
+
+for (const scenario of ['edited', 'renamed', 'missing', 'linked']) {
+  test(`upgrade handles a managed skill with a ${scenario} file and keeps the host current`, async t => {
+    const { options, other, root } = await fixture(t);
+    const src = path.join(options.repoRoot, 'skills', 'another');
+    const dir = path.dirname(other);
+    await writeFile(path.join(src, 'old.md'), 'original');
+    await bootstrapDetectedMcpHosts(options);
+    await writeFile(path.join(src, 'SKILL.md'), 'updated');
+    if (scenario === 'edited') await writeFile(other, 'personal');
+    if (scenario === 'renamed') await fs.rename(path.join(src, 'old.md'), path.join(src, 'new.md'));
+    if (scenario === 'missing') await rm(other);
+    if (scenario === 'linked') await symlink(root, path.join(dir, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+    const next = { ...options, appVersion: '0.1.4' };
+    const result = await syncInstalledMcpHosts(next);
+    const preserved = scenario === 'edited' || scenario === 'linked';
+    assert.equal(result.skippedSkills.includes('another'), preserved);
+    assert.ok(result.updatedSkills.includes('opentv-director'));
+    assert.equal(await readFile(other, 'utf8'), scenario === 'edited' ? 'personal' : preserved ? 'bundled' : 'updated');
+    assert.equal((await inspectMcpHostStatuses(next)).hosts.codex.status, 'connected');
+    assert.deepEqual((await syncInstalledMcpHosts(next)).updatedSkills, []);
+    if (scenario === 'renamed') {
+      assert.ok(!existsSync(path.join(dir, 'old.md')));
+      assert.equal(await readFile(path.join(dir, 'new.md'), 'utf8'), 'original');
+      assert.ok((await syncInstalledMcpHosts({ ...next, appVersion: '0.1.5' })).updatedSkills.includes('another'));
+    }
+  });
+}

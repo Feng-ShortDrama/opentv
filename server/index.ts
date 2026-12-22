@@ -3267,9 +3267,9 @@ export async function createServer(
   api.get('/skills/:id/files', async (c) => {
     const id = c.req.param('id');
     const relPath = c.req.query('path') || 'SKILL.md';
-    const { file, bytes } = await skillStore.readSkillFileBytes(id, relPath);
+    const { skill, file, bytes } = await skillStore.readSkillFileBytes(id, relPath);
     const ext = path.extname(file.path).toLowerCase();
-    const isBinary = !ALLOWED_SKILL_TEXT_EXTENSIONS.has(ext);
+    const isBinary = !ALLOWED_SKILL_TEXT_EXTENSIONS.has(ext) && !(skill.origin === 'community' && ext === '.svg');
     return c.json({
       file,
       isBinary,

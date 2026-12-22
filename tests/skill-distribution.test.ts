@@ -1,5 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { hash } from '../server/agent-models/engine/io.ts';
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -106,4 +108,59 @@ test('packaging rejects an unexpected skill directory even when the auto-install
   await rm(path.join(dir, 'unexpected'), { recursive: true });
   await writeFile(path.join(dir, 'opentv-drama-adaptation', 'SKILL.md'), 'changed');
   await assert.rejects(checkSkillBundle(root), { code: 'ERR_ASSERTION' });
+});
+
+test('offline previews include every file and only a named install writes community content', async t => {
+  const { root, home, env } = await fixture(t);
+  await stageSkills(root);
+  const options = { homeDir: home, env, repoSkillsDir: path.join(root, 'skills') };
+  const store = new SkillStore(options);
+  const id = 'romance-reaction-pacing';
+  const preview = await store.getSkillDetail(id);
+  assert.equal(preview.origin, 'community');
+  assert.equal(preview.enabled, false);
+  for (const file of preview.files) {
+    assert.deepEqual((await store.readSkillFileBytes(id, file.path)).bytes,
+      await readFile(path.join(DEFAULT_SKILLS_DIR, id, file.path)));
+  }
+  const result = await store.installSkillsToHost();
+  assert.deepEqual(result.installedSkills.sort(), ids);
+  const dir = path.join(result.skillsDirectory, id);
+  await assert.rejects(readFile(path.join(dir, 'SKILL.md')), { code: 'ENOENT' });
+  await store.installSkillsToHost({ skillIds: [id] });
+  assert.equal((await store.getSkillDetail(id)).enabled, true);
+  const file = path.join(dir, 'SKILL.md');
+  assert.equal(await readFile(file, 'utf8'), preview.markdown);
+  const archive = path.join(root, 'community-skills.json');
+  const next = JSON.parse(await readFile(archive, 'utf8'));
+  const guide = next.skills[0].files.find((f: { path: string }) => f.path === 'SKILL.md');
+  const content = Buffer.from('new release');
+  guide.sha256 = hash(content);
+  guide.objectKey = 'objects/' + guide.sha256;
+  guide.bytes = content.length;
+  next.objects[guide.sha256] = content.toString('base64');
+  await writeFile(archive, JSON.stringify(next));
+  const upgraded = new SkillStore(options);
+  assert.equal((await upgraded.getSkillDetail(id)).updateState, 'available');
+  await upgraded.installSkillsToHost();
+  assert.equal(await readFile(file, 'utf8'), preview.markdown);
+  await upgraded.installSkillsToHost({ skillIds: [id] });
+  assert.equal(await readFile(file, 'utf8'), 'new release');
+  assert.equal((await upgraded.getSkillDetail(id)).updateState, undefined);
+  await writeFile(file, 'my edit');
+  await stageSkills(root);
+  assert.equal((await upgraded.getSkillDetail(id)).updateState, 'preserved');
+  await assert.rejects(upgraded.installSkillsToHost({ skillIds: [id] }), /Local changes preserved/);
+  assert.equal(await readFile(file, 'utf8'), 'my edit');
+});
+
+test('npm validation executes through a symlinked checkout and rejects an incomplete package', async t => {
+  const { root } = await fixture(t);
+  const alias = path.join(root, 'checkout');
+  await symlink(path.dirname(DEFAULT_SKILLS_DIR), alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const result = spawnSync(process.execPath, [path.join(alias, 'scripts/skill-distribution.ts'), '--check-npm'], {
+    input: '[{"files":[]}]', encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Unexpected skills in npm package/);
 });

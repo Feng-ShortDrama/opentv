@@ -1,3 +1,5 @@
+import { hasLocalChanges, inspectSkillTarget } from '../mcp/skill-target.ts';
+import { OPENTV_INSTALLER_OWNER } from '../mcp/hosts.ts';
 import { standaloneApiPrefix } from '../../shared/api-prefix.ts';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -37,4 +39,18 @@ export function skillRecord(
     resourceUri: buildSkillResourceUri(entry.resourceSlug),
     ...(coverUrl ? { coverUrl } : {}),
   };
+}
+
+export async function withUpdateState(skill: SkillRecord, targets: SkillInstallTargetInfo[]) {
+  for (const target of targets) {
+    if (!skill.installedHosts.includes(target.id)) continue;
+    const dir = path.join(target.skillsDirectory, skill.id);
+    const marker = await inspectSkillTarget(dir);
+    if (!marker || typeof marker === 'string' || marker.managedBy !== OPENTV_INSTALLER_OWNER) continue;
+    if (marker.files && Object.keys(marker.files).length === skill.files.length &&
+      skill.files.every(file => marker.files?.[path.normalize(file.path)] === file.sha256)) continue;
+    skill.updateState = await hasLocalChanges(dir, marker) ? 'preserved' : 'available';
+    if (skill.updateState === 'preserved') break;
+  }
+  return skill;
 }

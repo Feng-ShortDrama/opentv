@@ -152,6 +152,7 @@ export interface SkillRecord extends SkillCatalogEntry {
   origin: SkillOrigin;
   enabled: boolean;
   installedHosts: string[];
+  updateState?: 'available' | 'preserved';
   resourceUri: string;
   coverUrl?: string;
 }

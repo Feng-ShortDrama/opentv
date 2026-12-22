@@ -1,5 +1,6 @@
+import { readSkillMarker, skillFiles } from './skill-target.ts';
 import { existsSync } from 'node:fs';
-import { lstat, readdir, readFile, rmdir } from 'node:fs/promises';
+import { readdir, readFile, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { decode, hash, readBytes } from '../agent-models/engine/io.ts';
 import { Transaction, type Change } from '../agent-models/engine/transaction.ts';
@@ -47,23 +48,6 @@ export async function change(file: string, after: string | Buffer | null): Promi
 
 // Stage regular files individually so a late config/state failure can roll
 // back the launcher, skill contents and ownership markers together.
-export async function skillFiles(root: string): Promise<string[]> {
-  const info = await lstat(root).catch(error => {
-    if (error.code !== 'ENOENT') throw error;
-    return null;
-  });
-  if (!info) return [];
-  if (!info.isDirectory()) throw new Error('Expected a skill directory');
-  const files: string[] = [];
-  for (const entry of await readdir(root, { withFileTypes: true })) {
-    const file = path.join(root, entry.name);
-    if (entry.isDirectory()) files.push(...await skillFiles(file));
-    else if (entry.isFile()) files.push(file);
-    else throw new Error('Unsupported skill file');
-  }
-  return files;
-}
-
 export async function stageSkill(src: string, target: string, marker: object) {
   const changes: Change[] = [];
   const files: Record<string, string> = {};
@@ -72,6 +56,15 @@ export async function stageSkill(src: string, target: string, marker: object) {
     const bytes = await readFile(file);
     files[relative] = hash(bytes);
     changes.push(await change(path.join(target, relative), bytes));
+  }
+  const previous = await readSkillMarker(target);
+  if (previous?.files) {
+    for (const file of await skillFiles(target)) {
+      const name = path.relative(target, file);
+      if (name === 'opentv-install.json' || Object.hasOwn(files, name)) continue;
+      const removal = await change(file, null);
+      if (removal.before && previous.files[name] === hash(removal.before)) changes.push(removal);
+    }
   }
   changes.push(await change(path.join(target, 'opentv-install.json'), jsonText({ ...marker, files })));
   if (!existsSync(target)) {

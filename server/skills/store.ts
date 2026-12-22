@@ -1,4 +1,5 @@
-import { skillRecord } from './record.ts';
+import { hasLocalChanges, readSkillMarker } from '../mcp/skill-target.ts';
+import { skillRecord, withUpdateState } from './record.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { endpoints } from '../../shared/api-environment.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -850,7 +851,7 @@ export class SkillStore {
     });
 
     return {
-      skills: filtered,
+      skills: filter.enabledOnly ? filtered : await Promise.all(filtered.map(skill => withUpdateState(skill, this.getInstallTargets()))),
       categories: SKILL_CATEGORY_CATALOG,
       source: { ...bundle.source, generatedAt: bundle.manifest.generatedAt },
       hosts: this.includeCustom ? this.getInstallTargets() : [],
@@ -1073,7 +1074,7 @@ export class SkillStore {
     }
 
     return {
-      ...skill,
+      ...await withUpdateState(skill, this.getInstallTargets()),
       markdown: entryMarkdown,
       activeFilePath: filePath,
       fileContents: {
@@ -1090,6 +1091,9 @@ export class SkillStore {
         throw new SkillStoreError('SKILL_NOT_FOUND', `Skill not found: ${idOrSlug}`, 404);
       }
       const disabledIds = await this.readDisabledIds();
+      if (enabled && found.skill.origin === 'community' && !found.skill.installedHosts.length) {
+        throw new SkillStoreError('SKILL_NOT_INSTALLED', 'Install the community skill before enabling it.', 409);
+      }
       if (enabled) {
         disabledIds.delete(found.skill.id);
       } else {
@@ -1185,7 +1189,11 @@ export class SkillStore {
               );
             }
           } else {
-            const marker = await readJsonSafe<{ managedBy?: string }>(path.join(targetDir, 'opentv-install.json'));
+            const marker = await readSkillMarker(targetDir);
+            if (!force && marker?.managedBy === OPENTV_INSTALLER_OWNER && await hasLocalChanges(targetDir, marker)) {
+              if (!options.skillIds) continue;
+              throw new SkillStoreError('SKILL_OWNERSHIP_CONFLICT', 'Local changes preserved. Back them up before replacing this skill.', 409);
+            }
             if (marker?.managedBy !== OPENTV_INSTALLER_OWNER && !force) {
               throw new SkillStoreError(
                 'SKILL_OWNERSHIP_CONFLICT',

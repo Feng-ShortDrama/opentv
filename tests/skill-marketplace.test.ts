@@ -944,6 +944,23 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
         { timeout: 10_000 },
       );
 
+      const community = 'romance-reaction-pacing';
+      const installed = path.join(tmpRoot, 'user-home', '.agents', 'skills', community, 'SKILL.md');
+      const credit = /(?:社区投稿|Community) · YichengQiao/;
+      assert.match(await page.$eval(`[data-testid="skill-card-${community}"]`, el => el.textContent ?? ''), credit);
+      await page.click(`[data-testid="skill-detail-btn-${community}"]`);
+      await page.waitForSelector('[data-testid="skill-guide"]');
+      assert.match(await page.$eval('[data-testid="skill-guide"]', el => el.textContent ?? ''), credit);
+      await page.click('[data-testid="skill-source-details"] summary');
+      await page.click('[data-testid="skill-view-mode-raw"]');
+      const source = await page.$eval('[data-testid="skill-source-code"]', el => el.textContent);
+      assert.equal(source, await readFile(path.join(DEFAULT_SKILLS_DIR, community, 'SKILL.md'), 'utf8'));
+      assert.ok(!existsSync(installed));
+      await page.click('[data-testid="skill-install"]');
+      await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('[data-testid="skill-detail-use-btn"]')?.disabled);
+      assert.equal(await readFile(installed, 'utf8'), source);
+      await page.keyboard.press('Escape');
+
       // A successful HTTP response can still mean that the live refresh failed.
       await refreshFromMarket(page);
       await page.waitForFunction(() => /Showing bundled skills|已显示内置技能/.test(document.body.innerText), { timeout: 3000 });

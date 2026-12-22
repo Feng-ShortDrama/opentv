@@ -1,8 +1,8 @@
 import { realpathSync } from 'node:fs';
-import { lstat } from 'node:fs/promises';
+import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { decode, readBytes } from '../agent-models/engine/io.ts';
+import { decode, hash, readBytes } from '../agent-models/engine/io.ts';
 
 const skillMarker = z.object({
   files: z.record(z.string(), z.string()).optional(),
@@ -61,11 +61,48 @@ export async function automaticSkillTarget(
     return 'skip';
   }
   const marker = target === 'conflict' ? null : target;
-  if (marker?.managedBy === owner && marker.installHome === home && marker.origin !== 'hosted') return marker;
+  if (marker?.managedBy === owner && marker.installHome === home && marker.origin !== 'hosted' && marker.origin !== 'community') return marker;
   const name = path.basename(dir);
   if (!skipped.has(name) && marker?.origin !== 'hosted') {
     console.warn('[opentv-mcp] Skipping unmanaged skill:', name);
   }
   skipped.add(name);
   return 'skip';
+}
+
+export async function skillFiles(root: string): Promise<string[]> {
+  const info = await lstat(root).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (!info) return [];
+  if (!info.isDirectory()) throw new Error('Expected a skill directory');
+  const files: string[] = [];
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    const file = path.join(root, entry.name);
+    if (entry.isDirectory()) files.push(...await skillFiles(file));
+    else if (entry.isFile()) files.push(file);
+    else throw new Error('Unsupported skill file');
+  }
+  return files;
+}
+
+// Compare with the previous installation, since a release may rename or remove files.
+export async function hasLocalChanges(dir: string, marker: ManagedSkillMarker) {
+  if (!marker.files?.['SKILL.md']) return true;
+  try {
+    const expected = new Map(Object.entries(marker.files));
+    for (const file of await skillFiles(dir)) {
+      const relative = path.relative(dir, file);
+      if (relative === 'opentv-install.json') continue;
+      const bytes = await readBytes(file);
+      if (!bytes || expected.get(relative) !== hash(bytes)) return true;
+      expected.delete(relative);
+    }
+    expected.delete('SKILL.md');
+    return expected.size > 0;
+  } catch {
+    console.warn('[opentv-mcp] Preserving skill with unreadable or linked files:', path.basename(dir));
+    return true;
+  }
 }
