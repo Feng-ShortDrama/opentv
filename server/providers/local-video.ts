@@ -570,7 +570,7 @@ async function runComfyPromptAndDownload(opts: {
 
   // Cancellation needs the raw 404/405 status even for image jobs.
   const job = { baseUrl: opts.baseUrl, promptId, headers, signal: opts.signal, request: fetch };
-  let outputItems = await withComfyPromptCancellation(job, async () => {
+  let outputItems: ComfyHistoryOutputItem[] = await withComfyPromptCancellation(job, async () => {
     await opts.onProgress?.(`Queued local job ${promptId}...`);
 
     const deadline = Date.now() + 15 * 60_000;
