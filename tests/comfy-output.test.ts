@@ -105,6 +105,18 @@ it('keeps saved images in batch order and falls back to previews only when no sa
   assert.deepEqual(await names([files[0], ['missing.png', png, 'image/png', 404]]), ['small.png']);
 });
 
+it('never downloads a ComfyUI input as the result of an image edit', async t => {
+  const input: Candidate = ['reference.png', png, 'image/png', 200, 'input'];
+  const preview: Candidate = ['preview.png', png, 'image/png', 200, 'temp'];
+  let downloads = 0;
+  const view = () => { downloads++; };
+  await assert.rejects(generateLocalImage(await workflow(t, [input], view)), { code: 'LOCAL_OUTPUT_INVALID' });
+  assert.equal(downloads, 0);
+  const result = await generateLocalImage(await workflow(t, [input, preview], view));
+  assert.equal(downloads, 1);
+  assert.equal(new URL(result.outputs[0].sourceUrl!).searchParams.get('filename'), 'preview.png');
+});
+
 it('preserves legacy image and video formats without specific MIME headers', async t => {
   const formats = [
     ['a.jpg', 'image/jpeg'], ['b.jpeg', 'image/jpeg'], ['c.webp', 'image/webp'], ['d.gif', 'image/gif'],

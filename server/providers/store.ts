@@ -116,7 +116,7 @@ import type { FrameReviewRequest } from '../remake/keyframe-review.ts';
 import { READER } from '../remake/episode-video.ts';
 import type { TakeReviewer } from '../remake/take-observer.ts';
 import { estimateTextToMediaUsd } from './media-estimate.ts';
-import { matchMedia, mediaRequest, missingMediaModel, usesCompatibleVideo, videoBindingError, type MediaRequest } from './media-model.ts';
+import { implicitVideoModel, matchMedia, mediaRequest, missingMediaModel, requestedVideoEdit, usesCompatibleVideo, videoBindingError, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
 import type { VideoOrderUpdate } from './media-recovery.ts';
@@ -1727,8 +1727,7 @@ export class ProviderService {
       if (conflict || !model || !provider) throw new ModelUnavailableError(rawId, reason);
       if (!isModelAvailable(model)) {
         const error = buildUnavailableModelError(model);
-        if (provider.kind === 'openai-compatible' && fallbackModality === 'video' &&
-            (context?.videoEditInputs || canonicalizeVideoMode(context?.nodeMode ?? context?.mode) === 'video-to-video')) {
+        if (provider.kind === 'openai-compatible' && fallbackModality === 'video' && requestedVideoEdit(context, model.supportedModes)) {
           throw new NodeValidationError(error.message);
         }
         throw error;
@@ -2912,6 +2911,7 @@ export class ProviderService {
       const res = await generateLocalImage(local);
       const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
       return {
+        imageEdited: Boolean(local.referenceImages?.length),
         modelId: model.id,
         providerId: provider.id,
         predictionId: res.predictionId,
@@ -2940,7 +2940,7 @@ export class ProviderService {
     req.signal?.throwIfAborted();
     const { model, provider } = await this.resolveModel(req.model, 'video', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
-      mode: req.mode,
+      mode: req.mode, nodeMode: req.nodeMode ?? req.mode ?? '', videoEditInputs: req.videoEditInputs,
       hasFirstFrame: Boolean(req.image),
       hasLastFrame: Boolean(req.lastImage),
       hasReferenceImages: Boolean(req.referenceImages?.length),
@@ -3340,6 +3340,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
   return {
     checksDispatch: true,
     preflightSyncVideo: preflightSyncVideo.bind(null, service),
+    implicitVideoModel: implicitVideoModel.bind(null, service, buildUnavailableModelError),
     usesCompatibleVideo: (node: CanvasNode) => usesCompatibleVideo(service, node),
     withWorkflowAccount: <T>(run: () => Promise<T>) => service.withWorkflowAccount(undefined, run),
     listModels: service.listModels.bind(service),
@@ -3681,7 +3682,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           : undefined,
         model: input.model,
         mode: input.mode,
-        nodeMode: input.nodeMode,
+        nodeMode: input.nodeMode, editReplacement: input.editReplacement,
         providerId: input.providerId,
         prompt: input.prompt,
         frameIssue: input.frameIssue,

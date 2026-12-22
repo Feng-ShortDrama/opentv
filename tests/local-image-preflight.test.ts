@@ -130,6 +130,24 @@ for (const engine of ['comfyui', 'freevideo']) {
   });
 }
 
+test('optional character references cannot hide missing or gapped edit slots', async t => {
+  const { validate, env } = await fixture(t, { notes: 'engine=comfyui' });
+  const locked = { hasReferenceImages: false, imagePaths: [], consistencyImagePaths: ['a.png', 'b.png', 'c.png'] };
+  const probe = t.mock.method(globalThis, 'fetch', async () => Response.json({ ready: true, MiniMaxH3ImageGenerate: {} }));
+  for (const slots of [[], [2], [1, 3]]) {
+    env.OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW = JSON.stringify({
+      1: { class_type: 'Edit', inputs: { text: '{{PROMPT}}', images: slots.map(n => '{{REF_IMAGE_' + n + '}}') } },
+    });
+    await assert.rejects(validate([image('locked', model)], undefined, new Map([['locked', locked]]), true), error => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW.*REF_IMAGE_1/);
+      assert.deepEqual(operationFailure(error), { status: 400, code: 'node_validation_error' });
+      return true;
+    });
+  }
+  assert.equal(probe.mock.callCount(), 0);
+});
+
 test('batch preflight validates the slot count for each edit before running upstream nodes', async t => {
   const { validate, env } = await fixture(t, { notes: 'engine=comfyui' });
   env.OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW = JSON.stringify({

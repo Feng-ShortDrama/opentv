@@ -18,11 +18,15 @@ async function fixture(t: TestContext) {
   await mkdir(path.dirname(config), { recursive: true });
   await writeFile(config, '# keep\n');
   await mkdir(agents, { recursive: true });
-  for (const name of ['opentv-director', 'another']) {
+  const skillsToInstall = ['opentv-director', 'another'];
+  for (const name of skillsToInstall) {
     const dir = path.join(repoRoot, 'skills', name);
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, 'SKILL.md'), 'bundled');
   }
+  await writeFile(path.join(repoRoot, 'skills', 'catalog.json'), JSON.stringify({
+    skills: skillsToInstall.map(id => ({ id, author: { official: true } })),
+  }));
   const options = { home, env, repoRoot, applicationsDirs: [], isExecutable: () => false, appVersion: '0.1.2' };
   const other = path.join(agents, 'another', 'SKILL.md');
   const addAlias = async () => {

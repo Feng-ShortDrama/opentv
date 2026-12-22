@@ -319,10 +319,13 @@ test('custom edits only upload optional character images when the whole set fits
     baseUrl: options.baseUrl, notes: options.notes });
   const request = { providerId, model: options.model, prompt: 'Rain', consistencyImagePaths: [character] };
   const direct = makeValidPng(255, 0, 0);
-  await service.generateImage({ ...request, consistencyImagePaths: [character, join(root, 'unused.png')] });
+  const fallback = await service.generateImage({ ...request, consistencyImagePaths: [character, join(root, 'unused.png')] });
+  assert.equal(fallback.imageEdited, false);
   assert.deepEqual(uploads, []);
-  await service.generateImage({ ...request, referenceImages: [direct] });
-  await service.generateImage(request);
+  const edit = await service.generateImage({ ...request, referenceImages: [direct] });
+  const locked = await service.generateImage(request);
+  assert.equal(edit.imageEdited, true);
+  assert.equal(locked.imageEdited, true);
   assert.deepEqual(uploads, [direct, VALID_PNG_BUFFER]);
   assert.deepEqual(prompts.map(p => (p as Record<string, { class_type: string }>)['1'].class_type),
     [graph['1'].class_type, 'Edit', 'Edit']);

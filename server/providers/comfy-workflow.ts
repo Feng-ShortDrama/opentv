@@ -70,14 +70,18 @@ export async function prepareComfyImageWorkflow(
     for (const node of Object.values(graph)) collectInputs(node.inputs, names);
     if (!names.has('PROMPT')) throw new NodeValidationError(`${setting} needs a {{PROMPT}} input.`);
     const slots = [...names].filter(name => name.startsWith('REF_IMAGE_'));
-    // Keep direct inputs in canvas order. Character references are an optional group.
+    if (!referenceCount && slots.length) throw new NodeValidationError(`Use {{REF_IMAGE_1}} only in the image edit workflow. Check ${setting}.`);
+    const hasGap = slots.some((_, i) => !names.has('REF_IMAGE_' + (i + 1)));
+    if (referenceCount && (!slots.length || hasGap)) {
+      throw new NodeValidationError(`${setting} needs image slots numbered from {{REF_IMAGE_1}} without gaps.`);
+    }
+    // Only a valid edit graph may fall back when the optional character images do not fit.
     if (optionalCount && slots.length !== referenceCount) {
       referenceCount = directCount;
       if (!referenceCount) return prepareComfyImageWorkflow(textSpec, editSpec, 0, 0);
     }
-    if (!referenceCount && slots.length) throw new NodeValidationError(`Use {{REF_IMAGE_1}} only in the image edit workflow. Check ${setting}.`);
-    if (slots.length !== referenceCount || slots.some((_, i) => !names.has('REF_IMAGE_' + (i + 1)))) {
-      throw new NodeValidationError(`${setting} must have one slot per image, numbered from {{REF_IMAGE_1}} without gaps. Expected ${referenceCount}, found ${slots.length}.`);
+    if (slots.length !== referenceCount) {
+      throw new NodeValidationError(`${setting} must have one slot per image starting at {{REF_IMAGE_1}}. Expected ${referenceCount}, found ${slots.length}.`);
     }
   } else if (referenceCount > 1) {
     throw new NodeValidationError(`For multiple references, set ${setting} with slots {{REF_IMAGE_1}}, {{REF_IMAGE_2}} and so on.`);

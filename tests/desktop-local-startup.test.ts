@@ -266,7 +266,17 @@ test('quick account resolution never flashes a read-only message for an implicit
   });
   const page = await browser.newPage();
   await page.setRequestInterception(true);
-  page.on('request', req => new URL(req.url()).origin === url ? req.continue() : req.abort());
+  const workspace = Promise.withResolvers<void>();
+  let requested = false;
+  page.on('request', async req => {
+    const { origin, pathname } = new URL(req.url());
+    if (origin !== url) return req.abort();
+    if (pathname.startsWith('/assets/WorkspaceLayout-') && pathname.endsWith('.js')) {
+      requested = true;
+      await workspace.promise;
+    }
+    return req.continue();
+  });
   await page.evaluateOnNewDocument(() => {
     // Keep the 300 ms notice clock independent of lazy chunk loading and the PAC round trip.
     const schedule = window.setTimeout.bind(window);
@@ -286,7 +296,13 @@ test('quick account resolution never flashes a read-only message for an implicit
       if (document.querySelector('[data-testid="canvas-draft-checking"]')) document.body.dataset.flashed = 'yes';
     }).observe(document, { childList: true, subtree: true });
   });
-  await page.goto(url + '/?projectId=' + project.id + '&canvasId=' + canvas.id, { waitUntil: 'domcontentloaded' });
+  try {
+    await page.goto(url + '/?projectId=' + project.id + '&canvasId=' + canvas.id, { waitUntil: 'domcontentloaded' });
+    await t.waitFor(() => assert.ok(requested), { timeout: 15_000 });
+    assert.equal(await page.evaluate(() => Reflect.get(window, 'noticeTimers').size), 0);
+  } finally {
+    workspace.resolve();
+  }
   await page.waitForSelector('.otv-workspace[inert]');
   await page.waitForFunction(() => Reflect.get(window, 'noticeTimers').size > 0);
   gate.resolve();

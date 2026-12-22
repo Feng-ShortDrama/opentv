@@ -1,4 +1,4 @@
-import { matchOpenDesignModel } from './model-capabilities.ts';
+import { canonicalizeVideoMode, matchOpenDesignModel } from './model-capabilities.ts';
 import { compatibleVideoProtocol, runwayFrameCapabilities } from './compatible-provider.ts';
 import type { CanvasNode, ModelDescriptor, ProviderConfig } from './types.ts';
 
@@ -33,6 +33,13 @@ export function matchMedia(models: readonly ModelDescriptor[], modality: string,
     }
   }
   return { entry, model: entry?.id ?? model, providerId: entry?.providerId ?? providerId, conflict: false };
+}
+
+export function isCompatibleVideoEdit(data: Pick<CanvasNode['data'], 'mode'>, model?: ModelDescriptor, hasVideo = false) {
+  if (model?.compatible?.protocol !== 'openai-videos' || model.available === false ||
+      !model.supportedModes?.includes('video-to-video') || model.capabilities?.maxInputVideos !== 1) return false;
+  if (data.mode?.trim()) return canonicalizeVideoMode(data.mode) === 'video-to-video';
+  return model.supportedModes.length === 1 || hasVideo;
 }
 
 export function compatibleVideoModel(models: readonly ModelDescriptor[] | undefined, raw?: string, providerId?: string) {

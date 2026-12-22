@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "namespace": "opentv-skills",
-  "catalogVersion": "3a1c2e4d181e43fd",
-  "generatedAt": "2026-12-17T13:23:55.182Z",
+  "catalogVersion": "3d55437986090521",
+  "generatedAt": "2026-12-20T07:27:36.980Z",
   "hostedBaseUrl": "https://releases.open-design.ai/open-tv/skills",
   "categories": [
     {
@@ -1128,6 +1128,81 @@
           "sha256": "cb07ef61e8d2c45855fdde16d21ea7c05c64692dbc5721d913738cfe124e3921",
           "mediaType": "image/webp",
           "objectKey": "objects/cb07ef61e8d2c45855fdde16d21ea7c05c64692dbc5721d913738cfe124e3921"
+        }
+      ],
+      "coverImage": "assets/cover.webp"
+    },
+    {
+      "id": "romance-reaction-pacing",
+      "resourceSlug": "romance-reaction-pacing",
+      "slashCommand": "/romance-pacing",
+      "version": "1.0.0",
+      "category": "short-drama",
+      "mediaType": "text",
+      "executionBoundary": "plan-only",
+      "triggersGenerationCost": false,
+      "estimatedCostHint": "$0.00 (纯文本分镜)",
+      "titleZh": "韩剧式爱情戏情感节奏",
+      "titleEn": "K-Drama Romance Pacing",
+      "summaryZh": "把重逢或欲言又止的告白拆成竖屏分镜，用视线、暖光和对白后的停顿留出反应时间。",
+      "summaryEn": "Plan a vertical romance scene around the listener’s reaction with timed cuts, eyelines, warm light and silence.",
+      "applicableScenariosZh": [
+        "让重逢时的旧物带出两人的过往",
+        "在告白说出口之前切到听者，留出回应的时间"
+      ],
+      "applicableScenariosEn": [
+        "Reveal a shared memory through a familiar object at a reunion",
+        "Cut to the listener before a confession ends and give the response room to play out"
+      ],
+      "requiredInputsZh": [
+        "一段场景或剧本，注明人物关系和必须保留的结局"
+      ],
+      "requiredInputsEn": [
+        "A scene or script with the relationship and intended ending"
+      ],
+      "expectedDeliverablesZh": [
+        "情感转折、带时间码的分镜和声音提示、连续性检查及一个备选收尾动作"
+      ],
+      "expectedDeliverablesEn": [
+        "A turning point, timed shot and sound cues, a continuity check and an alternate final gesture"
+      ],
+      "starterPromptZh": "请把下面这场戏拆成 15 秒的韩剧式竖屏分镜，保留原对白和结局，标出听者的反应和停顿。",
+      "starterPromptEn": "Plan this scene as a 15-second vertical K-drama. Time the listener’s reaction and pauses while preserving the dialogue and ending.",
+      "mcpTools": [],
+      "recommendedModels": [
+        "deepseek-ai/deepseek-v4.1-flash",
+        "xiaomi/mimo-v2.6-pro"
+      ],
+      "aspectRatios": [
+        "9:16"
+      ],
+      "tags": [
+        "韩剧",
+        "爱情短剧",
+        "反应镜头",
+        "K-drama",
+        "Romance"
+      ],
+      "author": {
+        "name": "OpenTV Community",
+        "official": false
+      },
+      "featured": false,
+      "entryFile": "SKILL.md",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "bytes": 3748,
+          "sha256": "d2480aa7c42bc8a3bc79942ce76e69b80ca6c4cf47701b801498b3b24b1ee599",
+          "mediaType": "text/markdown; charset=utf-8",
+          "objectKey": "objects/d2480aa7c42bc8a3bc79942ce76e69b80ca6c4cf47701b801498b3b24b1ee599"
+        },
+        {
+          "path": "assets/cover.webp",
+          "bytes": 79000,
+          "sha256": "54c44e445dbf28f3ef3490e17d16ba0a1473a64e638cb14549af7136482e61a3",
+          "mediaType": "image/webp",
+          "objectKey": "objects/54c44e445dbf28f3ef3490e17d16ba0a1473a64e638cb14549af7136482e61a3"
         }
       ],
       "coverImage": "assets/cover.webp"
