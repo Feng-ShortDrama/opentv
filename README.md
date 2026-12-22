@@ -36,6 +36,7 @@
 - 🎬 **210+ One-Click Remixable Short Drama Workflows.** Start from 210+ built-in short drama, motion comic, lip-sync ad, and A/B templates — swap cast, art style, voices, and languages in minutes.
 - 🌍 **Make One Short Drama, Monetize Globally:** 🎨 Create → 🗣️ Localize → 💰 Distribute. Produce at 1/10 cost with **MiniMax H3**, **HappyWan**, **MAGI-2**, and **Nano Banana 3**, then spin one master storyboard into EN/JA/KO/ES dubs, lip-sync & SRT — monetizing simultaneously across **ReelShort, DramaBox, PineDrama, BUMP, Vigloo, Hongguo, TikTok & Instagram Reels**.
 - 💻 **Local-First & Uncapped Concurrency.** Plain local folders + native Electron desktop app. Run **100% login-free with BYOK** (`631+` models), or sign in with **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)** for unified access to frontier LLMs and multimodal models.
+- 🎥 **[Seedance 2.6 is live on OpenTV · Up to 85.7% off on desktop](https://open-design.ai/pricing/?utm_source=github&utm_medium=referral&utm_campaign=seedance_26_launch&utm_content=readme_opentv_multimodal_en)** — Monthly and annual Pro, Max and Ultra plans include 7 days of Seedance 2.6 at half price. On OpenTV’s annual Ultra plan ($200/month for the first year), using all your multimodal credits during the offer can reduce the cost of 720p video by up to 85.7% compared with the official rate. [Web offers · Up to 60% off annual plans · DeepSeek with Go for $8 in your first month](https://open-design.ai/pricing/?utm_source=github&utm_medium=referral&utm_campaign=seedance_26_launch&utm_content=readme_opentv_multimodal_plans_en)
 
 <a id="workspace"></a>
 
@@ -309,6 +310,44 @@ Read assets/scripts/, cast distinct character voices, generate panels with gpt-i
 </details>
 
 > OpenTV charges zero software subscription fees. Add your own keys under **Settings → Providers** (AtlasCloud, Fal, WaveSpeed, OpenRouter, OpenAI-compatible) or sign in to **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)**.
+
+For **OpenAI-compatible video**, enter the endpoint’s API base URL (including `/v1` if required) and key, then refresh the model list. Select a model on a video node. The endpoint must declare `type: "video"` or `modality: "video"` in `GET /models`, or you can supply an explicit model override. OpenTV submits `POST /videos`, polls `GET /videos/{id}` and downloads the MP4 from `GET /videos/{id}/content`.
+
+An ID alone can help group a model in the picker. It cannot establish support for the Videos API. Settings has no model-type selector. To override the type, include `customModels` in the provider configuration sent to `POST /api/providers`. Use the exact ID returned by the server, set `modality` to `"video"`, and keep any existing custom entries. For example, the following is a fragment of the provider payload:
+
+```json
+{
+  "customModels": [
+    {
+      "id": "my-video-id",
+      "name": "My Video",
+      "displayName": "My Video",
+      "modality": "video",
+      "categories": ["TEXT-TO-VIDEO"],
+      "supportedModes": ["text-to-video"]
+    }
+  ]
+}
+```
+
+When a model advertises `capabilities.first_frame` or `capabilities.input_reference`, choose **First Frame** and connect one first frame. OpenTV sends it as `input_reference`. For models declaring `reference_images`, a positive `max_reference_images` or the `reference-to-video` mode, choose **Reference** to guide a clip with ordered images. A general `max_input_images` limit alone does not enable this mode. This mode uses the optional `reference_images` extension. Each local JPEG, PNG or WebP is sent as a separate multipart field.
+
+For **Video Edit**, the gateway must advertise `type: "video-to-video"` or include `"video-to-video"` in a video model’s `supported_modes` (or your manual `supportedModes` override). Connect one local MP4 up to 256 MiB. If the node has no mode, OpenTV selects **Video Edit** for an edit-only model or a model that declares editing and has a source video. An explicit mode takes precedence. A model name alone cannot select the edit route. If you replace the clip while an edit is pending, you can check the original order or confirm one new order. Both may incur charges. OpenTV submits `model`, `prompt` and the source file as `video` to `POST /videos/edits`. The source determines the timing and dimensions. Polling and download use the same routes as generation.
+
+Connect style images directly to the edit node. On OpenAI-compatible video edits, consistency locks contribute prompt text only. OpenDesign account and AtlasCloud edits keep their existing character references. Style images require the gateway extension `capabilities.edit_reference_images: true`. OpenTV sends them in order as repeated `reference_images` fields, up to `max_input_images` (one by default). A gateway that accepts images for generation alone cannot receive styles on edits. Native Ark requires a hosted source URL or provider asset ID, so local MP4 editing stays unavailable there.
+
+An explicit `capabilities.protocol` must match the channel. Use `openai-videos` for the generic contract. Seedance and Agnes IDs on relays need that explicit declaration to opt in. Native Ark uses `ark-video` with Seedance IDs. Official Agnes hosts use `agnes-video` and poll `/agnesapi` by `video_id`. These protocols never substitute for each other. Video requires a key even if the same channel serves text or images without one.
+
+For **first and last frames** on [Runway](https://docs.dev.runwayml.com/api), use `https://api.dev.runwayml.com/v1` and your Runway key. Add `veo3.1` or `veo3.1_fast` through the custom model override above with `modality: "video"`, `supportedModes: ["first-last-frame"]` and `categories: ["FIRST-LAST-FRAME"]`. Connect the first and last frame ports explicitly and select 4, 6 or 8 seconds, 720p or 1080p, and 16:9 or 9:16. OpenTV sends the two images to Runway as ordered `promptImage` positions on `POST /image_to_video`, requests silent video and polls `GET /tasks/{id}`. Each encoded local frame must fit in a 5 MiB data URI. Runway may charge your account. Generic `/videos` endpoints cannot use two references as a frame pair.
+
+Within a running server, retries with the same endpoint, account, idempotency key and payload reuse the accepted job ID. If submission was interrupted before an ID arrived, check the provider’s orders before creating a new job. Transient status lookup failures retry the same accepted job. The server does not automatically resubmit or switch providers. At 10,000 retained keys, new keyed orders are blocked to preserve existing receipts and unresolved submissions.
+
+For **Agnes text-to-video**, add an OpenAI-compatible provider with the base URL for your key
+([China](https://agnes-ai.cn/zh-Hans/docs/agnes-video-25) `https://api.agnes-ai.cn/v1` or
+[international](https://agnes-ai.com/en/docs/agnes-video-25) `https://apihub.agnes-ai.com/v1`).
+Save and sync models, then select an available `agnes-video-2.5`, `agnes-video-2.5-flash` or
+`agnes-video-3.0-preview` on a video node. Flash uses 720p. For Preview, use 1080p, 16:9 and
+5 seconds. Local frames and references are unsupported. Generation may incur provider charges.
 
 ### 3. Automated Production Loop
 

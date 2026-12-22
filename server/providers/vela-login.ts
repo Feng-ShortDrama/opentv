@@ -1,12 +1,56 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { execFileSync, type ChildProcess } from 'node:child_process';
-import { AUTH_STAGES, type AuthStage, type LoginError } from '../../shared/account-login.ts';
+import { AUTH_STAGES, type AuthStage, type LoginDiagnostics, type LoginError } from '../../shared/account-login.ts';
+import type { OpenTvHookId } from '../../shared/tracking-config.ts';
 import { createLinkCatalog } from './link.ts';
 
-// Vela 0.1.14 emits these frames alongside human-readable output. Never retain
+export interface AccountLoginAttribution {
+  readonly hookId?: string;
+  readonly entryId?: string;
+  readonly entryOccurredAt?: string;
+}
+
+export interface AccountLoginFinishRecord {
+  readonly outcome: 'success' | 'failure' | 'cancelled' | 'timeout';
+  readonly diagnostics?: LoginDiagnostics;
+  readonly authStage?: AuthStage;
+  readonly exitCode?: number;
+  readonly hookId: OpenTvHookId;
+  readonly entryId: string;
+  readonly entryOccurredAt: string;
+  readonly durationMs: number;
+  readonly error?: unknown;
+}
+
+// Vela 0.1.15 emits these frames alongside human-readable output. Never retain
 // the original line, user code, or any unknown field in the result.
 export class VelaLoginProgress {
   stage?: AuthStage;
   browserFailed = false;
+  private createFailed = false;
+  private browserOpened = false;
+  private networkPhase?: LoginDiagnostics['auth_network_phase'];
+  private networkReason?: LoginDiagnostics['auth_network_reason'];
+
+  diagnostics(source: LoginDiagnostics['auth_stop_source'], urlReady: boolean, error?: LoginError): LoginDiagnostics {
+    return {
+      auth_stop_source: source,
+      auth_url_ready: urlReady,
+      auth_browser_result: this.browserFailed ? 'failed' : this.browserOpened ? 'success' : 'unknown',
+      ...(error === 'network_error' ? {
+        auth_network_phase: this.networkPhase,
+        auth_network_reason: this.networkReason,
+      } : {}),
+    };
+  }
+
+  terminalError(loginError: LoginError, source: LoginDiagnostics['auth_stop_source']) {
+    return {
+      loginError,
+      ...(source === 'connector' && this.createFailed ? { loginCreateFailed: true } : {}),
+    };
+  }
+
   failure?: LoginError;
   private legacyFailure?: LoginError;
 
@@ -19,6 +63,12 @@ export class VelaLoginProgress {
         if (frame?.schema_version !== 1 || frame.auth_attempt_id !== attemptId ||
             !AUTH_STAGES.includes(frame.stage) || !['started', 'success', 'failed'].includes(frame.result)) return;
         this.stage = frame.stage;
+        this.createFailed = frame.stage === 'device_auth_create_result' && frame.result === 'failed';
+        if (frame.stage === 'browser_open_result' && frame.result === 'success') this.browserOpened = true;
+        if (frame.result === 'failed' && frame.error_kind === 'network_error') {
+          if (frame.stage === 'device_auth_create_result') this.networkPhase = 'create';
+          if (frame.stage === 'device_authorization_result') this.networkPhase = 'poll';
+        }
         if (frame.result !== 'failed') return;
         switch (frame.error_kind) {
           case 'browser_open_error': this.browserFailed = true; break; // Polling continues.
@@ -45,6 +95,14 @@ export class VelaLoginProgress {
       this.browserFailed = true;
     } else if (/start device authorization:|poll device authorization token:|connection refused|no such host|network is unreachable/i.test(line)) {
       this.legacyFailure = 'network_error';
+      if (/start device authorization:/i.test(line)) this.networkPhase ??= 'create';
+      if (/poll device authorization token:/i.test(line)) this.networkPhase ??= 'poll';
+      if (/no such host|ENOTFOUND|EAI_AGAIN/i.test(line)) this.networkReason = 'dns';
+      else if (/connection refused|ECONNREFUSED/i.test(line)) this.networkReason = 'refused';
+      else if (/network is unreachable|ENETUNREACH/i.test(line)) this.networkReason = 'unreachable';
+      else if (/deadline exceeded|timed out|timeout/i.test(line)) this.networkReason = 'timeout';
+      else if (/x509:|tls:/i.test(line)) this.networkReason = 'tls';
+      else if (/connection reset|ECONNRESET/i.test(line)) this.networkReason = 'reset';
     }
   }
 
@@ -58,6 +116,7 @@ export class VelaLoginProgress {
 }
 
 export interface PendingLoginState {
+  readonly expiresAt: number;
   id: string;
   cleanup: Promise<void>;
   readonly exited: boolean;
@@ -65,8 +124,13 @@ export interface PendingLoginState {
   onVerified?: (tokenHash: string | undefined) => void;
   progress: VelaLoginProgress;
   authUrl?: string;
-  error?: LoginError;
-  stop: (reason: LoginError) => void;
+  error?: ReturnType<VelaLoginProgress['terminalError']>;
+  stop: (reason: LoginError, source?: LoginDiagnostics['auth_stop_source']) => void;
+}
+
+// A suspended machine can advance wall time without firing the Node timer.
+export function expireLogin(login: PendingLoginState | null) {
+  if (login && Date.now() >= login.expiresAt) login.stop('timeout', 'login_deadline');
 }
 
 export function loginFields(login: PendingLoginState) {
@@ -150,4 +214,17 @@ export function readLoginOutput(
     for (const line of lines) readLine(line.trim());
   });
   stream.on('end', () => readLine(tail.trim()));
+}
+
+export async function waitForLoginUrl(ready: Promise<void>): Promise<void> {
+  // Wait briefly (up to 2.5s) to capture the browser authorization URL before returning non-blocking.
+  const waitAbort = new AbortController();
+  try {
+    await Promise.race([
+      ready,
+      delay(2_500, undefined, { signal: waitAbort.signal }),
+    ]);
+  } finally {
+    waitAbort.abort();
+  }
 }

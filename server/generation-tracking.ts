@@ -1,12 +1,24 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { resolveTrackingBillingRoute, toTrackingWorkId } from '../shared/tracking-config.ts';
 import type { OpenTvTracker } from './tracking.ts';
-import type { GenerationFinished } from './tracking-inputs.ts';
+import { platformTaskCode } from './failure-diagnostics.ts';
+import type { GenerationFinished, GenerationStage } from './tracking-inputs.ts';
 
-type Start = Pick<GenerationFinished, 'workId' | 'chatId' | 'turnId' | 'nodeType' | 'caller' | 'runScope' | 'ctx'>;
-type Result = Pick<GenerationFinished, 'model' | 'modelProvider' | 'attemptNo' | 'estimatedCostUsd' | 'outcome' | 'error'>;
-type Stage = 'prepare' | 'queue' | 'submit' | 'generate' | 'save';
+type Start = Pick<GenerationFinished, 'workId' | 'chatId' | 'turnId' | 'nodeType' | 'caller' | 'runScope' | 'ctx'> & { canvasId?: string; nodeId?: string; scultaAction?: 'build' | 'render' };
+type Result = Pick<GenerationFinished, 'requestedCount' | 'succeededCount' | 'model' | 'modelProvider' | 'attemptNo' | 'estimatedCostUsd' | 'outcome' | 'error'>;
+type Step = NonNullable<GenerationFinished['failureStage']>;
+
+// Concurrent reference uploads may be reading and uploading at the same time.
+export async function generationStep<T>(step: Step, work: () => Promise<T>) {
+  const trace = currentGeneration();
+  try {
+    return await work();
+  } catch (error) {
+    trace?.failedStep(error, step);
+    throw error;
+  }
+}
 
 // Scope provider observations to one attempt, including concurrent workflow siblings.
 // Never attach the trace to a job, provider payload, saved take or SSE event.
@@ -18,13 +30,18 @@ export class GenerationTrace {
   private readonly tracker?: OpenTvTracker;
   private input?: Start;
   private finished = false;
-  private stage: Stage = 'prepare';
+  private videoFrames?: GenerationFinished['videoFrames'];
+  private upstreamErrorCode?: string;
+  private step?: Step;
+  private readonly errors = new WeakMap<object, Step>();
+  private stage: GenerationStage = 'prepare';
   private last = performance.now();
   private readonly elapsed = { prepare: 0, queue: 0, submit: 0, generate: 0, save: 0 };
   private taskId?: string;
   private status = 0;
   private requeues = 0;
   private provider?: string;
+  localEngine?: GenerationFinished['localEngine'];
   private providerKind?: string;
   private model?: string;
   private actualCost?: number;
@@ -41,6 +58,9 @@ export class GenerationTrace {
     return active.run(this, callback);
   }
 
+  failureDetails(failedNodeType: string) {
+    return { failedNodeType, failureStage: this.stage, failedGenerationId: this.started ? this.id : undefined };
+  }
   get started() { return this.input !== undefined; }
 
   start(input: Start) {
@@ -56,7 +76,21 @@ export class GenerationTrace {
     }, input.ctx);
   }
 
-  move(stage: Stage) {
+  frames(first: boolean, last: boolean) {
+    this.videoFrames = { first, last };
+  }
+
+  failedStep(error: unknown, step: Step) {
+    if (error instanceof Error && !this.errors.has(error)) this.errors.set(error, step);
+  }
+
+  taskFailed(code: unknown) {
+    this.upstreamErrorCode = platformTaskCode(code);
+  }
+
+  move(stage: GenerationStage, step: Step = stage) {
+    if (this.finished) return;
+    this.step = step;
     const now = performance.now();
     this.elapsed[this.stage] += now - this.last;
     this.stage = stage;
@@ -81,7 +115,7 @@ export class GenerationTrace {
   accepted(taskId: string) {
     // Only the platform task endpoint supplies this identifier. Never use a URL or BYOK prediction ID.
     this.taskId = typeof taskId === 'string' && /^[a-zA-Z0-9_-]{1,120}$/.test(taskId) ? taskId : undefined;
-    this.move('generate');
+    this.move('generate', 'poll');
   }
 
   recordCharge(cost?: number) {
@@ -109,7 +143,7 @@ export class GenerationTrace {
   finish(result: Result) {
     if (!this.input || !this.tracker || this.finished) return;
     this.finished = true;
-    this.move('save');
+    this.elapsed[this.stage] += performance.now() - this.last;
     const { prepare, queue, submit, generate, save } = this.elapsed;
     const stages = [prepare, queue, submit, generate, save].map(Math.round);
     const model = this.model || result.model;
@@ -123,8 +157,14 @@ export class GenerationTrace {
     // A catalog miss also returns 0. Only count zero for known free/local work or an explicit charge.
     const unpriced = cost === 0 && model && this.actualCost === undefined &&
       billingRoute !== 'local' && !model.startsWith('local:');
+    const { canvasId, nodeId, ...input } = this.input;
+    const nodeDigest = nodeId && canvasId
+      ? createHash('sha256').update(JSON.stringify([input.workId, canvasId, nodeId])).digest('hex') : undefined;
     this.tracker.trackGenerationFinished({
-      ...this.input, ...result, model, modelProvider, providerKind: this.providerKind, generationId: this.id,
+      ...input, ...result, nodeDigest, videoFrames: this.videoFrames, upstreamErrorCode: this.upstreamErrorCode,
+      failureStage: (result.error instanceof Error && this.errors.get(result.error)) || this.step || this.stage,
+      scultaStage: this.input.scultaAction && (this.stage === 'save' ? 'save' : this.input.scultaAction),
+      localEngine: this.localEngine, model, modelProvider, providerKind: this.providerKind, generationId: this.id,
       taskId: this.taskId, stages, requeues: this.requeues,
       httpStatus: status && Number.isInteger(status) && status >= 100 && status <= 599 ? status : this.status,
       durationMs: stages.reduce((sum, ms) => sum + ms, 0),

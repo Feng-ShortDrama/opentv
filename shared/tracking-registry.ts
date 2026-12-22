@@ -18,6 +18,10 @@
 
 import type { OpenTvTrackingPage } from './tracking-config.ts';
 
+export function agentBalanceExposure(preflight: boolean) {
+  return { option_value: preflight ? 'preflight' : 'server_402' };
+}
+
 export const TRACKING_UI_TIERS = ['core', 'navigation', 'utility'] as const;
 export type TrackingUiTier = (typeof TRACKING_UI_TIERS)[number];
 
@@ -301,9 +305,6 @@ export const UI_CLICK_REGISTRY = {
     insert_asset: { tier: 'core', navTarget: 'none' },
   },
   remake: {
-    create_session: { tier: 'core', navTarget: 'none' },
-    generate_cast: { tier: 'core', navTarget: 'none' },
-    start_job: { tier: 'core', navTarget: 'none' },
     analyze_reference: { tier: 'core', navTarget: 'none' },
     draft_script: { tier: 'core', navTarget: 'none' },
     build_workflow: { tier: 'core', navTarget: 'canvas' },

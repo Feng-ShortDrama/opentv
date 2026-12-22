@@ -10,18 +10,17 @@ import type {
   AgentToolEvent,
 } from './agent-types.ts';
 import type { AgentMessage, LocalAgentInfo } from './types.ts';
-import { mediaLimitMessage } from './media-limit.ts';
+import { mediaLimitMessage, requiredCreditsLabel } from './media-limit.ts';
+import { isOpenDesignVideoDownloadError, videoDownloadAuthExpiredMessage, videoDownloadFailureMessage } from './video-download-error.ts';
 export {
   isSessionSnapshotStale,
   resolveLegacyCanvasId,
   sessionBelongsToCanvas,
   summarizeAgentSession,
 } from './agent-session-utils.ts';
-
 export const DEFAULT_CHOICE_CARD_ACTION_LABEL = 'Start with defaults';
 export const MAX_CHOICE_CARD_GROUPS = 3;
 export const MAX_CHOICE_CARD_OPTIONS_PER_GROUP = 6;
-
 const BINARY_FILE_RE =
   /\.(?:png|jpe?g|webp|gif|avif|ico|bmp|ktx2|mp3|wav|ogg|m4a|aac|flac|mp4|webm|mov|woff2?|ttf|otf|wasm|glb|bin|pdf|zip)$/i;
 
@@ -1437,19 +1436,20 @@ export function describeAgentApproval(
     technicalDetail,
   };
 }
-
 function humanizeRawAgentError(raw: string, isZh: boolean): string | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
+  if (isOpenDesignVideoDownloadError(trimmed)) return /\bHTTP\s*401\b|session[_\s]*expired|auth[_\s]*expired/i.test(trimmed)
+    ? videoDownloadAuthExpiredMessage(isZh) : videoDownloadFailureMessage(isZh);
   if (/\bvideo_concurrency_limit_exceeded\b/i.test(trimmed)) {
     return mediaLimitMessage('video_concurrency_limit_exceeded', isZh);
   }
   if (/\btier_limit_exceeded\b/i.test(trimmed)) {
     return mediaLimitMessage('tier_limit_exceeded', isZh);
   }
-  if (/\binsufficient_balance\b|\bHTTP\s*402\b/i.test(trimmed)) {
+  if (trimmed === mediaLimitMessage('insufficient_balance', false) ||
+      /\binsufficient_balance\b|\bHTTP\s*402\b/i.test(trimmed) || requiredCreditsLabel.test(trimmed))
     return mediaLimitMessage('insufficient_balance', isZh);
-  }
   if (/\bCANVAS_REVISION_CONFLICT\b/i.test(trimmed)) {
     return mediaLimitMessage('CANVAS_REVISION_CONFLICT', isZh);
   }
@@ -1502,7 +1502,7 @@ export function formatConsumerAgentError(
   if (friendlyLimit) {
     return {
       summary: friendlyLimit,
-      detail: trimmed,
+      detail: requiredCreditsLabel.test(trimmed) ? undefined : trimmed,
     };
   }
   return { summary: trimmed };

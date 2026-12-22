@@ -9,9 +9,10 @@ const { checkBudgets, limits } = require('./budgets.cjs');
 // Serialized below to run inside the packaged Electron, including on Windows.
 async function checkServer(check, limits, expectedVersion) {
   const { strictEqual } = await import('node:assert');
-  const { execFileSync } = await import('node:child_process');
+  const { execFile, execFileSync } = await import('node:child_process');
   const { writeFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
+  const { promisify } = await import('node:util');
   if (process.platform === 'win32') {
     // Exercise the packaged OpenTV.exe Node-API host with no build tools on PATH.
     const binding = { exports: {} };
@@ -32,6 +33,9 @@ async function checkServer(check, limits, expectedVersion) {
     const response = await fetch(server.url + '/api/health', { headers, signal: AbortSignal.timeout(5000) });
     const health = await response.json();
     if (!response.ok || health.ok !== true) throw new Error('Sidecar health check failed');
+    const sculta = await fetch(server.url + '/api/3d/sculta/status', { headers, signal: AbortSignal.timeout(15000) });
+    strictEqual(sculta.status, 200);
+    strictEqual((await sculta.json()).mode, 'bundled');
     const tracking = await fetch(server.url + '/api/tracking/config', { headers, signal: AbortSignal.timeout(5000) });
     strictEqual(tracking.status, 200);
     const config = await tracking.json();
@@ -45,8 +49,8 @@ async function checkServer(check, limits, expectedVersion) {
     strictEqual(health.ffprobePath, join(media, 'ffprobe' + ext));
 
     const resolver = process.platform === 'darwin' ? 'yt-dlp_macos' : process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp_linux';
-    const version = execFileSync(join(process.cwd(), 'app-server', 'resolver', resolver),
-      ['--ignore-config', '--no-plugin-dirs', '--version'], { encoding: 'utf8', timeout: 30_000 }).trim();
+    const version = (await promisify(execFile)(join(process.cwd(), 'app-server', 'resolver', resolver),
+      ['--ignore-config', '--no-plugin-dirs', '--version'], { encoding: 'utf8', timeout: 30_000 })).stdout.trim();
     strictEqual(version, expectedVersion);
     // Unlike health, capabilities also waits for the provider catalogs on cold start.
     const tools = await fetch(server.url + '/api/remake/capabilities', { headers, signal: AbortSignal.timeout(20_000) });
@@ -150,6 +154,7 @@ async function checkServer(check, limits, expectedVersion) {
 }
 
 function smoke(executable, resources) {
+  const isolate = require('./isolate-sculta.cjs');
   const home = mkdtempSync(join(tmpdir(), 'opentv sidecar-'));
   try {
     // Keep module resolution away from the checkout's node_modules, even with a custom TMPDIR.
@@ -160,7 +165,7 @@ function smoke(executable, resources) {
     const sidecar = join(home, 'app-server');
     cpSync(join(resources, 'app-server'), sidecar, { recursive: true });
     const checks = [
-      ['server/index.mjs', `await (${checkServer})(${checkBudgets}, ${JSON.stringify(limits)}, ${JSON.stringify(require('../../shared/yt-dlp.json').version)});`],
+      ['server/index.mjs', `await (${isolate})(); await (${checkServer})(${checkBudgets}, ${JSON.stringify(limits)}, ${JSON.stringify(require('../../shared/yt-dlp.json').version)});`],
       ['mcp/index.mjs', 'await import(process.argv[1])'],
     ];
     for (const [entry, script] of checks) {
@@ -196,6 +201,9 @@ function smokeMac(app) {
 // electron-builder afterPack, before signing.
 module.exports = async ({ appOutDir, electronPlatformName, packager }) => {
   const product = packager.appInfo.productFilename;
+  const { checkSkillBundle } = await import('../../scripts/skill-distribution.ts');
+  const resources = electronPlatformName === 'darwin' ? join(product + '.app', 'Contents', 'Resources') : 'resources';
+  await checkSkillBundle(join(appOutDir, resources, 'app-server'));
   const executable = electronPlatformName === 'darwin' ? product + '.app'
     : electronPlatformName === 'win32' ? product + '.exe' : packager.executableName;
   await require('./security.cjs').harden(join(appOutDir, executable), electronPlatformName);

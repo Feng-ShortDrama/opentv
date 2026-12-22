@@ -31,6 +31,7 @@ export interface MediaProbeResult {
   durationSec: number;
   /** The container can outlast the picture (for example, a longer audio track). */
   videoDurationSec?: number;
+  rotation?: number;
   width: number;
   height: number;
   hasAudio: boolean;
@@ -250,7 +251,7 @@ function parseFrameRate(raw?: string): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-export async function probeMedia(filePath: string, signal?: AbortSignal, allowedFormats?: string): Promise<MediaProbeResult> {
+export async function probeMedia(filePath: string, signal?: AbortSignal, allowedFormats?: string, ignoreCoverArt = false): Promise<MediaProbeResult> {
   const { ffprobe } = await resolveMediaBinaries();
   if (!ffprobe) {
     throw new Error('ffprobe binary not found; set FFPROBE_PATH or install ffmpeg');
@@ -276,18 +277,18 @@ export async function probeMedia(filePath: string, signal?: AbortSignal, allowed
   const parsed = JSON.parse(stdout) as {
     format?: { duration?: string };
     streams?: Array<{
-      codec_type?: string;
-      codec_name?: string;
-      width?: number;
-      height?: number;
+      codec_type?: string; codec_name?: string;
+      side_data_list?: { rotation?: number }[];
+      width?: number; height?: number;
       avg_frame_rate?: string;
+      disposition?: { attached_pic?: number };
       r_frame_rate?: string;
       duration?: string;
     }>;
   };
 
   const streams = parsed.streams ?? [];
-  const videoStream = streams.find((s) => s.codec_type === 'video');
+  const videoStream = streams.find((s) => s.codec_type === 'video' && (!ignoreCoverArt || s.disposition?.attached_pic !== 1));
   const audioStream = streams.find((s) => s.codec_type === 'audio');
 
   const rawDuration =
@@ -296,21 +297,18 @@ export async function probeMedia(filePath: string, signal?: AbortSignal, allowed
     Number(audioStream?.duration) ||
     0;
 
-  const isStaticImage = IMAGE_EXTENSIONS.has(ext);
-  const durationSec = isStaticImage
-    ? 0
-    : Number.isFinite(rawDuration)
-      ? Number(rawDuration.toFixed(3))
-      : 0;
+  const durationSec = !IMAGE_EXTENSIONS.has(ext) && Number.isFinite(rawDuration)
+    ? Number(rawDuration.toFixed(3))
+    : 0;
 
   const videoDurationSec = Number(videoStream?.duration);
+  const rotation = videoStream?.side_data_list?.find(item => Number.isFinite(item.rotation))?.rotation;
   return {
     durationSec,
     ...(Number.isFinite(videoDurationSec) && videoDurationSec > 0 ? { videoDurationSec } : {}),
-    width: videoStream?.width ?? 0,
-    height: videoStream?.height ?? 0,
-    hasAudio: Boolean(audioStream),
-    hasVideo: Boolean(videoStream),
+    ...(rotation && { rotation }),
+    width: videoStream?.width ?? 0, height: videoStream?.height ?? 0,
+    hasAudio: Boolean(audioStream), hasVideo: Boolean(videoStream),
     videoCodec: videoStream?.codec_name,
     audioCodec: audioStream?.codec_name,
     fps: parseFrameRate(videoStream?.avg_frame_rate ?? videoStream?.r_frame_rate),
@@ -1186,76 +1184,6 @@ export async function trimRemakeSource(input: string, output: string, start: num
   ]);
 }
 
-// Existing previews already have the correct dimensions and duration. Keep
-// the encoded video intact, including when removing the last spoken line.
-export async function remuxRemakeSpeech(video: string, speech: string | null, duration: number, output: string) {
-  const { ffmpeg } = await resolveMediaBinaries();
-  if (!ffmpeg) throw new Error('FFmpeg unavailable');
-  const args = ['-y', '-protocol_whitelist', 'file', '-format_whitelist', remakeFormats.video, '-i', video];
-  if (speech) {
-    const probe = await probeRemakeInput(speech, 'audio');
-    args.push('-protocol_whitelist', 'file', '-format_whitelist', remakeFormats.audio, '-i', speech,
-      '-af', `atempo=${Math.max(1, probe.durationSec / duration)},apad`);
-  } else {
-    args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
-  }
-  await runFfmpeg(ffmpeg, [...args, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy',
-    '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-t', String(duration), '-movflags', '+faststart', output]);
-}
-
-// All inputs are decoded with explicit stream selection. Never use incidental
-// audio from generated clips, including when the entire timeline is silent.
-export async function stitchRemakeClips(opts: {
-  clips: Array<{ file: string; durationSec: number; speech?: string | null }>;
-  originalAudio?: string | null;
-  width: number;
-  height: number;
-  output: string;
-}) {
-  const { ffmpeg } = await resolveMediaBinaries();
-  if (!ffmpeg || !opts.clips.length) throw new Error('No encoder or clips');
-  const { width, height } = opts;
-  const args = ['-y', '-filter_complex_threads', '2'];
-  const filters: string[] = [];
-  const video: string[] = [];
-  const audio: string[] = [];
-  let cursor = 0;
-  let input = 0;
-  for (const [i, clip] of opts.clips.entries()) {
-    const dur = clip.durationSec;
-    // Round cumulative boundaries to prevent independent frame rounding from drifting.
-    const frames = Math.max(1, Math.round((cursor + dur) * 24) - Math.round(cursor * 24));
-    cursor += dur;
-    args.push('-threads', '1', '-protocol_whitelist', 'file', '-format_whitelist', remakeFormats.video,
-      '-stream_loop', '-1', '-i', clip.file);
-    filters.push(`[${input++}:v:0]setpts=PTS-STARTPTS,fps=24,trim=end_frame=${frames},` +
-      `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,` +
-      `setsar=1,format=yuv420p[v${i}]`);
-    video.push(`[v${i}]`);
-    if (opts.originalAudio) continue;
-    if (clip.speech) {
-      const probe = await probeRemakeInput(clip.speech, 'audio');
-      args.push('-i', clip.speech);
-      const speed = Math.max(1, probe.durationSec / dur);
-      filters.push(`[${input++}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,` +
-        `atempo=${speed},apad,atrim=duration=${dur},asetpts=PTS-STARTPTS[a${i}]`);
-    } else {
-      filters.push(`anullsrc=r=48000:cl=stereo:d=${dur}[a${i}]`);
-    }
-    audio.push(`[a${i}]`);
-  }
-  filters.push(`${video.join('')}concat=n=${video.length}:v=1:a=0[v]`);
-  if (opts.originalAudio) {
-    args.push('-protocol_whitelist', 'file', '-format_whitelist', remakeFormats.audio, '-i', opts.originalAudio);
-    filters.push(`[${input}:a:0]apad,atrim=duration=${cursor},asetpts=PTS-STARTPTS[a]`);
-  } else {
-    filters.push(`${audio.join('')}concat=n=${audio.length}:v=0:a=1[a]`);
-  }
-  await runFfmpeg(ffmpeg, [...args, '-filter_complex', filters.join(';'), '-map', '[v]', '-map', '[a]',
-    ...await videoEncoderArgs(ffmpeg, width, height, 24), '-c:a', 'aac', '-b:a', '192k',
-    '-t', String(cursor), '-movflags', '+faststart', opts.output]);
-}
-
 export async function detectRemakeShots(
   videoPath: string,
   opts?: { maxDurationSec?: number; maxShots?: number },
@@ -1649,114 +1577,6 @@ export async function renderStillKenBurnsClip(
   }
 }
 
-export async function buildSplitCompareVideo(
-  origVideoPath: string,
-  cloneVideoPath: string,
-  outPath: string,
-  opts?: { audioPath?: string | null; height?: number; useCloneAudio?: boolean },
-): Promise<string> {
-  const { ffmpeg } = await resolveMediaBinaries();
-  if (!ffmpeg) {
-    throw new Error('ffmpeg binary not found; set FFMPEG_PATH or install ffmpeg');
-  }
-
-  const absOrig = path.resolve(origVideoPath);
-  const absClone = path.resolve(cloneVideoPath);
-  const absOut = path.resolve(outPath);
-  await mkdir(path.dirname(absOut), { recursive: true });
-
-  const [origProbe, cloneProbe] = await Promise.all([
-    probeRemakeInput(absOrig, 'video'),
-    probeRemakeInput(absClone, 'video'),
-  ]);
-
-  const targetH = ensureEvenDimension(opts?.height ?? 960);
-  const filterComplex = [
-    `[0:v]scale=-2:${targetH}:flags=lanczos,setsar=1,fps=24,format=yuv420p[v0]`,
-    `[1:v]scale=-2:${targetH}:flags=lanczos,setsar=1,fps=24,format=yuv420p[v1]`,
-    '[v0][v1]hstack=inputs=2:shortest=1[vout]',
-  ].join(';');
-
-  const externalAudio =
-    opts?.audioPath && existsSync(opts.audioPath) ? path.resolve(opts.audioPath) : null;
-
-  const tryEncode = async (audioMode: 'external' | 'orig' | 'clone' | 'silent') => {
-    const args: string[] = ['-y', '-i', absOrig, '-i', absClone];
-    if (audioMode === 'external' && externalAudio) {
-      args.push('-i', externalAudio);
-    } else if (audioMode === 'silent') {
-      const silentDur = Math.max(
-        1,
-        Math.min(origProbe.durationSec || 5, cloneProbe.durationSec || 5),
-      );
-      args.push(
-        '-f',
-        'lavfi',
-        '-t',
-        String(silentDur),
-        '-i',
-        'anullsrc=channel_layout=stereo:sample_rate=44100',
-      );
-    }
-
-    args.push('-filter_complex', filterComplex, '-map', '[vout]');
-    if (audioMode === 'external') {
-      args.push('-map', '2:a:0');
-    } else if (audioMode === 'orig') {
-      args.push('-map', '0:a:0');
-    } else if (audioMode === 'clone') {
-      args.push('-map', '1:a:0');
-    } else {
-      args.push('-map', '2:a:0');
-    }
-
-    args.push(
-      ...await videoEncoderArgs(ffmpeg, ensureEvenDimension(targetH *
-        (origProbe.width / origProbe.height + cloneProbe.width / cloneProbe.height)), targetH, 24),
-      '-pix_fmt',
-      'yuv420p',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '192k',
-      '-ar',
-      '44100',
-      '-ac',
-      '2',
-      '-shortest',
-      '-movflags',
-      '+faststart',
-      absOut,
-    );
-    await runFfmpeg(ffmpeg, args);
-  };
-
-  if (opts?.useCloneAudio) {
-    await tryEncode('clone');
-    return absOut;
-  }
-
-  const preferredMode: 'external' | 'orig' | 'clone' | 'silent' = externalAudio
-    ? 'external'
-    : origProbe.hasAudio
-      ? 'orig'
-      : cloneProbe.hasAudio
-        ? 'clone'
-        : 'silent';
-
-  try {
-    await tryEncode(preferredMode);
-  } catch {
-    if (preferredMode !== 'silent') {
-      await tryEncode('silent');
-    } else {
-      throw new Error('Failed to build split comparison video');
-    }
-  }
-
-  return absOut;
-}
-
 // Pin known stills to single-file demuxers. Auto-probing can choose image2
 // (and interpret literal %d filenames as sequences), even for ordinary JPEGs.
 export async function stillImageDemuxer(file: string) {
@@ -1802,21 +1622,7 @@ export async function extractVideoPosterFrame(
   }
 }
 
-export async function validateMp4Buffer(buffer: Buffer, ffmpeg: string, signal: AbortSignal): Promise<void> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-probe-'));
-  try {
-    const file = path.join(dir, 'output.mp4');
-    await writeFile(file, buffer);
-    await execFileAsync(ffmpeg, [
-      '-v', 'error', '-xerror', '-abort_on', 'empty_output', '-f', 'mov', '-i', file, '-map', '0:v:0', '-f', 'null', '-',
-    ], { signal, timeout: 60_000 });
-  } catch (cause) {
-    signal.throwIfAborted();
-    throw new Error('Downloaded an invalid video. FFmpeg could not decode the MP4.', { cause });
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
+export { validateMp4Buffer, validateMp4File } from './validate-mp4.ts';
 
 export async function transcodeVideoBufferToMp4(
   inputBuffer: Buffer,
@@ -1877,5 +1683,4 @@ export const ffmpegMedia = {
   detectRemakeShots,
   extractShotAssets,
   renderStillKenBurnsClip,
-  buildSplitCompareVideo,
 };

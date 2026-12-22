@@ -19,17 +19,14 @@ import type {
   ModelDescriptor,
   ModelModality,
   ModelParamSpec,
-  ProviderTestResult,
 } from '../../shared/types.ts';
-import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
-
+import { atlasVideoTimeoutMs } from './atlascloud-durations.ts';
 export const ATLASCLOUD_USER_AGENT = 'OpenTV/1.0';
 export const DEFAULT_ATLASCLOUD_BASE_URL = 'https://api.atlascloud.ai';
 
 const CATALOG_CACHE_TTL_MS = 15 * 60_000;
 const SCHEMA_CACHE_TTL_MS = 60 * 60_000;
 const DEFAULT_IMAGE_TIMEOUT_MS = 180_000;
-const DEFAULT_VIDEO_TIMEOUT_MS = 300_000;
 const DEFAULT_AUDIO_TIMEOUT_MS = 180_000;
 const DEFAULT_POLL_INTERVAL_MS = 3_000;
 
@@ -300,10 +297,11 @@ export async function fetchAtlasCloudModels(options: {
       signal: options.signal ?? AbortSignal.timeout(15_000),
     });
     if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
       throw new Error(`AtlasCloud models API returned HTTP ${response.status}`);
     }
     const payload = (await response.json()) as { data?: unknown[] };
-    if (!Array.isArray(payload?.data)) throw new Error('AtlasCloud model catalog unavailable');
+    if (!Array.isArray(payload?.data)) throw new Error(options.preview ? 'Invalid model catalog.' : 'AtlasCloud model catalog unavailable');
     const rows = payload.data;
 
     // Rebuild map putting curated featured order first, then live catalog entries.
@@ -469,61 +467,6 @@ export function buildParamSpecsFromSchema(
     }
   }
   return specs;
-}
-
-export async function testAtlasCloudConnection(options: {
-  baseUrl?: string;
-  apiKey?: string;
-  signal?: AbortSignal;
-}): Promise<ProviderTestResult> {
-  const baseUrl = (options.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/$/, '');
-  const startedAt = Date.now();
-  if (!options.apiKey?.trim()) {
-    return {
-      ok: false,
-      message: 'AtlasCloud API key is not configured.',
-      latencyMs: Date.now() - startedAt,
-    };
-  }
-  try {
-    const models = await fetchAtlasCloudModels({
-      baseUrl,
-      apiKey: options.apiKey,
-      forceRefresh: true,
-      signal: options.signal,
-    });
-    // Also verify the API key against a tiny lightweight /v1/models or chat/completions auth check
-    const authProbe = await fetch(`${baseUrl}/v1/chat/completions`, {
-      method: 'POST',
-      headers: atlasHeaders(options.apiKey, { 'Content-Type': 'application/json' }),
-      body: JSON.stringify({
-        model: 'deepseek-ai/deepseek-v4.1-flash',
-        messages: [{ role: 'user', content: 'ping' }],
-        max_tokens: 1,
-      }),
-      signal: options.signal ?? AbortSignal.timeout(15_000),
-    });
-    if (authProbe.status === 401 || authProbe.status === 403) {
-      return {
-        ok: false,
-        message: `AtlasCloud rejected API key (HTTP ${authProbe.status}).`,
-        latencyMs: Date.now() - startedAt,
-      };
-    }
-    return {
-      ok: true,
-      message: `Connected to AtlasCloud (${models.length} models available).`,
-      modelCount: models.length,
-      latencyMs: Date.now() - startedAt,
-    };
-  } catch (error) {
-    return buildProviderConnectionFailure(error, {
-      providerKind: 'atlascloud',
-      baseUrl,
-      apiKey: options.apiKey,
-      latencyMs: Date.now() - startedAt,
-    });
-  }
 }
 
 export function mimeTypeFromPath(filePath: string): string {
@@ -1276,8 +1219,8 @@ export async function generateAtlasVideo(opts: {
     if (requestedRatio) payload.aspect_ratio = requestedRatio;
     if (opts.generateAudio !== undefined) payload.generate_audio = opts.generateAudio;
   }
-
   await opts.onProgress?.('submitting');
+  currentGeneration()?.frames(!!(payload.start_image_url || payload.image), !!(payload.end_image_url || payload.last_image || payload.end_image));
   const submitRes = await fetch(`${baseUrl}/api/v1/model/generateVideo`, {
     method: 'POST',
     headers: atlasHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
@@ -1291,6 +1234,7 @@ export async function generateAtlasVideo(opts: {
   const data = extractPredictionData(submitJson, 'AtlasCloud');
   const predictionId = String(data.id || '');
   if (!predictionId) throw new Error('AtlasCloud generateVideo did not return prediction id');
+  const effectiveDuration = typeof payload.duration === 'number' ? payload.duration : Number(payload.duration);
 
   const urls = await pollAtlasPrediction({
     baseUrl,
@@ -1298,7 +1242,7 @@ export async function generateAtlasVideo(opts: {
     predictionId,
     modality: 'video',
     pollIntervalMs: opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
-    timeoutMs: opts.timeoutMs ?? DEFAULT_VIDEO_TIMEOUT_MS,
+    timeoutMs: opts.timeoutMs ?? atlasVideoTimeoutMs(effectiveDuration),
     onProgress: opts.onProgress,
     signal: opts.signal,
   });

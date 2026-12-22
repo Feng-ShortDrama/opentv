@@ -1,3 +1,5 @@
+import { formatConsumerAgentError, formatAgentToolSummary } from '../shared/agent-utils.ts';
+import { getTranslations } from '../web/src/i18n/index.ts';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -8,6 +10,7 @@ import { classifyNodeError } from '../web/src/utils/monetization.ts';
 import {
   extractRequiredCredits,
   formatUserError,
+  scultaOutputError,
   isContentSafetyError,
 } from '../web/src/utils/errorDisplay.ts';
 
@@ -31,6 +34,24 @@ describe('createOpenDesignTaskFailureError', () => {
       formatUserError(err.message, 'en-US', { errorCode: 'insufficient_balance', context: 'node' }),
       'Not enough OpenDesign credits (395 required, not charged)',
     );
+  });
+
+  it('respects price_is_estimate on async balance failures even with a required credits message', () => {
+    for (const modality of ['image', 'video', 'audio'] as const) {
+      for (const estimated of [true, false]) {
+        const error = createOpenDesignTaskFailureError(modality, 'failed', {
+          code: 'insufficient_balance',
+          message: 'Required credits: 395.',
+          details: { price_is_estimate: estimated },
+        });
+        assert.ok(error instanceof OpenDesignMediaError);
+        assert.equal(error.status, 402);
+        assert.equal(error.billing?.code, 'insufficient_balance');
+        assert.equal(extractRequiredCredits(error.message), estimated ? undefined : 395);
+        assert.doesNotMatch(error.message, /price_is_estimate/);
+        if (estimated) assert.doesNotMatch(error.message, /395/);
+      }
+    }
   });
 
   it('maps async poll tier_limit_exceeded, unauthorized, and rate_limited to structured HTTP statuses', () => {
@@ -262,13 +283,12 @@ describe('formatUserError', () => {
 });
 
 describe('OPEND-7565: content moderation rejections show a clear message', () => {
-  const body = JSON.stringify({ error: { code: 'content_policy_violation', message: 'InputImageSensitiveContentDetected.PrivacyInformation' } });
+  const body = JSON.stringify({ error: { code: 'content_policy_violation', message: 'rejected' } });
   const messages = [
     new OpenDesignMediaError('video', 400, body).message,
     new OpenDesignMediaError('video', 403, body).message,
     createOpenDesignTaskFailureError('video', 'failed', { code: 'content_policy_violation', message: 'rejected' }, ' (task_id=vwt_x)').message,
     createOpenDesignTaskFailureError('video', 'failed', { code: 'input_policy', message: 'The input image may contain real person.' }).message,
-    createOpenDesignTaskFailureError('video', 'failed', { code: 'InputImageSensitiveContentDetected.PrivacyInformation' }).message,
   ];
   for (const [index, message] of messages.entries()) {
     it(`maps rejection ${index + 1} to the content safety message`, () => {
@@ -293,7 +313,84 @@ describe('OPEND-7565: one content safety check for canvas, adaptation and server
       const err = new OpenDesignMediaError('video', 403, JSON.stringify({ error: { code } }));
       assert.equal(err.billing, undefined, code);
       assert.equal(err.limitCode, undefined, code);
-      assert.equal(err.message, '内容未通过审核，请调整后再试。', code);
+      assert.equal(err.message, code === 'input_policy' ? '内容未通过审核，请调整后再试。' : 'input_image_rejected: Replace the input image before generating again.', code);
     }
   });
+});
+
+it('explains invalid Sculta formats in both languages', () => {
+  for (const format of ['PNG', 'GLB', 'SVG']) {
+    const message = `Sculta produced an invalid ${format} file.`;
+    for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'] as const) {
+      const localized = scultaOutputError(new Error(message), getTranslations(locale));
+      assert.ok(localized);
+      assert.equal(formatUserError(localized, locale, { context: 'toast' }), localized);
+    }
+    assert.match(scultaOutputError(message, getTranslations('en-US')) ?? '', new RegExp(`invalid ${format}`));
+    assert.match(scultaOutputError(message, getTranslations('zh-CN')) ?? '', new RegExp(`${format} 文件格式无效`));
+  }
+});
+
+it('distinguishes empty Sculta output from a mismatched format', () => {
+  for (const format of ['PNG', 'GLB', 'SVG']) {
+    const error = new Error(`Sculta produced an empty ${format} file or invalid output.`);
+    for (const locale of ['zh-CN', 'en-US'] as const) {
+      const localized = scultaOutputError(error, getTranslations(locale));
+      assert.ok(localized);
+      assert.match(localized, new RegExp(`${format} (文件为空|file is empty)`));
+      assert.equal(formatUserError(localized, locale, { context: 'toast' }), localized);
+    }
+  }
+});
+
+it('only unambiguous AMR rejections carry a required credit count, never into agent messages', () => {
+  for (const detail of [
+    '{"message":"Required credits: 395.","details":{"price_is_estimate":true}}',
+    'Estimated required credits: 395.', 'Required credits: 99.5', 'Required credits: 1,500',
+    'Required credits: 12e3', 'Required credits: 9007199254740992', 'Required credits: 8. Required credits: 9.',
+  ]) {
+    const error = new OpenDesignMediaError('video', 402, detail);
+    assert.equal(extractRequiredCredits(error.message), undefined, detail);
+    assert.equal(extractRequiredCredits(detail), undefined, detail);
+  }
+  const error = new OpenDesignMediaError('image', 402, '{"message":"Required credits: 395."}');
+  assert.equal(extractRequiredCredits(error.message), 395);
+  assert.doesNotMatch(formatUserError(error, 'en-US', { context: 'agent', errorCode: 'insufficient_balance' }), /395/);
+  assert.doesNotMatch(formatUserError('HTTP 402 Required credits: 395.', 'zh-CN', { context: 'agent' }), /395/);
+});
+
+it('keeps the Agent balance summary localized when tool feedback omits the amount', () => {
+  const summary = new OpenDesignMediaError('image', 402, '').message;
+  const event = { tool: 'run_workflow', summary };
+  assert.equal(formatAgentToolSummary(event, true), '当前工作区额度不足，本次未扣费。');
+  assert.equal(formatAgentToolSummary(event, false), 'Insufficient workspace credits. No charge.');
+});
+
+it('suppresses media amounts in Agent recovery summaries, hover text and tool results', () => {
+  for (const raw of [
+    'Insufficient workspace credits. No charge. (Required credits: 395)',
+    'HTTP 402 Estimated required credits: 395.',
+    'OpenDesign video download HTTP 402: Required credits: 395.',
+  ]) {
+    assert.doesNotMatch(JSON.stringify(formatConsumerAgentError(raw, false)), /395/);
+    assert.doesNotMatch(formatUserError(raw, 'zh-CN', { context: 'agent' }), /395/);
+    assert.doesNotMatch(formatAgentToolSummary({ tool: 'opentv_run_workflow', summary: raw }, false)!, /395/);
+  }
+});
+
+it('localizes Sculta setup failures without showing internal diagnostics', () => {
+  for (const issue of ['files', 'blocked', 'version', 'runtime', 'storage'] as const) {
+    const messages = new Set<string>();
+    for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'] as const) {
+      const t = getTranslations(locale);
+      const message = scultaOutputError(new Error(`Sculta setup [${issue}]: private detail`), t);
+      assert.equal(message, t.scultaSetup[issue]);
+      const raw = `Sculta setup [${issue}]: private detail`;
+      assert.equal(formatUserError(raw, locale, { context: 'toast' }), message);
+      assert.equal(formatUserError(new Error(raw), locale), message);
+      assert.doesNotMatch(message, /private detail/);
+      messages.add(message);
+    }
+    assert.equal(messages.size, 4);
+  }
 });

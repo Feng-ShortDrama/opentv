@@ -1,7 +1,20 @@
+import { byok } from '../i18n/byok.ts';
+import { failureGuide, localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
+import { localImageMessage } from '../i18n/local-image.ts';
+import { extractRequiredCredits, localH3WeightMessage, requiredCreditsLabel } from '../../../shared/media-limit.ts';
+import { scultaSetup } from '../i18n/sculta-setup.ts';
+import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
-import { contentPolicyCategory } from '../../../shared/content-policy.ts';
-import { outputPolicyNotice } from '../i18n/content-policy.ts';
+import { contentPolicyCategory, isInputImageRejection } from '../../../shared/content-policy.ts';
+import { inputImageNotice, outputPolicyNotice } from '../i18n/content-policy.ts';
 import type { Locale } from '../i18n/locale.ts';
+import {
+  isOpenDesignVideoDownloadAuthExpiredMessage,
+  isOpenDesignVideoDownloadError,
+  videoDownloadAdaptRecoveryMessage,
+  videoDownloadAuthExpiredMessage,
+  videoDownloadFailureMessage,
+} from '../../../shared/video-download-error.ts';
 
 // Defer the brand pattern so mounted builds can drop this module from the store entry.
 function archivePattern() {
@@ -19,6 +32,7 @@ export function registerTemplateMediaMessage(fn: TemplateMediaMessage) {
 }
 
 export type UserErrorCode =
+  | 'input_image_rejected'
   | 'insufficient_balance'
   | 'tier_limit_exceeded'
   | 'auth_expired'
@@ -26,16 +40,18 @@ export type UserErrorCode =
   | 'video_concurrency_limit_exceeded';
 
 export interface FormatUserErrorOptions {
+  batchWarning?: boolean;
   errorCode?: UserErrorCode;
   context?: 'node' | 'agent' | 'toast' | 'general';
 }
 
-export function extractRequiredCredits(message?: string | null): number | undefined {
-  if (!message) return undefined;
-  const match = /required\s+credits\s*[:=]\s*(\d+)/i.exec(message);
-  if (!match) return undefined;
-  const parsed = Number.parseInt(match[1], 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+export { extractRequiredCredits };
+
+export function humanizeVideoDownloadErrorForAdaptation(raw: string): string | undefined {
+  if (!isOpenDesignVideoDownloadError(raw)) return undefined;
+  return isOpenDesignVideoDownloadAuthExpiredMessage(raw)
+    ? videoDownloadAuthExpiredMessage(true)
+    : videoDownloadAdaptRecoveryMessage(true);
 }
 
 function extractRawMessage(input: unknown): string {
@@ -48,7 +64,21 @@ function extractRawMessage(input: unknown): string {
   return '';
 }
 
+function hasHttpStatus(input: unknown, status: number): boolean {
+  if (!input || typeof input !== 'object') return false;
+  const record = input as { status?: unknown; body?: unknown };
+  if (record.status === status) return true;
+  return hasHttpStatus(record.body, status);
+}
+
+function hasAuthExpired(input: unknown): boolean {
+  if (!input || typeof input !== 'object') return false;
+  const record = input as { authExpired?: unknown; body?: unknown };
+  return record.authExpired === true || hasAuthExpired(record.body);
+}
+
 function detectByokProvider(raw: string): string | undefined {
+  if (/^OpenDesign\b/i.test(raw)) return;
   if (/atlas\s*cloud|atlascloud/i.test(raw)) return 'AtlasCloud';
   if (/wavespeed/i.test(raw)) return 'WaveSpeed';
   if (/volcengine|\bark\b/i.test(raw)) return 'Volcengine Ark';
@@ -164,17 +194,54 @@ export function isContentSafetyError(raw: string): boolean {
   return displayPolicy(raw) !== undefined;
 }
 
+export function scultaSetupIssue(input: unknown) {
+  return /Sculta setup \[(files|blocked|version|runtime|storage)\]/.exec(extractRawMessage(input))?.[1] as
+    Exclude<keyof TranslationDict['scultaSetup'], 'ready'> | undefined;
+}
+
+export function scultaOutputError(input: unknown, t: Pick<TranslationDict, 'invalidScultaOutput' | 'emptyScultaOutput' | 'scultaSetup'>) {
+  const issue = scultaSetupIssue(input);
+  if (issue) return t.scultaSetup[issue];
+  const match = /Sculta produced an (invalid|empty) (PNG|GLB|SVG) file/.exec(extractRawMessage(input));
+  if (!match) return undefined;
+  return match[1] === 'empty' ? t.emptyScultaOutput(match[2]) : t.invalidScultaOutput(match[2]);
+}
+
 export function formatUserError(
   input: unknown,
   locale: UserErrorLocale = 'zh-CN',
   opts?: FormatUserErrorOptions,
 ): string {
   const isZh = locale === 'zh-CN';
-  const raw = extractRawMessage(input);
+  const raw = localizeWorkflowSummary(extractRawMessage(input), locale);
+  if (opts?.errorCode === 'input_image_rejected' || isInputImageRejection(raw)) return inputImageNotice[locale];
+  const issue = scultaSetupIssue(raw);
+  if (issue) return scultaSetup[locale][issue];
+  const weights = localImageMessage(raw, locale) ?? localH3WeightMessage(raw, isZh);
+  if (weights) return weights;
   const context = opts?.context ?? 'general';
 
+  // A successful generation can still fail while retrieving the finished MP4.
+  // Keep this ahead of billing and transient HTTP branches, while preserving the
+  // normal sign-in message for an expired account during the download request.
+  if (isOpenDesignVideoDownloadError(input) || isOpenDesignVideoDownloadError(raw)) {
+    if (
+      opts?.errorCode === 'auth_expired' ||
+      hasHttpStatus(input, 401) ||
+      hasAuthExpired(input) ||
+      /\bHTTP\s*401\b|session[_\s]*expired|auth[_\s]*expired/i.test(raw)
+    ) {
+      return formatByErrorCode('auth_expired', raw, isZh);
+    }
+    return videoDownloadFailureMessage(locale);
+  }
+
   if (opts?.errorCode) {
-    return formatByErrorCode(opts.errorCode, raw, isZh);
+    return formatByErrorCode(opts.errorCode, context === 'agent' ? '' : raw, isZh);
+  }
+
+  if (context === 'agent' && requiredCreditsLabel.test(raw)) {
+    return formatByErrorCode('insufficient_balance', '', isZh);
   }
 
   if (!raw) {
@@ -185,7 +252,6 @@ export function formatUserError(
   }
 
   const byokProvider = detectByokProvider(raw);
-
   // 0. Provider configuration / connection test requirements (before generic BYOK / HTTP rules)
   if (/api\s*key\s+is\s+(required|missing|not\s+configured)/i.test(raw)) {
     if (byokProvider) {
@@ -215,6 +281,7 @@ export function formatUserError(
   }
 
   // 1. Billing / Credits / Quota (402)
+  if (byokProvider && /insufficient[_\s]*quota/i.test(raw)) return byok[locale].balance;
   if (/\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i.test(raw)) {
     if (byokProvider) {
       return isZh
@@ -228,15 +295,6 @@ export function formatUserError(
   if (/tier[_\s]*limit[_\s]*exceeded|plan[_\s]*required|not[_\s]*entitled/i.test(raw)) {
     return formatByErrorCode('tier_limit_exceeded', raw, isZh);
   }
-  if (
-    !byokProvider &&
-    (/link_forbidden/i.test(raw) || (/opendesign/i.test(raw) && /\bHTTP\s*403\b/i.test(raw)))
-  ) {
-    return isZh
-      ? '当前账号暂无权限执行此操作，请刷新账号状态或稍后重试'
-      : 'Your account does not have permission for this action. Refresh your account status or try again.';
-  }
-
   // 3. Auth / Not signed in / Session Expired (401)
   if (/opendesign\s+account\s+is\s+not\s+signed\s+in/i.test(raw)) {
     return isZh
@@ -293,6 +351,7 @@ export function formatUserError(
 
   // 8. Timeout
   if (/timed\s*out|timeout\b|AbortError/i.test(raw)) {
+    if (opts?.batchWarning) return failureGuide[locale].timeout;
     return isZh
       ? '生成超时，请点击重试（未生成结果不会扣费）'
       : 'Generation timed out. Please try again (incomplete runs are not charged).';
@@ -356,6 +415,15 @@ export function formatUserError(
       : 'Content review failed. Edit the prompt or replace the reference image.';
   }
 
+  if (
+    !byokProvider &&
+    (/link_forbidden/i.test(raw) || (/opendesign/i.test(raw) && /\bHTTP\s*403\b/i.test(raw)))
+  ) {
+    return isZh
+      ? '当前账号暂无权限执行此操作，请刷新账号状态或稍后重试'
+      : 'Your account does not have permission for this action. Refresh your account status or try again.';
+  }
+
   // 15. Connector / Vela / OpenDesign Upload & Download
   if (/vela[\s-]*cli/i.test(raw) && /not\s+(found|installed)|ENOENT|missing/i.test(raw)) {
     return isZh
@@ -377,12 +445,6 @@ export function formatUserError(
       ? '参考素材上传失败，请检查网络或素材格式后重试'
       : 'Reference upload failed. Check your network or file format and try again.';
   }
-  if (/opendesign\s+video\s+download/i.test(raw)) {
-    return isZh
-      ? '生成结果下载失败，请稍后重试'
-      : 'Failed to download the generated video. Please try again.';
-  }
-
   // 16. Compatible / Generic Endpoint Auth Errors
   if (/endpoint\s+returned\s+HTTP\s*(401|403)/i.test(raw)) {
     return isZh
@@ -397,7 +459,9 @@ export function formatUserError(
 
   // 17. BYOK Provider Errors
   if (byokProvider) {
-    if (/\bHTTP\s*(401|403)\b|invalid\s*(api\s*)?key|unauthorized|authentication/i.test(raw)) {
+    if (/model[_ ]not[_ ]found|model.{0,100}does not exist|unknown model/i.test(raw)) return byok[locale].missing;
+    if (/\bHTTP\s*403\b/i.test(raw)) return byok[locale].denied;
+    if (/\bHTTP\s*401\b|invalid\s*(api\s*)?key|unauthorized|authentication/i.test(raw)) {
       return isZh
         ? `${byokProvider} API Key 无效或无权限，请在「设置 → 模型服务」核对`
         : `Invalid or unauthorized ${byokProvider} API key. Check Settings → Model Providers.`;

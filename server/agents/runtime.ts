@@ -1,12 +1,13 @@
+import { isExcerptTextFile, isCodexLocalImageFile, sliceUtf8Bytes } from './attachment-excerpts.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { codexBearer, registerTurn, turnEnvironment, turnHeaders } from '../local-auth.ts';
 import { buildExternalAgentEnv } from './environment.ts';
-import { runCommand, spawnManaged as spawn, stopChild } from '../child-processes.ts';
+import { spawnManaged as spawn, stopAndCloseChild } from '../child-processes.ts';
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
 import { hasTextHistory, type CreateSessionInput, type UpdateAgentSessionPatch } from '../../shared/agent-session-utils.ts';
 import { activeCharge, chargeDetail, chargeScope, chargeSnapshot, withOriginalSettings, type ChargeSnapshot } from './charge.ts';
 import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
-import { AgentImportError, importTurnFiles, requestedVideoVersions, requiresConfirmation, turnAuthorization, workflowPreflight } from './turn-policy.ts';
+import { SessionCanvasMismatchError, AgentImportError, importTurnFiles, requestedVideoVersions, requiresConfirmation, turnAuthorization, workflowPreflight } from './turn-policy.ts';
 import { actionBlockMessage, generationLabel, mayUseCredits } from '../../shared/agent-action.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
@@ -18,7 +19,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import { fileURLToPath } from 'node:url';
-import { parseDocument } from 'yaml';
+import { missingDshProvider, writeDshModelPatch } from './dsh-model.ts';
 import { WORKFLOW_TEMPLATE_CATEGORIES } from '../../shared/types.ts';
 import type {
   AgentApproval,
@@ -72,7 +73,7 @@ import type {
 import { emitEvent } from '../events.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC, resolveElectronHelperBinary } from '../mcp/hosts.ts';
 import { mcpArgs } from '../paths.ts';
-import { redactSecrets } from '../mcp/doctor.ts';
+import { diagnosticMessage } from '../mcp/tool-failure.ts';
 import { READ_TOOL_RESULT } from './turn-progress.ts';
 import { loadCreativeSopBundle } from '../remake/creative-sop.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
@@ -93,7 +94,7 @@ import { getSkillStore, SkillStore } from '../skills/store.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
 import { WorkspaceUnavailableError } from '../providers/opendesign.ts';
 import { AgentTurnError } from './turn-error.ts';
-import { NO_FINAL_ANSWER, TurnSummary } from './turn-summary.ts';
+import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { LinkError, storedLinkBilling } from '../providers/link.ts';
 import {
   createWorkflowProviderAdapter,
@@ -102,18 +103,12 @@ import {
 } from '../providers/store.ts';
 import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
 import { singleProjectInputs } from '../projects/source-access.ts';
-import {
-  AcpBootstrapError,
-  runAcpAdapter,
-  runAgyStreamJsonAdapter,
-  runClaudeStreamAdapter,
-  runCliFallbackAdapter,
-  runCodexTurnAdapter,
-  runPiRpcAdapter,
-  type AcpMcpServerEntry,
-  type AdapterLiveHandle,
-  type ProviderAdapterCallbacks,
+import type {
+  AcpMcpServerEntry,
+  AdapterLiveHandle,
+  ProviderAdapterCallbacks,
 } from './adapters.ts';
+import { loadAgentAdapters } from './load-adapters.ts';
 import {
   agentInvocation, discoverLocalAgents, getBuiltinAgentDef, resolveAgentIdAlias, resolveDiscoveredAgentBinary,
 } from './discovery.ts';
@@ -121,10 +116,11 @@ import { AgentSettingsConflict, compactDecisions, resolveTurnDecisions } from '.
 import { canvasWrites, computeStructuralCanvasRevision, TurnGuard } from './turn-guard.ts';
 import { portraitChecks, summarizeNode } from './model-context.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
-import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
+import { dshFailure } from './dsh-errors.ts';
+import { DshTurn } from './dsh-turn.ts';
+import { buildDshHeadlessArgs } from './dsh-recovery.ts';
 import { resolveTrackingBillingRoute, type TrackingBillingRoute } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
-
 function parseAgentModelTracking(rawModelId?: string) {
   const trimmed = rawModelId?.trim();
   if (!trimmed || trimmed === 'default') return {};
@@ -134,14 +130,12 @@ function parseAgentModelTracking(rawModelId?: string) {
   const parsed = agentModelRequest(trimmed);
   return { modelId: parsed.model, modelProvider: parsed.providerId };
 }
-
 export class TurnInProgressError extends Error {}
 export class SessionProviderMismatchError extends Error {
   constructor() {
     super('Select the new model and open a blank conversation before sending.');
   }
 }
-
 function runKey(projectId: string, sessionId: string) {
   return JSON.stringify([projectId, sessionId]);
 }
@@ -161,15 +155,14 @@ function textProviderId(modelId: string) {
   return modelId.startsWith('opendesign:') ? 'opendesign-account' : agentModelRequest(modelId).providerId;
 }
 
-function checkSessionProvider(session: AgentSession, input: SendAgentMessageInput) {
+function checkSessionProvider(session: Pick<AgentSession, 'agentId' | 'modelId'>, input: SendAgentMessageInput) {
   const agent = input.agentId ? resolveAgentIdAlias(input.agentId) : session.agentId;
   if (session.agentId !== NATIVE_AGENT_ID && agent !== NATIVE_AGENT_ID) return input;
   if (agent !== session.agentId) throw new SessionProviderMismatchError();
-  const saved = session.modelId;
-  if (!saved || saved === 'default') return input;
-  if (input.modelId === undefined) return { ...input, modelId: saved };
-  const requested = input.modelId;
-  if (saved === requested) return input;
+  const { modelId: saved } = session;
+  const { modelId: requested } = input;
+  if (!saved || saved === 'default' || saved === requested) return input;
+  if (requested === undefined) return { ...input, modelId: saved };
   if (typeof requested === 'string') {
     if (saved.startsWith('opendesign:') && requested.startsWith('opendesign:')) return input;
     const provider = /^byok:([^:]+):.+$/.exec(saved)?.[1];
@@ -178,22 +171,7 @@ function checkSessionProvider(session: AgentSession, input: SendAgentMessageInpu
   throw new SessionProviderMismatchError();
 }
 
-export class SessionCanvasMismatchError extends Error {
-  readonly code = 'session_canvas_mismatch';
-  readonly sessionId: string;
-  readonly sessionCanvasId: string;
-  readonly requestedCanvasId: string;
-
-  constructor(sessionId: string, sessionCanvasId: string, requestedCanvasId: string) {
-    super(
-      `Agent session ${sessionId} is bound to canvas ${sessionCanvasId} and cannot run against canvas ${requestedCanvasId}`,
-    );
-    this.name = 'SessionCanvasMismatchError';
-    this.sessionId = sessionId;
-    this.sessionCanvasId = sessionCanvasId;
-    this.requestedCanvasId = requestedCanvasId;
-  }
-}
+export { SessionCanvasMismatchError } from './turn-policy.ts';
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -215,6 +193,7 @@ export interface AgentRuntimeDeps {
 
 export class StaleAgentSelectionError extends Error {}
 export class AgentTurnNotSavedError extends Error {}
+export class DirectorShortfallError extends AgentTurnNotSavedError {}
 
 type TurnReporter = (result: {
   executionTurnId: string;
@@ -244,6 +223,8 @@ interface QueuedTurnTelemetry {
 }
 
 export interface SendAgentMessageInput {
+  locale?: UiLocale;
+  fundingPreview?: { scope?: string };
   singleReference?: string;
   onTurnFinished?: TurnReporter;
   trackingContext?: RequestTrackingContext;
@@ -281,68 +262,9 @@ const ATTACHMENT_EXCERPT_MAX_BYTES = 16 * 1024;
 const MAX_TURN_IMAGES = 8;
 const MAX_CODEX_IMAGE_BYTES = 20 * 1024 * 1024;
 
-function isExcerptTextFile(mimeType?: string, filename?: string): boolean {
-  const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
-  if (mime.startsWith('text/')) return true;
-  if (
-    /^application\/(?:json|javascript|typescript|xml|yaml|x-yaml|x-subrip|x-shellscript|x-python)$/i.test(
-      mime,
-    )
-  ) {
-    return true;
-  }
-  const ext = path.extname(filename || '').toLowerCase();
-  return [
-    '.txt',
-    '.md',
-    '.markdown',
-    '.csv',
-    '.fountain',
-    '.srt',
-    '.vtt',
-    '.lrc',
-    '.ass',
-    '.ssa',
-    '.json',
-    '.yaml',
-    '.yml',
-    '.xml',
-    '.toml',
-    '.ts',
-    '.tsx',
-    '.js',
-    '.jsx',
-    '.mjs',
-    '.cjs',
-    '.py',
-    '.sh',
-    '.html',
-    '.css',
-    '.scss',
-    '.sql',
-    '.svg',
-  ].includes(ext);
-}
-
-function isCodexLocalImageFile(mimeType?: string, filename?: string): boolean {
-  const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
-  if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/webp' || mime === 'image/gif') {
-    return true;
-  }
-  const ext = path.extname(filename || '').toLowerCase();
-  return ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext);
-}
-
-function sliceUtf8Bytes(buf: Buffer, maxBytes: number): Buffer {
-  if (buf.length <= maxBytes) return buf;
-  let end = maxBytes;
-  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
-    end -= 1;
-  }
-  return buf.subarray(0, end > 0 ? end : maxBytes);
-}
-
 interface PreparedTurn {
+  language: ReturnType<typeof import('./turn-language.ts').turnLanguage>;
+  selection?: import('./director-funding.ts').PiSelection;
   authorizeText: (route: TextRoute) => Promise<void>;
   adaptation: boolean;
   canvas: CanvasDocument;
@@ -364,6 +286,7 @@ interface NativeToolOutput {
 const APPROVAL_TIMEOUT_MS = 120_000;
 
 interface ActiveRunEntry {
+  copy: PreparedTurn['language']['copy'];
   sessionId: string;
   projectId: string;
   session: AgentSession;
@@ -991,57 +914,8 @@ async function oneShotInvocation(bin: string, args: string[]) {
   return agentInvocation(bin, args);
 }
 
-function missingDshProvider() {
-  return new AgentTurnError('dsh_missing_provider', 'DSH is missing agent-default-model.provider. Select provider/model.');
-}
-
-async function writeDshModelPatch(
-  args: string[], projectDir: string, patch: string, modelId: string,
-  bin: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
-) {
-  const [prefix, ...rest] = modelId.split('/');
-  const id = 'agent-default-model';
-  const flag = args.indexOf('--patch');
-  try {
-    // A configured Cordis overlay can also contain plugin registrations.
-    // Preserve its operations and never modify the user's original file.
-    const source = flag < 0 ? '[]' : await readFile(path.resolve(projectDir, args[flag + 1]), 'utf8');
-    const document = parseDocument(source, { logLevel: 'silent' });
-    if (document.errors.length) throw new Error();
-    const entries: unknown = document.toJS();
-    if (!Array.isArray(entries)) throw new Error();
-    const existing = entries.findLast(entry => entry?.id === id);
-    let provider: unknown = rest.length ? prefix : existing?.config?.provider;
-    if (!rest.length && provider == null) {
-      // Cordis replaces the whole config. Ask DSH to compose bundle, profile
-      // and home layers without booting the agent or passing the user prompt.
-      const command = await oneShotInvocation(bin, ['--profile', args[1], '--dump-config']);
-      const { stdout } = await runCommand(command.bin, command.args, {
-        cwd: projectDir, env: { ...env, ...command.spawnOptions?.env }, signal, timeout: 10_000, windowsHide: true,
-      });
-      const profile = parseDocument(stdout, { logLevel: 'silent' });
-      if (profile.errors.length) throw new Error();
-      const rows = profile.toJS();
-      if (!Array.isArray(rows)) throw new Error();
-      provider = rows.findLast(row => row?.id === id)?.config?.provider;
-    }
-    if (typeof provider !== 'string' || !provider.trim()) throw missingDshProvider();
-    const config = { provider, model: rest.length ? rest.join('/') : modelId };
-    if (existing) existing.config = { ...existing.config, ...config };
-    else entries.push({ id, config });
-    await writeFile(patch, JSON.stringify(entries), { mode: 0o600 });
-  } catch (error) {
-    signal.throwIfAborted();
-    if (error instanceof AgentTurnError) throw error;
-    // A config dump or YAML diagnostic may contain private settings.
-    throw new AgentTurnError('dsh_config_error', 'Check the DSH installation, profile, OPENTV_DSH_PATCH and temporary directory.');
-  }
-  if (flag < 0) args.splice(-1, 0, '--patch', patch);
-  else args[flag + 1] = patch;
-}
-
 function cliFailureSummary(agentId: string, diagnostic: string): string {
-  if (agentId === 'dsh' && /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(diagnostic)) {
+  if (agentId === 'dsh' && diagnostic === 'missing_credential') {
     return `DeepSeek Harness 缺少凭据。请在启动 ${BRAND.displayName} 的环境中设置 DEEPSEEK_API_KEY，重启 ${BRAND.displayName} 后重试。`;
   }
   if (agentId === 'hermes' && /--toolsets/i.test(diagnostic)) {
@@ -1309,6 +1183,7 @@ export function buildAcpMcpServers(options: BuildAcpMcpServersOptions): AcpMcpSe
 
 type DeletedNode = { canvasId: string; node: CanvasNode; edges: CanvasEdge[] };
 
+let dshIdleTimeoutSecondsForTests: number | undefined; export function setDshIdleTimeoutForTests(seconds: number | undefined) { dshIdleTimeoutSecondsForTests = seconds; }
 export class AgentRuntime {
   private readonly autoDetect: () => boolean;
   readonly projectStore: ProjectStore;
@@ -1645,27 +1520,42 @@ export class AgentRuntime {
     return session;
   }
 
-  async createSession(projectId: string, input: CreateSessionInput = {}): Promise<AgentSession> {
+  private usePi() {
+    return process.env.OPENTV_PI_AGENT !== '0';
+  }
+
+  private readonly pendingFunding = new Map<string, import('./director-funding.ts').FirstTurn>();
+
+  async createSession(projectId: string, input: CreateSessionInput = {}, scope?: string): Promise<AgentSession> {
     const now = new Date().toISOString();
     const agentId = resolveAgentIdAlias(input.agentId || NATIVE_AGENT_ID);
     const id = input.id ? sanitizeId(input.id) : `sess-${randomUUID().slice(0, 8)}`;
-    let resolvedCanvasId = input.canvasId?.trim() || undefined;
     const project = await this.projectStore.getProject(projectId);
-    resolvedCanvasId ||= project.activeCanvasId || project.canvases[0]?.id;
+    const resolvedCanvasId = input.canvasId?.trim() || project.activeCanvasId || project.canvases[0]?.id;
     const target = project.canvases.find(ref => ref.id === resolvedCanvasId);
     if (!target) throw new Error('Canvas not found: ' + resolvedCanvasId);
     const defaults = !input.permissionMode || (!input.modelId && agentId === NATIVE_AGENT_ID)
       ? await this.providers.getUserSettings()
       : undefined;
+    const modelId = input.modelId || (agentId === NATIVE_AGENT_ID ? defaults?.defaultModels?.text || '' : 'default');
+    const first = input.firstTurn;
+    if (first && agentId === NATIVE_AGENT_ID && !input.id && !input.textOnlyTarget) {
+      const { prepareFirstTurn } = await import('./director-funding.ts');
+      const generation = this.accountGeneration;
+      const { textModelOverride } = await this.resolveMentions(projectId, resolvedCanvasId, first.models,
+        first.mentions?.filter(item => item.kind === 'model'));
+      if (textModelOverride) checkSessionProvider({ agentId, modelId }, { content: first.models, modelId: textModelOverride });
+      const blocked = await prepareFirstTurn(this.pendingFunding, id, this.providers, this.usePi(), scope, textModelOverride || modelId);
+      if (generation !== this.accountGeneration) this.pendingFunding.delete(id);
+      else if (blocked) throw new DirectorShortfallError('Insufficient balance.');
+    }
     const session: AgentSession = {
       id,
       projectId,
       canvasId: resolvedCanvasId,
       title: input.title || '新导演对话',
       agentId,
-      modelId: input.modelId || (agentId === NATIVE_AGENT_ID
-        ? defaults?.defaultModels?.text || ''
-        : 'default'),
+      modelId,
       reasoning: input.reasoning,
       mode: target.agentSourceCanvasId && input.mode !== 'plan' ? 'canvas-only' : input.mode || 'auto',
       permissionMode: input.permissionMode || defaults?.permissionMode || 'auto',
@@ -2060,6 +1950,7 @@ export class AgentRuntime {
     toolMode: 'native' | 'mcp',
     skipCatalog = false,
     adaptation = false,
+    locale: PreparedTurn['language']['locale'] = 'zh-CN',
   ): Promise<string> {
     const channelModelGuidance = skipCatalog
       ? 'Call opentv_list_models before choosing a model or voice. Omit model to use the active provider.'
@@ -2071,28 +1962,8 @@ export class AgentRuntime {
           ? '当前为【仅搭建画布模式】：先调用 `update_plan` 拆解步骤，再创建并连接节点、写入提示词和人物设定，不要触发耗费积分的云端视频/图片生成执行。'
           : '当前为【全自动执行模式】：对于多步骤创作任务，请先调用 `update_plan` 拆解清晰步骤并在每阶段更新进度，然后按步骤分析剧本、创建或修改节点、建立连接，并调用 `run_node` / `run_workflow` / `stitch_video_clips` 端到端产出成片。';
 
-    const choiceHint = `如果需要向用户确认制作方向（画风/比例/模型/分镜数量/配音方案），请先用 1 句简短引语说明，并在回复末尾输出**唯一一个**交互式选择卡（建议 1–3 组、每组 2–4 个选项、每组预选 1 个推荐默认项，UI 会按步骤引导用户逐项确认）：
-\`\`\`opentv-choice-card
-{
-  "title": "确认短片创作方向",
-  "subtitle": "可按步骤微调，或直接按推荐方案开始",
-  "defaultActionLabel": "按推荐默认开始",
-  "confirmActionLabel": "确认并开始",
-  "groups": [
-    {
-      "id": "style",
-      "label": "画面风格偏好",
-      "selectionMode": "single",
-      "defaultOptionIds": ["cyber"],
-      "options": [
-        { "id": "cyber", "label": "赛博古风霓虹", "description": "高对比霓虹夜景，适合大唐朋克质感" },
-        { "id": "ink", "label": "水墨国风写意", "description": "青绿山水笔触与飘逸镜头" }
-      ]
-    }
-  ]
-}
-\`\`\``;
-
+    const { choiceHintFor } = await import('./choice-hint.ts');
+    const choiceHint = choiceHintFor(locale);
     const systemPrompt = `你是 ${BRAND.displayName} Super Agent（AI 短片、漫剧与创意视频导演系统）。
 ${TURN_GUIDANCE}
 ${modeHint}
@@ -2111,7 +1982,7 @@ ${channelModelGuidance}
 - 回复请使用规范 Markdown（清晰的标题层级、简洁列表、标准 GFM 表格与代码块），避免长段堆砌。
 - 面向创作者沟通规范：严禁在给用户的回复中暴露原始 HTTP 状态码（如 HTTP 429 / 409 / 500）、内部错误码（如 video_concurrency_limit_exceeded）、原始 JSON 工具返回、底层限流/并发/重试/串行调度细节、内部节点 ID 或内部文件路径（如 assets/...）。
 - 遇到并发排队、自动重试或临时限流时，改用自然、克制的创作者语言同步进度（例如：「已完成 2/6 个视频镜头，其余 4 个镜头正在依次排队生成中」）。
-- 真正需要用户介入的问题（如余额不足、内容审核未通过、参数缺失）仅给出清晰的中文原因与下一步操作指引，不暴露技术堆栈或原始报错 JSON。
+- 真正需要用户介入的问题（如余额不足、内容审核未通过、参数缺失）仅给出清晰的原因与下一步操作指引，不暴露技术堆栈或原始报错 JSON。
 - 若需保存剧本或文本内容，可调用 \`write_canvas_file\` 写入项目文件，并在回复中以文档名称向用户说明，不裸露内部存储路径。
 ${choiceHint}
 
@@ -2160,8 +2031,8 @@ ${choiceHint}
       const workspaceId = snapshot.scope ? account.activeWorkspace?.workspaceId : undefined;
       const workspace = workspaceId && account.workspaceName ? account.workspaceName + ' (' + workspaceId + ')' : workspaceId;
       const localOnly = snapshot.nodes.length > 0 && snapshot.nodes.every(node => node.type === 'editor');
-      const description = chargeDetail(snapshot, await this.promptModels()) || detail;
-      const videoAudio = snapshot.nodes.filter(node => node.type === 'video').map(node => ({ id: node.id, enabled: node.audio }));
+      const { description: settings, videoAudio } = chargeDetail(snapshot, await this.promptModels());
+      const description = settings || detail;
       let remember = false;
       const workflow = tool === 'opentv_run_workflow';
       if (!await this.requestApproval(id, projectId, meta ? 'generation' : 'tool', title, workflow ? detail : description, meta ?? tool,
@@ -2280,6 +2151,7 @@ ${choiceHint}
   // Revocation cannot wait for an upstream model that ignores cancellation.
   invalidateAccountTurns() {
     this.accountGeneration++;
+    this.pendingFunding.clear();
     this.grants.clear();
     this.grantLogin = undefined;
     for (const run of this.activeRuns.values()) {
@@ -2355,9 +2227,9 @@ ${choiceHint}
         updatedAt: now,
         label: approved
           ? alwaysAllow
-            ? '已设为自动执行，继续推进'
-            : '已确认，正在执行该步骤'
-          : decision === 'expired' ? '等待确认超时' : '已拒绝此步骤',
+            ? active.copy.automatic
+            : active.copy.approved
+          : decision === 'expired' ? active.copy.expired : active.copy.denied,
       };
     }
     session.updatedAt = new Date().toISOString();
@@ -2456,6 +2328,7 @@ ${choiceHint}
     guard?: TurnGuard,
     piOverwriteApproved?: boolean,
   ): Promise<NativeToolOutput> {
+    const copy = this.activeRuns.get(runKey(session.projectId, session.id))?.copy ?? (await this.resolveLanguage()).copy;
     const options = guard ? { expectedRevision: guard.binding.revision } : undefined;
     const projectId = session.projectId;
     const project = await this.projectStore.getProject(projectId);
@@ -2565,7 +2438,7 @@ ${choiceHint}
           imageInputCount: 0,
         });
         const nodeData: Partial<CanvasNode['data']> = {
-          label: String(args.title || `${type.toUpperCase()} 节点`),
+          label: String(args.title || `${type.toUpperCase()} ${copy.node}`),
           prompt: typeof args.prompt === 'string' ? args.prompt : '',
           dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
           ...(type === 'audio' ? voiceFields(args) : {}),
@@ -2625,7 +2498,7 @@ ${choiceHint}
         });
         return {
           result: {
-            ...routing?.report([node]),
+            ...routing?.report([node], updated, project),
             canvasRevision: updated.revision,
             nodeId: node.id,
             title: node.data.label,
@@ -2732,7 +2605,7 @@ ${choiceHint}
       case 'create_story_entity': {
         const entity: StoryEntity = {
           id: `ent-${randomUUID().slice(0, 6)}`,
-          name: String(args.name || '未命名设定'),
+          name: String(args.name || copy.untitled),
           kind: (args.kind === 'scene' || args.kind === 'prop' ? args.kind : 'character') as StoryEntity['kind'],
           description: String(args.description || ''),
           visualPrompt: String(args.visualPrompt || args.description || ''),
@@ -2897,8 +2770,8 @@ ${choiceHint}
         if (piOverwriteApproved === false && existed) throw Error('File appeared after the write check. Retry the edit.');
         if (piOverwriteApproved === undefined && (existed || session.permissionMode === 'on-request') &&
             !this.grants.get(key)?.has(tool) &&
-            !await this.requestApproval(session.id, projectId, 'file', existed ? '确认覆盖已有文件？' : '确认写入文件？', rel, tool)) {
-          throw Error('用户取消了该操作');
+            !await this.requestApproval(session.id, projectId, 'file', existed ? copy.overwrite : copy.write, rel, tool)) {
+          throw Error(copy.cancelled);
         }
         this.activeRuns.get(key)?.abortController.signal.throwIfAborted();
         if (await canvasScriptPath(projectDir, rel) !== resolved) throw Error('Project path changed.');
@@ -2998,7 +2871,7 @@ ${choiceHint}
           data: nodeData,
         }, options);
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
-        return { result: { ...routing?.report([res.node]), addedNode: summarizeNode(res.node), canvasId: res.canvas.id, canvasRevision: res.canvas.revision }, nodeId: res.node.id };
+        return { result: { ...routing?.report([res.node], res.canvas, project), addedNode: summarizeNode(res.node), canvasId: res.canvas.id, canvasRevision: res.canvas.revision }, nodeId: res.node.id };
       }
       case 'delete_node': {
         const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
@@ -3231,7 +3104,7 @@ ${choiceHint}
         return {
           result: {
             ...portraitChecks(updatedCanvas),
-            ...routing?.report(updatedCanvas.nodes.filter(n => meta.createdIds.includes(n.id))),
+            ...routing?.report(updatedCanvas.nodes.filter(n => meta.createdIds.includes(n.id)), updatedCanvas, project),
             createdNodeIds: meta.createdIds,
             refIdMap: Object.fromEntries(meta.refMap.entries()),
             createdEdges: meta.createdEdges,
@@ -3569,6 +3442,11 @@ ${choiceHint}
     return `No model provider credentials are currently ready. Call \`${listTool}\` to check availability; omit \`model\` when building draft canvas nodes so ${BRAND.displayName} selects from whichever provider the user enables (OpenDesign sign-in or BYOK API key).`;
   }
 
+  private async resolveLanguage(locale?: UiLocale) {
+    const { concreteLocale, turnLanguage } = await import('./turn-language.ts');
+    return turnLanguage(concreteLocale(locale) ?? concreteLocale((await this.providers.getUserSettings?.())?.locale) ?? 'en-US');
+  }
+
   private async runNativeTurn(
     session: AgentSession,
     context: PreparedTurn,
@@ -3580,12 +3458,14 @@ ${choiceHint}
     const { projectDir, canvas } = context;
     const turnScope = chargeScope(await this.providers.getAccountStatus());
     const authorize = turnAuthorization(content, selected, canvas.nodes, canvas.id, context.guard.binding.executionScope);
-    const progress = new TurnSummary();
+    const { copy } = context.language;
+    const { TurnSummary } = await import('./turn-summary.ts');
+    const progress = new TurnSummary(copy);
     const maxRounds = 10;
     const { guard, prior, turn, textModelOverride } = context;
-    let modelId = textModelOverride || session.modelId;
+    let modelId = textModelOverride || (session.modelId === 'default' ? '' : session.modelId);
     const history: ChatMessage[] = [{
-      role: 'system', content: await this.buildCanvasSystemPrompt(session.mode, 'native', false, context.adaptation),
+      role: 'system', content: await this.buildCanvasSystemPrompt(session.mode, 'native', false, context.adaptation, context.language.locale) + '\n\n' + context.language.instruction,
     }];
     for (const msg of prior.slice(-14)) {
       if ((msg.role === 'user' || msg.role === 'assistant') && msg.content.trim()) {
@@ -3630,7 +3510,7 @@ ${choiceHint}
 
     for (let step = 0; step < MAX_NATIVE_AGENT_STEPS; step++) {
       abortSignal.throwIfAborted();
-      await callbacks.onStatus('thinking', step === 0 ? '正在思考规划…' : `正在分析并推进第 ${step + 1} 轮…`);
+      await callbacks.onStatus('thinking', step === 0 ? copy.thinking : copy.round.replace('{n}', String(step + 1)));
 
       const stepMsgId = `msg-native-${randomUUID().slice(0, 8)}`;
       const stepReasoningId = `reasoning-native-${randomUUID().slice(0, 8)}`;
@@ -3664,7 +3544,7 @@ ${choiceHint}
           if (!delta) return;
           if (reasoningStartedAt === null) {
             reasoningStartedAt = Date.now();
-            await callbacks.onStatus('thinking', '正在深入思考…');
+            await callbacks.onStatus('thinking', copy.reasoning);
           }
           streamedReasoning += delta;
           await callbacks.onReasoningDelta(stepReasoningId, delta);
@@ -3673,7 +3553,7 @@ ${choiceHint}
           if (!delta) return;
           await finalizeReasoningIfNeeded();
           if (!streamedContent) {
-            await callbacks.onStatus('streaming', '正在撰写回复…');
+            await callbacks.onStatus('streaming', copy.writing);
           }
           streamedContent += delta;
           emitEvent({
@@ -3836,7 +3716,7 @@ ${choiceHint}
             executedValidTool = true;
             if (toolResult && typeof toolResult === 'object' && 'error' in toolResult && toolResult.error) {
               ok = false;
-              toolResult = { ...toolResult, error: redactSecrets(String(toolResult.error)) };
+              toolResult = { ...toolResult, error: diagnosticMessage(toolResult.error, true) };
             }
             if (details?.fileOps?.length) finishedFileOps = details.fileOps;
             if (details?.nodeId) finishedNodeId = details.nodeId;
@@ -3853,7 +3733,7 @@ ${choiceHint}
           } catch (err) {
             ok = false;
             toolResult = {
-              error: redactSecrets(err instanceof Error ? err.message : String(err)),
+              error: diagnosticMessage(err, true),
               ...(err instanceof NodeValidationError ? { code: 'node_validation_error', reason: err.code } : {}),
             };
           }
@@ -3863,7 +3743,7 @@ ${choiceHint}
           const finishedAt = Date.now();
           const summaryStr =
             ok && finishedNodeId
-              ? `节点 ${finishedNodeId}`
+              ? `${copy.node} ${finishedNodeId}`
               : ok && finishedFileOps?.[0]?.path
                 ? finishedFileOps[0].path
                 : !ok && toolResult && typeof (toolResult as any).error === 'string'
@@ -3908,15 +3788,14 @@ ${choiceHint}
           }
           continuation.push({
             role: 'user',
-            content:
-              '上一步输出达到长度上限被截断，导致后续工具调用未发出。请不要重复前文，直接调用工具继续完成当前步骤（如果工作流节点较多，请拆分为两次较精简的 batch_build_workflow 或使用 create_canvas_node + connect_nodes）。',
+            content: copy.continueTruncated,
           });
           continue;
         }
         finalMsgId = stepMsgId;
         finalAssistantText = fullStepContent
-          ? `${fullStepContent}\n\n（注：输出达到模型单次长度上限被截断，请回复「继续」以接着完成剩余工作流搭建。）`
-          : '输出达到模型单次长度上限被截断，请回复「继续」以接着完成工作流搭建。';
+          ? `${fullStepContent}\n\n${copy.truncated}`
+          : copy.truncated;
         completedNormally = true;
         break;
       }
@@ -3939,8 +3818,7 @@ ${choiceHint}
         }
         continuation.push({
           role: 'user',
-          content:
-            '当前计划仍有未完成步骤且画布尚未生成工作流节点。请直接调用工具（优先 batch_build_workflow 或 create_canvas_node + connect_nodes）把画布工作流搭建完成并继续执行；若需要用户确认方向，请直接提问或输出 opentv-choice-card。',
+          content: copy.continuePlan,
         });
         continue;
       }
@@ -3952,11 +3830,11 @@ ${choiceHint}
     }
 
     abortSignal.throwIfAborted();
-    await callbacks.onStatus('streaming', '正在整理回复…');
+    await callbacks.onStatus('streaming', copy.finishing);
     const text = finalAssistantText.trim()
       ? finalAssistantText
       : await progress.fallback(projectDir, !completedNormally ? MAX_NATIVE_AGENT_STEPS : undefined);
-    await callbacks.onMessageComplete(finalMsgId, text || '已完成当前任务。', 'final_answer');
+    await callbacks.onMessageComplete(finalMsgId, text || copy.noAnswer, 'final_answer');
   }
 
   private buildMcpServersForAcp(mcpUrl: string): AcpMcpServerEntry[] {
@@ -3978,13 +3856,15 @@ ${choiceHint}
     abortSignal: AbortSignal,
     callbacks: ProviderAdapterCallbacks,
     localImagePaths: string[] = [],
+    hasCompletedTool: () => boolean = () => false,
   ): Promise<void> {
     const canonicalAgentId = resolveAgentIdAlias(session.agentId);
     const bin = await resolveDiscoveredAgentBinary(canonicalAgentId, this.autoDetect);
     const selectedAgent = async () => (await discoverLocalAgents(this.autoDetect() ? {} : { only: canonicalAgentId }))
       .find(agent => agent.id === canonicalAgentId);
     if (!bin) {
-      throw new Error(`未检测到本地 CLI "${canonicalAgentId}"，请确认已安装并在 PATH 中，或切换为 ${BRAND.displayName} 原生智能体。`);
+      const message = `未检测到本地 CLI "${canonicalAgentId}"，请确认已安装并在 PATH 中，或切换为 ${BRAND.displayName} 原生智能体。`;
+      throw canonicalAgentId === 'dsh' ? dshFailure('cli_unavailable', message) : new Error(message);
     }
     const agentDef = getBuiltinAgentDef(canonicalAgentId);
     const modelId = session.modelId && session.modelId !== 'default' ? session.modelId : undefined;
@@ -3999,6 +3879,10 @@ ${choiceHint}
     const effectiveNonDefaultModel =
       !switchedModel && modelId && modelId !== 'default' && modelId !== DEFAULT_MODEL_BY_MODALITY.text ? modelId : undefined;
 
+    const {
+      AcpBootstrapError, runAcpAdapter, runAgyStreamJsonAdapter, runClaudeStreamAdapter,
+      runCliFallbackAdapter, runCodexTurnAdapter, runPiRpcAdapter,
+    } = await loadAgentAdapters();
     if (canonicalAgentId === 'codex') {
       await runCodexTurnAdapter({
         bin,
@@ -4045,7 +3929,8 @@ ${choiceHint}
         await callbacks.onModelResolved?.(switchedModel);
       } else if (effectiveNonDefaultModel && agentInfo?.models.length &&
           !agentInfo.models.includes(effectiveNonDefaultModel)) {
-        throw new Error('当前 Agent 的模型列表已更新，请确认所选模型后重新发送。');
+        const message = '当前 Agent 的模型列表已更新，请确认所选模型后重新发送。';
+        throw canonicalAgentId === 'dsh' ? dshFailure('config_error', message) : new Error(message);
       }
       const { args, env } = buildLocalCliInvocation({
         agentId: canonicalAgentId, mode: session.mode, modelId: effectiveNonDefaultModel,
@@ -4063,19 +3948,22 @@ ${choiceHint}
           env.HERMES_HOME = profile.home;
         }
         if (canonicalAgentId === 'dsh' && effectiveNonDefaultModel) {
-          patchDir = await mkdtemp(path.join(tmpdir(), 'opentv-dsh-'));
+          patchDir = await mkdtemp(path.join(tmpdir(), 'opentv-dsh-')).catch(() => {
+            throw dshFailure('config_error', 'Check the DSH temporary directory.');
+          });
           const patch = path.join(patchDir, 'model.patch.yml');
           await writeDshModelPatch(args, projectDir, patch, effectiveNonDefaultModel, bin, env, abortSignal);
         }
-        const command = await oneShotInvocation(bin, args);
+        const dsh = canonicalAgentId === 'dsh' ? new DshTurn() : undefined;
+        const launchError = () => dshFailure('launch_error', 'Could not launch the DSH CLI.');
+        const command = await oneShotInvocation(bin, args).catch(error => {
+          throw dsh ? launchError() : error;
+        });
         abortSignal.throwIfAborted();
         const msgId = randomUUID();
         let fullText = '';
         await new Promise<void>((resolve, reject) => {
-          const failure = (diagnostic: string) =>
-            canonicalAgentId === 'dsh' && diagnostic.includes('$.provider missing required value')
-              ? missingDshProvider()
-              : new Error(cliFailureSummary(canonicalAgentId, diagnostic));
+          const failure = (diagnostic: string) => dsh ? launchError() : new Error(cliFailureSummary('hermes', diagnostic));
           let child;
           try {
             child = spawn(command.bin, command.args, {
@@ -4090,45 +3978,41 @@ ${choiceHint}
           }
           let buf = '';
           let stderr = '';
-          let lastErr = '';
-          let missingCredential = false;
+          let hermesCredential = false;
           let settled = false;
-          const idleSeconds = DEFAULT_MCP_TOOL_TIMEOUT_SEC + 60;
+          const idleSeconds = dshIdleTimeoutSecondsForTests ?? (DEFAULT_MCP_TOOL_TIMEOUT_SEC + 60);
           const timeout = setTimeout(() => {
             if (settled) return;
             settled = true;
-            void stopChild(child);
-            reject(new Error(`No progress for ${idleSeconds}s. Check job status before retrying.`));
+            const message = `${dsh && fullText.trim() ? 'DSH response incomplete. ' : ''}No progress for ${idleSeconds}s. Check job status before retrying.`;
+            abortSignal.removeEventListener('abort', onAbort);
+            void stopAndCloseChild(child).then(
+              () => reject(dsh ? dshFailure('timeout', message) : new Error(message)), reject,
+            );
           }, idleSeconds * 1000);
           timeout.unref();
           const onAbort = () => {
             clearTimeout(timeout);
-            try {
-              void stopChild(child);
-            } catch {
-              // ignore
-            }
-            if (!settled) {
-              settled = true;
-              reject(new Error('Agent conversation stopped'));
-            }
+            if (settled) return;
+            settled = true;
+            void stopAndCloseChild(child).then(
+              () => reject(new Error('Agent conversation stopped')), reject,
+            );
           };
           abortSignal.addEventListener('abort', onAbort, { once: true });
           const handleLine = (line: string) => {
-            if (canonicalAgentId === 'hermes') {
+            if (settled) return;
+            if (!dsh) {
               fullText += line + '\n';
               return;
             }
-            const parsed = parseDshOutputLine(line);
+            const parsed = dsh.line(line);
             if (parsed.kind === 'delta' && parsed.text) {
               // A final snapshot can repeat the answer already streamed as deltas.
               if (parsed.snapshot && fullText.trimEnd() === parsed.text.trimEnd()) return;
               fullText += parsed.text;
               void callbacks.onStatus('streaming');
               void callbacks.onMessageDelta(msgId, parsed.text);
-            } else if (parsed.kind === 'error' && parsed.text) {
-              lastErr = parsed.text;
-              missingCredential ||= /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(lastErr);
             }
           };
           child.stdout.setEncoding('utf8');
@@ -4142,9 +4026,12 @@ ${choiceHint}
           });
           child.stderr.setEncoding('utf8');
           child.stderr.on('data', (chunk: string) => {
-            const diagnostic = stderr + chunk;
-            missingCredential ||= /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(diagnostic);
-            stderr = diagnostic.slice(-8000);
+            if (dsh) dsh.stderr(chunk);
+            else {
+              const diagnostic = stderr + chunk;
+              hermesCredential ||= /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(diagnostic);
+              stderr = diagnostic.slice(-8000);
+            }
           });
           child.once('error', (err) => {
             clearTimeout(timeout);
@@ -4160,8 +4047,18 @@ ${choiceHint}
             if (settled) return;
             if (buf.trim()) handleLine(buf);
             settled = true;
-            if (code !== 0 || (lastErr && !fullText.trim())) {
-              reject(failure(missingCredential ? 'MISSING_CREDENTIAL' : `${lastErr}\n${stderr}`));
+            const reason = dsh?.failure(code, Boolean(fullText.trim()), hasCompletedTool());
+            if (reason) {
+              const error = reason === 'missing_provider' ? missingDshProvider() :
+                dshFailure(reason, reason === 'empty_output' ? 'DSH exited without a response or completed tool.' :
+                  cliFailureSummary('dsh', reason));
+              if (fullText.trim()) error.message = 'DSH response incomplete. ' + error.message;
+              reject(error);
+              return;
+            }
+            if (dsh) fullText = dsh.answer(fullText);
+            if (!dsh && code !== 0) {
+              reject(failure(hermesCredential ? 'MISSING_CREDENTIAL' : stderr));
               return;
             }
             void Promise.resolve(
@@ -4461,7 +4358,7 @@ ${choiceHint}
     const item: AgentQueuedMessage = {
       id: `q-${randomUUID().slice(0, 8)}`,
       requestId: input.requestId || randomUUID(),
-      content: input.content,
+      content: input.content, locale: parseUiLocale(input.locale),
       canvasId: canvas.id,
       expectedRevision: canvas.revision,
       explicitSettings: input.explicitSettings,
@@ -4695,36 +4592,17 @@ ${choiceHint}
     }
     if (input.modelId !== undefined) session.modelId = input.modelId;
     const native = session.agentId === NATIVE_AGENT_ID;
-    const pi = native && process.env.OPENTV_PI_AGENT !== '0';
+    const pi = native && this.usePi();
     const abortController = new AbortController();
     if (input.signal) {
       if (input.signal.aborted) abortController.abort();
       else input.signal.addEventListener('abort', () => abortController.abort(), { once: true });
     }
-    if (!session.textOnly && session.agentId === NATIVE_AGENT_ID && session.mode !== 'plan') {
-      input = { ...input, content: await importTurnFiles(this.projectStore, projectId, input.content, abortController.signal) };
-    }
-    const effectiveContent =
-      input.content.trim() ||
-      (input.attachments?.length
-        ? `请查看并处理我附带的文件（${input.attachments.map((a) => a.name).join('、')}）。`
-        : '');
-    const userMsg: AgentMessage = {
-      id: `msg-${randomUUID().slice(0, 8)}`, role: 'user', content: effectiveContent,
-      createdAt: new Date().toISOString(), status: 'completed',
-      agentId: session.agentId, canvasId: canvas.id, expectedRevision: canvas.revision,
-      explicitSettings: input.explicitSettings, selectedNodeIds: input.selectedNodeIds,
-      choiceCardResponse: input.choiceCardResponse, mentions: input.mentions,
-      ...(input.skillIds?.length ? { skillIds: input.skillIds } : {}),
-      attachments: input.attachments,
-    };
     const sameOrigin = (m: { agentId?: string; canvasId?: string }) =>
       m.agentId === session.agentId && m.canvasId === canvas.id;
-    const { prior, decisions, requiredProviderIds } = session.textOnly ? {
-      prior: history.filter(sameOrigin), decisions: [], requiredProviderIds: {},
-    } : resolveTurnDecisions(
-      history.filter(sameOrigin), userMsg, session, selected, session.compactedDecisions?.filter(sameOrigin),
-    );
+    const { attachmentOnly } = await import('./turn-language.ts');
+    if (attachmentOnly(input)) input = { ...input, content: '' };
+    const language = await this.resolveLanguage(input.locale);
     const resolved: ResolvedMentions = session.textOnly ? { contextLines: [], preferredMediaModels: [], localImagePaths: [] } : await this.resolveMentions(projectId, canvas.id, input.content, input.mentions, [], canvas,
       input.attachments, pi && !input.mentions?.some(m => m.kind === 'model') && !/@model:/i.test(input.content));
     const switchedModel = native ? undefined : await readSwitchedAgentModel(session.agentId);
@@ -4739,6 +4617,35 @@ ${choiceHint}
     if (resolved.textModelOverride) {
       checkSessionProvider(session, { ...input, modelId: resolved.textModelOverride });
     }
+    let selection: PreparedTurn['selection'];
+    if (native && !session.textOnly && !session.messages.length && !session.compactedSummary && !existingRun && !queueId && input.fundingPreview) {
+      const { consumeFirstTurn } = await import('./director-funding.ts');
+      const preview = await consumeFirstTurn(this.pendingFunding, session.id, this.providers, resolved.textModelOverride || session.modelId, pi, input.fundingPreview.scope);
+      if (preview.blocked && generation === this.accountGeneration) throw new DirectorShortfallError('Insufficient balance.');
+      selection = preview.selection;
+    }
+    if (!session.textOnly && session.agentId === NATIVE_AGENT_ID && session.mode !== 'plan') {
+      input = { ...input, content: await importTurnFiles(this.projectStore, projectId, input.content, abortController.signal) };
+    }
+    const effectiveContent =
+      input.content.trim() ||
+      (input.attachments?.length
+        ? language.copy.files.replace('{files}', () => input.attachments!.map(a => a.name).join(language.copy.separator))
+        : '');
+    const userMsg: AgentMessage = {
+      id: `msg-${randomUUID().slice(0, 8)}`, role: 'user', content: effectiveContent,
+      createdAt: new Date().toISOString(), status: 'completed',
+      agentId: session.agentId, canvasId: canvas.id, expectedRevision: canvas.revision,
+      explicitSettings: input.explicitSettings, selectedNodeIds: input.selectedNodeIds,
+      choiceCardResponse: input.choiceCardResponse, mentions: input.mentions,
+      ...(input.skillIds?.length ? { skillIds: input.skillIds } : {}),
+      attachments: input.attachments,
+    };
+    const { prior, decisions, requiredProviderIds } = session.textOnly ? {
+      prior: history.filter(sameOrigin), decisions: [], requiredProviderIds: {},
+    } : resolveTurnDecisions(
+      history.filter(sameOrigin), userMsg, session, selected, session.compactedDecisions?.filter(sameOrigin),
+    );
     if (switchedModel) session.modelId = switchedModel;
     const oneShot = session.agentId === 'hermes' || session.agentId === 'dsh';
     // Only known pipe transports can receive raw prior turns. A custom template
@@ -4860,7 +4767,7 @@ ${choiceHint}
       startedAt: turnStartedAt,
       updatedAt: turnStartedAt,
       phase: 'connecting',
-      label: session.agentId === NATIVE_AGENT_ID ? `${BRAND.displayName} 智能体思考中` : `${session.agentId} 准备中`,
+      label: session.agentId === NATIVE_AGENT_ID ? `${BRAND.displayName} ${language.copy.thinking}` : `${session.agentId} ${language.copy.preparing}`,
       plan: [],
     };
     session.updatedAt = new Date().toISOString();
@@ -4871,6 +4778,7 @@ ${choiceHint}
     this.emitSessionSnapshot(session, true);
 
     const runEntry: ActiveRunEntry = {
+      copy: language.copy,
       sessionId,
       projectId,
       session,
@@ -4885,7 +4793,7 @@ ${choiceHint}
     const turnPromise = this.executeTurn(
       session,
       input,
-      { turn: consumed ? buildTurn(consumed) : turn, guard,
+      { language, turn: consumed ? buildTurn(consumed) : turn, guard, selection,
         adaptation: Boolean(project.adaptationMeta || canvas.nodes.some(n => n.id === 'adapt-script')),
         authorizeText: route => this.bindTextRoute(session, route, allowFirst),
         prior: !session.textOnly && pi ? piHistory.slice(leadingReplies.length) : prior,
@@ -5177,7 +5085,7 @@ ${choiceHint}
         });
         await callbacks.onMessageComplete(messageId, result.content, 'final_answer');
       } else if (pi) {
-        const systemPrompt = await this.buildCanvasSystemPrompt(turn.mode, 'mcp', true, context.adaptation);
+        const systemPrompt = await this.buildCanvasSystemPrompt(turn.mode, 'mcp', true, context.adaptation, context.language.locale);
         // Let startTurn return the running snapshot before the cold Pi import compiles its dependencies.
         await yieldToEventLoop();
         // An immediate stop may still be checking the session owner on disk.
@@ -5243,7 +5151,8 @@ ${choiceHint}
         }
         await runPiTurn({
           authorizeText: context.authorizeText,
-          session: turn, cwd: projectDir, systemPrompt, callbacks, requested: context.textModelOverride || (turn.modelId === 'default' ? '' : turn.modelId), extraTools,
+          selection: context.selection, session: turn, cwd: projectDir, systemPrompt, language: context.language, callbacks,
+          requested: context.textModelOverride || (turn.modelId === 'default' ? '' : turn.modelId), extraTools,
           prompt: context.turn, prior: context.prior,
           assistantMsg: { id: messageId, role: 'assistant', content: '', createdAt: new Date().toISOString() },
           deps: {
@@ -5289,7 +5198,8 @@ ${choiceHint}
         const key = randomUUID();
         url.searchParams.set('turn', key);
         const instructions = [
-          await this.buildCanvasSystemPrompt(turn.mode, 'mcp', false, context.adaptation),
+          await this.buildCanvasSystemPrompt(turn.mode, 'mcp', false, context.adaptation, context.language.locale),
+          context.language.instruction,
           `Use only the ${BRAND.displayName} MCP server for this turn. Do not edit project files directly or bypass a rejected tool.`,
           turn.mode === 'plan' ? 'Plan only. Do not modify files or call mutating tools.'
             : turn.agentId === 'codex' ? 'Use opentv_session for this turn.' : `Use the configured ${BRAND.displayName} MCP tools.`,
@@ -5301,7 +5211,7 @@ ${choiceHint}
         abortController.signal.addEventListener('abort', revoke, { once: true });
         try {
           await this.runLocalCliTurn(turn, context.projectDir, context.turn, instructions, url.href,
-            context.switchedModel, abortController.signal, callbacks);
+            context.switchedModel, abortController.signal, callbacks, [], () => context.guard.progress.hasSuccessfulTool);
         } finally {
           revoke();
           abortController.signal.removeEventListener('abort', revoke);
@@ -5319,7 +5229,7 @@ ${choiceHint}
         const fallbackMsg: AgentMessage = {
           id: `msg-${randomUUID().slice(0, 8)}`,
           role: 'assistant',
-          content: NO_FINAL_ANSWER,
+          content: context.language.copy.noAnswer,
           createdAt: new Date().toISOString(),
           agentId: turn.agentId,
           modelId: turn.modelId,
@@ -5365,7 +5275,7 @@ ${choiceHint}
       const billing = error instanceof LinkError || error instanceof AgentTurnError ? error.billing : undefined;
       const message = error instanceof Error ? error.message : String(error);
       const code = aborted ? 'ABORTED' : failure.code === 'not_signed_in' ? 'AUTH_ERROR' : classifyAgentErrorCode(message);
-      session.error = aborted ? '已手动停止当前生成' : message;
+      session.error = aborted ? context.language.copy.stopped : message;
       session.errorCode = code;
       if (native || (agentId === 'dsh' && error instanceof AgentTurnError)) session.turnError = {
         code: aborted ? 'aborted' : billing?.code ?? failure.code, message: session.error,
@@ -5381,7 +5291,10 @@ ${choiceHint}
       session.approvals = undefined;
       session.lastTurnDurationMs = Math.max(0, Date.now() - turnStartedAt);
       session.messages = session.messages.map((m) =>
-        m.status === 'streaming' ? { ...m, status: 'completed', streaming: false } : m,
+        m.status === 'streaming' ? {
+          ...m, status: 'completed', streaming: false,
+          ...(agentId === 'dsh' && m.role === 'assistant' ? { phase: 'partial_answer' as const } : {}),
+        } : m,
       );
       session.updatedAt = new Date().toISOString();
       await this.saveSession(session);
@@ -5482,7 +5395,7 @@ ${choiceHint}
     }
 
     session.state = 'cancelled';
-    session.error = '已手动停止当前生成';
+    session.error = active?.copy.stopped ?? (await this.resolveLanguage()).copy.stopped;
     session.errorCode = 'ABORTED';
     session.billing = undefined;
     session.turnActivity = undefined;
@@ -5515,20 +5428,21 @@ ${choiceHint}
     return matchingIds;
   }
 
-  async compactSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
+  async compactSession(projectId: string, sessionId: string, locale?: UiLocale): Promise<AgentSession | null> {
     return this.withSessionEdit(projectId, sessionId, async key => {
       if (this.activeRuns.has(runKey(projectId, key))) throw new AgentSettingsConflict('请等当前任务结束后再压缩对话。');
       const session = await this.getSession(projectId, key);
-      return session ? this.compactHistory(session) : null;
+      return session ? this.compactHistory(session, locale) : null;
     });
   }
 
-  private async compactHistory(session: AgentSession): Promise<AgentSession> {
+  private async compactHistory(session: AgentSession, locale?: UiLocale): Promise<AgentSession> {
     if (session.textOnly) return session;
     const history = historyWithOrigin(session).filter(m => !m.omitFromContext);
     const sameOrigin = session.compactedAgentId === session.agentId && session.compactedCanvasId === session.canvasId;
     const existingDigest = sameOrigin && session.compactedSummary ? `${session.compactedSummary}\n` : '';
     const relevant = history.filter(m => m.agentId === session.agentId && m.canvasId && m.canvasId === session.canvasId);
+    const { copy, instruction } = await this.resolveLanguage(locale);
     let newDigest = summarizeConversationDigest(relevant, 24);
     if (newDigest) {
       try {
@@ -5548,7 +5462,7 @@ ${choiceHint}
             {
               role: 'system',
               content:
-                '将以下对话整理为简洁精炼的中文上下文摘要（保留项目角色、节点ID、文件路径、已作出的决定和待完成事项），不超过400字。',
+                '将以下对话整理为简洁精炼的上下文摘要（保留项目角色、节点ID、文件路径、已作出的决定和待完成事项），不超过400字。' + '\n' + instruction,
             },
             { role: 'user', content: `${existingDigest}${newDigest}` },
           ],
@@ -5558,7 +5472,7 @@ ${choiceHint}
         newDigest = `${existingDigest}${newDigest}`.slice(-2400);
       }
     } else {
-      newDigest = existingDigest.trim() || '当前 Agent 与画布暂无可用的历史上下文。';
+      newDigest = existingDigest.trim() || copy.empty;
     }
 
     session.compactedSummary = newDigest;
@@ -5575,7 +5489,7 @@ ${choiceHint}
       {
         id: `msg-compact-${randomUUID().slice(0, 6)}`,
         role: 'system',
-        content: `上下文已压缩（保留关键设定与最近对话）：\n${newDigest}`,
+        content: `${copy.compact}\n${newDigest}`,
         createdAt: new Date().toISOString(),
         status: 'completed',
       },

@@ -9,9 +9,16 @@ import { SkillStore } from '../server/skills/store.ts';
 const skillsDir = fileURLToPath(new URL('../skills/', import.meta.url));
 
 test('mounts the complete horror playbook alone and alongside another skill', async () => {
-  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-horror-mount-'));
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-horror-mount-'));
+  const userHome = path.join(root, 'user');
   try {
-    const store = new SkillStore({ repoSkillsDir: skillsDir, homeDir, sourceMode: 'repository' });
+    const store = new SkillStore({
+      repoSkillsDir: skillsDir,
+      homeDir: path.join(root, 'state'),
+      sourceMode: 'repository',
+      env: { HOME: userHome, USERPROFILE: userHome },
+    });
+    await store.installSkillsToHost({ skillIds: ['vertical-horror-pacing'] });
     const markdown = (await readFile(path.join(skillsDir, 'vertical-horror-pacing', 'SKILL.md'), 'utf8')).trim();
 
     for (const skillIds of [
@@ -23,6 +30,6 @@ test('mounts the complete horror playbook alone and alongside another skill', as
       assert.ok(mounted.promptBlock.includes(markdown), `Horror instructions were truncated with ${skillIds.join(', ')}`);
     }
   } finally {
-    await rm(homeDir, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

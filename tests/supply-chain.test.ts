@@ -425,7 +425,7 @@ test('the test installer recognizes configured artifact prefixes outside the his
   assert.throws(() => renderTestInstaller('ABCD123456'), /Invalid artifact prefix/);
 });
 
-const owners = '@PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao';
+const owners = '@PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting';
 
 function codeOwners(path: string) {
   let match: string[] = [];
@@ -611,7 +611,11 @@ test('CycloneDX inventory records licenses, scope, the dependency graph, the mac
   assert.equal(find(desktopSbom('.', sources, 'win32-x64'), 'h3'), undefined);
   const pins = JSON.parse(read('shared/yt-dlp.json'));
   for (const os of ['darwin', 'linux', 'win32']) {
-    const tool = find(desktopSbom('.', sources, os + '-x64'), 'yt-dlp');
+    const sbom = desktopSbom('.', sources, os + '-x64');
+    const sculta = find(sbom, 'sculta-3d');
+    assert.equal(sculta?.scope, 'required');
+    assert.deepEqual(sculta?.licenses, [{ expression: 'GPL-3.0-or-later' }]);
+    const tool = find(sbom, 'yt-dlp');
     assert.equal(tool?.version, pins.version);
     const asset = os === 'darwin' ? pins.darwinDesktop : pins[os];
     assert.deepEqual(tool?.hashes, [{ alg: 'SHA-256', content: asset.sha256 }]);
@@ -772,7 +776,7 @@ test('SBOM follows peer edges, scopes native packages to the target platform and
   const find = (b: ReturnType<typeof bom>, name: string) => (b.components as Component[]).find(c => c.name === name)!;
   const mac = bom('darwin-arm64');
   const graph = new Map((mac.dependencies as { ref: string; dependsOn: string[] }[]).map(d => [d.ref, d.dependsOn]));
-  for (const [from, to] of [['@openfeature/web-sdk', '@openfeature/core'], ['@lexical/yjs', 'yjs']]) {
+  for (const [from, to] of [['@openfeature/web-sdk', '@openfeature/core']]) {
     assert.ok(graph.get(find(mac, from)['bom-ref'])?.includes(find(mac, to)['bom-ref']), `${from} -> ${to}`);
   }
   const vela = (b: ReturnType<typeof bom>, target: string) => find(b, '@powerformer/vela-cli-' + target).scope;
