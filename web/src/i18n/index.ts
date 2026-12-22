@@ -14,8 +14,8 @@ import {
 import type { Locale } from './locale.ts';
 export type { Locale } from './locale.ts';
 
-const en = { ...enBase, fileTranscription: transcriptionEn, canvasDraft: enCanvasDraft, seedanceBanner: enSeedanceBanner };
-const zh = { ...zhBase, fileTranscription: transcriptionZh, canvasDraft: zhCanvasDraft, seedanceBanner: zhSeedanceBanner };
+const en = { skillCatalog: { community: 'Community', install: 'Install', offline: 'Included with OpenTV. You can review and install this skill offline.', preserved: 'An update is available. Your local changes have been preserved.', update: 'Update available' }, ...enBase, fileTranscription: transcriptionEn, canvasDraft: enCanvasDraft, seedanceBanner: enSeedanceBanner };
+const zh = { skillCatalog: { community: '社区投稿', install: '安装', offline: '内容随 OpenTV 提供，离线也可查看和安装。', preserved: '有新版本，已保留你的本地修改。', update: '有新版本' }, ...zhBase, fileTranscription: transcriptionZh, canvasDraft: zhCanvasDraft, seedanceBanner: zhSeedanceBanner };
 export type TranslationDict = typeof zh;
 
 const jaNavigation = {
@@ -36,7 +36,7 @@ const koNavigation = {
 } satisfies Partial<Record<keyof typeof en.app, string>>;
 
 export const navigationOverrides = { 'ja-JP': jaNavigation, 'ko-KR': koNavigation };
-const ja = { ...en, fileTranscription: transcriptionJa,
+const ja = { ...en, skillCatalog: { community: 'コミュニティ投稿', install: 'インストール', offline: 'OpenTV に同梱されています。オフラインでも確認・インストールできます。', preserved: '新しいバージョンがあります。ローカルの変更は保持されています。', update: '更新があります' }, fileTranscription: transcriptionJa,
   videoUpscale: {
     checkOutput: '高画質化した動画を保存しました。サイズまたは長さが想定と異なるため、仕上がりを確認してください。',
     url: '元の動画の HTTPS URL', source: '元の動画 1 本（元の音声を含む）',
@@ -97,7 +97,7 @@ const ja = { ...en, fileTranscription: transcriptionJa,
   nativeAudioSilent: 'このモデルでは無音の動画のみ生成されます',
   ...jaNavigation,
 } };
-const ko = { ...en, fileTranscription: transcriptionKo,
+const ko = { ...en, skillCatalog: { community: '커뮤니티 기여', install: '설치', offline: 'OpenTV에 포함되어 오프라인에서도 확인하고 설치할 수 있습니다.', preserved: '새 버전이 있습니다. 로컬 변경 사항을 유지했습니다.', update: '업데이트 가능' }, fileTranscription: transcriptionKo,
   videoUpscale: {
     checkOutput: '업스케일링한 동영상을 저장했습니다. 크기 또는 길이가 예상과 다르므로 결과를 확인하세요.',
     url: '원본 동영상 HTTPS 링크', source: '원본 동영상 1개(원음 포함)',

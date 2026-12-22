@@ -227,7 +227,7 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
     const coldList = await coldStore.listCatalog({ refresh: true });
     assert.equal(coldList.source.mode, 'bundled-fallback');
     assert.equal(coldList.source.stale, true);
-    assert.equal(coldList.skills.length, repoCheck.manifest.skills.filter(s => s.author?.official === true).length);
+    assert.equal(coldList.skills.length, repoCheck.manifest.skills.length);
   });
 
   it('publishes immutable blobs, snapshot, and moving pointer in scripts/publish-skills-r2.ts with readback verification', async () => {

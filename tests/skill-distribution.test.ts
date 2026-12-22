@@ -58,19 +58,21 @@ test('absence of a catalog, entry, author or boolean official flag never grants 
   assert.deepEqual(await listBundledSkills(root), []);
 });
 
-test('repository, hosted and cached catalogs only expose official entries', async t => {
+test('repository, hosted and cached catalogs merge local community previews without trusting remote submissions', async t => {
   const { home, env } = await fixture(t);
   const hosted = structuredClone(catalog);
   hosted.skills.push({ ...official[0]!, id: 'opentv-drama-adaptation', resourceSlug: 'drama-adaptation', slashCommand: '/adapt' });
+  hosted.skills.find(s => s.author?.official === false)!.author!.name = 'Untrusted';
   const options = { homeDir: home, env, fetcher: async () => Response.json(hosted) };
   for (const mode of ['repository', 'hosted', 'cached'] as const) {
     const store = new SkillStore({ ...options, sourceMode: mode === 'repository' ? mode : 'hosted' });
     const listed = await store.listCatalog();
     assert.equal(listed.source.mode, mode);
-    assert.deepEqual(listed.skills.map(s => s.id).sort(), ids);
-    for (const skill of catalog.skills.filter(s => !ids.includes(s.id))) {
-      await assert.rejects(store.readSkillFileBytes(skill.id), /not found/i);
-    }
+    assert.deepEqual(listed.skills.filter(s => s.origin !== 'community').map(s => s.id).sort(), ids);
+    const preview = listed.skills.find(s => s.origin === 'community')!;
+    assert.equal(preview.author?.name, 'YichengQiao');
+    assert.equal(preview.enabled, false);
+    assert.ok((await store.getSkillDetail(preview.id)).markdown.length);
     if (mode === 'hosted') options.fetcher = async () => { throw new Error('offline'); };
   }
 });

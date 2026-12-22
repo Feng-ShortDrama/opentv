@@ -1,3 +1,4 @@
+import { skillRecord } from './record.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { endpoints } from '../../shared/api-environment.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -10,7 +11,6 @@ import lockfile from 'proper-lockfile';
 import {
   ALLOWED_SKILL_FILE_EXTENSIONS,
   ALLOWED_SKILL_TEXT_EXTENSIONS,
-  buildSkillResourceUri,
   DEFAULT_HOSTED_SKILLS_CATALOG_URL,
   DEFAULT_HOSTED_SKILLS_ORIGIN,
   DEFAULT_HOSTED_SKILLS_PREFIX,
@@ -40,7 +40,8 @@ import {
 } from '../../shared/skill-catalog.ts';
 import { OPENTV_INSTALLER_APP_VERSION, OPENTV_INSTALLER_OWNER } from '../mcp/hosts.ts';
 import { resolveOpenTvHome } from '../mcp/runtime-state.ts';
-import { skillResourcesRoot } from '../paths.ts';
+import { communityData } from './community.ts';
+import { REPO_ROOT, skillResourcesRoot } from '../paths.ts';
 
 const MAX_SKILL_FILE_BYTES = 512 * 1024;
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
@@ -94,6 +95,7 @@ interface CustomSkillsRegistryFile {
 }
 
 interface LoadedCatalogBundle {
+  objects?: Record<string, string>;
   manifest: SkillCatalogManifest;
   source: SkillCatalogSourceInfo;
   origin: 'official' | 'hosted';
@@ -603,6 +605,15 @@ export class SkillStore {
   }
 
   private async loadCatalogBundle(refresh = false): Promise<LoadedCatalogBundle> {
+    const [bundle, local] = await Promise.all([this.officialBundle(refresh), communityData(this.repoSkillsDir)]);
+    const skills = [...bundle.manifest.skills];
+    for (const entry of local.skills) {
+      if (!skills.some(s => s.id === entry.id || s.resourceSlug === entry.resourceSlug || s.slashCommand === entry.slashCommand)) skills.push(entry);
+    }
+    return { ...bundle, objects: local.objects, manifest: { ...bundle.manifest, skills } };
+  }
+
+  private async officialBundle(refresh: boolean): Promise<LoadedCatalogBundle> {
     const mode = this.resolveEffectiveSourceMode();
     if (mode === 'repository') {
       const manifest = await this.readRepositoryManifest();
@@ -627,7 +638,7 @@ export class SkillStore {
     if (pending) return pending;
     const previous = this.cachedHostedBundle;
     const request = this.loadHostedCatalog(refresh).then(bundle => {
-      if (!this.hostedCatalogEnabled()) return this.loadCatalogBundle();
+      if (!this.hostedCatalogEnabled()) return this.officialBundle(false);
       const current = this.cachedHostedBundle;
       if (this.packagedDesktop && current && current !== previous) {
         // A late fallback must not replace a successful parallel read of the same or a newer revision.
@@ -788,45 +799,8 @@ export class SkillStore {
     }
   }
 
-  private detectInstalledHosts(skillId: string): string[] {
-    if (!this.includeCustom) return [];
-    const installed: string[] = [];
-    for (const target of this.getInstallTargets()) {
-      const candidate = path.join(target.skillsDirectory, skillId, 'SKILL.md');
-      if (existsSync(candidate)) {
-        installed.push(target.id);
-      }
-    }
-    return installed;
-  }
-
-  private toSkillRecord(
-    entry: SkillCatalogEntry,
-    origin: SkillOrigin,
-    disabledIds: Set<string>,
-  ): SkillRecord {
-    const coverPath =
-      entry.coverImage &&
-      isSafeSkillRelativePath(entry.coverImage) &&
-      isSkillRasterImagePath(entry.coverImage) &&
-      entry.files.some((f) => f.path === entry.coverImage)
-        ? entry.coverImage
-        : detectSkillCoverImage(entry.files);
-    const coverFile = coverPath ? entry.files.find((f) => f.path === coverPath) : undefined;
-    const coverUrl =
-      coverPath && coverFile
-        ? `/api/skills/${encodeURIComponent(entry.id)}/asset?path=${encodeURIComponent(coverPath)}&v=${coverFile.sha256.slice(0, 12)}`
-        : undefined;
-
-    return {
-      ...entry,
-      ...(coverPath ? { coverImage: coverPath } : {}),
-      origin,
-      enabled: !disabledIds.has(entry.id),
-      installedHosts: this.detectInstalledHosts(entry.id),
-      resourceUri: buildSkillResourceUri(entry.resourceSlug),
-      ...(coverUrl ? { coverUrl } : {}),
-    };
+  private toSkillRecord(entry: SkillCatalogEntry, origin: SkillOrigin, disabledIds: Set<string>) {
+    return skillRecord(this.includeCustom ? this.getInstallTargets() : [], entry, origin, disabledIds);
   }
 
   private async catalogRecords(bundle: LoadedCatalogBundle): Promise<SkillRecord[]> {
@@ -983,9 +957,11 @@ export class SkillStore {
       return { skill, file: fileEntry, bytes };
     }
 
-    if (skill.origin === 'official') {
+    if (skill.origin === 'official' || skill.origin === 'community') {
       const baseDir = path.join(this.repoSkillsDir, skill.id);
-      const bytes = await readSafeFileWithin(baseDir, relPath);
+      const bytes = skill.origin === 'community' && bundle.objects
+        ? Buffer.from(bundle.objects[fileEntry.sha256] ?? '', 'base64')
+        : await readSafeFileWithin(baseDir, relPath);
       const actualDigest = sha256Hex(bytes);
       if (SHA256_HEX_PATTERN.test(fileEntry.sha256) && actualDigest !== fileEntry.sha256) {
         throw new SkillStoreError(
@@ -1178,7 +1154,7 @@ export class SkillStore {
           targets.push(match);
         }
       } else {
-        targets = allSkills.filter((s) => s.enabled);
+        targets = allSkills.filter((s) => s.enabled && s.origin !== 'community');
       }
 
       // Phase 1: Validate ownership (via lstat so symlinks are never bypassed) & load verified files before touching disk.
@@ -1251,7 +1227,9 @@ export class SkillStore {
                 version: item.skill.version,
                 host: hostId,
                 origin: item.skill.origin,
-                repoRoot: path.dirname(this.repoSkillsDir),
+                repoRoot: this.repoSkillsDir === path.join(skillResourcesRoot(), 'skills') ? REPO_ROOT : path.dirname(this.repoSkillsDir),
+                installHome: this.homeDir,
+                files: Object.fromEntries(item.files.map(f => [path.normalize(f.relPath), sha256Hex(f.bytes)])),
                 appVersion: this.env.OPENTV_APP_VERSION?.trim() || OPENTV_INSTALLER_APP_VERSION,
                 ...(item.skill.origin === 'custom' ? {} : {
                   catalogVersion: bundle.manifest.catalogVersion,

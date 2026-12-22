@@ -146,7 +146,7 @@ export interface SkillCatalogManifest {
   skills: SkillCatalogEntry[];
 }
 
-export type SkillOrigin = 'official' | 'hosted' | 'custom';
+export type SkillOrigin = 'community' | 'official' | 'hosted' | 'custom';
 
 export interface SkillRecord extends SkillCatalogEntry {
   origin: SkillOrigin;

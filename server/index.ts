@@ -3175,7 +3175,7 @@ export async function createServer(
     const boundary: SkillExecutionBoundary | undefined =
       rawBoundary && isSkillExecutionBoundary(rawBoundary) ? rawBoundary : undefined;
     const origin: SkillOrigin | undefined =
-      rawOrigin === 'official' || rawOrigin === 'hosted' || rawOrigin === 'custom'
+      rawOrigin === 'community' || rawOrigin === 'official' || rawOrigin === 'hosted' || rawOrigin === 'custom'
         ? rawOrigin
         : undefined;
 
