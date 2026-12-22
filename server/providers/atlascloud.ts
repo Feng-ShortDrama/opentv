@@ -1275,8 +1275,8 @@ export async function generateAtlasVideo(opts: {
     if (requestedRatio) payload.aspect_ratio = requestedRatio;
     if (opts.generateAudio !== undefined) payload.generate_audio = opts.generateAudio;
   }
-
   await opts.onProgress?.('submitting');
+  currentGeneration()?.frames(!!(payload.start_image_url || payload.image), !!(payload.end_image_url || payload.last_image || payload.end_image));
   const submitRes = await fetch(`${baseUrl}/api/v1/model/generateVideo`, {
     method: 'POST',
     headers: atlasHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),

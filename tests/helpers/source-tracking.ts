@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { it } from 'node:test';
+import { OpenTvTracker } from '../../server/tracking.ts';
+import { API_ENDPOINTS } from '../../shared/api-environment.ts';
+
+it('source telemetry follows the active platform endpoints', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'tracking-source-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const env = { AMR_HOME: home, HOME: home, USERPROFILE: home, XDG_DATA_HOME: home, LOCALAPPDATA: home };
+  const active = async (profile: object, vars = {}, environment = 'prod') => {
+    await writeFile(path.join(home, 'config.json'), JSON.stringify({ profiles: { prod: profile } }));
+    const tracker = new OpenTvTracker({ env: { ...env, ...vars }, configDir: home, execArgv: [], argv: [],
+      environment, endpoint: 'http://127.0.0.1:9', initialTelemetryEnabled: true });
+    const enabled = tracker.isActive();
+    assert.equal(Boolean(tracker.getBrowserRuntimeConfig().tracert), enabled);
+    await tracker.shutdown();
+    return enabled;
+  };
+  const regular = { apiUrl: API_ENDPOINTS.prod.api + '/', linkUrl: API_ENDPOINTS.prod.link };
+  assert.equal(await active(regular), true);
+  assert.equal(await active(regular, { OPENTV_AMR_PROFILE: 'test' }), false);
+  assert.equal(await active(regular, { OPENTV_AMR_PROFILE: 'feature-test' }), false);
+  assert.equal(await active(regular, { OPENTV_AMR_PROFILE: 'test', OPENTV_API_ENV: 'prod' }), true);
+  assert.equal(await active({ apiUrl: 'http://127.0.0.1:9010' }), false);
+  assert.equal(await active({ linkBaseUrl: 'https://proxy.invalid' }), false);
+  assert.equal(await active({ linkUrl: 'https://proxy.invalid' }, {}, 'test'), true);
+  assert.equal(existsSync(path.join(home, 'tracking-identity.json')), false);
+});
