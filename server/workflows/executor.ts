@@ -2093,7 +2093,7 @@ export class WorkflowExecutor {
         : await this.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
           ...(!order.compatible?.protocol.endsWith('-upscale') && durationSec !== undefined ? { durationSec } : {}),
           ...(resolution !== undefined ? { resolution } : {}),
-          outputAssets, takeHistory, activeTakeIndex: history.length, lastCostUsd: order.take.costUsd,
+          outputAssets, takeHistory, activeTakeIndex: history.length, lastCostUsd: order.take.costUsd, videoOrderCheck: undefined,
           errorMessage: undefined, stale: false, staleReason: undefined, staleSince: undefined,
         }, undefined, revision);
       if (!order.supersededBy) canvas = (await this.propagateDownstreamStale(projectId, canvas, nodeId, '上游视频已更新', revision)).canvas;
@@ -2282,7 +2282,7 @@ export class WorkflowExecutor {
     this.abortControllers.set(jobId, controller);
     this.activeNodeJobs.set(nodeExecKey, jobId);
     let costUsd: number | undefined;
-    let recovering = Boolean(accepted);
+    let recovering = accepted && { order: accepted, orders: project.videoOrders };
     let videoOrder: VideoOrder | undefined;
     let supersededOrder: VideoOrder | undefined; // Marked once the new order is accepted, with or without a receipt.
     const markSuperseded = async () => { if (supersededOrder) await this.recordVideoOrder(project.id, { ...supersededOrder, supersededBy: jobId }); supersededOrder = undefined; };
@@ -2378,7 +2378,7 @@ export class WorkflowExecutor {
         const supersede = order?.status === 'pending' && switched && !guarded && options.confirmedVideoOrderId === order.id;
         if (supersede) supersededOrder = order;
         recheck: if (order && !supersede) {
-          recovering = true;
+          recovering = { order, orders: latest.videoOrders };
           if (guarded) await receipt.check(recoveringJobId(order));
           await checkCurrent();
           const { taskId, workspaceId, status, actualCostUsd } = order;
@@ -2393,7 +2393,7 @@ export class WorkflowExecutor {
           }
           if (result.status === 'failed' && switched && !guarded && !order.compatible) { // Final: submit the changed settings once.
             job = this.upsertJob({ ...job, videoTask: undefined });
-            recovering = false;
+            recovering = undefined;
             break recheck;
           }
           if (result.status === 'failed') {
@@ -3345,7 +3345,7 @@ export class WorkflowExecutor {
       const possibleCharge = succeededCount > 0 || costUsd !== undefined || (!refused && (!!videoOrder || (dispatched && !rejected)));
       const warningCount = (recovering && targetNode.data.batchWarning) || requestedCount;
       const warning = isCancelled ? 0 : recovering
-        ? recoveryWarning(outstanding, project.videoOrders, refused, targetNode.data, requestedCount)
+        ? recoveryWarning(recovering.order, recovering.orders, refused, targetNode.data, requestedCount)
         : requestedCount > 1 && possibleCharge ? requestedCount : 0;
       // A digest match can reject a reimport before a new job owns the node.
       const refreshImage = imageRejection && !isCancelled && !recovering && imageInputs;
@@ -3360,7 +3360,7 @@ export class WorkflowExecutor {
             errorCode: isCancelled ? undefined : imageRejection ? inputImageCode : rejectionCode,
             ...(refreshImage && { rejectedImage: imageInputs }),
             batchWarning: warningCount > 1 && !isCancelled ? warning : undefined,
-            videoOrderCheck: recovering && outstanding && task && started && !isCancelled ? { orderId: outstanding.id, jobId } : undefined,
+            videoOrderCheck: recovering && task && started && !isCancelled ? { orderId: recovering.order.id, jobId } : undefined,
             lastDurationMs: Date.now() - startMs,
             stale: false, staleReason: undefined, staleSince: undefined,
           },

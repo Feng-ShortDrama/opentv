@@ -483,9 +483,9 @@ async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, director: 
     const clonedData = structuredClone(node.data);
     if (template.builtin && template.id === 'tpl-short-drama-9x16' && node.type === 'director') clonedData.label = director;
     if (!isWorkflowSource(template, node)) clonedData.status = 'idle';
-    for (const key of ['imageMask', 'videoUpscaleUrl', 'referenceLinks']) delete clonedData[key];
-    delete clonedData.lastJobId;
-    delete clonedData.errorMessage;
+    for (const key of ['imageMask', 'videoUpscaleUrl', 'referenceLinks', 'lastJobId', 'videoOrderCheck', 'errorMessage']) {
+      delete clonedData[key];
+    }
     // A/B comparisons need distinct video families even when only one alternative exists.
     const compare = template.id === 'tpl-ab-compare-h3-happywan' && node.type === 'video';
     routing?.bind(node.type, clonedData, !compare, !compare);

@@ -1,3 +1,4 @@
+import { transientExecutionKeys } from './node-status.ts';
 import { workflowEditOrders } from '../../shared/video-order-inputs.ts';
 import { fluxVideo, type VideoUpscaleReview } from '../../shared/video-upscale.ts';
 import { referencePlan, withReferenceDependencies } from '../../shared/canvas-inputs.ts';
@@ -29,10 +30,8 @@ async function fileDigest(store: ProjectStore, projectId: string, relativePath: 
 export async function captureRunInputs(store: ProjectStore, project: ProjectMetadata, canvas: CanvasDocument, node: CanvasNode,
   canAccessProject: ProjectAccess | undefined, plannedUpstreamNodeIds?: ReadonlySet<string>,
   model?: ModelDescriptor) {
-  const { status, stale, staleSince, staleReason, errorMessage, errorCode, takeHistory, activeTakeIndex,
-    lastJobId, lastCostUsd, lastDurationMs, outputAssets, outputText, ...inputs } = node.data;
-  delete inputs.rejectedImage;
-  delete inputs.batchWarning;
+  const { takeHistory, activeTakeIndex, lastCostUsd, outputAssets, outputText, ...inputs } = node.data;
+  for (const key of transientExecutionKeys) delete inputs[key];
   const incoming = canvas.edges.filter(edge => edge.target === node.id).map(edge => {
     const source = canvas.nodes.find(n => n.id === edge.source);
     return [edge, source?.data.activeTakeIndex, source?.data.outputText, source?.data.outputAssets, source?.data.prompt];
