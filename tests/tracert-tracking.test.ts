@@ -1,3 +1,4 @@
+import './helpers/source-tracking.ts';
 import { assertMcpTracking } from './helpers/mcp-tracking.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -3193,7 +3194,6 @@ exec sleep 30`);
         ),
       );
 
-      // 9. Video reuse fast-path and NodeValidationError exits must not advance attempt_no before the next real generation
       collector.reset();
       const reuseProject = await handle.store.createProject({
         name: 'Video Reuse Attempt Test',

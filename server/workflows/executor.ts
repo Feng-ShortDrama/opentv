@@ -5,7 +5,7 @@ import { imageAspectRatio } from '../../shared/image-ratios.ts';
 import { resolveImageMask } from './image-inputs.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
 import type { NodeModelBindingInput, NodeModelBindingResult } from '../providers/store.ts';
-import { GenerationTrace } from '../generation-tracking.ts';
+import { GenerationTrace, generationStep } from '../generation-tracking.ts';
 import { localizeTemplateInputs } from './template-inputs.ts';
 import { isOpenDesignVideoTake } from '../../shared/video-take.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -1905,7 +1905,7 @@ export class WorkflowExecutor {
     plannedUpstreamNodeIds?: ReadonlySet<string>,
     signal?: AbortSignal,
     canAccessProject?: ProjectAccess,
-    referenceReview?: ReferenceReview,
+    referenceReview?: ReferenceReview, trace?: GenerationTrace,
   ) {
     const conflict = lipsyncInputConflict(canvas, effectiveNode, 'zh-CN', plannedUpstreamNodeIds);
     if (conflict) throw new NodeValidationError(conflict.message, conflict.code);
@@ -1948,7 +1948,8 @@ export class WorkflowExecutor {
     );
     const context = this.buildModelValidationContext(effectiveNode, upstream, project, videoMode, firstFramePath, lastFramePath);
     context.referenceReview = referenceReview;
-    await validateInputMedia(this.providers, effectiveNode, context, upstream, mediaItems, videoMode, !!implicit, signal);
+    if (context.videoInputs) trace?.frames(!!firstFramePath, !!lastFramePath);
+    await generationStep('read', () => validateInputMedia(this.providers, effectiveNode, context, upstream, mediaItems, videoMode, !!implicit, signal));
     const issue = validateResolvedNodeInputs({
       node: effectiveNode,
       deferImageModelCheck: Boolean(this.providers.validateMediaBindings),
@@ -2201,27 +2202,6 @@ export class WorkflowExecutor {
     const { node: effectiveNode, requiredProviderId } = !guarded && isVideoEditOrder(accepted)
       ? { node: requestedNode, requiredProviderId: undefined } : bindExecutionProvider(requestedNode, options);
     if (!accepted) requireUpscaleReview(effectiveNode, options);
-    let invalidInputs: unknown;
-    const inputs = accepted ? undefined : await this.prepareAndValidateNodeInputs(
-      project,
-      canvas,
-      effectiveNode,
-      undefined,
-      options.signal,
-      options.canAccessProject,
-      options.referenceReviews?.get(nodeId),
-    ).catch(error => { // Changed settings still check the original order. Only a new order needs valid inputs.
-      if (!switched) throw error;
-      invalidInputs = error;
-    });
-    const reader: TakeReviewer | undefined = !accepted && !guarded && project.adaptationMeta && project.tags?.includes('adaptation') &&
-      !options.overrides?.model && !options.overrides?.mode && this.providers.reviewVideo
-      ? input => this.providers.reviewVideo!({ ...input, checkAccount: options.checkAccount }) : undefined;
-    const state = reader && (effectiveNode.type === 'video' || effectiveNode.type === 'image')
-      ? priorState(canvas, nodeId) : undefined;
-    const plannedPrompt = inputs?.combinedPrompt ?? accepted?.take.prompt ?? '';
-    const combinedPrompt = state ? plannedPrompt + '\n' + state.prompt : plannedPrompt;
-    const validationContext: NodeModelValidationContext = inputs?.context ?? {};
     const startGeneration = () => trace.start({
       workId: project.id, nodeType: effectiveNode.type,
       chatId: options.tracking?.chatId, turnId: options.tracking?.turnId,
@@ -2235,14 +2215,7 @@ export class WorkflowExecutor {
       startGeneration();
       trace.finish({ ...input, attemptNo });
     };
-    if (requiredProviderId) validationContext.requireProvider = true;
-    let editModel: ModelDescriptor | undefined;
-    try {
-      if (inputs) {
-        const contexts = new Map([[effectiveNode.id, validationContext]]);
-        editModel = (await validateBindings(this.providers, [effectiveNode], options.signal, contexts, options.editSources))?.get(effectiveNode.id);
-      }
-    } catch (error) {
+    const preflightFailure = (error: unknown): never => {
       const terminalError = options.externalMcp && options.signal?.aborted ? new CancelledNodeRun('Node run cancelled', { cause: error }) : error;
       if (!(terminalError instanceof NodeValidationError) && !(terminalError instanceof CanvasRevisionConflictError)) {
         emitGenerationFinished({
@@ -2252,7 +2225,30 @@ export class WorkflowExecutor {
         });
       }
       throw terminalError;
-    }
+    };
+    let invalidInputs: unknown;
+    const inputs = accepted ? undefined : await this.prepareAndValidateNodeInputs(
+      project, canvas, effectiveNode, undefined, options.signal, options.canAccessProject, options.referenceReviews?.get(nodeId), trace,
+    ).catch(error => { // Changed settings still check the original order. Only a new order needs valid inputs.
+      if (!switched) return preflightFailure(error);
+      invalidInputs = error;
+    });
+    const reader: TakeReviewer | undefined = !accepted && !guarded && project.adaptationMeta && project.tags?.includes('adaptation') &&
+      !options.overrides?.model && !options.overrides?.mode && this.providers.reviewVideo
+      ? input => this.providers.reviewVideo!({ ...input, checkAccount: options.checkAccount }) : undefined;
+    const state = reader && (effectiveNode.type === 'video' || effectiveNode.type === 'image')
+      ? priorState(canvas, nodeId) : undefined;
+    const plannedPrompt = inputs?.combinedPrompt ?? accepted?.take.prompt ?? '';
+    const combinedPrompt = state ? plannedPrompt + '\n' + state.prompt : plannedPrompt;
+    const validationContext: NodeModelValidationContext = inputs?.context ?? {};
+    if (requiredProviderId) validationContext.requireProvider = true;
+    let editModel: ModelDescriptor | undefined;
+    try {
+      if (inputs) {
+        const contexts = new Map([[effectiveNode.id, validationContext]]);
+        editModel = (await validateBindings(this.providers, [effectiveNode], options.signal, contexts, options.editSources))?.get(effectiveNode.id);
+      }
+    } catch (error) { return preflightFailure(error); }
 
     // Reuse only an unchanged target in this turn. Unrelated canvas edits can
     // advance the revision, so return the current canvas with the original job.
@@ -3906,50 +3902,50 @@ export class WorkflowExecutor {
 
     const editSources = new Map<string, Blob>();
     if (totalNodes > 0) {
-      const planned = new Set<string>();
-      const validatedNodes: CanvasNode[] = [];
-      const validationContexts = new Map<string, NodeModelValidationContext>();
-      const batches = levels.flatMap((level) => Array.from({ length: Math.ceil(level.length / concurrency) },
-        (_, index) => level.slice(index * concurrency, (index + 1) * concurrency)));
-      for (const batch of batches) {
-        for (const original of batch) {
-          const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
-          if (!stopOnError && requested.type !== 'video') continue;
-          if (restoreOnlyVideoOrder(project, initialCanvas, requested)) continue;
-          const { node, requiredProviderId } = bindExecutionProvider(requested, options);
-          const syncBinding = options.expectedVideoSpecs?.[node.id]?.syncBinding;
-          if (!stopOnError) {
-            await this.providers.preflightSyncVideo?.(node, { mode: resolveCanvasVideoMode(initialCanvas, node),
-              requireProvider: !!requiredProviderId, syncBinding }, options.signal);
-            continue;
-          }
-          try {
-            const referenceReview = options.referenceReviews?.get(node.id);
-            const { context } = await this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
-              options.signal, options.canAccessProject, referenceReview);
-            validatedNodes.push(node);
-            if (requiredProviderId) context.requireProvider = true;
-            validationContexts.set(node.id, { ...context, syncBinding });
-          } catch (error) {
-            if (error instanceof NodeValidationError) {
-              const formatted = formatWorkflowValidationIssue(
-                {
-                  code: error.code ?? 'text_missing_input',
-                  message: error.message,
-                  nodeId: node.id,
-                  nodeType: node.type,
-                },
-                node,
-                totalNodes,
-              );
-              throw new NodeValidationError(formatted.message, error.code);
-            }
-            throw error;
-          }
-        }
-        for (const node of batch) planned.add(node.id);
-      }
       try {
+        const planned = new Set<string>();
+        const validatedNodes: CanvasNode[] = [];
+        const validationContexts = new Map<string, NodeModelValidationContext>();
+        const batches = levels.flatMap((level) => Array.from({ length: Math.ceil(level.length / concurrency) },
+          (_, index) => level.slice(index * concurrency, (index + 1) * concurrency)));
+        for (const batch of batches) {
+          for (const original of batch) {
+            const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
+            if (!stopOnError && requested.type !== 'video') continue;
+            if (restoreOnlyVideoOrder(project, initialCanvas, requested)) continue;
+            const { node, requiredProviderId } = bindExecutionProvider(requested, options);
+            const syncBinding = options.expectedVideoSpecs?.[node.id]?.syncBinding;
+            if (!stopOnError) {
+              await this.providers.preflightSyncVideo?.(node, { mode: resolveCanvasVideoMode(initialCanvas, node),
+                requireProvider: !!requiredProviderId, syncBinding }, options.signal);
+              continue;
+            }
+            try {
+              const referenceReview = options.referenceReviews?.get(node.id);
+              const { context } = await this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
+                options.signal, options.canAccessProject, referenceReview);
+              validatedNodes.push(node);
+              if (requiredProviderId) context.requireProvider = true;
+              validationContexts.set(node.id, { ...context, syncBinding });
+            } catch (error) {
+              if (error instanceof NodeValidationError) {
+                const formatted = formatWorkflowValidationIssue(
+                  {
+                    code: error.code ?? 'text_missing_input',
+                    message: error.message,
+                    nodeId: node.id,
+                    nodeType: node.type,
+                  },
+                  node,
+                  totalNodes,
+                );
+                throw new NodeValidationError(formatted.message, error.code);
+              }
+              throw error;
+            }
+          }
+          for (const node of batch) planned.add(node.id);
+        }
         if (validatedNodes.length) await validateBindings(this.providers, validatedNodes, options.signal, validationContexts, editSources, true);
       } catch (error) {
         if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
