@@ -3499,10 +3499,9 @@ ${choiceHint}
     return `No model provider credentials are currently ready. Call \`${listTool}\` to check availability; omit \`model\` when building draft canvas nodes so ${BRAND.displayName} selects from whichever provider the user enables (OpenDesign sign-in or BYOK API key).`;
   }
 
-  private async resolveLanguage(input?: import('./turn-language.ts').LanguageInput, locale?: UiLocale, history: AgentMessage[] = []) {
-    const { concreteLocale, turnLanguage, userLanguageText } = await import('./turn-language.ts');
-    const fallback = concreteLocale(locale) ?? concreteLocale((await this.providers.getUserSettings?.())?.locale);
-    return turnLanguage(input ? userLanguageText(input, history) : '', fallback ?? 'en-US');
+  private async resolveLanguage(locale?: UiLocale) {
+    const { concreteLocale, turnLanguage } = await import('./turn-language.ts');
+    return turnLanguage(concreteLocale(locale) ?? concreteLocale((await this.providers.getUserSettings?.())?.locale) ?? 'en-US');
   }
 
   private async runNativeTurn(
@@ -4660,7 +4659,7 @@ ${choiceHint}
       m.agentId === session.agentId && m.canvasId === canvas.id;
     const { attachmentOnly } = await import('./turn-language.ts');
     if (attachmentOnly(input)) input = { ...input, content: '' };
-    const language = await this.resolveLanguage(input, input.locale, input.choiceCardResponse ? history.filter(sameOrigin) : []);
+    const language = await this.resolveLanguage(input.locale);
     if (!session.textOnly && session.agentId === NATIVE_AGENT_ID && session.mode !== 'plan') {
       input = { ...input, content: await importTurnFiles(this.projectStore, projectId, input.content, abortController.signal) };
     }
@@ -5492,7 +5491,7 @@ ${choiceHint}
     const sameOrigin = session.compactedAgentId === session.agentId && session.compactedCanvasId === session.canvasId;
     const existingDigest = sameOrigin && session.compactedSummary ? `${session.compactedSummary}\n` : '';
     const relevant = history.filter(m => m.agentId === session.agentId && m.canvasId && m.canvasId === session.canvasId);
-    const { copy, instruction } = await this.resolveLanguage(relevant.findLast(m => m.role === 'user'), locale, relevant);
+    const { copy, instruction } = await this.resolveLanguage(locale);
     let newDigest = summarizeConversationDigest(relevant, 24);
     if (newDigest) {
       try {

@@ -136,21 +136,15 @@ test('Studio sends the selected shot, local graph and prior user request to nati
     assert.equal(messages.length, 0);
   });
 
-  await t.test('native instructions use only the current request, then UI, settings and English', async () => {
+  await t.test('native instructions and confirmation cards use the UI locale, then settings and English', async () => {
     const session = await agentRuntime.createSession(project.id, { agentId: 'opentv-native' });
     const url = `/api/projects/${project.id}/agent/sessions/${session.id}/messages?wait=1`;
     for (const [query, locale, expected, confirm] of [
-      ['https://example.org/ja', undefined, 'English', 'Confirm and start'],
-      ['A rainy evening with neon lights', 'zh-CN', 'English', 'Confirm and start'],
-      ['Keep this dialogue: 这是台词', 'ko-KR', 'English', 'Confirm and start'],
-      ['为雨夜设计分镜', 'en-US', 'Chinese', '确认并开始'],
-      ['Plan a shot with “保留这句台词”', 'zh-CN', 'English', 'Confirm and start'],
-      ['絵コンテを作ってください', 'ko-KR', 'Japanese', '確認して開始'],
-      ['장면을 만들어 주세요', 'ja-JP', 'Korean', '확인 후 시작'],
-      ['https://example.org/hello', 'ko-KR', 'Korean', '확인 후 시작'],
-      ['gpt-4o', 'ja-JP', 'Japanese', '確認して開始'],
-      ['请用英语回答，保留「晚安」', 'ja-JP', 'English', 'Confirm and start'],
-      ['Reply in Japanese. Plan a shot.', 'ko-KR', 'Japanese', '確認して開始'],
+      ['为雨夜设计分镜', undefined, 'English', 'Confirm and start'],
+      ['A rainy evening with neon lights', 'zh-CN', 'Chinese', '确认并开始'],
+      ['Keep this dialogue: 这是台词', 'ko-KR', 'Korean', '확인 후 시작'],
+      ['장면을 만들어 주세요', 'ja-JP', 'Japanese', '確認して開始'],
+      ['絵コンテを作ってください', 'en-US', 'English', 'Confirm and start'],
     ] as const) {
       const response = await app.request(url, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -158,42 +152,41 @@ test('Studio sends the selected shot, local graph and prior user request to nati
       });
       assert.equal(response.status, 200);
       const system = messages.find(m => m.role === 'system')!.content ?? '';
-      assert.ok(system.includes('Likely output language: ' + expected), query);
+      assert.ok(system.includes('By default, respond in ' + expected), query);
       assert.ok(system.includes(confirm));
-      assert.match(system, /update_plan steps.*canvas names, node titles, storyboards/);
-      assert.match(system, /Preserve user-supplied scripts, dialogue and prompts verbatim/);
+      assert.match(system, /unless the user explicitly requests another language/);
       assert.doesNotMatch(system, /中文原因/);
       assert.ok(messages.at(-1)!.content?.includes(query));
     }
     await providers.updateUserSettings({ locale: 'ko-KR' });
     await agentRuntime.sendMessage(project.id, session.id, { content: 'gpt-4o' });
-    assert.match(messages[0].content ?? '', /Likely output language: Korean/);
+    assert.match(messages[0].content ?? '', /By default, respond in Korean/);
     await agentRuntime.compactSession(project.id, session.id, 'ja-JP');
-    assert.match(messages[0].content ?? '', /Likely output language: Japanese/);
+    assert.match(messages[0].content ?? '', /By default, respond in Japanese/);
     assert.doesNotMatch(messages[0].content ?? '', /中文上下文/);
     await providers.updateUserSettings({ locale: 'en-US' });
   });
 
-  await t.test('Codex receives the saved language on ambiguous turns and switches on a clear request', async () => {
+  await t.test('Codex uses the saved interface language unless a UI locale is supplied', async () => {
     const session = await agentRuntime.createSession(project.id, { agentId: 'codex', modelId: 'default' });
     const instructions = () => readFile(path.join(project.rootDir, 'instructions.txt'), 'utf8');
     await providers.updateUserSettings({ locale: 'zh-CN' });
     try {
-      await agentRuntime.sendMessage(project.id, session.id, { content: 'https://example.org' });
-      assert.match(await instructions(), /Likely output language: Chinese/);
       await agentRuntime.sendMessage(project.id, session.id, { content: 'Create a trailer' });
-      assert.match(await instructions(), /Likely output language: English/);
+      assert.match(await instructions(), /By default, respond in Chinese/);
+      await agentRuntime.sendMessage(project.id, session.id, { content: 'Create a trailer', locale: 'en-US' });
+      assert.match(await instructions(), /By default, respond in English/);
     } finally {
       await providers.updateUserSettings({ locale: 'en-US' });
     }
   });
 
-  await t.test('attachment placeholders do not select the language or survive in user_query', async () => {
+  await t.test('attachment-only requests replace legacy placeholders with localized copy', async () => {
     const session = await agentRuntime.createSession(project.id);
     const attachments = [{ id: 'asset', name: 'brief.txt', kind: 'script' as const, relativePath: 'assets/scripts/brief.txt', createdAt: session.createdAt }];
     for (const content of ['请查看并处理我上传的文件（brief.txt）。', 'Please inspect and work with my attached file(s): brief.txt.', '']) {
       await agentRuntime.sendMessage(project.id, session.id, { content, attachments, locale: 'ja-JP' });
-      assert.match(messages[0].content ?? '', /Likely output language: Japanese/);
+      assert.match(messages[0].content ?? '', /By default, respond in Japanese/);
       assert.match(messages.at(-1)?.content ?? '', /<user_query>添付ファイル（brief.txt）を確認してください。<\/user_query>/);
     }
     await agentRuntime.sendMessage(project.id, session.id, {
@@ -202,26 +195,15 @@ test('Studio sends the selected shot, local graph and prior user request to nati
     assert.match(messages.at(-1)?.content ?? '', /brief.txt、script.txt/);
   });
 
-  await t.test('choice card language follows user notes or the preceding question, ignoring UI headers', async () => {
+  await t.test('choice cards retain user notes and use the current UI language through compaction', async () => {
     const session = await agentRuntime.createSession(project.id);
     const choiceCardResponse = { cardId: 'card', selections: { style: ['ink'] } };
-    await agentRuntime.sendMessage(project.id, session.id, { content: 'Plan a short film', locale: 'zh-CN' });
-    for (const content of ['按推荐默认开始：\n- Style: Ink', '按以下确认方案继续：\n- 画面风格: 水墨\n\n补充说明：Keep the opening shot']) {
-      await agentRuntime.sendMessage(project.id, session.id, { content, choiceCardResponse, locale: 'zh-CN' });
-      assert.match(messages[0].content ?? '', /Likely output language: English/);
-      assert.ok(messages.at(-1)?.content?.includes(content));
-    }
-    await agentRuntime.sendMessage(project.id, session.id, {
-      content: '按以下确认方案继续：\n- 画面风格: 水墨', choiceCardResponse, locale: 'zh-CN',
-    });
-    await agentRuntime.compactSession(project.id, session.id, 'zh-CN');
-    assert.match(messages[0].content ?? '', /Likely output language: English/);
-    for (const content of ['按以下确认方案继续：\n- Style: Ink\n\n补充说明：请改用中文做水墨风', 'Start with defaults:\n- Style: Ink']) {
-      await agentRuntime.sendMessage(project.id, session.id, { content, choiceCardResponse, locale: 'ja-JP' });
-      assert.match(messages[0].content ?? '', /Likely output language: Chinese/);
-    }
+    const content = '按以下确认方案继续：\n- 画面风格: 水墨\n\n补充说明：Keep the opening shot';
+    await agentRuntime.sendMessage(project.id, session.id, { content, choiceCardResponse, locale: 'zh-CN' });
+    assert.match(messages[0].content ?? '', /By default, respond in Chinese/);
+    assert.ok(messages.at(-1)?.content?.includes(content));
     await agentRuntime.compactSession(project.id, session.id, 'ja-JP');
-    assert.match(messages[0].content ?? '', /Likely output language: Chinese/);
+    assert.match(messages[0].content ?? '', /By default, respond in Japanese/);
   });
 
   for (const agentId of ['opentv-native', 'codex']) {

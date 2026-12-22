@@ -744,7 +744,7 @@ describe('Native agent workflow completion & truncation recovery', () => {
       });
 
       await agentRuntime.startTurn(project.id, session.id, {
-        content: '制作国风漫剧《赛博长安》',
+        content: '制作国风漫剧《赛博长安》', locale: 'zh-CN',
         agentId: 'opentv-native',
         modelId: 'opendesign:claude-sonnet-5.5',
         permissionMode: 'auto',
@@ -999,7 +999,7 @@ describe('Native agent workflow completion & truncation recovery', () => {
         permissionMode: 'auto',
       });
       await agentRuntime.startTurn(projA.id, sessA.id, {
-        content: 'Make a short film',
+        content: '帮我制作短片', locale: 'en-US',
         agentId: 'opentv-native',
         modelId: 'deepseek-chat',
         mode: 'auto',
