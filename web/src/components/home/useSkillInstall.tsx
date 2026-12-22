@@ -20,7 +20,13 @@ export function useSkillInstall(setDetail: Dispatch<SetStateAction<SkillDetail |
     if (installingId) return;
     setInstallingId(`${id}:${host}`);
     try {
-      if (!await install(id, host, force)) return;
+      const result = await install(id, host, force);
+      if (!result) return;
+      if (typeof result === 'object') {
+        setDetail(prev => prev?.id === id ? result : prev);
+        setPending({ id, host });
+        return;
+      }
       const refreshed = useSkillsStore.getState().skills.find(s => s.id === id);
       if (refreshed) setDetail(prev => prev?.id === id ? {
         ...prev, ...refreshed, updateState: refreshed.updateState, overwriteHosts: refreshed.overwriteHosts,

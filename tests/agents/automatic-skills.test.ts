@@ -308,3 +308,37 @@ test('a matching early MCP installation without digests migrates on upgrade', as
   assert.ok(JSON.parse(await readFile(marker, 'utf8')).files['SKILL.md']);
   assert.equal(await readFile(other, 'utf8'), 'bundled');
 });
+
+test('marker paths use both separators and never schedule removals outside the skill', async t => {
+  const { stageSkill } = await import('../../server/mcp/install-transaction.ts');
+  const { readSkillMarker, markerFileName } = await import('../../server/mcp/skill-target.ts');
+  const { hash } = await import('../../server/agent-models/engine/io.ts');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'marker-paths-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const target = path.join(root, 'skill');
+  const src = path.join(root, 'src');
+  await mkdir(src);
+  await mkdir(path.join(target, 'refs'), { recursive: true });
+  const outside = path.join(root, 'outside');
+  await mkdir(outside);
+  await writeFile(path.join(outside, 'victim.md'), 'keep');
+  await symlink(outside, path.join(target, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(path.join(root, 'victim.md'), 'keep');
+  const old = path.join(target, 'refs', 'old.md');
+  await writeFile(old, 'keep');
+  for (const sep of ['/', path.win32.sep]) {
+    const names = ['../victim.md', 'link/victim.md', 'refs//old.md', 'refs/./old.md', '/victim.md',
+      'C:/victim.md', 'C:victim.md', 'refs/../victim.md', 'refs/old.md'].map(name => name.replaceAll('/', sep));
+    const files = Object.fromEntries(names.map(name => [name, hash('keep')]));
+    await writeFile(path.join(target, 'opentv-install.json'), JSON.stringify({ files }));
+    const changes = await stageSkill(src, target, {});
+    assert.deepEqual(changes.filter(c => c.after === null).map(c => c.file), [old]);
+    const marker = await readSkillMarker(target);
+    assert.deepEqual(Object.keys(marker!.files!).map(name => path.win32.normalize(name)), [
+      path.win32.join('link', 'victim.md'), path.win32.join('refs', 'old.md'),
+    ]);
+    assert.deepEqual(names.map(name => markerFileName(name, path.win32)), [
+      null, path.win32.join('link', 'victim.md'), null, null, null, null, null, null, path.win32.join('refs', 'old.md'),
+    ]);
+  }
+});

@@ -1,9 +1,11 @@
+import { ApiError } from '../api/job-poll';
 import { getTranslations } from '../i18n';
 import { createStore, useStore, type StoreApi } from 'zustand';
 import {
   publicSkillTrackingId,
   type SkillCatalogSourceInfo,
   type SkillCategory,
+  type SkillDetail,
   type SkillExecutionBoundary,
   type SkillInstallTargetInfo,
   type SkillMediaType,
@@ -11,6 +13,7 @@ import {
 } from '@shared/skill-catalog';
 import {
   deleteSkill,
+  getSkillDetail,
   importSkill,
   installAllSkillsToHost,
   installSkillToHost,
@@ -34,7 +37,7 @@ export interface SkillsState {
   refreshSkills: () => Promise<void>;
   syncSkills: () => Promise<void>;
   toggleSkillEnabled: (id: string, enabled: boolean) => Promise<SkillRecord | undefined>;
-  installSkill: (id: string, host?: string, force?: boolean) => Promise<boolean>;
+  installSkill: (id: string, host?: string, force?: boolean) => Promise<boolean | SkillDetail>;
   installAllSkills: (host?: string, force?: boolean) => Promise<number>;
   importCustomSkill: (input: {
     sourceDir: string;
@@ -164,6 +167,18 @@ function createSkillsStore(
         );
         return true;
       } catch (err) {
+        if (!force && !signal.aborted && err instanceof ApiError && err.status === 409 &&
+            (err.body as { code?: string } | undefined)?.code === 'SKILL_OWNERSHIP_CONFLICT') {
+          try {
+            const detail = await getSkillDetail(id);
+            if (signal.aborted) return false;
+            set(state => ({ skills: state.skills.map(s => s.id === id ? detail : s) }));
+            return detail;
+          } catch (refreshError) {
+            pushToast(refreshError instanceof Error ? refreshError.message : err.message, 'error');
+            return false;
+          }
+        }
         pushToast(err instanceof Error ? err.message : 'Install failed', 'error');
         return false;
       }

@@ -1,6 +1,4 @@
-import { readSkillMarker, skillFiles } from './skill-target.ts';
-import { existsSync } from 'node:fs';
-import { lstat, readdir, readFile, rmdir } from 'node:fs/promises';
+import { readdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { decode, hash, readBytes } from '../agent-models/engine/io.ts';
 import { Transaction, type Change } from '../agent-models/engine/transaction.ts';
@@ -46,50 +44,9 @@ export async function change(file: string, after: string | Buffer | null): Promi
   return { file, before: await readBytes(file), after };
 }
 
-async function regularSkillFile(root: string, name: string) {
-  if (path.isAbsolute(name) || name.includes(':') || name.includes('\\') && path.sep !== '\\') return null;
-  const parts = name.split(path.sep);
-  let file = root;
-  for (const part of parts) {
-    if (!part || part === '.' || part === '..') return null;
-    file = path.join(file, part);
-    const stat = await lstat(file).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-      return null;
-    });
-    if (!stat || stat.isSymbolicLink()) return null;
-    if (stat.isFile()) return file === path.join(root, name) ? file : null;
-    if (!stat.isDirectory()) return null;
-  }
-  return null;
-}
-
-// Stage regular files individually so a late config/state failure can roll
-// back the launcher, skill contents and ownership markers together.
 export async function stageSkill(src: string, target: string, marker: object) {
-  const changes: Change[] = [];
-  const files: Record<string, string> = {};
-  for (const file of await skillFiles(src)) {
-    const relative = path.relative(src, file);
-    const bytes = await readFile(file);
-    files[relative] = hash(bytes);
-    changes.push(await change(path.join(target, relative), bytes));
-  }
-  const previous = await readSkillMarker(target);
-  if (previous?.files) {
-    for (const name of Object.keys(previous.files)) {
-      if (name === 'opentv-install.json' || Object.hasOwn(files, name)) continue;
-      const file = await regularSkillFile(target, name);
-      if (!file) continue;
-      const removal = await change(file, null);
-      if (removal.before && previous.files[name] === hash(removal.before)) changes.push(removal);
-    }
-  }
-  changes.push(await change(path.join(target, 'opentv-install.json'), jsonText({ ...marker, files })));
-  if (!existsSync(target)) {
-    for (const item of changes) item.newParentCount = path.relative(target, item.file).split(path.sep).length;
-  }
-  return changes;
+  const skills = await import('./skill-target.ts');
+  return skills.stageSkill(src, target, marker);
 }
 
 // Only prune empty directories. Files appearing after the plan are untouched.

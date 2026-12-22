@@ -1,5 +1,4 @@
 import { BRAND, MAC_APP_NAME } from '../../shared/brand.ts';
-import { automaticSkillTarget, hasLocalChanges, inspectSkillTarget, readSkillMarker, skillFiles, skillDirectoryKey, type ManagedSkillMarker } from './skill-target.ts';
 import { authorization, isStudioEndpoint, sessionProfile, type McpSession } from './session.ts';
 import { SwitchError } from '../agent-models/error.ts';
 import { isLegacyMacHelper, macHelperNames } from '../../shared/mac-helpers.ts';
@@ -583,6 +582,7 @@ interface PlannedSkillCopy {
 async function needsAutomaticSkillCopy(
   dir: string, options: { home: string; repoRoot: string; appVersion: string }, skipped: Set<string>,
 ) {
+  const { automaticSkillTarget, hasLocalChanges } = await import('./skill-target.ts');
   const marker = await automaticSkillTarget(dir, OPENTV_INSTALLER_OWNER, options.home, skipped);
   if (marker === 'skip') return false;
   if (marker === 'missing') return true;
@@ -604,6 +604,7 @@ async function planManagedSkillCopies(options: {
   const sourceSkillsRoot = path.join(skillResourcesRoot(options.repoRoot), 'skills');
   const entries = await listBundledSkills(options.repoRoot);
 
+  const { readSkillMarker, hasLocalChanges, skillFiles } = await import('./skill-target.ts');
   const plan: PlannedSkillCopy[] = [];
   for (const skillName of entries) {
     const srcDir = path.resolve(sourceSkillsRoot, skillName);
@@ -618,7 +619,7 @@ async function planManagedSkillCopies(options: {
     if (options.skipped) {
       if (!await needsAutomaticSkillCopy(targetDir, options, options.skipped)) continue;
     } else if (existsSync(targetDir)) {
-      const marker = await readJsonTolerant<ManagedSkillMarker>(path.join(targetDir, 'opentv-install.json'));
+      const marker = await readSkillMarker(targetDir);
       if (marker?.managedBy === OPENTV_INSTALLER_OWNER && !options.force &&
         (marker.origin === 'hosted' || marker.origin === 'community' || await hasLocalChanges(targetDir, marker, srcDir))) continue;
       // A rolled-back first installation may leave empty directories.
@@ -974,6 +975,7 @@ async function inspectManagedSkillsInDir(options: {
   repoRoot: string;
   appVersion: string;
 }): Promise<{ installedSkills: string[]; upToDate: boolean }> {
+  const { inspectSkillTarget, hasLocalChanges } = await import('./skill-target.ts');
   const installedSkills: string[] = [];
   let upToDate = true;
   for (const skillName of options.availableSkills) {
@@ -1283,6 +1285,7 @@ async function uninstallMcpHostUnlocked(
     : prepared ? defaultHostSkillsDir(host, env) : undefined;
   delete hostsMap[host];
 
+  const { skillDirectoryKey, readSkillMarker, skillFiles } = await import('./skill-target.ts');
   const remainingHosts = Object.values(hostsMap);
   let otherDiskHostUsesLauncher = false;
   let otherDiskHostUsesSameSkillsDir = false;
@@ -1638,6 +1641,7 @@ async function syncInstalledMcpHostsUnlocked(options: SyncOptions): Promise<Sync
   const availableSkills = await listBundledSkills(repoRoot);
   const updatedSkills = new Set<string>();
   const skippedSkills = new Set<string>();
+  const { skillDirectoryKey } = await import('./skill-target.ts');
   const directories = new Map<string, boolean>();
   for (const [host, record] of hostEntries) {
     if (!record.skillsDirectory) continue;
@@ -2000,6 +2004,7 @@ async function bootstrapDetectedMcpHostsUnlocked(
   const failedHosts: SupportedMcpHost[] = [];
   const updatedSkills = new Set<string>();
   const skippedSkills = new Set<string>();
+  const { skillDirectoryKey } = await import('./skill-target.ts');
   const installedDirs = new Set<string>();
   for (const host of detectedHosts) {
     if (Object.hasOwn(hostsMap, host)) {

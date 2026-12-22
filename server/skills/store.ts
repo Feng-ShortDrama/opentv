@@ -1,4 +1,3 @@
-import { readSkillMarker } from '../mcp/skill-target.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { endpoints } from '../../shared/api-environment.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1115,7 +1114,9 @@ export class SkillStore {
       if (enabled) disabledIds.delete(found.skill.id);
       else disabledIds.add(found.skill.id);
       await this.writeDisabledIds(disabledIds);
-      return this.toSkillRecord(found.skill, found.skill.origin, disabledIds);
+      const { withUpdateState } = await import('./marketplace.ts');
+      const updated = await this.toSkillRecord(found.skill, found.skill.origin, disabledIds);
+      return withUpdateState(updated, this.getInstallTargets(), this.repoSkillsDir, this.cacheDir);
     });
   }
 
@@ -1202,6 +1203,7 @@ export class SkillStore {
             }
           } else {
             const { installationState } = await import('./marketplace.ts');
+            const { readSkillMarker } = await import('../mcp/skill-target.ts');
             const marker = await readSkillMarker(targetDir);
             if (!force && marker?.managedBy === OPENTV_INSTALLER_OWNER && (await installationState(targetDir, marker, skill, this.repoSkillsDir, this.cacheDir)).modified) {
               if (!options.skillIds) continue;

@@ -961,14 +961,18 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
       assert.equal(await readFile(installed, 'utf8'), source);
       await page.keyboard.press('Escape');
 
-      await writeFile(installed, 'my local guide');
       await page.click(`[data-testid="skill-detail-btn-${community}"]`);
       await page.waitForSelector('[data-testid="skill-install"]');
+      // An external edit after opening the detail must lead from 409 to confirmation.
+      await writeFile(installed, 'my local guide');
+      const conflict = page.waitForResponse(res => res.url().endsWith('/install') && res.status() === 409);
       await page.click('[data-testid="skill-install"]');
-      await page.waitForSelector('[data-testid="skill-overwrite-dialog"][open]');
+      await conflict;
+      await page.waitForSelector('[data-testid="skill-overwrite-dialog"][open]', { timeout: 5000 });
       assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'skill-keep');
       await page.click('[data-testid="skill-keep"]');
       assert.equal(await readFile(installed, 'utf8'), 'my local guide');
+      assert.match(await page.$eval('[data-testid="skill-install"]', el => el.textContent ?? ''), /覆盖并更新|Overwrite and update/);
       await page.click('[data-testid="skill-install"]');
       await page.waitForSelector('[data-testid="skill-overwrite-dialog"][open]');
       await page.click('[data-testid="skill-replace"]');

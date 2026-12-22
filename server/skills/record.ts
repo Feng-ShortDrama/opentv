@@ -79,7 +79,7 @@ async function inspectInstalls(skill: SkillRecord, targets: SkillInstallTargetIn
     }
     const { same, modified } = await installationState(dir, marker, skill, repo, cache);
     if (modified) (skill.overwriteHosts ??= []).push(target.id);
-    if (community && same) {
+    if (community && same && !skill.currentInstall) {
       skill.currentInstall = true;
       skill.installedHosts = [target.id, ...skill.installedHosts.filter(id => id !== target.id)];
     }

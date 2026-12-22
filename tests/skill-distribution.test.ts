@@ -278,3 +278,26 @@ test('an older community approval cannot enable an uninstalled revision', async 
   assert.equal(updated.currentInstall, true);
   assert.equal(updated.enabled, true);
 });
+
+test('two current community installs keep the edited agents guide first', async t => {
+  const { home, env } = await fixture(t);
+  const store = new SkillStore({ homeDir: home, env });
+  const id = 'romance-reaction-pacing';
+  const agents = await store.installSkillsToHost({ skillIds: [id] });
+  await store.installSkillsToHost({ skillIds: [id], host: 'claude' });
+  await writeFile(path.join(agents.skillsDirectory, id, 'SKILL.md'), 'agents edits');
+  const skill = (await store.listEnabledSkills()).find(s => s.id === id)!;
+  assert.deepEqual(skill.installedHosts, ['agents', 'claude']);
+  assert.equal((await store.readActiveGuide(skill)).toString(), 'agents edits');
+});
+
+test('toggling an edited official skill retains update and overwrite information', async t => {
+  const { store, dir, entry } = await legacyMarketplace(t);
+  await writeFile(path.join(dir, 'SKILL.md'), 'edited');
+  for (const enabled of [false, true]) {
+    const updated = await store.setSkillEnabled(entry.id, enabled);
+    assert.equal(updated.enabled, enabled);
+    assert.equal(updated.updateState, 'preserved');
+    assert.deepEqual(updated.overwriteHosts, ['agents']);
+  }
+});
