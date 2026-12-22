@@ -224,7 +224,7 @@ test('the replacement warning promises a separate version only for recognizable 
     'openrouter-reference', 'runway-video-upscale', 'openrouter-video-upscale'] as const;
   const cases = [order(), ...protocols.map(protocol => order({ compatible: { providerId: 'studio', protocol } }))];
   const invalid = [
-    order({ compatible: { providerId: 'studio', protocol: 'unknown' } as VideoOrder['compatible'] }),
+    order({ compatible: { providerId: 'studio', protocol: 'unknown' } as unknown as VideoOrder['compatible'] }),
     order({ compatible: { providerId: 'studio', protocol: 'openai-videos' }, take: { ...order().take, modelId: undefined } }),
     order({ compatible: { providerId: '', protocol: 'sync-lipsync' } }),
   ];
