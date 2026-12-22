@@ -26,25 +26,39 @@ export function trackingPolicy(error: unknown) {
 }
 
 export const inputImageCode = 'input_image_rejected';
-export const inputImageMessage = 'input_image_rejected: Replace the input image before generating again.';
+export const inputImageMessage = inputImageCode + ': Replace the input image before generating again.';
+
+type Fields = Record<string, unknown>;
+
+function fields(value: unknown): Fields | undefined {
+  if (value && typeof value === 'object') return value as Fields;
+}
+
+export function hasInputImageMarker(field: Fields) {
+  return [field.param, field.field, field.target, field.source, field.type, field.subject, field.category]
+    .some(value => typeof value === 'string' && /^input[._ -]?images?(?:\[\d+\])?$/i.test(value)) ||
+    field.input_type === 'image' || field.inputType === 'image' ||
+    (field.stage === 'input' && (field.modality === 'image' || field.type === 'image'));
+}
+
+const imageSignal = /(?<![a-z0-9])(?:InputImageSensitiveContentDetected|input_image_rejected\b)/i;
 
 export function isInputImageRejection(text: string) {
-  if (/(?<![a-z0-9])(?:InputImageSensitiveContentDetected|input_image_rejected\b)/i.test(text)) return true;
-  if (!/content_policy_violation/i.test(text)) return false;
-  let body;
+  if (!text.trimStart().startsWith('{')) return imageSignal.test(text);
+  let body: Fields;
   try {
     body = JSON.parse(text);
   } catch {
-    // fail-open: unstructured moderation text cannot identify which input was rejected.
-    return false;
+    return imageSignal.test(text);
   }
-  const error = typeof body?.error === 'object' ? body.error : body;
-  if (!/^content_policy_violation$/i.test(error?.code ?? error?.error ?? error?.type)) return false;
-  return [error, error.details, body].some(field => field && (
-    [field.param, field.field, field.target, field.source, field.type, field.subject]
-      .some(value => typeof value === 'string' && /^input[._ -]?images?(?:\[\d+\])?$/i.test(value)) ||
-    field.input_type === 'image' || (field.stage === 'input' && field.modality === 'image')
-  ));
+  const error = fields(body.error) ?? body;
+  const details = fields(error.details);
+  if ([error, details, body].some(part => part &&
+    [part.code, part.message, part.type, part.error, part.error_code, part.provider_code, part.upstream_code]
+      .some(value => typeof value === 'string' && imageSignal.test(value)))) return true;
+  const code = error.code ?? error.error ?? error.type;
+  return typeof code === 'string' && code.toLowerCase() === 'content_policy_violation' &&
+    [error, details, body].some(part => part && hasInputImageMarker(part));
 }
 
 // Inspect provider codes before redaction. Never carry the original body into telemetry.

@@ -46,7 +46,7 @@ test('Seedance portrait help stays optional and editing a rejected shot never re
   try {
     const submissions: string[] = [];
     async function openShot() {
-      const page = await browser.newPage();
+      const page = await (await browser.createBrowserContext()).newPage();
       await page.setViewport({ width: 1440, height: 900 });
       await page.setRequestInterception(true);
       page.on('request', req => {
@@ -82,25 +82,25 @@ test('Seedance portrait help stays optional and editing a rejected shot never re
     assert.equal(saved.model, model);
     assert.equal(saved.inputAssets?.[0]?.id, asset.id);
     assert.equal(saved.prompt, 'Walk to the lift');
+    await page.close();
     const shot = initial.nodes[0]!;
     shot.data.errorCode = 'input_image_rejected';
     shot.data.errorMessage = inputImageMessage;
     shot.data.rejectedImage = { key: imageInputKey(initial, shot) };
     await studio.store.updateCanvas(project.id, canvas.id, { nodes: [shot] });
-    await page.close();
     page = await openShot();
-    await page.locator(edit).click();
+    await page.locator('[data-id="shot"]').click();
     await page.waitForSelector('[data-testid="dock-run-btn"]:disabled');
     await page.waitForSelector('.otv-node-actions button:disabled');
     assert.ok(await page.$eval('.otv-node-error-summary', span => span.scrollWidth <= span.clientWidth));
+    await page.close();
     const replacement = await studio.store.saveAssetBuffer(project.id, {
       filename: 'another.png', kind: 'image', buffer: makeValidPng(42),
     });
     shot.data.inputAssets = [{ ...toAssetRef(replacement), role: 'first_frame' }];
     await studio.store.updateCanvas(project.id, canvas.id, { nodes: [shot] });
-    await page.close();
     page = await openShot();
-    await page.locator(edit).click();
+    await page.locator('[data-id="shot"]').click();
     await page.waitForSelector('[data-testid="dock-run-btn"]:enabled');
     assert.deepEqual(submissions, []);
   } finally {

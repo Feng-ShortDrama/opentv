@@ -18,7 +18,7 @@ import { writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
 import { API_ENV, desktopEnvironment, endpoints } from '../../shared/api-environment.ts';
-import { downloadVideoContent, isUnconfirmedVideoTask, markPendingVideoOrder, mediaLimitCode, mediaPollDelay, NEEDS_RECONCILIATION, submitImageWithRecovery, videoPollState, type VideoPollState } from './media-recovery.ts';
+import { downloadVideoContent, isUnconfirmedVideoTask, markPendingVideoOrder, mediaLimitCode, mediaTaskError, mediaPollDelay, NEEDS_RECONCILIATION, submitImageWithRecovery, videoPollState, type VideoPollState } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -2729,9 +2729,10 @@ async function pollOpenDesignTask(
         );
         continue;
       }
-      if (res.status === 401 || res.status === 402 || res.status === 403) {
+      if ([400, 401, 402, 403, 422].includes(res.status)) {
         const errText = await res.text().catch(() => '');
-        throw new OpenDesignMediaError(modality, res.status, errText, workspaceId, undefined, 'poll');
+        const error = new OpenDesignMediaError(modality, res.status, errText, workspaceId, undefined, 'poll');
+        if (error.policyCategory || ![400, 422].includes(res.status)) throw error;
       }
       if (res.status === 409) {
         const bodyText = await res.text().catch(() => '');
@@ -2757,7 +2758,7 @@ async function pollOpenDesignTask(
       // Support can find failed media without collecting a prompt or credentials.
       const id = new URL(taskUrl).pathname.split('/').pop();
       const ref = id && /^[A-Za-z0-9_-]{6,120}$/.test(id) ? ' (task_id=' + id + ')' : '';
-      throw createOpenDesignTaskFailureError(modality, String(task.status), task.error, ref);
+      throw createOpenDesignTaskFailureError(modality, String(task.status), mediaTaskError(task), ref);
     }
     if (videoTaskId) live = videoPollState(live, task, Date.now() - startedAt);
     const shown = resolveUpstreamPollProgress(task, Date.now() - startedAt, pollCount);
@@ -3147,8 +3148,8 @@ export async function recoverOpenDesignVideo(
     }
     const task = await res.json();
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status)) {
-      const error = createOpenDesignTaskFailureError('video', task.status, task.error);
-      await update('failed', undefined, undefined, error.message === inputImageMessage ? inputImageMessage : undefined);
+      const error = createOpenDesignTaskFailureError('video', task.status, mediaTaskError(task));
+      await update('failed', undefined, undefined, error instanceof OpenDesignMediaError ? error.code : undefined);
       return;
     }
     if (task.status !== 'succeeded') return markPendingVideoOrder(order, task, update);

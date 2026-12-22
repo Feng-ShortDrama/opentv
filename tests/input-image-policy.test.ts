@@ -77,10 +77,18 @@ test('image guidance requires explicit evidence and preserves unrelated messages
   ]) assert.equal(formatUserError(error, 'en-US'), 'Content review failed. Edit the prompt or replace the reference image.');
   assert.equal(formatUserError(fail({ code: 'output_policy' }), 'en-US'),
     'The generated content did not pass safety checks. Adjust your prompt and try again.');
+  assert.equal(formatUserError(new OpenDesignMediaError('video', 403,
+    JSON.stringify({ error: 'content_policy_violation', prompt: upstream })), 'en-US'),
+  'Content review failed. Edit the prompt or replace the reference image.');
   const ordinary = fail({ code: 'provider_error', message: 'Video task failed.' });
   assert.equal(classifyTrackingError(ordinary), 'runtime');
   assert.equal(formatUserError(ordinary, 'en-US', { context: 'node' }), 'Generation failed. Please try again.');
-  for (const detail of [{ code: upstream.split('.')[0] }, { code: 'content_policy_violation', target: 'input_image' }]) {
+  for (const detail of [
+    { code: upstream.split('.')[0] },
+    { code: 'content_policy_violation', target: 'input_image' },
+    { code: 'content_policy_violation', message: upstream },
+    { code: 'content_policy_violation', details: { input_type: 'image' } },
+  ]) {
     const error = new OpenDesignMediaError('video', 403, JSON.stringify({ error: detail }));
     assert.equal(formatUserError(error, 'en-US'), english);
     assert.equal(error.billing, undefined);

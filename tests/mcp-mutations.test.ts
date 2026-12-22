@@ -97,6 +97,7 @@ for (const transport of ['http', 'stdio'] as const) {
     const jobs = await f.call(4, 'opentv_list_jobs', {});
     assert.equal(jobs.structuredContent.jobs[0].errorCode, 'input_image_rejected');
     assert.equal(submissions, 1);
+    assert.equal(f.generation.length, 1);
     const props = await f.finished;
     assert.equal(props.mcp_retry_action, 'fix_input');
     assert.equal(props.error_category, 'content_policy');

@@ -2076,8 +2076,8 @@ export class WorkflowExecutor {
     }, signal);
     if (!buffer && order.status === 'failed') {
       const canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'error', {
-        ...(failureMessage === inputImageMessage && { errorCode: inputImageCode, rejectedImage: order.imageInputs }),
-        errorMessage: failureMessage ?? `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
+        ...(failureMessage === inputImageCode && { errorCode: inputImageCode, rejectedImage: order.imageInputs }),
+        errorMessage: failureMessage === inputImageCode ? inputImageMessage : failureMessage ?? `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
       }, order.jobId ?? order.id, revision);
       return { status: order.status, canvas, failureMessage };
     }
@@ -2260,7 +2260,7 @@ export class WorkflowExecutor {
     const reviewInputs = !accepted && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
       ? await captureRunInputs(this.store, project, canvas, effectiveNode, options.canAccessProject, undefined, editModel).catch(() => undefined)
       : undefined;
-    const imageInputs = effectiveNode.type === 'video' || effectiveNode.type === 'image'
+    const imageInputs = !accepted && (effectiveNode.type === 'video' || effectiveNode.type === 'image')
       ? { key: imageInputKey(canvas, effectiveNode, project.entities), digest: reviewInputs?.imageDigest } : undefined;
     const jobId = options.jobId ?? `job-${randomUUID()}`;
     const nodeExecKey = this.nodeExecutionKey(project.id, canvas.id, nodeId);
@@ -2369,7 +2369,7 @@ export class WorkflowExecutor {
           const { taskId, workspaceId, status, actualCostUsd } = order;
           job = this.upsertJob({ ...job, videoTask: { taskId, workspaceId, status, actualCostUsd } });
           const result = await this.restoreVideoOrder(latest, order, revision, controller.signal);
-          if (result.failureMessage === inputImageMessage) {
+          if (result.failureMessage === inputImageCode) {
             throw new OpenDesignMediaError('video', 200, inputImageMessage, undefined, undefined, 'poll');
           }
           if (result.status === 'failed' && switched && !guarded && !order.compatible) { // Final: submit the changed settings once.
@@ -3261,7 +3261,7 @@ export class WorkflowExecutor {
         'completed',
         {
           ...updatePatch,
-          rejectedImage: undefined, errorCode: undefined,
+          rejectedImage: undefined,
           lastCostUsd: videoOrder ? take.costUsd : costUsd,
           lastDurationMs: durationMs,
           errorMessage: undefined,
@@ -3350,8 +3350,8 @@ export class WorkflowExecutor {
         : error instanceof Error
           ? error.message
           : String(error);
-      // Only definite submit rejections can release a dispatched operation.
-      const rejected = ((error instanceof OpenDesignMediaError && error.phase === 'submit') || error instanceof LinkError)
+      const imageRejection = error instanceof OpenDesignMediaError && error.code === inputImageCode;
+      const rejected = imageRejection || ((error instanceof OpenDesignMediaError && error.phase === 'submit') || error instanceof LinkError)
         && [400, 401, 402, 403, 429].includes(error.status ?? 0);
       const rejectionCode = rejected || (error instanceof OpenDesignMediaError && (error.phase === 'download' || error.authExpired))
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
@@ -3368,8 +3368,8 @@ export class WorkflowExecutor {
           isCancelled ? settledIdleStatus : error instanceof VideoPendingError ? 'waiting' : 'error',
           {
             errorMessage: isCancelled || error instanceof VideoPendingError ? undefined : msg,
-            errorCode: isCancelled ? undefined : (error instanceof OpenDesignMediaError ? error.code : undefined) ?? rejectionCode,
-            ...(!isCancelled && !recovering && error instanceof OpenDesignMediaError && error.code && { rejectedImage: imageInputs }),
+            errorCode: isCancelled ? undefined : imageRejection ? inputImageCode : rejectionCode,
+            ...(!isCancelled && !recovering && imageRejection && { rejectedImage: imageInputs }),
             lastDurationMs: Date.now() - startMs,
             stale: false,
             staleReason: undefined,
@@ -3392,7 +3392,7 @@ export class WorkflowExecutor {
         finishedAt: new Date().toISOString(),
       });
       const terminalError = options.externalMcp && isCancelled ? new CancelledNodeRun('Node run cancelled', { cause: error }) : error;
-      if (trace.started || (!recovering && !(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError))) {
+      if (trace.started || (!recovering && !imageRejection && !(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError))) {
         emitGenerationFinished({
           model: usedModel ?? effectiveNode.data.model,
           modelProvider: usedProviderId ?? effectiveNode.data.providerId,

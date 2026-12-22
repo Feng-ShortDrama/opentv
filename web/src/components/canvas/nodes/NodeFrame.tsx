@@ -498,11 +498,11 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                   context: 'node',
                 });
         return (
-        <div role="alert" className="otv-node-error-strip nodrag" title={displayError}>
+        <div role="alert" className="otv-node-error-strip nodrag" title={data.errorCode === 'input_image_rejected' ? displayError : errorMessage || errorSummary}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
-              <span className="otv-node-error-summary" data-wrap={rejectedInput || undefined}>{displayError}</span>
+              <span className="otv-node-error-summary" data-wrap={data.errorCode === 'input_image_rejected' || undefined}>{displayError}</span>
             </div>
             {errorHookId === 'node_402_topup' && <NodeBalanceCost node={nodeSnapshot} />}
             {rejectedInput && !hasOpenOrder && (

@@ -1,3 +1,4 @@
+import { hasInputImageMarker } from '../../shared/content-policy.ts';
 import type { MediaLimit } from '../../shared/media-limit.ts';
 import { amrFetch } from './link.ts';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -115,6 +116,13 @@ export async function downloadVideoContent(
       await delay(500, undefined, { signal });
     }
   }
+}
+
+export function mediaTaskError(task: Record<string, unknown>) {
+  if (task.error === 'content_policy_violation' && hasInputImageMarker(task)) {
+    return { code: task.error, target: 'input_image' };
+  }
+  return task.error;
 }
 
 export function mediaLimitCode(body: string): MediaLimit {
