@@ -3,6 +3,7 @@ import type { NodeModelValidationContext } from '../workflows/execution-provider
 
 export interface ImageGenerationRequest {
   batchItem?: import('../workflows/image-batches.ts').ImageBatchItem;
+  requireImageBatch?: boolean;
   beforeResume?: () => Promise<void>;
   upscaleReview?: UpscaleReview;
   resolvedMask?: NodeModelValidationContext['resolvedMask'];

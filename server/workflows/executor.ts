@@ -2090,7 +2090,7 @@ export class WorkflowExecutor {
     const { node: effectiveNode, requiredProviderId } = !guarded && isVideoEditOrder(accepted)
       ? { node: requestedNode, requiredProviderId: undefined } : bindExecutionProvider(requestedNode, options);
     if (!accepted && !pending) requireUpscaleReview(effectiveNode, options);
-    const account = images && (pending || await images.accountImage(this.providers, effectiveNode, requiredProviderId, options.signal));
+    const account = images && (!!pending || await images.accountImage(this.providers, effectiveNode, requiredProviderId, options.signal));
     const requestedCount = !(replace && switched) && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
       ? Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1))) : 1;
     let succeededCount = 0;
@@ -2349,9 +2349,8 @@ export class WorkflowExecutor {
       if (sameImageInputs(rejectedImage, imageInputs)) {
         throw new OpenDesignMediaError(effectiveNode.type === 'video' ? 'video' : 'image', 400, inputImageMessage);
       }
-      if (guarded && pending) await receipt.check(pending.jobId);
+      if (guarded) await receipt.check(pending?.jobId);
       if (guarded && !pending) {
-        await receipt.check();
         await receipt.claim(jobId);
         claimed = true;
       }
@@ -2589,6 +2588,7 @@ export class WorkflowExecutor {
           priorDispatch ||= !!options.externalMcp && dispatched;
           trace.move('generate');
           dispatched = !(batchIdx === 0 && tail) && !this.providers.checksDispatch;
+          if (!batchIdx && tail) batch?.localFrame();
           const batchSeed =
             effectiveNode.data.seed !== undefined
               ? effectiveNode.data.seed + batchIdx
@@ -2601,6 +2601,7 @@ export class WorkflowExecutor {
                   costUsd: 0,
                 }
               : await this.providers.generateImage({
+                  ...(images && !batch && { requireImageBatch: true }),
                   ...(batch && { batchItem: batch.item(batchIdx) }),
                   upscaleReview: upscale && !('kind' in upscale) ? upscale : undefined,
                   beforeDispatch: batch || batchIdx === 0 || options.externalMcp || validationContext.resolvedMask ? beforeDispatch : undefined,
@@ -3338,6 +3339,7 @@ export class WorkflowExecutor {
       if (options.signal) {
         options.signal.removeEventListener('abort', onParentAbort);
       }
+      batch?.retryReceipt();
       releaseImage?.();
     }
   }
@@ -3968,7 +3970,9 @@ export class WorkflowExecutor {
       // nodes never display stale red borders or error strips while earlier nodes run.
       const allPlannedIds = new Set(levels.flat().map((n) => n.id));
       const latestAtStart = await this.store.getCanvas(project.id, initialCanvas.id);
-      for (const n of levels.flat()) if (imageReservations?.has(n.id)) images?.checkImageOwner(n, latestAtStart);
+      if (images && imageReservations) {
+        for (const n of levels.flat()) if (imageReservations.has(n.id)) images.checkImageOwner(n, latestAtStart);
+      }
       const staleErrorClearMap = staleErrorUpdates(latestAtStart.nodes, id =>
         allPlannedIds.has(id) && !this.activeNodeJobs.has(this.nodeExecutionKey(project.id, initialCanvas.id, id)));
       if (staleErrorClearMap.size > 0) {
@@ -4338,6 +4342,7 @@ export class WorkflowExecutor {
             }
           } finally {
             onQueueEntered?.();
+            imageReservations?.release(node.id);
           }
         };
 

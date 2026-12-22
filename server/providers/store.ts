@@ -2692,7 +2692,7 @@ export class ProviderService {
     currentGeneration()?.move('prepare');
     req.signal?.throwIfAborted();
     if (req.batchItem?.taskId) {
-      const model = req.batchItem.model ?? '';
+      const model = req.batchItem.model;
       const res = await generateOpenDesignImage({
         batchItem: req.batchItem, model, prompt: '', signal: req.signal, ...await this.getOpenDesignScopeOptions(),
       });
@@ -2759,6 +2759,7 @@ export class ProviderService {
 
     if (provider.kind === 'opendesign-account') {
       const scope = await this.getOpenDesignScopeOptions();
+      if (req.requireImageBatch && !req.batchItem) throw new Error('The image provider changed. Review the account before running again.');
       const res = await generateOpenDesignImage({
         ...(req.batchItem && { batchItem: req.batchItem }),
         beforeDispatch: req.beforeDispatch,
@@ -3548,6 +3549,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       const imgStartedAt = Date.now();
       const res = await service.generateImage({
         ...(input.batchItem && { batchItem: input.batchItem }),
+        ...(input.requireImageBatch && { requireImageBatch: true }),
         upscaleReview: input.upscaleReview,
         beforeResume: input.beforeDispatch,
         beforeDispatch: input.beforeDispatch,

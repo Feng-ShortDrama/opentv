@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { ProjectStore } from '../server/projects/store.ts';
 import { createWorkflowProviderAdapter } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
-import { imageLedger, readImageBatches } from '../server/workflows/image-batches.ts';
+import { ImageBatch, imageLedger, ImageReservations, readImageBatches, reserveImage } from '../server/workflows/image-batches.ts';
 import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 
 async function fixture(t: TestContext, count = 1, enabled = true) {
@@ -23,7 +26,11 @@ async function fixture(t: TestContext, count = 1, enabled = true) {
     { OPENTV_MEDIA_BATCHES: enabled ? '1' : '0' }), createWorkflowProviderAdapter(studio.providers));
   const run = () => reopen().runNode(...args);
   const batches = () => readImageBatches(file);
-  return { state, node, studio, project, canvas, file, args, batches, reopen, run };
+  const sql = (command: string) => {
+    const db = new DatabaseSync(file);
+    try { db.exec(command); } finally { db.close(); }
+  };
+  return { state, node, studio, project, canvas, file, args, batches, reopen, run, sql };
 }
 
 test('four image orders record exact request bytes and only committed canvas takes', async t => {
@@ -71,4 +78,250 @@ test('legacy AtlasCloud without a key falls back to an account image', async t =
   await studio.store.updateNode(...args, { data: { providerId: 'atlascloud', model: ' nano-banana-3' } });
   await run();
   assert.equal(state.requests[0].key, batches()[0].id + '-b0-r0');
+});
+
+test('default off matches the main POSTs and canvas fields without any ledger', async t => {
+  const { studio, state, args, file, batches } = await fixture(t, 2, false);
+  const { node } = await studio.executor.runNode(...args, { idempotencyKey: 'original' });
+  assert.deepEqual(state.requests, ['original-b0', 'original-b1'].map(key => ({
+    key, method: 'POST', url: '/api/v1/media/images/generations', workspace: 'ws_team', contentType: 'application/json',
+    body: '{"model":"nano-banana-3","prompt":"test prompt","output":{"aspect_ratio":"16:9","resolution":"1K"}}',
+  })));
+  assert.deepEqual(Object.keys(node.data).sort(), [
+    'activeTakeIndex', 'batchCount', 'batchWarning', 'errorCode', 'errorMessage', 'label', 'lastCostUsd', 'lastDurationMs',
+    'lastJobId', 'mode', 'model', 'nodeType', 'outputAssets', 'prompt', 'providerId', 'rejectedImage', 'stale',
+    'staleReason', 'staleSince', 'status', 'takeHistory',
+  ]);
+  assert.deepEqual(node.data.takeHistory?.map(take => Object.keys(take).sort()), [
+    ['aspectRatio', 'costUsd', 'createdAt', 'id', 'modelId', 'outputAssets', 'prompt', 'providerId'],
+    ['aspectRatio', 'costUsd', 'createdAt', 'durationMs', 'id', 'inputFingerprint', 'mode', 'modelId', 'outputAssets',
+      'outputDigest', 'outputMetadataSource', 'outscale', 'prompt', 'providerId'],
+  ]);
+  assert.equal(node.data.outputAssets?.length, 2);
+  assert.deepEqual(batches(), []);
+  await assert.rejects(readFile(file + '.guard'), { code: 'ENOENT' });
+});
+
+test('two windows and a workflow cannot submit a whitespace-prefixed account model twice', async t => {
+  const { studio, state, args, reopen, run } = await fixture(t);
+  await studio.store.updateNode(...args, { data: { providerId: 'atlascloud', model: ' opendesign:nano-banana-3' } });
+  const accepted = Promise.withResolvers<void>();
+  state.onImageSubmitted = accepted.resolve;
+  const first = run();
+  await Promise.race([accepted.promise, first]);
+  await assert.rejects(reopen().runNode(...args), /node busy/);
+  await assert.rejects(reopen().runWorkflow(args[0], args[1], { all: true }), /node busy/);
+  await first;
+  assert.equal(state.requests.length, 1);
+});
+
+test('empty file and missing table are empty, corrupt storage is not busy', async t => {
+  const { file, batches, run, state, sql } = await fixture(t);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, '');
+  assert.deepEqual(batches(), []);
+  sql('CREATE TABLE unrelated (id TEXT)');
+  assert.deepEqual(batches(), []);
+  await writeFile(file + '.guard', 'invalid database'.repeat(100));
+  await assert.rejects(run(), /not a database/);
+  assert.deepEqual(state.requests, []);
+});
+
+for (const [errcode, message] of [[13, 'database or disk is full'], [8, 'readonly database']] as const) {
+  test('reservation preserves ' + message, async t => {
+    const { file } = await fixture(t);
+    t.mock.method(DatabaseSync.prototype, 'exec', () => { throw Object.assign(new Error(message), { errcode }); });
+    assert.throws(() => reserveImage(file), { message });
+  });
+}
+
+test('repeat release and a sibling close failure leave no owned image nodes', async t => {
+  const { file } = await fixture(t);
+  const release = reserveImage(file);
+  const group = new ImageReservations();
+  const held = Reflect.get(group, 'held') as Map<string, () => void>;
+  held.set('broken', () => { throw new Error('close failed'); });
+  held.set('next', release);
+  assert.throws(() => group.close(), AggregateError);
+  assert.equal(held.size, 0);
+  release();
+  reserveImage(file)();
+});
+
+test('a concurrent SQLite reader cannot lose the task ID', async t => {
+  const { file, node, batches } = await fixture(t);
+  t.after(reserveImage(file));
+  const batch = new ImageBatch(file, node, 1, 'input', true, 'job');
+  const item = batch.item(0);
+  item.prepare({ accountHash: 'a' }, 'fixture');
+  item.dispatch('/image', '{}', []);
+  const reader = spawn(process.execPath, ['-e', `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    db.exec('BEGIN; SELECT * FROM batches');
+    console.log('ready');
+    setTimeout(() => db.close(), 200);
+  `, file], { signal: t.signal });
+  const exited = once(reader, 'exit');
+  await once(reader.stdout, 'data');
+  try { item.accepted('paid'); } finally { await exited; }
+  assert.equal(batches()[0].items[0].taskId, 'paid');
+});
+
+test('failed write before dispatch prevents even the first POST', async t => {
+  const { file, sql, run, state } = await fixture(t);
+  await mkdir(path.dirname(file), { recursive: true });
+  sql("CREATE TABLE batches (id TEXT PRIMARY KEY, data TEXT); CREATE TRIGGER fail BEFORE INSERT ON batches BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  await assert.rejects(run(), /disk full/);
+  assert.deepEqual(state.requests, []);
+});
+
+for (const timing of ['receipt', 'canvas']) {
+  test('a failed ' + timing + ' ledger write preserves the paid image on the canvas', async t => {
+    const { run, state, sql, batches } = await fixture(t);
+    const condition = timing === 'receipt' ? 'submitted' : 'saved';
+    state.onImageSubmitted = () => sql("CREATE TRIGGER fail BEFORE UPDATE ON batches WHEN json_extract(NEW.data, '$.items[0].status')='" +
+      condition + "' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    const { node } = await run();
+    assert.equal(node.data.status, 'completed');
+    assert.equal(node.data.outputAssets?.length, 1);
+    assert.equal(batches()[0].items[0].taskId, 'img-1');
+    assert.equal(state.requests.length, 1);
+  });
+}
+
+for (const code of ['request_state_unknown', 'idempotency_conflict', 'with-task']) {
+  test('409 ' + code + ' only permits a lookup or byte-identical manual replay', async t => {
+    const { state, run, args, reopen, batches } = await fixture(t);
+    const body = code === 'with-task' ? { code: 'request_state_unknown', task_id: 'existing' } : { code };
+    state.imageFault = { status: 409, body };
+    if (code === 'with-task') {
+      await run();
+      assert.deepEqual(state.imageLookups, ['existing']);
+      assert.equal(state.requests.length, 1);
+    } else {
+      await assert.rejects(run());
+      await assert.rejects(reopen().runNode(...args, { guarded: true }), /charged/);
+      await assert.rejects(reopen().runWorkflow(args[0], args[1], { all: true }), /charged/);
+      assert.equal(state.requests.length, 1);
+      const first = batches()[0].items[0].firstSubmittedAt;
+      state.imageFault = undefined;
+      await run();
+      assert.deepEqual(state.requests, [state.requests[0], state.requests[0]]);
+      assert.equal(batches()[0].items[0].firstSubmittedAt, first);
+    }
+    assert.equal(batches()[0].items[0].status, 'saved');
+  });
+}
+
+test('unknown after 24 hours blocks old keys and requires a warning before a new draft order', async t => {
+  const { state, run, sql, studio, args } = await fixture(t);
+  state.imageFault = { status: 503, body: {} };
+  await assert.rejects(run());
+  state.imageFault = undefined;
+  sql("UPDATE batches SET data=json_set(data, '$.items[0].firstSubmittedAt', 1)");
+  await assert.rejects(run(), /24 hours/);
+  await studio.store.updateNode(...args, { data: { prompt: 'new order' } });
+  await assert.rejects(run(), /charged/);
+  assert.equal(state.requests.length, 1);
+  await run();
+  assert.equal(state.requests.length, 2);
+  assert.notEqual(state.requests[1].key, state.requests[0].key);
+});
+
+test('changed bytes, workspace and member cannot replay an unknown image key', async t => {
+  const { state, run, sql, studio } = await fixture(t);
+  state.imageFault = { status: 503, body: {} };
+  await assert.rejects(run());
+  state.imageFault = undefined;
+  state.workspace = 'different';
+  await studio.providers.getAccountStatus(true);
+  await assert.rejects(run(), /original image account/);
+  state.workspace = 'ws_team';
+  await studio.providers.getAccountStatus(true);
+  sql("UPDATE batches SET data=json_set(data, '$.items[0].requestFingerprint', 'other')");
+  await assert.rejects(run(), /charged/);
+  await state.switchAccount();
+  await studio.providers.getAccountStatus(true);
+  await assert.rejects(run(), /original image account/);
+  assert.equal(state.requests.length, 1);
+});
+
+for (const interruption of ['cancel', 'timeout']) {
+  test(interruption + ' during image polling survives restart and checks the same task after 24 hours', async t => {
+    const { state, studio, args, sql, batches, run } = await fixture(t);
+    const controller = new AbortController();
+    const now = Date.now;
+    let elapsed = 0;
+    t.mock.method(Date, 'now', () => now() + elapsed);
+    state.holdImageCompletion = Promise.resolve();
+    state.onImagePoll = () => {
+      if (interruption === 'cancel') controller.abort();
+      else elapsed = 181_000;
+    };
+    await assert.rejects(studio.executor.runNode(...args, { signal: controller.signal }),
+      interruption === 'cancel' ? /abort|cancel/i : /timed out/i);
+    assert.equal(batches()[0].items[0].taskId, 'img-1');
+    state.holdImageCompletion = state.onImagePoll = undefined;
+    sql("UPDATE batches SET data=json_set(data, '$.items[0].firstSubmittedAt', 1)");
+    state.workspace = 'other';
+    await studio.providers.getAccountStatus(true);
+    await assert.rejects(run(), /original image account/);
+    assert.deepEqual(state.imageLookups, ['img-1']);
+    state.workspace = 'ws_team';
+    await studio.providers.getAccountStatus(true);
+    assert.equal((await run()).node.data.outputAssets?.length, 1);
+    assert.deepEqual(state.imageLookups, ['img-1', 'img-1']);
+    assert.equal(state.requests.length, 1);
+  });
+}
+
+for (const terminal of ['failed', 'expired'] as const) {
+  test('remote success followed by disk failure and ' + terminal + ' lookup permits attempt r1', async t => {
+    const { state, studio, args, batches, run } = await fixture(t);
+    const disk = t.mock.method(studio.store, 'saveAssetBuffer', async () => { throw new Error('disk full'); });
+    await assert.rejects(studio.executor.runNode(...args), /disk full/);
+    disk.mock.restore();
+    const [batch] = batches();
+    assert.equal(batch.items[0].status, 'submitted');
+    assert.equal(batch.items[0].outputs, undefined);
+    state.imageTerminal = terminal;
+    await assert.rejects(run());
+    assert.equal(batches()[0].items[0].status, 'failed');
+    assert.equal(state.requests.length, 1);
+    state.imageTerminal = undefined;
+    await run();
+    assert.deepEqual(state.requests.map(r => r.key), [batch.id + '-b0-r0', batch.id + '-b0-r1']);
+    assert.equal(batches()[0].items[0].previous[0].taskId, 'img-1');
+  });
+}
+
+test('a confirmed refusal rotates only the failed item', async t => {
+  const { state, run, batches } = await fixture(t, 2);
+  state.onImageSubmitted = () => { state.imageFault = { status: 429, body: { code: 'rate_limited' } }; };
+  await assert.rejects(run());
+  const [batch] = batches();
+  state.imageFault = undefined;
+  state.onImageSubmitted = undefined;
+  await run();
+  assert.deepEqual(state.requests.map(r => r.key), ['-b0-r0', '-b1-r0', '-b1-r1'].map(k => batch.id + k));
+});
+
+test('the replay deadline is exclusive and is checked again immediately before POST', async t => {
+  const { node, file } = await fixture(t);
+  t.after(reserveImage(file));
+  let now = 123;
+  t.mock.method(Date, 'now', () => now);
+  const attempt = () => new ImageBatch(file, node, 1, 'input', true, 'job').item(0);
+  const scope = { accountHash: 'member', workspaceId: 'team' };
+  const first = attempt();
+  const key = first.prepare(scope, 'model');
+  first.dispatch('edits', '{"images":["original"]}', ['original']);
+  now += 86_399_999;
+  const retry = attempt();
+  assert.equal(retry.prepare(scope, 'model'), key);
+  assert.deepEqual(retry.uploaded, ['original']);
+  retry.dispatch('edits', '{"images":["original"]}', ['original']);
+  now++;
+  assert.throws(() => retry.dispatch('edits', '{"images":["original"]}', ['original']), /24 hours/);
+  assert.throws(() => attempt().prepare(scope, 'model'), /24 hours/);
 });

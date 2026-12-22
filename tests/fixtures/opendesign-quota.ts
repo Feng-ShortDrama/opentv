@@ -78,7 +78,8 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
     imageTasks: 0,
     imagePollUnauthorized: false,
     imageLookups: [] as string[],
-    imageFailed: false,
+    imageTerminal: undefined as 'failed' | 'expired' | undefined,
+    onImagePoll: undefined as (() => void) | undefined,
     onVideoAccepted: undefined as ((taskId: string, prompt: string) => void) | undefined,
     onImageSubmitted: undefined as (() => void) | undefined,
     logout: async () => {
@@ -234,7 +235,8 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
 
     if (req.method === 'GET' && /^\/api\/v1\/media\/images\/tasks\/[^/]+$/.test(url)) {
       state.imageLookups.push(url.split('/').at(-1)!);
-      if (state.imageFailed) return json({ status: 'failed' });
+      state.onImagePoll?.();
+      if (state.imageTerminal) return json({ status: state.imageTerminal });
       if (state.imagePollUnauthorized) return json({}, 401);
       if (state.holdImageCompletion) {
         return json({ status: 'running' });

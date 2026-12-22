@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import type { AssetRef } from '../shared/types.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { imageLedger, readImageBatches, reserveImage } from '../server/workflows/image-batches.ts';
 
@@ -55,7 +56,7 @@ for (const phase of ['posted', 'accepted', 'remote', 'file', 'canvas', 'ledger']
     for (const item of batch.items) {
       assert.equal(item.taskId, 'task-' + item.index);
       assert.equal(item.status, 'saved');
-      const asset = result.data.outputAssets![item.index];
+      const asset: AssetRef = result.data.outputAssets![item.index];
       assert.equal(item.outputs?.[0]?.id, asset.id);
       assert.ok((await readFile(path.join(project.rootDir, asset.relativePath))).length);
     }

@@ -159,7 +159,8 @@ function fresh(id: string, index: number, previous: Attempt[] = []): Item {
 export class ImageBatch {
   private readonly file: string;
   private readonly node: CanvasNode;
-  private batch: Batch;
+  private readonly batch: Batch;
+  private receiptPending = false;
   readonly start: number;
   readonly lookup: boolean;
   readonly prior: AssetRef[] = [];
@@ -211,6 +212,18 @@ export class ImageBatch {
       items: Array.from({ length: total }, (_, i) => fresh(id, i)) };
   }
 
+  localFrame() {
+    this.current = this.batch.items[0];
+  }
+
+  retryReceipt() {
+    if (!this.receiptPending) return;
+    try {
+      save(this.file, this.batch);
+      this.receiptPending = false;
+    } catch { console.warn('Image receipt write failed. The original submission key is preserved.'); }
+  }
+
   get failed() { return this.current?.status === 'failed'; }
 
   get takeId() { return this.current && 'take-' + this.current.key; }
@@ -241,7 +254,7 @@ export class ImageBatch {
       },
       dispatch: (endpoint: string, body: string, uploaded: string[]) => {
         const requestFingerprint = hash(body);
-        if (replay) {
+        if (replay || item.status === 'unknown') {
           checkTime();
           if (item.endpoint !== endpoint || item.requestFingerprint !== requestFingerprint) throw unknown();
           return;
@@ -255,8 +268,8 @@ export class ImageBatch {
         item.taskId = taskId;
         item.status = 'submitted';
         // The write-ahead key remains durable. Keep saving the paid result if the receipt write fails.
-        try { save(this.file, batch); }
-        catch { console.warn('Image receipt write failed. Retrying with the canvas take.'); }
+        this.receiptPending = true;
+        this.retryReceipt();
       },
       failed: () => {
         if (replay && !item.taskId) throw unknown();
@@ -273,8 +286,10 @@ export class ImageBatch {
     const assets = node && attached(node, item);
     if (!assets?.length) throw new Error('Image was not saved to the canvas.');
     markSaved(this.batch, item, assets);
-    try { save(this.file, this.batch); }
-    catch { console.warn('Image saved. The next run will reconcile the canvas take.'); }
+    if (this.batch.accountHash) {
+      this.receiptPending = true;
+      this.retryReceipt();
+    }
     this.current = undefined;
   }
 }

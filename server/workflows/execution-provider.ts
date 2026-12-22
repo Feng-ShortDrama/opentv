@@ -211,6 +211,7 @@ export interface GenerationGateway {
   }>;
 
   generateImage(input: {
+    requireImageBatch?: boolean;
     batchItem?: import('./image-batches.ts').ImageBatchItem;
     upscaleReview?: UpscaleReview;
     beforeDispatch?: () => Promise<void>;
