@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { installBundledSkillsToDirectory, listBundledSkills } from '../server/mcp/hosts.ts';
 import { SkillStore } from '../server/skills/store.ts';
+import { checkAutomaticSkills, checkNpmSkills, checkSkillBundle, stageSkills } from '../scripts/skill-distribution.ts';
 import { DEFAULT_SKILLS_DIR } from '../scripts/skills-catalog.ts';
 import { publishSkillCatalogToR2 } from '../scripts/publish-skills-r2.ts';
 import type { SkillCatalogManifest } from '../shared/skill-catalog.ts';
@@ -25,6 +26,11 @@ test('MCP installs every official catalog skill and nothing else', async t => {
   const result = await installBundledSkillsToDirectory({ ...options, host: 'codex' });
   assert.deepEqual((await readdir(result.skillsDirectory)).sort(), ids);
   assert.deepEqual(result.installedSkills, ids);
+  const file = path.join(result.skillsDirectory, ids[0]!, 'SKILL.md');
+  await writeFile(file, 'local edits');
+  const repeat = await installBundledSkillsToDirectory({ ...options, host: 'codex' });
+  assert.deepEqual(repeat.installedSkills, ids.slice(1));
+  assert.equal(await readFile(file, 'utf8'), 'local edits');
 });
 
 test('absence of a catalog, entry, author or boolean official flag never grants automatic installation', async t => {
@@ -50,14 +56,15 @@ test('absence of a catalog, entry, author or boolean official flag never grants 
 test('repository, hosted and cached catalogs only expose official entries', async t => {
   const { home, env } = await fixture(t);
   const options = { homeDir: home, env, fetcher: async () => Response.json(catalog) };
-  for (const sourceMode of ['repository', 'hosted', 'hosted'] as const) {
-    const store = new SkillStore({ ...options, sourceMode });
+  for (const mode of ['repository', 'hosted', 'cached'] as const) {
+    const store = new SkillStore({ ...options, sourceMode: mode === 'repository' ? mode : 'hosted' });
     const listed = await store.listCatalog();
+    assert.equal(listed.source.mode, mode);
     assert.deepEqual(listed.skills.map(s => s.id).sort(), ids);
     for (const skill of catalog.skills.filter(s => !ids.includes(s.id))) {
       await assert.rejects(store.readSkillFileBytes(skill.id), /not found/i);
     }
-    if (sourceMode === 'hosted') options.fetcher = async () => { throw new Error('offline'); };
+    if (mode === 'hosted') options.fetcher = async () => { throw new Error('offline'); };
   }
 });
 
@@ -68,10 +75,19 @@ test('publication plan contains only official objects and entries', async () => 
   assert.equal(plan.skillCount, ids.length);
 });
 
+test('packaging rejects automatic lists containing a non-official or unregistered skill', () => {
+  for (const skill of [...catalog.skills.filter(s => !ids.includes(s.id)), { id: 'unregistered' }]) {
+    assert.throws(() => checkAutomaticSkills(catalog, [...ids, skill.id].sort()), /Unexpected automatic/);
+  }
+});
+
 test('packaging rejects an unexpected skill directory even when the auto-install list hides it', async t => {
   const { root } = await fixture(t);
-  const { stageSkills, checkSkillBundle } = await import('../scripts/skill-distribution.ts');
-  await stageSkills(root);
+  const manifest = await stageSkills(root);
+  const files = ['dist/skills/catalog.json', ...manifest.skills.flatMap(skill =>
+    skill.files.map(file => 'dist/skills/' + skill.id + '/' + file.path))];
+  checkNpmSkills(manifest, files);
+  assert.throws(() => checkNpmSkills(manifest, [...files, 'skills/community/SKILL.md']), /Unexpected skills/);
   const dir = path.join(root, 'skills');
   await cp(path.join(dir, ids[0]!), path.join(dir, 'unexpected'), { recursive: true });
   await assert.rejects(checkSkillBundle(root), /unexpected/);

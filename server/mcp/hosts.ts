@@ -604,7 +604,6 @@ async function planManagedSkillCopies(options: {
 }): Promise<PlannedSkillCopy[]> {
   const sourceSkillsRoot = path.join(skillResourcesRoot(options.repoRoot), 'skills');
   const entries = await listBundledSkills(options.repoRoot);
-  if (entries.length === 0) return [];
 
   const plan: PlannedSkillCopy[] = [];
   for (const skillName of entries) {
@@ -621,7 +620,8 @@ async function planManagedSkillCopies(options: {
       if (!await needsAutomaticSkillCopy(targetDir, options, options.skipped)) continue;
     } else if (existsSync(targetDir)) {
       const marker = await readJsonTolerant<ManagedSkillMarker>(path.join(targetDir, 'opentv-install.json'));
-      if (marker?.managedBy === OPENTV_INSTALLER_OWNER && marker.origin === 'hosted' && !options.force) continue;
+      if (!options.force && marker?.managedBy === OPENTV_INSTALLER_OWNER &&
+          (marker.origin === 'hosted' || (marker.installHome === options.home && await hasSkillEdits(targetDir, marker, options.repoRoot)))) continue;
       // A rolled-back first installation may leave empty directories.
       if (!marker && (await skillFiles(targetDir)).length === 0) {
         plan.push({ skillName, srcDir, targetDir });

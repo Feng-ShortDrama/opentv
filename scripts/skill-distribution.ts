@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { json } from 'node:stream/consumers';
+import type { SkillCatalogManifest } from '../shared/skill-catalog.ts';
 import { copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -18,12 +20,18 @@ export async function syncPluginSkills() {
   }
 }
 
+export function checkAutomaticSkills(catalog: SkillCatalogManifest, actual: string[]) {
+  const expected = catalog.skills.filter(skill => skill.author?.official === true).map(skill => skill.id).sort();
+  assert.deepEqual(actual, expected, 'Unexpected automatic skill installation list');
+}
+
 async function officialManifest() {
   const result = await validateRepositorySkillCatalog();
   if (!result.ok) throw new Error(result.errors.join('\n'));
   const manifest = distributionManifest(result.manifest);
   const ids = manifest.skills.map(skill => skill.id).sort();
-  assert.deepEqual(await listBundledSkills(repo), ids, 'Unexpected automatic skill installation list');
+  checkAutomaticSkills(result.manifest, await listBundledSkills(repo));
+  checkAutomaticSkills(result.manifest, ids);
   const paths = ids.map(id => './skills/' + id);
   for (const host of ['codex', 'cursor', 'claude']) {
     const { skills } = JSON.parse(await readFile(pluginFile(host), 'utf8'));
@@ -63,8 +71,21 @@ export async function stageSkills(root: string) {
   assert.ok(Object.values(sop).every(Boolean), 'Missing adaptation guidance');
   await writeFile(path.join(root, 'creative-sop.json'), JSON.stringify(sop));
   await checkSkillBundle(root);
+  return manifest;
+}
+
+export function checkNpmSkills(manifest: SkillCatalogManifest, files: string[]) {
+  const expected = ['dist/skills/catalog.json', ...manifest.skills.flatMap(skill =>
+    skill.files.map(file => 'dist/skills/' + skill.id + '/' + file.path))];
+  const actual = files.filter(file => /^(dist\/)?skills\/|\/SKILL\.md$|\/skills\/catalog\.json$/.test(file));
+  assert.deepEqual(actual.sort(), expected.sort(), 'Unexpected skills in npm package');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await stageSkills(path.join(repo, 'dist'));
+  if (process.argv[2] === '--check-npm') {
+    const [{ files }] = await json(process.stdin) as Array<{ files: Array<{ path: string }> }>;
+    checkNpmSkills(await officialManifest(), files.map(file => file.path));
+  } else {
+    await stageSkills(path.join(repo, 'dist'));
+  }
 }

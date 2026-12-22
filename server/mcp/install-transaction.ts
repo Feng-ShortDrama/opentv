@@ -76,12 +76,14 @@ export async function matchesInstalledFile(
 }
 
 export async function hasSkillEdits(dir: string, marker: ManagedSkillMarker, repoRoot: string) {
+  const remaining = new Set(Object.keys(marker.files ?? {}));
   for (const file of await skillFiles(dir)) {
     const relative = path.relative(dir, file);
     if (relative === 'opentv-install.json') continue;
+    remaining.delete(relative);
     if (!await matchesInstalledFile(marker, repoRoot, path.basename(dir), relative, await readFile(file))) return true;
   }
-  return false;
+  return remaining.size > 0;
 }
 
 export async function stageSkill(src: string, target: string, marker: object) {
