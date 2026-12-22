@@ -320,7 +320,7 @@ export async function createServer(
     options.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist'),
   );
 
-  const store = new ProjectStore(options.projectsDir, { hosted: !!options.canAccessProject });
+  const store = new ProjectStore(options.projectsDir, { hosted: !!options.canAccessProject, settingsLocale: async () => (await providers.getUserSettings()).locale });
   const env = process.env;
   const desktopApp = env.OPENTV_DESKTOP_APP === '1';
   const apiToken = desktopApp ? sessionToken() : undefined;
@@ -691,18 +691,19 @@ export async function createServer(
       aspectRatio?: AspectRatio;
       description?: string;
       rootDir?: string;
-      initialPrompt?: string; draftId?: string; source?: string; entryId?: string;
+      locale?: string; initialPrompt?: string; draftId?: string; source?: string; entryId?: string;
       tags?: string[];
     };
 
+    const names = await store.creationNames(body.locale);
     const result = body.rootDir?.trim()
-      ? await store.linkFolder(body.rootDir.trim(), {
+      ? await store.linkFolder(body.rootDir.trim(), { locale: names.locale,
           name: body.name,
           kind: body.kind,
           aspectRatio: body.aspectRatio,
         })
       : await store.createProject({
-          id: body.id, name: body.name || '未命名创作项目', kind: body.kind,
+          id: body.id, locale: names.locale, name: body.name || names.project, kind: body.kind,
           aspectRatio: body.aspectRatio, description: body.description, tags: body.tags,
         });
 
@@ -711,7 +712,7 @@ export async function createServer(
         type: 'director',
         position: { x: 140, y: 140 },
         data: {
-          label: 'AI 导演台',
+          label: names.director,
           prompt: body.initialPrompt.trim(),
           aspectRatio: result.project.aspectRatio,
         },
@@ -719,9 +720,7 @@ export async function createServer(
       result.canvas = updated.canvas;
     }
 
-    if (options.enableWatcher !== false) {
-      watcher.watchProject(result.project);
-    }
+    if (options.enableWatcher !== false) watcher.watchProject(result.project);
 
     emitEvent({
       type: 'project:updated',
@@ -740,7 +739,7 @@ export async function createServer(
 
   api.post('/projects/link', async (c) => {
     const body = (await c.req.json()) as {
-      rootDir: string;
+      rootDir: string; locale?: string;
       name?: string;
       kind?: ProjectMetadata['kind'];
       aspectRatio?: AspectRatio;
@@ -748,14 +747,12 @@ export async function createServer(
     if (!body?.rootDir?.trim()) {
       return c.json({ error: 'rootDir is required' }, 400);
     }
-    const result = await store.linkFolder(body.rootDir.trim(), {
+    const result = await store.linkFolder(body.rootDir.trim(), { locale: body.locale,
       name: body.name,
       kind: body.kind,
       aspectRatio: body.aspectRatio,
     });
-    if (options.enableWatcher !== false) {
-      watcher.watchProject(result.project);
-    }
+    if (options.enableWatcher !== false) watcher.watchProject(result.project);
     emitEvent({
       type: 'project:updated',
       projectId: result.project.id,
@@ -784,7 +781,7 @@ export async function createServer(
     }
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'import', message: '正在导入项目包', dispose: upload.dispose }, async ({ progress, signal }) => {
-      const result = await store.withProjectCreation(() => importProjectZip(store, upload.file, {
+      const result = await store.withProjectCreation(() => importProjectZip(store, upload.file, { locale: c.req.query('locale'),
         name: upload.name, signal,
         onProgress: percent => progress(percent, percent < 70 ? '正在解压项目包' : '正在保存项目'),
       }));
@@ -1014,14 +1011,14 @@ export async function createServer(
     const projectId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
       name?: string;
-      duplicateFromCanvasId?: string;
+      duplicateFromCanvasId?: string; locale?: string;
       nodes?: CanvasDocument['nodes'];
       edges?: CanvasDocument['edges'];
     };
     const canvas = body.duplicateFromCanvasId
-      ? await store.duplicateCanvas(projectId, body.duplicateFromCanvasId, body.name)
+      ? await store.duplicateCanvas(projectId, body.duplicateFromCanvasId, body.name, body.locale)
       : await store.createCanvas(projectId, {
-          name: body.name,
+          name: body.name, locale: body.locale,
           nodes: body.nodes,
           edges: body.edges,
         });

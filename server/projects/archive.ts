@@ -665,7 +665,7 @@ function sanitizeImportedCanvasNodes(doc: CanvasDocument): CanvasDocument {
   };
 }
 
-type ProjectImportOptions = { name?: string; fromTemplate?: boolean; onProgress?: (percent: number) => void; signal?: AbortSignal };
+type ProjectImportOptions = { locale?: string; name?: string; fromTemplate?: boolean; onProgress?: (percent: number) => void; signal?: AbortSignal };
 
 export async function importProjectZip(
   store: ProjectStore, zipBuffer: Buffer | string, opts: ProjectImportOptions = {},
@@ -733,10 +733,11 @@ async function importProject(store: ProjectStore, zip: ZipFile, opts: ProjectImp
       await writeJsonAtomic(path.join(destRoot, 'assets-index.json'), assetIndexDocument(rewritten));
     }
 
+    const names = await store.creationNames(opts.locale);
     const importedMeta: ProjectMetadata = {
       ...parsedMeta,
       id: newProjectId,
-      name: opts.name?.trim() || parsedMeta.name || '导入的项目',
+      name: opts.name?.trim() || parsedMeta.name || names.imported,
       rootDir: destRoot,
       linkedExternal: false,
       updatedAt: now,
@@ -747,22 +748,19 @@ async function importProject(store: ProjectStore, zip: ZipFile, opts: ProjectImp
         schemaVersion: PROJECT_SCHEMA_VERSION,
         id: 'canvas-1',
         projectId: newProjectId,
-        name: '画布 1',
+        name: names.canvasName(),
         nodes: [],
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
         createdAt: now,
         updatedAt: now,
       };
-      await writeJsonAtomic(
-        path.join(destRoot, 'canvases/canvas-1.canvas.json'),
-        fallbackCanvas,
-      );
+      await writeJsonAtomic(path.join(destRoot, 'canvases/canvas-1.canvas.json'), fallbackCanvas);
       importedMeta.activeCanvasId = 'canvas-1';
       importedMeta.canvases = [
         {
           id: 'canvas-1',
-          name: '画布 1',
+          name: fallbackCanvas.name,
           file: 'canvases/canvas-1.canvas.json',
           order: 0,
           nodeCount: 0,
@@ -785,7 +783,7 @@ export async function importCanvasFromZip(
   store: ProjectStore,
   projectId: string,
   zipBuffer: Buffer,
-  opts: { name?: string; agentSource?: { canvasId: string; revision: string } } = {},
+  opts: { locale?: string; name?: string; agentSource?: { canvasId: string; revision: string } } = {},
 ): Promise<CanvasDocument> {
   return withArchive(zipBuffer, zip => importCanvas(store, projectId, zip, opts));
 }
@@ -809,7 +807,7 @@ async function publishCanvasAsset(temporary: string, target: string) {
 
 async function importCanvas(
   store: ProjectStore, projectId: string, zip: ZipFile,
-  opts: { name?: string; agentSource?: { canvasId: string; revision: string } },
+  opts: { locale?: string; name?: string; agentSource?: { canvasId: string; revision: string } },
 ) {
   const project = await store.getProject(projectId);
   const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zip);
@@ -875,7 +873,7 @@ async function importCanvas(
     }));
 
   return store.createCanvas(projectId, {
-    name: opts.name?.trim() || sourceCanvas.name || parsedMeta.name || '模板画布',
+    name: opts.name?.trim() || sourceCanvas.name || parsedMeta.name || (await store.creationNames(opts.locale)).template,
     nodes: remappedNodes,
     edges: remappedEdges,
     agentSource: opts.agentSource,

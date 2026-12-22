@@ -357,6 +357,7 @@ export const api = {
   },
 
   async createProject(input: {
+    locale?: Locale;
     name: string;
     kind?: ProjectMetadata['kind'];
     aspectRatio?: AspectRatio;
@@ -398,10 +399,10 @@ export const api = {
     await request(`/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
   },
 
-  async linkLocalFolder(rootDir: string, name?: string): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
+  async linkLocalFolder(rootDir: string, name?: string, locale?: Locale): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
     const data = await request<Record<string, unknown>>('/projects/link', {
       method: 'POST',
-      body: JSON.stringify({ rootDir, name }),
+      body: JSON.stringify({ rootDir, name, locale }),
     });
     const project = unwrap<ProjectMetadata>(data, 'project');
     const canvas = 'canvas' in data ? (data.canvas as CanvasDocument) : undefined;
@@ -409,11 +410,11 @@ export const api = {
   },
 
   async importProjectZip(
-    file: File,
+    file: File, locale?: Locale,
   ): Promise<{ project: ProjectMetadata; blockedNodes?: ImportedBlockedNode[]; missingAssets?: MissingArchiveAsset[] }> {
     const form = new FormData();
     form.append('file', file);
-    const data = await requestJob<Record<string, unknown>>('/projects/import', {
+    const data = await requestJob<Record<string, unknown>>(`/projects/import${locale ? '?locale=' + locale : ''}`, {
       method: 'POST',
       body: form,
     });
@@ -448,10 +449,10 @@ export const api = {
     return unwrap<CanvasDocument[]>(data, 'canvases');
   },
 
-  async createCanvas(projectId: string, name?: string): Promise<CanvasDocument> {
+  async createCanvas(projectId: string, name?: string, locale?: Locale): Promise<CanvasDocument> {
     const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/canvases`, {
       method: 'POST',
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, locale }),
     });
     return unwrap<CanvasDocument>(data, 'canvas');
   },
@@ -765,8 +766,7 @@ export const api = {
   },
 
   async createProjectFromTemplate(input: {
-    templateId: string;
-    name?: string;
+    templateId: string; name?: string; locale?: Locale;
   }): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
     const data = await requestJob<Record<string, unknown>>('/projects/from-template', {
       method: 'POST',
@@ -779,7 +779,7 @@ export const api = {
 
   async createCanvasFromTemplate(
     projectId: string,
-    input: { templateId: string; name?: string },
+    input: { templateId: string; name?: string; locale?: Locale },
   ): Promise<CanvasDocument> {
     const data = await requestJob<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/from-template`,

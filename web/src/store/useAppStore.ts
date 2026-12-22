@@ -2108,7 +2108,7 @@ function createAppStore(
       name: input.name,
       kind: input.kind ?? 'short-drama',
       aspectRatio: input.aspectRatio ?? get().defaultAspectRatio,
-      description: input.description,
+      description: input.description, locale: get().locale,
       initialPrompt: input.initialPrompt, draftId: input.draftId, source: input.source, entryId: input.entryId,
     }, needsDraftScope(get()));
 
@@ -2210,7 +2210,7 @@ function createAppStore(
 
   linkLocalFolder: async (rootDir, name) => {
     workspaceNavSeq += 1;
-    const { project, canvas } = await api.linkLocalFolder(rootDir, name);
+    const { project, canvas } = await api.linkLocalFolder(rootDir, name, get().locale);
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
     set((state) => ({
       projects: [project, ...state.projects.filter((p) => p.id !== project.id)],
@@ -2231,7 +2231,7 @@ function createAppStore(
   },
 
   importProjectZip: async (file) => {
-    const { project, blockedNodes, missingAssets } = await api.importProjectZip(file);
+    const { project, blockedNodes, missingAssets } = await api.importProjectZip(file, get().locale);
     await get().refreshProjects();
     const opened = await get().openProject(project.id, missingAssets?.[0]?.canvasId);
     const isZh = get().locale === 'zh-CN';
@@ -2319,7 +2319,7 @@ function createAppStore(
     if (hasUnsavedChanges() && !await confirmCanvasLeave()) return undefined;
     workspaceNavSeq += 1;
     try {
-      const canvas = await api.createCanvas(projectId, name);
+      const canvas = await api.createCanvas(projectId, name, get().locale);
       const { project } = await api.getProject(projectId);
       set((state) => ({
         projects: state.projects.map((p) => (p.id === projectId ? project : p)),
@@ -3564,7 +3564,7 @@ function createAppStore(
 
   createProjectFromTemplate: async (templateId, name) => {
     workspaceNavSeq += 1;
-    const { project, canvas } = await api.createProjectFromTemplate({ templateId, name });
+    const { project, canvas } = await api.createProjectFromTemplate({ templateId, name, locale: get().locale });
     const stampedProject = { ...project, sourceTemplateId: project.sourceTemplateId ?? templateId };
     const targetCanvasId = canvas?.id ?? stampedProject.activeCanvasId ?? stampedProject.canvases?.[0]?.id ?? 'canvas-1';
     set((state) => ({
@@ -3599,7 +3599,7 @@ function createAppStore(
     if (!projectId) return undefined;
     workspaceNavSeq += 1;
     try {
-      const canvas = await api.createCanvasFromTemplate(projectId, { templateId, name });
+      const canvas = await api.createCanvasFromTemplate(projectId, { templateId, name, locale: get().locale });
       const { project } = await api.getProject(projectId);
       set((state) => ({
         projects: state.projects.map((p) => (p.id === projectId ? project : p)),

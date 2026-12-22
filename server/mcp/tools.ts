@@ -229,7 +229,7 @@ export function createDefaultMcpDeps(options: {
   tracker?: OpenTvTracker;
   transport?: 'http' | 'stdio';
 } = {}): McpDeps {
-  const projectStore = new ProjectStore(options.projectsRoot);
+  const projectStore = new ProjectStore(options.projectsRoot, { settingsLocale: async () => (await providers.getUserSettings()).locale });
   const providers = options.configPath
     ? new ProviderService(options.configPath)
     : getProviderService();
