@@ -771,7 +771,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
 
   let job = (await createRes.json()) as {
     id?: string;
-    status?: string;
+    status?: unknown;
     url?: string;
     video_url?: string;
     output_url?: string;
@@ -867,7 +867,8 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
       };
     }
 
-    await opts.onProgress?.(`SGLang job ${jobId}: ${job.status || 'running'}...`);
+    const status = typeof job.status === 'string' ? job.status.trim() : '';
+    await opts.onProgress?.(`SGLang job ${jobId}: ${status || 'running'}...`);
     await delay(pollDelayMs, undefined, { signal: opts.signal }).catch(() => {
       throw new Error('SGLang video generation cancelled');
     });

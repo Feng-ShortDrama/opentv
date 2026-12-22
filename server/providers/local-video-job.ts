@@ -1,8 +1,11 @@
 import { localFailure } from './local-diagnostics.ts';
 
 // Tela and SGLang can return a synchronous result or a job to poll on the same route.
-export function localVideoJobState(engine: 'Tela' | 'SGLang', raw: string | undefined, phase: 'submit' | 'poll') {
-  const status = raw?.trim().toLowerCase();
+export function localVideoJobState(engine: 'Tela' | 'SGLang', raw: unknown, phase: 'submit' | 'poll') {
+  // Only a submission without a status can be a synchronous result.
+  if (phase === 'submit' && raw === undefined) return 'direct';
+  if (typeof raw !== 'string') return 'pending';
+  const status = raw.trim().toLowerCase();
   switch (status) {
     case 'failed':
     case 'error':
@@ -13,18 +16,11 @@ export function localVideoJobState(engine: 'Tela' | 'SGLang', raw: string | unde
       const reason = status === 'error' ? 'failed' : status === 'canceled' ? 'cancelled' : status;
       throw localFailure(new Error(`${engine} video job ${reason}. Check the local server logs.`), 'backend_response');
     }
-    case 'queued':
-    case 'pending':
-    case 'running':
-    case 'in_progress':
-    case 'processing':
-      return 'pending';
     case 'completed':
     case 'succeeded':
     case 'done':
       return 'completed';
     default:
-      // Only the initial response may be synchronous. A poll needs explicit completion.
-      return phase === 'submit' ? 'direct' : 'pending';
+      return 'pending';
   }
 }

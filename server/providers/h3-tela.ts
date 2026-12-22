@@ -79,7 +79,7 @@ interface TelaModelsResponse {
 
 interface TelaVideoJobResponse {
   id?: string;
-  status?: string;
+  status?: unknown;
   progress?: number;
   elapsed_s?: number;
   url?: string;
@@ -442,7 +442,8 @@ export async function generateViaTelaVideo(
     const pct = typeof job.progress === 'number' && Number.isFinite(job.progress)
       ? ` ${Math.round(job.progress)}%`
       : '';
-    await opts.onProgress?.(`Tela rendering${pct} (${job.status || 'queued'})...`);
+    const status = typeof job.status === 'string' ? job.status.trim() : '';
+    await opts.onProgress?.(`Tela rendering${pct} (${status || 'queued'})...`);
     await delay(pollDelayMs, undefined, { signal: opts.signal }).catch(() => {
       throw new Error('Tela video generation cancelled');
     });

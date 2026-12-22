@@ -1,3 +1,4 @@
+import { localVideoJobMessage } from '../i18n/local-video-job.ts';
 import { localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
 import { localImageMessage } from '../i18n/local-image.ts';
 import { extractRequiredCredits, localH3WeightMessage, requiredCreditsLabel } from '../../../shared/media-limit.ts';
@@ -323,6 +324,8 @@ export function formatUserError(
       ? '本地视频模型运行异常，请检查本机环境或切换云端模型'
       : 'Local video model failed to run. Check your local setup or switch to a cloud model.';
   }
+  const jobMessage = localVideoJobMessage(raw, locale);
+  if (jobMessage) return jobMessage;
   if (/comfyui|sglang|local\s+server|system_stats|ECONNREFUSED/i.test(raw)) {
     return isZh
       ? '无法连接本地模型服务，请确认服务已启动后重试'

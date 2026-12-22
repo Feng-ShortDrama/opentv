@@ -136,6 +136,47 @@ for (const engine of ['sglang', 'tela'] as const) {
     }
   });
 
+  test(engine + ' shows the video job outcome instead of a connection error', () => {
+    const name = engine === 'sglang' ? 'SGLang' : 'Tela';
+    for (const [status, english, chinese] of [
+      ['failed', 'video job failed. Check the server logs.', '视频生成失败，请检查服务日志。'],
+      ['cancelled', 'video job was cancelled.', '视频生成任务已取消。'],
+      ['expired', 'video job expired. Start a new job.', '视频生成任务已过期，请重新提交。'],
+    ]) {
+      const message = name + ' video job ' + status + '. Check the local server logs.';
+      assert.equal(formatUserError(new Error(message), 'en-US'), name + ' ' + english);
+      assert.equal(formatUserError(message, 'zh-CN', { context: 'node' }), name + ' ' + chinese);
+    }
+  });
+
+  test(engine + ' polls unknown or malformed statuses instead of saving the placeholder video', async t => {
+    const { service, provider } = await fixture(t, engine);
+    const routes: string[] = [];
+    let status: unknown;
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      const route = new URL(url).pathname;
+      if (route === '/v1/models') return Response.json({ data: [] });
+      routes.push((init.method ?? 'GET') + ' ' + route);
+      if (init.method === 'POST') return Response.json({ id: 'job', status, url: '/placeholder.mp4' });
+      if (route === '/v1/videos/job' && init.method === 'GET') {
+        assert.equal(routes.length, 2);
+        return Response.json({ status: 'completed', url: '/final.mp4' });
+      }
+      return new Response(new Uint8Array(VALID_MP4_BUFFER));
+    });
+    for (status of ['starting', 'rejected', { toString: null }, null, '  ']) {
+      const progress: string[] = [];
+      const result = await service.generateVideo({
+        model: 'local-h3', providerId: provider.id, prompt: 'test', onProgress: message => { progress.push(message); },
+      });
+      assert.ok(progress.length);
+      assert.doesNotMatch(progress.join(' '), /\[object Object\]/);
+      assert.deepEqual(routes.splice(0), ['POST /v1/videos', 'GET /v1/videos/job', 'GET /final.mp4',
+        ...(engine === 'tela' ? ['DELETE /v1/videos/job'] : [])]);
+      assert.deepEqual(result.outputs[0].buffer, VALID_MP4_BUFFER);
+    }
+  });
+
   test(engine + ' waits for completed video output and stops on either cancellation spelling', async t => {
     const { service, provider } = await fixture(t, engine);
     const requests: string[] = [];
