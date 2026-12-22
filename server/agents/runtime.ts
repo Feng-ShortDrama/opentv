@@ -1,3 +1,4 @@
+import { isExcerptTextFile, isCodexLocalImageFile, sliceUtf8Bytes } from './attachment-excerpts.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { codexBearer, registerTurn, turnEnvironment, turnHeaders } from '../local-auth.ts';
 import { buildExternalAgentEnv } from './environment.ts';
@@ -261,67 +262,6 @@ interface ResolvedMentions {
 const ATTACHMENT_EXCERPT_MAX_BYTES = 16 * 1024;
 const MAX_TURN_IMAGES = 8;
 const MAX_CODEX_IMAGE_BYTES = 20 * 1024 * 1024;
-
-function isExcerptTextFile(mimeType?: string, filename?: string): boolean {
-  const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
-  if (mime.startsWith('text/')) return true;
-  if (
-    /^application\/(?:json|javascript|typescript|xml|yaml|x-yaml|x-subrip|x-shellscript|x-python)$/i.test(
-      mime,
-    )
-  ) {
-    return true;
-  }
-  const ext = path.extname(filename || '').toLowerCase();
-  return [
-    '.txt',
-    '.md',
-    '.markdown',
-    '.csv',
-    '.fountain',
-    '.srt',
-    '.vtt',
-    '.lrc',
-    '.ass',
-    '.ssa',
-    '.json',
-    '.yaml',
-    '.yml',
-    '.xml',
-    '.toml',
-    '.ts',
-    '.tsx',
-    '.js',
-    '.jsx',
-    '.mjs',
-    '.cjs',
-    '.py',
-    '.sh',
-    '.html',
-    '.css',
-    '.scss',
-    '.sql',
-    '.svg',
-  ].includes(ext);
-}
-
-function isCodexLocalImageFile(mimeType?: string, filename?: string): boolean {
-  const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
-  if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/webp' || mime === 'image/gif') {
-    return true;
-  }
-  const ext = path.extname(filename || '').toLowerCase();
-  return ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext);
-}
-
-function sliceUtf8Bytes(buf: Buffer, maxBytes: number): Buffer {
-  if (buf.length <= maxBytes) return buf;
-  let end = maxBytes;
-  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
-    end -= 1;
-  }
-  return buf.subarray(0, end > 0 ? end : maxBytes);
-}
 
 interface PreparedTurn {
   language: ReturnType<typeof import('./turn-language.ts').turnLanguage>;
@@ -1581,7 +1521,13 @@ export class AgentRuntime {
     return session;
   }
 
-  async createSession(projectId: string, input: CreateSessionInput = {}): Promise<AgentSession> {
+  private usePi() {
+    return process.env.OPENTV_PI_AGENT !== '0';
+  }
+
+  private readonly pendingFunding = new Map<string, import('./director-funding.ts').FirstTurn>();
+
+  async createSession(projectId: string, input: CreateSessionInput = {}, scope?: string): Promise<AgentSession> {
     const now = new Date().toISOString();
     const agentId = resolveAgentIdAlias(input.agentId || NATIVE_AGENT_ID);
     const id = input.id ? sanitizeId(input.id) : `sess-${randomUUID().slice(0, 8)}`;
@@ -1593,15 +1539,21 @@ export class AgentRuntime {
     const defaults = !input.permissionMode || (!input.modelId && agentId === NATIVE_AGENT_ID)
       ? await this.providers.getUserSettings()
       : undefined;
+    const modelId = input.modelId || (agentId === NATIVE_AGENT_ID ? defaults?.defaultModels?.text || '' : 'default');
+    if (input.firstTurn && agentId === NATIVE_AGENT_ID && !input.id && !input.textOnlyTarget) {
+      const { prepareFirstTurn } = await import('./director-funding.ts');
+      const generation = this.accountGeneration;
+      const blocked = await prepareFirstTurn(this.pendingFunding, id, this.providers, this.usePi(), scope, modelId,
+        () => this.resolveMentions(projectId, resolvedCanvasId, input.firstTurn!.models, input.firstTurn!.mentions));
+      if (blocked && generation === this.accountGeneration) throw new DirectorShortfallError('Insufficient balance.');
+    }
     const session: AgentSession = {
       id,
       projectId,
       canvasId: resolvedCanvasId,
       title: input.title || '新导演对话',
       agentId,
-      modelId: input.modelId || (agentId === NATIVE_AGENT_ID
-        ? defaults?.defaultModels?.text || ''
-        : 'default'),
+      modelId,
       reasoning: input.reasoning,
       mode: target.agentSourceCanvasId && input.mode !== 'plan' ? 'canvas-only' : input.mode || 'auto',
       permissionMode: input.permissionMode || defaults?.permissionMode || 'auto',
@@ -2197,6 +2149,7 @@ ${choiceHint}
   // Revocation cannot wait for an upstream model that ignores cancellation.
   invalidateAccountTurns() {
     this.accountGeneration++;
+    this.pendingFunding.clear();
     this.grants.clear();
     this.grantLogin = undefined;
     for (const run of this.activeRuns.values()) {
@@ -3508,7 +3461,7 @@ ${choiceHint}
     const progress = new TurnSummary(copy);
     const maxRounds = 10;
     const { guard, prior, turn, textModelOverride } = context;
-    let modelId = textModelOverride || session.modelId;
+    let modelId = textModelOverride || (session.modelId === 'default' ? '' : session.modelId);
     const history: ChatMessage[] = [{
       role: 'system', content: await this.buildCanvasSystemPrompt(session.mode, 'native', false, context.adaptation, context.language.locale) + '\n\n' + context.language.instruction,
     }];
@@ -4637,7 +4590,7 @@ ${choiceHint}
     }
     if (input.modelId !== undefined) session.modelId = input.modelId;
     const native = session.agentId === NATIVE_AGENT_ID;
-    const pi = native && process.env.OPENTV_PI_AGENT !== '0';
+    const pi = native && this.usePi();
     const abortController = new AbortController();
     if (input.signal) {
       if (input.signal.aborted) abortController.abort();
@@ -4648,6 +4601,27 @@ ${choiceHint}
     const { attachmentOnly } = await import('./turn-language.ts');
     if (attachmentOnly(input)) input = { ...input, content: '' };
     const language = await this.resolveLanguage(input.locale);
+    const resolved: ResolvedMentions = session.textOnly ? { contextLines: [], preferredMediaModels: [], localImagePaths: [] } : await this.resolveMentions(projectId, canvas.id, input.content, input.mentions, [], canvas,
+      input.attachments, pi && !input.mentions?.some(m => m.kind === 'model') && !/@model:/i.test(input.content));
+    const switchedModel = native ? undefined : await readSwitchedAgentModel(session.agentId);
+    const chosenModel = input.explicitSettings?.modelId;
+    if (chosenModel && chosenModel !== 'default' && switchedModel && switchedModel !== chosenModel) {
+      throw new AgentSettingsConflict('本机 Agent 已切换到其他模型，请核对模型选择后再发送。');
+    }
+    if (native && chosenModel && chosenModel !== 'default' && resolved.textModelOverride
+      && chosenModel !== resolved.textModelOverride) {
+      throw new AgentSettingsConflict('本轮 @ 引用和菜单指定的文本模型不同，请统一后发送。');
+    }
+    if (resolved.textModelOverride) {
+      checkSessionProvider(session, { ...input, modelId: resolved.textModelOverride });
+    }
+    let selection: PreparedTurn['selection'];
+    if (native && !session.textOnly && !session.messages.length && !session.compactedSummary && !existingRun && !queueId && input.fundingPreview) {
+      const { consumeFirstTurn } = await import('./director-funding.ts');
+      const preview = await consumeFirstTurn(this.pendingFunding, session.id, this.providers, resolved.textModelOverride || session.modelId, pi, input.fundingPreview.scope);
+      if (preview.blocked && generation === this.accountGeneration) throw new DirectorShortfallError('Insufficient balance.');
+      selection = preview.selection;
+    }
     if (!session.textOnly && session.agentId === NATIVE_AGENT_ID && session.mode !== 'plan') {
       input = { ...input, content: await importTurnFiles(this.projectStore, projectId, input.content, abortController.signal) };
     }
@@ -4670,27 +4644,6 @@ ${choiceHint}
     } : resolveTurnDecisions(
       history.filter(sameOrigin), userMsg, session, selected, session.compactedDecisions?.filter(sameOrigin),
     );
-    const resolved: ResolvedMentions = session.textOnly ? { contextLines: [], preferredMediaModels: [], localImagePaths: [] } : await this.resolveMentions(projectId, canvas.id, input.content, input.mentions, [], canvas,
-      input.attachments, pi && !input.mentions?.some(m => m.kind === 'model') && !/@model:/i.test(input.content));
-    const switchedModel = native ? undefined : await readSwitchedAgentModel(session.agentId);
-    const chosenModel = input.explicitSettings?.modelId;
-    if (chosenModel && chosenModel !== 'default' && switchedModel && switchedModel !== chosenModel) {
-      throw new AgentSettingsConflict('本机 Agent 已切换到其他模型，请核对模型选择后再发送。');
-    }
-    if (native && chosenModel && chosenModel !== 'default' && resolved.textModelOverride
-      && chosenModel !== resolved.textModelOverride) {
-      throw new AgentSettingsConflict('本轮 @ 引用和菜单指定的文本模型不同，请统一后发送。');
-    }
-    if (resolved.textModelOverride) {
-      checkSessionProvider(session, { ...input, modelId: resolved.textModelOverride });
-    }
-    let selection: PreparedTurn['selection'];
-    if (!session.textOnly && !existingRun && !queueId && input.fundingPreview) {
-      const { previewDirectorFunding } = await import('./director-funding.ts');
-      const preview = await previewDirectorFunding(this.providers, native, resolved.textModelOverride || session.modelId, pi, input.fundingPreview.scope);
-      if (preview.blocked && generation === this.accountGeneration) throw new DirectorShortfallError('Insufficient balance.');
-      selection = preview.selection;
-    }
     if (switchedModel) session.modelId = switchedModel;
     const oneShot = session.agentId === 'hermes' || session.agentId === 'dsh';
     // Only known pipe transports can receive raw prior turns. A custom template

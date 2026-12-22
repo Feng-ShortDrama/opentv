@@ -2868,7 +2868,7 @@ export async function createServer(
 
   api.post('/projects/:id/agent/sessions', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as CreateSessionInput;
-    const session = await agentRuntime.createSession(c.req.param('id'), body);
+    const session = await agentRuntime.createSession(c.req.param('id'), body, c.req.header('X-OpenTV-Account-Scope'));
     return c.json({ session }, 201);
   });
 

@@ -83,6 +83,7 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { PortalContainer } from '../../productRoot';
+import { useRejectedDraft, moveBlockedDraft, canMoveDraft } from './useRejectedDraft';
 import { useCanvasDraftField } from './useCanvasDraftField';
 import { DirectorFundingNotice } from './AgentFeedback';
 import { AgentModelPicker } from './AgentModelPicker';
@@ -201,7 +202,6 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, setup?.draft.attachments ?? activeSession?.localDraft?.attachments ?? []);
   const draftKey = agentDraftKey(activeProjectId, canvas?.id, activeSession?.id);
   const rejected = useAppStore((s) => s.rejectedTurns[draftKey]);
-  const restored = useRef<typeof rejected>(undefined);
   const blocked = rejected?.shortfall ? rejected : undefined;
   const [explicitSelection, setSelection] = useState<{ key: string; values: AgentExplicitSettings }>();
   const choices = explicitSelection?.key === draftKey ? explicitSelection.values : {};
@@ -257,10 +257,11 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   const defaultAgentId = canonicalAgentId(persistedDefault?.agentId);
   const defaultReasoning = persistedDefault?.reasoning;
 
-  const currentAgentId = canonicalAgentId(activeSession?.agentId ?? defaultAgentId);
+  const currentAgentId = canonicalAgentId(activeSession?.agentId ?? (blocked ? 'opentv-native' : defaultAgentId));
   const selection = useAgentTextModels(
     currentAgentId,
-    activeSession?.modelId ?? persistedDefault?.modelId,
+    activeSession?.modelId && activeSession.modelId !== 'default' ? activeSession.modelId
+      : blocked?.modelId ?? (activeSession ? undefined : persistedDefault?.modelId),
     undefined,
     'session',
   );
@@ -400,32 +401,8 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
     setSelection((prev) => (prev?.key === draftKey ? prev : undefined));
   }, [draftKey]);
 
-  useEffect(() => {
-    if (!rejected || sending || restored.current === rejected) return;
-    restored.current = rejected;
-    // A first send can create a session and change the draft key before it fails.
-    // Restore its settings only when the composer still holds the submitted draft.
-    const empty = !input && !mentions.length && !attachments.length;
-    const unchanged =
-      input === rejected.content &&
-      (mentions === rejected.mentions || (!mentions.length && !rejected.mentions?.length)) &&
-      (attachments === rejected.attachments || (!attachments.length && !rejected.attachments?.length));
-    if (empty) {
-      setInput(rejected.content);
-      setMentions(rejected.mentions ?? []);
-      setAttachments(rejected.attachments ?? []);
-    }
-    if (empty || unchanged) {
-      setSelection({ key: draftKey, values: rejected.explicitSettings ?? {} });
-      if (rejected.followUpMode) setFollowUpMode(rejected.followUpMode);
-    }
-    if (rejected.shortfall) return;
-    useAppStore.setState(({ rejectedTurns }) => {
-      const remaining = { ...rejectedTurns };
-      delete remaining[draftKey];
-      return { rejectedTurns: remaining };
-    });
-  }, [draftKey, rejected, sending, input, mentions, attachments, setInput, setMentions, setAttachments]);
+  useRejectedDraft({ draftKey, rejected, sending, input, mentions, attachments,
+    setInput, setMentions, setAttachments, setSelection, setFollowUpMode });
 
   // Coalesced sticky auto-scroll during streaming (never fights user scroll-up)
   const lastMsgLen = activeSession?.messages.at(-1)?.content.length ?? 0;
@@ -670,7 +647,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
     choices,
     selectedNodes,
     mediaSources,
-    draftKey,
+    draftKey, blocked,
     taskKey,
     task,
     setInput,
@@ -700,7 +677,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
     choices,
     selectedNodes,
     mediaSources,
-    draftKey,
+    draftKey, blocked,
     taskKey,
     task,
     setInput,
@@ -742,6 +719,17 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           ...(ctx.activeProjectId ? { work_id: ctx.activeProjectId } : {}),
           ...(ctx.activeSession?.id ? { chat_id: ctx.activeSession.id } : {}),
         });
+      }
+      if (ctx.activeProjectId && ctx.activeCanvasId && ctx.blocked && canMoveDraft(ctx.activeSession)) {
+        const { activeProjectId, activeCanvasId } = ctx;
+        await saveAgentSelection(activeProjectId, activeCanvasId, undefined, next, async () => {
+          const session = await createSession(activeProjectId, {
+            ...next, canvasId: activeCanvasId, mode: ctx.currentMode, permissionMode: ctx.currentPermissionMode,
+          });
+          moveBlockedDraft(ctx.draftKey, session);
+          return session;
+        });
+        return;
       }
       if (!switchingEngine && next.agentId === 'opentv-native' && ctx.activeSession &&
           ctx.activeSession.textTarget && textServiceId(next.modelId) !== ctx.activeSession.textTarget.providerId) {
@@ -1056,14 +1044,14 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             permissionMode: ctx.currentPermissionMode,
             followUpMode: ctx.followUpMode,
             mentions: currentMentions,
-            skillIds: blocked?.skillIds,
+            skillIds: extra?.clearInput !== false && ctx.currentAgentId === 'opentv-native' ? rejected?.skillIds : undefined,
             attachments: currentAttachments.length ? currentAttachments : undefined,
             selectedNodeIds: ctx.selectedNodeIds,
             explicitSettings,
             choiceCardResponse: finalChoiceResponse,
             canvasId: ctx.activeCanvasId,
           },
-          { retryOf: blocked, implicitModelId: ctx.currentModelId, onSetupAccepted: clearDraft, resumeRevision: ctx.task?.filled ? ctx.task.revision : undefined },
+          { retryOf: rejected, launchAgentId: blocked ? ctx.currentAgentId : undefined, implicitModelId: ctx.currentModelId, onSetupAccepted: clearDraft, resumeRevision: ctx.task?.filled ? ctx.task.revision : undefined },
         );
         if (accepted) clearDraft();
         return accepted;
@@ -1072,7 +1060,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
         setSending(false);
       }
     },
-    [startAgentTurn, scheduleScrollToBottom, setTask, blocked],
+    [startAgentTurn, scheduleScrollToBottom, setTask, blocked, rejected],
   );
 
   const handleCopyText = useCallback(
@@ -1619,7 +1607,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             ? () => setActiveSession(activeProjectId, activeSession.returnSessionId!, activeCanvasId) : undefined} />
       ) : (
       <div ref={composerRef} className="otv-agent-composer">
-        {blocked && currentAgentId === 'opentv-native' && blocked.modelId === activeSession?.modelId && (
+        {blocked && currentAgentId === 'opentv-native' && blocked.modelId === currentModelId && (
           <DirectorFundingNotice preview={{
             disabled: sending || updating || uploadingFiles || (!input.trim() && !attachments.length),
             local: () => composerRef.current?.querySelector<HTMLButtonElement>('.otv-picker-trigger')?.click(),

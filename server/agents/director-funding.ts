@@ -25,12 +25,13 @@ export function confirmedShortfall(data: unknown, workspaceId: string, modelId: 
 }
 
 async function resolvePlatform(providers: ProviderService, requested: string, pi: boolean, signal: AbortSignal): Promise<Route | undefined> {
+  if (requested === 'default') requested = '';
   const request = agentModelRequest(requested);
   if (request.providerId) return;
   if (pi) {
     const { selectAgentModel } = await import('./pi-models.ts');
     signal.throwIfAborted();
-    const { source, model } = await selectAgentModel(providers, requested === 'default' ? '' : requested, signal);
+    const { source, model } = await selectAgentModel(providers, requested, signal);
     if (source.id !== 'opentv-vela') return;
     return { modelId: model.id, workspaceId: await source.workspaceId?.(), selection: { source, model } };
   }
@@ -78,4 +79,32 @@ export async function previewDirectorFunding(
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Creation and dispatch are separate requests. Hand the route to the matching
+// first turn once, without persisting credentials or caching a denial.
+export type FirstTurn = { requested: string; scope?: string; pi: boolean; selection?: PiSelection };
+
+export async function prepareFirstTurn(
+  pending: Map<string, FirstTurn>, id: string, providers: ProviderService, pi: boolean,
+  scope: string | undefined, modelId: string, resolve: () => Promise<{ textModelOverride?: string }>,
+) {
+  const requested = (await resolve()).textModelOverride || modelId;
+  const preview = await previewDirectorFunding(providers, true, requested, pi, scope);
+  if (preview.blocked) return true;
+  const entry = { requested, scope, pi, selection: preview.selection };
+  pending.set(id, entry);
+  setTimeout(() => { if (pending.get(id) === entry) pending.delete(id); }, 10_000).unref();
+  return false;
+}
+
+export async function consumeFirstTurn(
+  pending: Map<string, FirstTurn>, id: string, providers: ProviderService, requested: string, pi: boolean, scope?: string,
+): Promise<Preview> {
+  const entry = pending.get(id);
+  pending.delete(id);
+  if (entry && entry.requested === requested && entry.scope === scope && entry.pi === pi) {
+    return { blocked: false, selection: entry.selection };
+  }
+  return previewDirectorFunding(providers, true, requested, pi, scope);
 }

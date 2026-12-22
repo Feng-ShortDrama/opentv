@@ -1,6 +1,7 @@
-import type { AgentExecutionMode, AgentPermissionMode, AgentSession, AgentTaskSummary } from './types.ts';
+import type { AgentExecutionMode, AgentPermissionMode, AgentSession, AgentTaskSummary, MentionItem } from './types.ts';
 
 export interface CreateSessionInput {
+  firstTurn?: { models: string; mentions?: MentionItem[] };
   textOnlyTarget?: string;
   returnSessionId?: string;
   id?: string;

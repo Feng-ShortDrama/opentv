@@ -151,7 +151,7 @@ async function prepareAgentSend(
   { store, signal, setupSignal, pendingSelections }: AgentContext,
   projectId: string, canvasId: string, expected: AgentSession | null | undefined,
   pending: PendingSelection | undefined, draft: Draft, options: SendOptions,
-  delivery: 'turn' | 'message', saving: Promise<string | undefined>,
+  delivery: 'turn' | 'message', saving: Promise<string | undefined>, submitting = false,
 ): Promise<Destination | undefined> {
   if (signal.aborted || pending?.sending) return;
   if (pending) pending.sending = true;
@@ -205,8 +205,16 @@ async function prepareAgentSend(
   if (live) return { session: live, modelId, revision };
 
   const created = await state.createSession(projectId, {
+    firstTurn: submitting && delivery === 'turn' && agentId === 'opentv-native' ? {
+      models: draft.content.match(/@model:[^\s,;]+/gi)?.join(' ') ?? '',
+      mentions: draft.mentions?.filter(item => item.kind === 'model'),
+    } : undefined,
     canvasId, agentId, modelId, mode: draft.mode, permissionMode: draft.permissionMode,
     reasoning: draft.reasoning ?? state.userSettings.defaultAgent?.reasoning,
+  }).catch(error => {
+    if (error instanceof ApiError && error.status === 409 &&
+        (error.body as { code?: string })?.code === 'director_insufficient_balance') throw new FundingDenied(modelId);
+    throw error;
   });
   const now = store.getState();
   if (signal.aborted || now.activeSessionId[key] !== created.id || pendingSelections.has(key)) return;
@@ -217,6 +225,8 @@ async function prepareAgentSend(
   }
   return { session: created, modelId, revision };
 }
+
+class FundingDenied extends Error {}
 
 export async function sendMessage(
   context: AgentContext, projectId: string, targetCanvasId: string,
@@ -246,8 +256,9 @@ export async function sendMessage(
     : draft;
   let target;
   try {
-    target = await prepareAgentSend(context, projectId, targetCanvasId, expected, pending, input, options, delivery, saving);
+    target = await prepareAgentSend(context, projectId, targetCanvasId, expected, pending, input, options, delivery, saving, true);
   } catch (err) {
+    if (err instanceof FundingDenied) return reject(err.message);
     if (!context.signal.aborted) get().pushToast(err instanceof Error ? err.message : 'Session creation failed', 'error');
     return reject();
   }
@@ -334,7 +345,7 @@ export async function sendMessage(
     if (delivery === 'turn') {
       // A home retry rebuilds the payload. Only retire the exact rejected
       // submission, never a later draft with identical content.
-      const key = agentDraftKey(projectId, targetCanvasId, sessionId);
+      const key = agentDraftKey(projectId, targetCanvasId, expected?.id);
       if (options.retryOf && get().rejectedTurns[key] === options.retryOf) {
         const remaining = { ...get().rejectedTurns };
         delete remaining[key];

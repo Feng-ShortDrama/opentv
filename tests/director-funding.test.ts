@@ -92,7 +92,59 @@ test('director retains a blocked home draft and checks fresh funding once on dou
   assert.equal((await previewDirectorFunding(handle.providers, false, 'opendesign:director', false)).blocked, false);
   assert.equal(queries.length, 2);
   queries.length = 0;
+  await t.test('legacy default resolves to the saved text model', async t => {
+    t.mock.method(handle.providers, 'getUserSettings', async () => ({ defaultModels: { text: 'opendesign:director' } }));
+    t.mock.method(handle.providers, 'resolveModel', async (id: string) => {
+      if (id !== 'opendesign:director') throw new Error('Wrong target');
+      return { model: { id }, provider: { kind: 'opendesign-account' } };
+    });
+    assert.ok((await previewDirectorFunding(handle.providers, true, 'default', false)).blocked);
+  });
+  await t.test('blocking precedes local file import', async t => {
+    const { project, canvas } = await handle.store.createProject({ name: 'File import' });
+    const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id, modelId: 'opendesign:director' });
+    const file = path.join(home, 'example.txt');
+    await writeFile(file, 'test');
+    const imports = t.mock.method(handle.store, 'importAssetFile');
+    const res = await fetch(url + '/api/projects/' + project.id + '/agent/sessions/' + session.id + '/turn', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: 'import "' + file + '"' }),
+    });
+    assert.equal((await res.json()).code, 'director_insufficient_balance');
+    assert.equal(imports.mock.callCount(), 0);
+  });
   const browser = await fixture.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  for (const modelId of ['', 'default', 'opendesign:director']) await t.test('empty conversation ' + (modelId || 'implicit'), async t => {
+    const { project, canvas } = await handle.store.createProject({ name: 'Empty conversation' });
+    const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id, modelId });
+    if (!modelId) await handle.agentRuntime.saveSession({ ...session, modelId: '', textTarget: undefined });
+    const page = await browser.newPage();
+    t.after(() => page.close());
+    await page.setViewport({ width: 1440, height: 900 });
+    await page.setRequestInterception(true);
+    page.on('request', req => {
+      const { origin, pathname } = new URL(req.url());
+      if (origin !== url) return req.abort();
+      if (pathname === '/api/models') return req.respond({ contentType: 'application/json', body: JSON.stringify([
+        { id: 'opendesign:director', name: 'Director', displayName: 'Director', modality: 'text', isDefault: true,
+          providerKind: 'opendesign-account', providerId: 'opendesign-account', categories: [] },
+      ]) });
+      return req.continue();
+    });
+    await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-value="opendesign:director"]');
+    const composer = '.otv-agent-composer textarea';
+    await page.type(composer, 'New draft');
+    const response = page.waitForResponse(r => r.url().endsWith(session.id + '/turn'));
+    await page.keyboard.press('Enter');
+    assert.equal((await response).status(), 409);
+    await page.waitForSelector('[data-testid="director-funding"]', { timeout: 3000 });
+    await page.click(composer);
+    await page.keyboard.down('Control');
+    await page.keyboard.press('a');
+    await page.keyboard.up('Control');
+    await page.keyboard.press('Backspace');
+    await page.waitForSelector('[data-testid="director-funding"]', { hidden: true, timeout: 3000 });
+  });
   for (const [locale, draft, title, local, key] of [
     ['en-US', 'Plan a sunrise scene by the sea', 'Insufficient balance', 'Use a local agent', 'Use my API key'],
     ['zh-CN', '为海边日出设计一组分镜', '余额不足', '用本机 Agent', '用自己的密钥'],
@@ -140,10 +192,13 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     const card = '[data-testid="director-funding"]';
     await page.waitForSelector(card);
     assert.equal(completions, 0);
-    assert.equal(turns.length, 1);
+    const projectId = new URL(page.url()).pathname.split('/')[2];
+    await t.test(locale + ' no empty session', async () => {
+      assert.equal((await handle.agentRuntime.listSessions(projectId)).length, 0);
+      assert.equal(turns.length, 0);
+    });
     assert.deepEqual(queries, ['/api/v1/workspaces/studio/billing/funding-check?modelId=director']);
-    const session = await (await fetch(turns[0].slice(0, -5))).json();
-    assert.deepEqual(session.session.messages, []);
+
     assert.equal(await page.$eval('.otv-agent-composer textarea', el => (el as HTMLTextAreaElement).value), draft);
     const capture = async (name: string) => {
       if (browserTestConfig.screenshots) await page.screenshot({ path: path.join(browserTestConfig.screenshots, locale + '-' + name + '.png') });
@@ -159,26 +214,36 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     await action(local);
     await page.waitForSelector('[data-testid="agent-composer-model-picker"][aria-expanded="true"]');
     await page.keyboard.press('Escape');
+    const composer = '.otv-agent-composer textarea';
+    await page.locator(composer).fill(draft + ' 2');
     await action(key);
-    await page.waitForFunction(() => location.pathname.includes('settings'));
+    await page.waitForSelector('[data-testid="settings-providers-panel"]');
     await page.goBack();
     await page.waitForSelector(card);
     await page.waitForFunction(() => document.querySelector('.otv-agent-composer')?.textContent?.includes('scene.txt'));
-    assert.equal(turns.length, 1);
+    await t.test(locale + ' edits survive settings', async () => {
+      assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), draft + ' 2');
+    });
     assert.equal(completions, 0);
     mode = 'funded';
     await page.$eval(card + ' button:last-child', el => { (el as HTMLButtonElement).click(); (el as HTMLButtonElement).click(); });
     await page.waitForFunction(() => document.body.innerText.includes('Scene 1')).catch(async error => { await capture('failed'); throw error; });
     await page.waitForSelector(card, { hidden: true });
     assert.equal(queries.length, 2);
-    assert.equal(turns.length, 2);
+    assert.equal(turns.length, 1);
     assert.equal(completions, 1);
     assert.equal(payloads[0].attachments.length, 1);
     assert.equal(payloads[0].mentions.length, 1);
     assert.equal((payloads[0].mentions[0] as { kind: string }).kind, 'skill');
-    assert.deepEqual(payloads[1].attachments, payloads[0].attachments);
-    assert.deepEqual(payloads[1].mentions, payloads[0].mentions);
+
     await capture('continued');
+    mode = 'empty';
+    await page.type(composer, 'Next');
+    const followUp = page.waitForResponse(r => r.url().endsWith('/turn'));
+    await page.keyboard.press('Enter');
+    assert.equal((await followUp).status(), 200);
+    assert.equal(queries.length, 2, 'subsequent turns skip funding');
+    await page.waitForFunction(() => document.body.innerText.split('Scene 1').length >= 3);
     await page.close();
   }
 });
