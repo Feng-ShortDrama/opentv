@@ -727,6 +727,9 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             ...next, canvasId: activeCanvasId, mode: ctx.currentMode, permissionMode: ctx.currentPermissionMode,
           });
           moveBlockedDraft(ctx.draftKey, session);
+          ctx.setInput('');
+          ctx.setMentions([]);
+          ctx.setAttachments([]);
           return session;
         });
         return;

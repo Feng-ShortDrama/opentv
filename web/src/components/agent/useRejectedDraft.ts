@@ -53,10 +53,13 @@ export function useRejectedDraft({ draftKey, rejected, sending, input, mentions,
       (attachments === rejected.attachments || (!attachments.length && !rejected.attachments?.length));
     if (editing) {
       if (unchanged) return;
-      const updated = { ...rejected, content: input, attachments, mentions,
-        skillIds: input ? rejected.skillIds : undefined };
+      const cleared = !input.trim() && !!rejected.content.trim();
+      const retained = cleared ? mentions.filter(item => item.kind !== 'skill') : mentions;
+      if (retained.length !== mentions.length) setMentions(retained);
+      const updated = { ...rejected, content: input, attachments, mentions: retained,
+        skillIds: cleared ? undefined : rejected.skillIds };
       restored.current = updated;
-      replaceDraft(draftKey, rejected, empty ? undefined : updated);
+      replaceDraft(draftKey, rejected, !input.trim() && !retained.length && !attachments.length ? undefined : updated);
       return;
     }
     if (empty) {

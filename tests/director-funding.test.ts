@@ -45,7 +45,8 @@ test('director retains a blocked home draft and checks fresh funding once on dou
   let mode = 'empty';
   const queries: string[] = [];
   let completions = 0;
-  const link = httpServer((req, res) => {
+  const received: { tools?: unknown[] }[] = [];
+  const link = httpServer(async (req, res) => {
     const target = req.url ?? '';
     const json = (body: unknown) => res.end(JSON.stringify(body));
     if (target.endsWith('/workspaces')) return json({ items: [workspace] });
@@ -56,6 +57,15 @@ test('director retains a blocked home draft and checks fresh funding once on dou
       if (mode === 'timeout') return;
       if (mode === 'failure') return res.writeHead(503).end();
       return json(mode === 'empty' ? empty : { ...empty, balanceUsd: '2.00', taskCheck: 'ready', fundingCheck: 'available' });
+    }
+    if (target === '/mini/models') return json({ data: [{ id: 'gpt-4o' }] });
+    if (target === '/mini/chat/completions') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      received.push(JSON.parse(body));
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const choices = [{ index: 0, delta: { role: 'assistant', content: 'Mini received' }, finish_reason: 'stop' }];
+      return res.end('data: ' + JSON.stringify({ id: 'mini', model: 'gpt-4o', choices }) + '\n\ndata: [DONE]\n\n');
     }
     if (target === '/v1/models') return json({ data: [{ id: 'director', default: true }] });
     if (target !== '/v1/chat/completions') return res.writeHead(404).end();
@@ -112,6 +122,19 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     assert.equal((await res.json()).code, 'director_insufficient_balance');
     assert.equal(imports.mock.callCount(), 0);
   });
+  mode = 'funded';
+  const durations: number[] = [];
+  queries.length = 0;
+  for (let i = 0; i < 20; i++) {
+    const start = performance.now();
+    assert.equal((await previewDirectorFunding(handle.providers, true, 'opendesign:director', true)).blocked, false);
+    durations.push(performance.now() - start);
+  }
+  assert.equal(queries.length, 20);
+  durations.sort((a, b) => a - b);
+  t.diagnostic('Local funded preview n=20 median=' + ((durations[9] + durations[10]) / 2).toFixed(2) +
+    'ms p95=' + durations[18].toFixed(2) + 'ms');
+  mode = 'empty';
   const browser = await fixture.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   for (const modelId of ['', 'default', 'opendesign:director']) await t.test('empty conversation ' + (modelId || 'implicit'), async t => {
     const { project, canvas } = await handle.store.createProject({ name: 'Empty conversation' });
@@ -145,10 +168,16 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     await page.keyboard.press('Backspace');
     await page.waitForSelector('[data-testid="director-funding"]', { hidden: true, timeout: 3000 });
   });
-  for (const [locale, draft, title, local, key] of [
-    ['en-US', 'Plan a sunrise scene by the sea', 'Insufficient balance', 'Use a local agent', 'Use my API key'],
-    ['zh-CN', '为海边日出设计一组分镜', '余额不足', '用本机 Agent', '用自己的密钥'],
+  const mini = { id: 'gpt-4o', name: 'gpt-4o', displayName: 'gpt-4o', modality: 'text',
+    providerKind: 'openai-compatible', providerId: 'Mini-A', categories: [] };
+  const byokId = 'byok:Mini-A:gpt-4o';
+  for (const [locale, draft, title, local, key, route] of [
+    ['en-US', 'Plan a sunrise scene by the sea', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'funded'],
+    ['zh-CN', '为海边日出设计一组分镜', '余额不足', '用本机 Agent', '用自己的密钥', 'funded'],
+    ['en-US', 'Plan a scene with my own model', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'byok'],
+    ['en-US', 'Try a local agent', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'local'],
   ] as const) {
+    const byok = route === 'byok';
     await handle.providers.updateUserSettings({ locale });
     mode = 'empty';
     completions = 0;
@@ -158,13 +187,17 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     page.setDefaultTimeout(20000);
     await page.setRequestInterception(true);
     const turns: string[] = [];
-    const payloads: Array<{ mentions: unknown[]; attachments: unknown[] }> = [];
+    const payloads: Array<{ mentions: unknown[]; attachments: unknown[]; skillIds?: string[] }> = [];
     page.on('request', req => {
       const { origin, pathname } = new URL(req.url());
       if (origin !== url) return req.abort();
+      if (route === 'local' && pathname === '/api/agents') return req.respond({
+        contentType: 'application/json', body: JSON.stringify({ agents: [{ id: 'codex', label: 'Codex', installed: true, models: ['quick'] }] }),
+      });
       if (pathname.endsWith('/turn')) {
         turns.push(req.url());
         payloads.push(JSON.parse(req.postData()!));
+        if (route === 'local') return req.respond({ status: 409, contentType: 'application/json', body: '{}' });
       }
       if (pathname === '/api/skills') return req.respond({ contentType: 'application/json', body: JSON.stringify({
         source: { stale: false }, hosts: [], skills: [{ id: 'storyboard-script-breakdown', titleEn: 'Storyboard', titleZh: '分镜',
@@ -173,7 +206,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
       if (pathname === '/api/models') {
         const model = { id: 'opendesign:director', name: 'Director', displayName: 'Director', modality: 'text',
           isDefault: true, providerKind: 'opendesign-account', providerId: 'opendesign-account', categories: [] };
-        return req.respond({ contentType: 'application/json', body: JSON.stringify([model]) });
+        return req.respond({ contentType: 'application/json', body: JSON.stringify(byok ? [model, mini] : [model]) });
       }
       return req.continue();
     });
@@ -193,7 +226,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     await page.waitForSelector(card);
     assert.equal(completions, 0);
     const projectId = new URL(page.url()).pathname.split('/')[2];
-    await t.test(locale + ' no empty session', async () => {
+    await t.test(locale + ' ' + route + ' no empty session', async () => {
       assert.equal((await handle.agentRuntime.listSessions(projectId)).length, 0);
       assert.equal(turns.length, 0);
     });
@@ -205,7 +238,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     };
     assert.match(await page.$eval('.otv-agent-composer', el => el.textContent ?? ''), /scene.txt/);
     assert.ok(await page.$eval(card, (el, text) => el.textContent?.includes(text), title));
-    await capture('blocked');
+    if (route === 'funded') await capture('blocked');
     const action = (label: string) => page.$eval('[data-testid="director-funding"]', (el, name) => {
       const button = [...el.querySelectorAll('button')].find(item => item.textContent === name);
       if (!button) throw new Error('Missing recovery action');
@@ -213,18 +246,63 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     }, label);
     await action(local);
     await page.waitForSelector('[data-testid="agent-composer-model-picker"][aria-expanded="true"]');
-    await page.keyboard.press('Escape');
     const composer = '.otv-agent-composer textarea';
-    await page.locator(composer).fill(draft + ' 2');
+    if (route === 'local') {
+      await page.locator('[data-picker-agent="codex"]').click();
+      await page.locator('[data-picker-model="quick"]').click();
+      await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-agent="codex"]');
+      await page.waitForSelector(card, { hidden: true });
+      await page.locator(composer).fill('Unrelated message');
+      const sent = page.waitForResponse(r => r.url().endsWith('/turn'));
+      await page.keyboard.press('Enter');
+      await sent;
+      assert.equal(queries.length, 1);
+      assert.equal(payloads.length, 1);
+      assert.equal(payloads[0].skillIds, undefined);
+      assert.deepEqual(payloads[0].mentions, []);
+      await page.close();
+      continue;
+    }
+    await page.keyboard.press('Escape');
+    await page.click(composer);
+    await page.keyboard.press('End');
+    await page.keyboard.type(' 2');
     await action(key);
     await page.waitForSelector('[data-testid="settings-providers-panel"]');
+    if (byok) {
+      await handle.providers.upsertProvider({
+        id: 'Mini-A', name: 'Mini-A', kind: 'openai-compatible', enabled: true, apiKey: 'fixture',
+        baseUrl: apiUrl + '/mini', defaultTextModel: 'gpt-4o',
+      });
+    }
     await page.goBack();
     await page.waitForSelector(card);
     await page.waitForFunction(() => document.querySelector('.otv-agent-composer')?.textContent?.includes('scene.txt'));
-    await t.test(locale + ' edits survive settings', async () => {
+    await t.test(locale + ' ' + route + ' edits survive settings', async () => {
       assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), draft + ' 2');
     });
     assert.equal(completions, 0);
+    if (byok) {
+      await page.click('.otv-agent-composer .otv-picker-trigger');
+      await page.locator('.otv-picker-model-select[data-model="' + byokId + '"]').click();
+      await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-value="' + byokId + '"]');
+      await page.waitForFunction(() => document.querySelector('.otv-agent-composer')?.textContent?.includes('scene.txt'));
+      assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), draft + ' 2');
+      assert.equal(await page.$('.otv-text-service'), null);
+      await page.click(composer);
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.body.innerText.includes('Mini received'));
+      assert.equal(queries.length, 1);
+      assert.equal(completions, 0);
+      assert.equal(received.length, 1);
+      assert.ok(received[0].tools?.length);
+      assert.equal(payloads.length, 1);
+      assert.equal(payloads[0].attachments.length, 1);
+      assert.equal((payloads[0].mentions[0] as { kind: string }).kind, 'skill');
+      await capture('byok');
+      await page.close();
+      continue;
+    }
     mode = 'funded';
     await page.$eval(card + ' button:last-child', el => { (el as HTMLButtonElement).click(); (el as HTMLButtonElement).click(); });
     await page.waitForFunction(() => document.body.innerText.includes('Scene 1')).catch(async error => { await capture('failed'); throw error; });
@@ -246,4 +324,37 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     await page.waitForFunction(() => document.body.innerText.split('Scene 1').length >= 3);
     await page.close();
   }
+
+  await t.test('a bound empty session stays intact when switching services', async t => {
+    const { project, canvas } = await handle.store.createProject({ name: 'Bound draft' });
+    const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id, modelId: 'opendesign:director' });
+    assert.equal(session.textTarget?.providerId, 'opendesign-account');
+    const page = await browser.newPage();
+    t.after(() => page.close());
+    await page.setViewport({ width: 1440, height: 900 });
+    await page.setRequestInterception(true);
+    page.on('request', req => {
+      const { origin, pathname } = new URL(req.url());
+      if (origin !== url) return req.abort();
+      if (pathname === '/api/models') return req.respond({ contentType: 'application/json', body: JSON.stringify([
+        { id: 'opendesign:director', name: 'Director', displayName: 'Director', modality: 'text', isDefault: true,
+          providerKind: 'opendesign-account', providerId: 'opendesign-account', categories: [] }, mini,
+      ]) });
+      return req.continue();
+    });
+    await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-value="opendesign:director"]');
+    const composer = '.otv-agent-composer textarea';
+    await page.type(composer, 'Keep this draft');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('[data-testid="director-funding"]');
+    await page.click('.otv-agent-composer .otv-picker-trigger');
+    await page.locator('.otv-picker-model-select[data-model="' + byokId + '"]').click();
+    await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-value="' + byokId + '"]');
+    assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), 'Keep this draft');
+    const sessions = await handle.agentRuntime.listSessions(project.id);
+    assert.equal(sessions.length, 2);
+    assert.equal(sessions.find(item => item.id === session.id)?.textTarget?.id, session.textTarget.id);
+    assert.ok(sessions.some(item => item.modelId === byokId && !item.textOnly));
+  });
 });

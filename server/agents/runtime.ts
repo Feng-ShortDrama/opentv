@@ -1540,12 +1540,14 @@ export class AgentRuntime {
       ? await this.providers.getUserSettings()
       : undefined;
     const modelId = input.modelId || (agentId === NATIVE_AGENT_ID ? defaults?.defaultModels?.text || '' : 'default');
-    if (input.firstTurn && agentId === NATIVE_AGENT_ID && !input.id && !input.textOnlyTarget) {
+    const first = input.firstTurn;
+    if (first && agentId === NATIVE_AGENT_ID && !input.id && !input.textOnlyTarget) {
       const { prepareFirstTurn } = await import('./director-funding.ts');
       const generation = this.accountGeneration;
       const blocked = await prepareFirstTurn(this.pendingFunding, id, this.providers, this.usePi(), scope, modelId,
-        () => this.resolveMentions(projectId, resolvedCanvasId, input.firstTurn!.models, input.firstTurn!.mentions));
-      if (blocked && generation === this.accountGeneration) throw new DirectorShortfallError('Insufficient balance.');
+        () => this.resolveMentions(projectId, resolvedCanvasId, first.models, first.mentions?.filter(item => item.kind === 'model')));
+      if (generation !== this.accountGeneration) this.pendingFunding.delete(id);
+      else if (blocked) throw new DirectorShortfallError('Insufficient balance.');
     }
     const session: AgentSession = {
       id,
