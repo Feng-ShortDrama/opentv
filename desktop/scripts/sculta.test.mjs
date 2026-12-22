@@ -12,6 +12,8 @@ import { test } from 'node:test';
 import { ProjectStore } from '../../server/projects/store.ts';
 import { buildScultaAsset, getScultaStatus, renderScultaGlbView } from '../../server/media/sculta.ts';
 import { prepareScultaFolders, probeBundledSculta } from '../../server/media/sculta-bundled.ts';
+import { PNG } from 'pngjs';
+import { checkModel, checkRender } from '../e2e/sculta.mjs';
 import { stageSculta } from './sculta.mjs';
 
 test('desktop Sculta builds offline, diagnoses damaged installs and retries without partial assets', async t => {
@@ -65,6 +67,25 @@ test('desktop Sculta builds offline, diagnoses damaged installs and retries with
   assert.equal((await readFile(path.join(project.rootDir, result.glbAsset.relativePath))).toString('ascii', 0, 4), 'glTF');
   const view = await renderScultaGlbView(store, project.id, { glbRelativePath: result.glbAsset.relativePath, views: 'iso' }, env);
   assert.ok(view.previewAsset);
+  checkModel(await readFile(path.join(project.rootDir, result.glbAsset.relativePath)));
+  checkRender(await readFile(path.join(project.rootDir, view.previewAsset.relativePath)));
+});
+
+test('candidate evidence rejects empty files, solid colors and gradient-only renders', () => {
+  assert.throws(() => checkModel(Buffer.alloc(0)));
+  assert.throws(() => checkRender(Buffer.alloc(0)));
+  const blank = new PNG({ width: 128, height: 128 });
+  blank.data.fill(255);
+  const render = () => checkRender(PNG.sync.write(blank));
+  assert.throws(render, /foreground pixels: 0/);
+  for (let y = 0; y < blank.height; y++) {
+    for (let x = 0; x < blank.width; x++) blank.data[(y * blank.width + x) * 4] = 255 - y;
+  }
+  assert.throws(render, /foreground pixels: 0/);
+  for (let y = 0; y < blank.height; y++) blank.data[(y * blank.width + 64) * 4 + 1] = 0;
+  assert.throws(render, /foreground pixels: 128/);
+  for (let y = 0; y < blank.height; y++) blank.data[(y * blank.width + 65) * 4 + 1] = 0;
+  assert.equal(render().foreground, 256);
 });
 
 test('version probes are optional and native selection depends on a working eval', async t => {
