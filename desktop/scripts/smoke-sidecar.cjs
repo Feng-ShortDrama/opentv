@@ -197,6 +197,9 @@ function smokeMac(app) {
 // electron-builder afterPack, before signing.
 module.exports = async ({ appOutDir, electronPlatformName, packager }) => {
   const product = packager.appInfo.productFilename;
+  const { checkSkillBundle } = await import('../../scripts/skill-distribution.ts');
+  const resources = electronPlatformName === 'darwin' ? join(product + '.app', 'Contents', 'Resources') : 'resources';
+  await checkSkillBundle(join(appOutDir, resources, 'app-server'));
   const executable = electronPlatformName === 'darwin' ? product + '.app'
     : electronPlatformName === 'win32' ? product + '.exe' : packager.executableName;
   await require('./security.cjs').harden(join(appOutDir, executable), electronPlatformName);

@@ -8,13 +8,14 @@ import { fingerprint, lookup, parseConfig, patch } from '../agent-models/engine/
 import { snapshotName, type Change } from '../agent-models/engine/transaction.ts';
 import { hermesProfile, hermesRoot } from '../agent-models/adapters/hermes.ts';
 import { searchDirs } from '../toolchain.ts';
-import { change, InstallTransaction, jsonText, pruneSkill, skillFiles, stageSkill } from './install-transaction.ts';
+import { change, hasSkillEdits, InstallTransaction, matchesInstalledFile, jsonText, pruneSkill, skillFiles, stageSkill } from './install-transaction.ts';
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { desktopEnvironment } from '../../shared/api-environment.ts';
-import { mcpArgs, REPO_ROOT } from '../paths.ts';
+import { isOfficialSkill, type SkillCatalogManifest } from '../../shared/skill-catalog.ts';
+import { mcpArgs, REPO_ROOT, skillResourcesRoot } from '../paths.ts';
 import type { StdioMcpTransportConfig } from './doctor.ts';
 import { DEFAULT_OPENTV_PORT, resolveOpenTvHome } from './runtime-state.ts';
 
@@ -564,13 +565,13 @@ export function removeCodexTomlSection(text: string, name: string) {
 }
 
 export async function listBundledSkills(repoRoot = OPENTV_REPO_ROOT): Promise<string[]> {
-  const sourceSkillsRoot = path.join(repoRoot, 'skills');
-  if (!existsSync(sourceSkillsRoot)) return [];
-  const entries = (await readdir(sourceSkillsRoot, { withFileTypes: true }))
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-    .map((entry) => entry.name)
-    .sort();
-  return entries.filter((skillName) => existsSync(path.join(sourceSkillsRoot, skillName, 'SKILL.md')));
+  const sourceSkillsRoot = path.join(skillResourcesRoot(repoRoot), 'skills');
+  const catalog = await readJsonTolerant<SkillCatalogManifest>(path.join(sourceSkillsRoot, 'catalog.json'));
+  if (!Array.isArray(catalog?.skills)) return [];
+  const allowed = new Set(catalog.skills.filter(isOfficialSkill).map(skill => skill.id));
+  return (await readdir(sourceSkillsRoot, { withFileTypes: true }))
+    .filter(entry => entry.isDirectory() && allowed.has(entry.name) && existsSync(path.join(sourceSkillsRoot, entry.name, 'SKILL.md')))
+    .map(entry => entry.name).sort();
 }
 
 interface PlannedSkillCopy {
@@ -583,10 +584,14 @@ async function needsAutomaticSkillCopy(
   dir: string, options: { home: string; repoRoot: string; appVersion: string }, skipped: Set<string>,
 ) {
   const marker = await automaticSkillTarget(dir, OPENTV_INSTALLER_OWNER, options.home, skipped);
-  if (marker === 'skip') return false;
-  return marker === 'missing' || !existsSync(path.join(dir, 'SKILL.md')) ||
+  if (typeof marker === 'string') return marker === 'missing';
+  const needsUpdate = !existsSync(path.join(dir, 'SKILL.md')) ||
     normalizeForMatch(marker.repoRoot ?? '') !== normalizeForMatch(options.repoRoot) ||
     marker.appVersion !== options.appVersion;
+  if (!needsUpdate) return false;
+  if (!await hasSkillEdits(dir, marker, options.repoRoot)) return true;
+  skipped.add(path.basename(dir));
+  return false;
 }
 
 async function planManagedSkillCopies(options: {
@@ -597,7 +602,7 @@ async function planManagedSkillCopies(options: {
   home: string;
   skipped?: Set<string>;
 }): Promise<PlannedSkillCopy[]> {
-  const sourceSkillsRoot = path.join(options.repoRoot, 'skills');
+  const sourceSkillsRoot = path.join(skillResourcesRoot(options.repoRoot), 'skills');
   const entries = await listBundledSkills(options.repoRoot);
   if (entries.length === 0) return [];
 
@@ -1335,13 +1340,8 @@ async function uninstallMcpHostUnlocked(
         for (const file of await skillFiles(skillDir)) {
           const relative = path.relative(skillDir, file);
           const removal = await change(file, null);
-          if (relative !== 'opentv-install.json') {
-            // Early markers predate file digests. Only remove files still
-            // identical to their bundled counterparts in that case.
-            const source = path.join(repoRoot, 'skills', entry.name, relative);
-            const expected = marker.files ? marker.files[relative] : await readBytes(source).then(b => b && hash(b));
-            if (!removal.before || hash(removal.before) !== expected) continue;
-          }
+          if (relative !== 'opentv-install.json' && (!removal.before ||
+              !await matchesInstalledFile(marker, repoRoot, entry.name, relative, removal.before))) continue;
           changes.push(removal);
         }
         removedSkills.push(entry.name);
@@ -1853,7 +1853,7 @@ async function syncSkillsNonDestructive(options: {
   const tx = new InstallTransaction(options.home);
   let complete = true;
   for (const skillName of options.availableSkills) {
-    const srcDir = path.resolve(options.repoRoot, 'skills', skillName);
+    const srcDir = path.resolve(skillResourcesRoot(options.repoRoot), 'skills', skillName);
     const targetDir = path.resolve(options.skillsDirectory, skillName);
     if (targetDir === srcDir) continue;
     try {

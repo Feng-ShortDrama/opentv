@@ -1,7 +1,7 @@
 import { BRAND } from '../../shared/brand.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { REPO_ROOT } from '../paths.ts';
+import { REPO_ROOT, skillResourcesRoot } from '../paths.ts';
 import { MAX_EPISODE_SEC } from '../../shared/adapt-timing.ts';
 import { ADAPT_BEAT_STAGES } from '../../shared/remake-types.ts';
 import type { AdaptAnalysis, AdaptSuggestion } from '../../shared/remake-types.ts';
@@ -38,6 +38,10 @@ export function resolveCreativeSopDir(overrideDir?: string): string {
  */
 export function loadCreativeSopBundle(overrideDir?: string): CreativeSopBundle {
   const skillDir = resolveCreativeSopDir(overrideDir);
+  if (!overrideDir && !existsSync(skillDir)) {
+    const file = path.join(skillResourcesRoot(), 'creative-sop.json');
+    if (existsSync(file)) return { ...JSON.parse(readFileSync(file, 'utf8')), skillDir };
+  }
   const refsDir = path.join(skillDir, 'references');
   return {
     skillDir,

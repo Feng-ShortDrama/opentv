@@ -18,11 +18,15 @@ async function fixture(t: TestContext) {
   await mkdir(path.dirname(config), { recursive: true });
   await writeFile(config, '# keep\n');
   await mkdir(agents, { recursive: true });
-  for (const name of ['opentv-director', 'another']) {
+  const skillsToInstall = ['opentv-director', 'another'];
+  for (const name of skillsToInstall) {
     const dir = path.join(repoRoot, 'skills', name);
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, 'SKILL.md'), 'bundled');
   }
+  await writeFile(path.join(repoRoot, 'skills', 'catalog.json'), JSON.stringify({
+    skills: skillsToInstall.map(id => ({ id, author: { official: true } })),
+  }));
   const options = { home, env, repoRoot, applicationsDirs: [], isExecutable: () => false, appVersion: '0.1.2' };
   const other = path.join(agents, 'another', 'SKILL.md');
   const addAlias = async () => {
@@ -261,4 +265,14 @@ test('a malformed marker field cannot abort setup or authorize overwriting an ex
   await syncInstalledMcpHosts({ ...options, appVersion: '0.1.4' });
   await uninstallMcpHost({ ...options, host: 'codex' });
   assert.equal(await readFile(path.join(dir, 'SKILL.md'), 'utf8'), 'mine');
+});
+
+test('upgrades preserve edited managed skills while refreshing untouched siblings', async t => {
+  const { options, other } = await fixture(t);
+  await bootstrapDetectedMcpHosts(options);
+  await writeFile(other, 'my edits');
+  const result = await syncInstalledMcpHosts({ ...options, appVersion: '0.1.11' });
+  assert.equal(await readFile(other, 'utf8'), 'my edits');
+  assert.deepEqual(result.updatedSkills, ['opentv-director']);
+  assert.deepEqual(result.skippedSkills, ['another']);
 });

@@ -14,7 +14,7 @@ import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import { rankAgentModels } from '../agents/model-catalog.ts';
 import { canvasWrites, type TurnGuard } from '../agents/turn-guard.ts';
 import { healthVersion } from '../diagnostics.ts';
-import { REPO_ROOT } from '../paths.ts';
+import { REPO_ROOT, skillResourcesRoot } from '../paths.ts';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { z } from 'zod';
@@ -366,7 +366,7 @@ export function resolveDefaultDimensions(aspectRatio: AspectRatio | undefined): 
 }
 
 async function readSkillMarkdown(skillSlug: string): Promise<string> {
-  const skillPath = path.join(REPO_ROOT, 'skills', skillSlug, 'SKILL.md');
+  const skillPath = path.join(skillResourcesRoot(), 'skills', skillSlug, 'SKILL.md');
   if (!existsSync(skillPath)) {
     throw new Error(`Skill file not found: ${skillPath}`);
   }
@@ -414,9 +414,8 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
     mimeType: 'text/markdown',
     read: async () => {
       // MCP clients cannot follow relative filesystem links inside SKILL.md.
-      const sop = loadCreativeSopBundle(path.join(REPO_ROOT, 'skills', 'opentv-drama-adaptation'));
-      const introduction = await readSkillMarkdown('opentv-drama-adaptation');
-      return [introduction, sop.breakdownSop, sop.screenwritingSop, sop.directorSop].filter(Boolean).join('\n\n');
+      const sop = loadCreativeSopBundle();
+      return [sop.skillMarkdown, sop.breakdownSop, sop.screenwritingSop, sop.directorSop].filter(Boolean).join('\n\n');
     },
   },
   {

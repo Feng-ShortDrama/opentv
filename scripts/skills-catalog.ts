@@ -13,6 +13,7 @@ import {
   isSafeSkillRelativePath,
   isSkillRasterImagePath,
   isSkillCatalogTime,
+  isOfficialSkill,
   SKILL_CATALOG_CLOCK_SKEW_MS,
   parseSkillFrontmatter,
   SKILL_CATALOG_NAMESPACE,
@@ -79,6 +80,12 @@ export function computeCatalogVersion(entries: readonly SkillCatalogEntry[]): st
     }
   }
   return hash.digest('hex').slice(0, 16);
+}
+
+export function distributionManifest(manifest: SkillCatalogManifest): SkillCatalogManifest {
+  const skills = manifest.skills.filter(isOfficialSkill);
+  if (!skills.length) throw new Error('No official skills in catalog');
+  return { ...manifest, skills, catalogVersion: computeCatalogVersion(skills) };
 }
 
 export async function collectSkillFiles(skillDir: string): Promise<SkillFileManifestEntry[]> {
@@ -338,6 +345,10 @@ async function main(): Promise<void> {
 
   if (command === 'sync') {
     const manifest = await syncSkillCatalog(skillsDir);
+    if (skillsDir === DEFAULT_SKILLS_DIR) {
+      const { syncPluginSkills } = await import('./skill-distribution.ts');
+      await syncPluginSkills();
+    }
     const check = await validateRepositorySkillCatalog(skillsDir);
     if (!check.ok) {
       console.error('Skill catalog validation failed after sync:\n- ' + check.errors.join('\n- '));

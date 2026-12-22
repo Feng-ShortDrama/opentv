@@ -3,6 +3,8 @@ import { lstat, readdir, readFile, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { decode, hash, readBytes } from '../agent-models/engine/io.ts';
 import { Transaction, type Change } from '../agent-models/engine/transaction.ts';
+import { skillResourcesRoot } from '../paths.ts';
+import type { ManagedSkillMarker } from './skill-target.ts';
 import type { OpenTvInstallState } from './hosts.ts';
 
 // MCP and model switching share the user's configuration lock. Their journals
@@ -62,6 +64,24 @@ export async function skillFiles(root: string): Promise<string[]> {
     else throw new Error('Unsupported skill file');
   }
   return files;
+}
+
+export async function matchesInstalledFile(
+  marker: ManagedSkillMarker, repoRoot: string, name: string, relative: string, bytes: Buffer,
+) {
+  // Early markers predate digests. Only trust files identical to the bundled originals.
+  if (marker.files) return marker.files[relative] === hash(bytes);
+  const source = await readBytes(path.join(skillResourcesRoot(repoRoot), 'skills', name, relative));
+  return source?.equals(bytes) ?? false;
+}
+
+export async function hasSkillEdits(dir: string, marker: ManagedSkillMarker, repoRoot: string) {
+  for (const file of await skillFiles(dir)) {
+    const relative = path.relative(dir, file);
+    if (relative === 'opentv-install.json') continue;
+    if (!await matchesInstalledFile(marker, repoRoot, path.basename(dir), relative, await readFile(file))) return true;
+  }
+  return false;
 }
 
 export async function stageSkill(src: string, target: string, marker: object) {

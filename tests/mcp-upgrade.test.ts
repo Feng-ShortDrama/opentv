@@ -83,11 +83,15 @@ test('ambiguous legacy ports and explicit custom endpoints are preserved without
 
 test('one read-only skill leaves other skills and HTTP migration writable and can be retried', async t => {
   const opts = await legacy(t);
-  for (const name of ['blocked', 'writable']) {
+  const skillsToInstall = ['blocked', 'writable'];
+  for (const name of skillsToInstall) {
     const dir = path.join(opts.repoRoot, 'skills', name);
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, 'SKILL.md'), name);
   }
+  await writeFile(path.join(opts.repoRoot, 'skills', 'catalog.json'), JSON.stringify({
+    skills: skillsToInstall.map(id => ({ id, author: { official: true } })),
+  }));
   const state = JSON.parse(await readFile(opts.stateFile, 'utf8'));
   const skills = path.join(opts.root, 'skills');
   state.hosts.codex.skillsDirectory = state.hosts.claude.skillsDirectory = skills;
