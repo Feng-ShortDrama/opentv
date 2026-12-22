@@ -1,5 +1,6 @@
 import { localImageFetch } from './local-image.ts';
 import { localResponseError } from './local-diagnostics.ts';
+import { localVideoJobState } from './local-video-job.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ProviderConfig, ProviderTestResult } from '../../shared/types.ts';
 import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
@@ -348,6 +349,7 @@ export async function generateViaTelaVideo(
 
   let job = (await createRes.json()) as TelaVideoJobResponse;
   const jobId = job.id;
+  let phase: 'submit' | 'poll' = 'submit';
 
   const extractDirectOutput = async (body: TelaVideoJobResponse): Promise<TelaMediaOutput[] | null> => {
     if (Array.isArray(body.data) && body.data.length > 0) {
@@ -399,16 +401,6 @@ export async function generateViaTelaVideo(
     }).catch(() => undefined); // fail-open: temp file cleanup is best-effort after video download
   };
 
-  const immediate = await extractDirectOutput(job);
-  if (immediate) {
-    await cleanupJob(jobId);
-    return { outputs: immediate, predictionId: jobId };
-  }
-
-  if (!jobId) {
-    throw new Error('Tela /v1/videos returned neither video outputs nor a job id');
-  }
-
   const deadline = Date.now() + 15 * 60_000;
   let pollDelayMs = 250;
 
@@ -417,17 +409,18 @@ export async function generateViaTelaVideo(
       throw new Error('Tela video generation cancelled');
     }
 
-    const status = (job.status || '').toLowerCase();
-    if (status === 'failed' || status === 'error' || status === 'cancelled') {
-      throw new Error(`Tela video job ${jobId} failed: ${JSON.stringify(job.error ?? job)}`);
-    }
-
-    if (status === 'completed' || status === 'succeeded' || status === 'done') {
-      const direct = await extractDirectOutput(job);
-      if (direct) {
+    const state = localVideoJobState('Tela', job.status, phase);
+    if (state !== 'pending') {
+      const outputs = await extractDirectOutput(job);
+      if (outputs) {
         await cleanupJob(jobId);
-        return { outputs: direct, predictionId: jobId };
+        return { outputs, predictionId: jobId };
       }
+    }
+    if (!jobId) {
+      throw new Error('Tela /v1/videos returned neither video outputs nor a job id');
+    }
+    if (state === 'completed') {
       const contentUrl = `${videosUrl}/${encodeURIComponent(jobId)}/content`;
       const contentRes = await fetch(contentUrl, {
         method: 'GET',
@@ -463,6 +456,7 @@ export async function generateViaTelaVideo(
     if (!pollRes.ok) {
       throw localResponseError(pollRes.status, `Tela video poll failed (HTTP ${pollRes.status})`);
     }
+    phase = 'poll';
     job = (await pollRes.json()) as TelaVideoJobResponse;
   }
 

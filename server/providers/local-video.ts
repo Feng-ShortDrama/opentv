@@ -28,6 +28,7 @@ import {
   validateHttpEndpointUrl,
 } from './h3-tela.ts';
 import { matchingComfyMime, readComfyHistoryEntry } from './comfy-output.ts';
+import { localVideoJobState } from './local-video-job.ts';
 import { buildLocalVideoModels } from './local-video-models.ts';
 export { buildH3NcnnArgs, computeH3NcnnDimensions, hasH3NcnnWeights, resolveH3NcnnConfig };
 export { DEFAULT_TELA_URL, isTelaEndpointUrl, pickTelaCheckpointId, validateHttpEndpointUrl };
@@ -823,17 +824,8 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
     return null;
   };
 
-  // Immediate synchronous result?
-  const immediate = await extractDirectOutput(job);
-  if (immediate) {
-    return { outputs: immediate, predictionId: job.id };
-  }
-
   const jobId = job.id;
-  if (!jobId) {
-    throw new Error('SGLang /v1/videos returned neither video outputs nor a job id');
-  }
-
+  let phase: 'submit' | 'poll' = 'submit';
   const deadline = Date.now() + 15 * 60_000;
   let pollDelayMs = 150;
 
@@ -842,15 +834,17 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
       throw new Error('SGLang video generation cancelled');
     }
 
-    const status = (job.status || '').toLowerCase();
-    if (status === 'failed' || status === 'error' || status === 'cancelled') {
-      throw new Error(`SGLang video job ${jobId} failed: ${JSON.stringify(job.error ?? job)}`);
-    }
-    if (status === 'completed' || status === 'succeeded' || status === 'done') {
+    const state = localVideoJobState('SGLang', job.status, phase);
+    if (state !== 'pending') {
       const outputs = await extractDirectOutput(job);
       if (outputs) {
         return { outputs, predictionId: jobId };
       }
+    }
+    if (!jobId) {
+      throw new Error('SGLang /v1/videos returned neither video outputs nor a job id');
+    }
+    if (state === 'completed') {
       // OpenAI Videos API fallback: GET /v1/videos/{id}/content
       const contentUrl = `${videosUrl}/${encodeURIComponent(jobId)}/content`;
       const contentRes = await fetch(contentUrl, {
@@ -887,6 +881,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
     if (!pollRes.ok) {
       throw localResponseError(pollRes.status, `SGLang video poll failed (HTTP ${pollRes.status})`);
     }
+    phase = 'poll';
     job = (await pollRes.json()) as typeof job;
   }
 
