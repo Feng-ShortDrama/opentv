@@ -18,6 +18,7 @@ import { buildWorkspacePath } from '../../router/paths';
 import { resolveAgentSend, setupModelId, setupSession, type SetupDraft, type SetupLocation } from '../../store/agentSend';
 import type { AgentTurnInput } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
+import { homeFilePrompt } from '../../i18n/home-files';
 import { useI18n } from '../../store/useI18n';
 import { isOpenDesignAccountEnabled, needsProviderSetupForAgent } from '../../utils/providerReadiness';
 import { createTrackingEntryId, trackUiClick } from '../../tracking/tracert';
@@ -238,7 +239,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       const home = pendingAction.kind === 'home-launch';
       let destination = location;
       if (!destination) {
-        const prompt = pendingAction.draft.content;
+        const prompt = pendingAction.draft.content || (home && homeFilePrompt(locale, pendingAction.files)) || '';
         const project = await createProject({
           name: prompt.replace(/\s+/g, ' ').slice(0, 18) || t.app.newProject,
           kind: 'short-drama', aspectRatio: '9:16', description: prompt, initialPrompt: prompt,

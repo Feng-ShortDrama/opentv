@@ -102,6 +102,7 @@ import type {
 import type { LinkBilling } from '@shared/link-billing';
 import { pricingPageAreas, type OpenPricingPage } from '../tracking/pricing';
 import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
+import { homeFilePrompt } from '../i18n/home-files';
 import { matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
 import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricingErrors';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
@@ -2078,12 +2079,13 @@ function createAppStore(
   createProject: async (input) => {
     const lifetime = accountLifetime;
     workspaceNavSeq += 1;
+    const filePrompt = !input.initialPrompt ? homeFilePrompt(get().locale, input.initialFiles) : undefined;
     const { project, canvas, draftScope } = await api.createProject({
       name: input.name,
       kind: input.kind ?? 'short-drama',
       aspectRatio: input.aspectRatio ?? get().defaultAspectRatio,
-      description: input.description, locale: get().locale,
-      initialPrompt: input.initialPrompt, draftId: input.draftId, source: input.source, entryId: input.entryId,
+      description: filePrompt ?? input.description, locale: get().locale,
+      initialPrompt: filePrompt ?? input.initialPrompt, draftId: input.draftId, source: input.source, entryId: input.entryId,
     }, needsDraftScope(get()));
 
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';

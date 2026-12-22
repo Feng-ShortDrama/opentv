@@ -53,8 +53,13 @@ export function userLanguageText(input: LanguageInput, history: AgentMessage[]) 
 }
 
 export function turnLanguage(query: string, fallback: TurnLocale) {
-  const text = query.replace(/https?:\/\/\S+|```[\s\S]*?```|`[^`]*`|"[^"]*"|‘[^’]*’|“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》|^\s*>[^\n]*|@[^\s，。]+/gmu, ' ')
-    .split(/\s+/).filter(token => !/[/\\]|\.[a-z][a-z0-9]{1,7}[.,!?]?$/i.test(token)).join(' ');
+  const text = query.replace(/https?:\/\/[^\s，。！？]+|```[\s\S]*?```|`[^`]*`|"[^"]*"|‘[^’]*’|“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》|^\s*>[^\n]*|@[^\s，。]+/gmu, ' ')
+    // A path may touch the request. A slash between words is not itself a path.
+    .replace(/(?<![\w.:-])(?:[\w.:-]+[/\\])+[\p{L}\d_.-]+\.[a-z][a-z0-9]{1,7}\b/giu, ' ')
+    .replace(/(?<![\w.:-])(?:[\w.:-]+[/\\])+[\w.-]+/gu, ' ')
+    .replace(/(?<![\p{L}\d_])[\p{L}\d_-]+\.[a-z][a-z0-9]{1,7}\b/giu, file =>
+      // A bare Han filename and a request joined to it have no word boundary.
+      file.match(/^(?:请|帮我|把|看看|修改|编辑|打开|处理|用)/u)?.[0] ?? ' ');
   const locale = explicitLanguage(text) ?? detectLanguage(text, fallback);
   const instruction = [
     'Output language: honor an explicit language request first, otherwise follow the language of the current user_query alone.',
@@ -80,19 +85,15 @@ function explicitLanguage(text: string): TurnLocale | undefined {
 }
 
 function detectLanguage(text: string, fallback: TurnLocale): TurnLocale {
-  // Count ordinary words, excluding model identifiers and capitalized product names.
   // A request before a source label (e.g. "Keep this dialogue: …") is itself prose.
   // A bare leading label ("Prompt: …") leaves the following text as the request.
   const [prefix] = text.split(/\b(?:dialogue|script|prompt):/i, 1);
   const request = prefix.trim() || text;
-  const tokens = request.match(/[a-z0-9_-]+/gi) ?? [];
-  const words = tokens.filter(word => /^[a-z]+$/.test(word));
-  if (words.length < 3) {
-    if (/\p{Script=Hangul}/u.test(request)) return 'ko-KR';
-    if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(request)) return 'ja-JP';
-    if (/\p{Script=Han}/u.test(request)) return 'zh-CN';
-  }
-  if (words.length) return 'en-US';
-  const first = tokens[0]?.toLowerCase() ?? '';
-  return ['create', 'continue', 'edit', 'help', 'hello', 'yes', 'no'].includes(first) ? 'en-US' : fallback;
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(request)) return 'ja-JP';
+  if (/\p{Script=Hangul}/u.test(request)) return 'ko-KR';
+  if (/\p{Script=Han}/u.test(request)) return 'zh-CN';
+
+  // A model identifier or standalone model name carries no language preference.
+  if (/^(?:[\w.-]*[\d_-][\w.-]*|(?:nano banana|seedance)(?: [\d.]+)?(?: pro)?)$/i.test(request.trim())) return fallback;
+  return /\b[a-z]+\b/i.test(request) ? 'en-US' : fallback;
 }
