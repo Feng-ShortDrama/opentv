@@ -1,3 +1,4 @@
+import { detectLocalVideoEngine, parseLocalVideoNotes, type LocalVideoEngine } from '../../shared/local-video-engine.ts';
 import { probeH3cWeights, readH3Output, resolveH3cExecutable } from './h3-cli.ts';
 import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './local-image.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
@@ -38,7 +39,6 @@ import type { LocalH3DoctorReport, ModelDescriptor, ProviderConfig, ProviderTest
 import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
 
 export const DEFAULT_LOCAL_H3_URL = 'http://127.0.0.1:8188';
-export type LocalVideoEngine = 'freevideo' | 'comfyui' | 'sglang' | 'tela' | 'h3c' | 'h3-ncnn';
 
 export interface LocalMediaOutput {
   buffer: Buffer;
@@ -92,22 +92,6 @@ export function clearLocalH3DoctorCache(): void {
   doctorCache = null;
 }
 
-function parseNotesMap(notes?: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!notes) return out;
-  for (const part of notes.split(/[;\n]+/)) {
-    const trimmed = part.trim();
-    const eq = trimmed.indexOf('=');
-    if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim().toLowerCase();
-    const value = trimmed.slice(eq + 1).trim();
-    if (key && value) {
-      out[key] = value;
-    }
-  }
-  return out;
-}
-
 function cleanHttpBaseUrl(baseUrl?: string): string {
   const trimmed = (baseUrl || DEFAULT_LOCAL_H3_URL).trim().replace(/\/+$/, '');
   return trimmed || DEFAULT_LOCAL_H3_URL;
@@ -124,51 +108,14 @@ function withTimeout(signal: AbortSignal | undefined, timeoutMs: number): AbortS
   return signal ? AbortSignal.any([signal, t]) : t;
 }
 
-export function detectLocalVideoEngine(
-  provider: Pick<ProviderConfig, 'baseUrl' | 'notes'>,
-): LocalVideoEngine {
-  const notesMap = parseNotesMap(provider.notes);
-  const explicit = notesMap.engine?.toLowerCase();
-  if (
-    explicit === 'freevideo' ||
-    explicit === 'comfyui' ||
-    explicit === 'sglang' ||
-    explicit === 'tela' ||
-    explicit === 'h3c' ||
-    explicit === 'h3-ncnn'
-  ) {
-    return explicit;
-  }
-
-  const rawUrl = (provider.baseUrl || '').trim();
-  const lowerUrl = rawUrl.toLowerCase();
-  if (lowerUrl.startsWith('h3c://')) return 'h3c';
-  if (lowerUrl.startsWith('h3ncnn://')) return 'h3-ncnn';
-  if (isTelaEndpointUrl(rawUrl)) return 'tela';
-  if (
-    lowerUrl.includes(':30000') ||
-    lowerUrl.includes(':8000') ||
-    lowerUrl.endsWith('/v1') ||
-    lowerUrl.includes('/v1/')
-  ) {
-    return 'sglang';
-  }
-
-  const lowerNotes = (provider.notes || '').toLowerCase();
-  if (lowerNotes.includes('h3-ncnn') || lowerNotes.includes('h3ncnnbin=')) return 'h3-ncnn';
-  if (lowerNotes.includes('h3.c') || lowerNotes.includes('h3cbin=')) return 'h3c';
-  if (lowerNotes.includes('tela')) return 'tela';
-  if (lowerNotes.includes('sglang')) return 'sglang';
-  if (lowerNotes.includes('comfyui')) return 'comfyui';
-  return 'freevideo';
-}
+export { detectLocalVideoEngine, type LocalVideoEngine };
 
 export function listLocalVideoModels(provider: ProviderConfig): ModelDescriptor[] {
   return buildLocalVideoModels(provider, detectLocalVideoEngine(provider));
 }
 
 function resolveH3cPaths(baseUrl?: string, notes?: string): { bin: string; modelDir: string } {
-  const notesMap = parseNotesMap(notes);
+  const notesMap = parseLocalVideoNotes(notes);
   const exeName = process.platform === 'win32' ? 'h3.exe' : 'h3';
   const defaultInstallDir = path.join(os.homedir(), '.opentv', 'local-h3');
 

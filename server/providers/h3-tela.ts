@@ -105,17 +105,7 @@ function withTimeout(signal: AbortSignal | undefined, timeoutMs: number): AbortS
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-export function isTelaEndpointUrl(rawUrl?: string): boolean {
-  const trimmed = (rawUrl || '').trim();
-  if (!trimmed) return false;
-  try {
-    const parsed = new URL(trimmed);
-    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.port === '8765';
-  } catch {
-    // fail-open: fall back to substring port check for partial/non-standard URL strings
-    return trimmed.toLowerCase().includes(':8765');
-  }
-}
+export { isTelaEndpointUrl } from '../../shared/local-video-engine.ts';
 
 export function normalizeTelaEndpoints(baseUrl?: string): { rootUrl: string; v1Url: string } {
   const trimmed = (baseUrl || DEFAULT_TELA_URL).trim().replace(/\/+$/, '') || DEFAULT_TELA_URL;
