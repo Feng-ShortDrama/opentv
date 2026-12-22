@@ -726,11 +726,12 @@ export class WorkflowExecutor {
 
   private upsertJob(job: WorkflowJob, outcome?: WorkflowOutcome): WorkflowJob {
     if (outcome && this.managed.has(job.id)) this.managed.set(job.id, outcome);
-    if (job.finishedAt && this.managed.has(job.id)) return this.settled.set(job.id, job), job;
     const current = this.jobs.get(job.id);
+    if (job.finishedAt && this.managed.has(job.id) && current?.status !== 'cancelled') return this.settled.set(job.id, job), job;
     if (current?.status === 'cancelled') {
       if (job.finishedAt) this.retain(job.id);
-      return current;
+      if (job.totalCostUsd === undefined || job.totalCostUsd === current.totalCostUsd) return current;
+      job = { ...current, totalCostUsd: job.totalCostUsd };
     }
     const stamped: WorkflowJob = { ...job, seq: ++this.jobSeq };
     if (stamped.finishedAt) this.retain(stamped.id);
@@ -2179,7 +2180,7 @@ export class WorkflowExecutor {
     const { node: effectiveNode, requiredProviderId } = !guarded && isVideoEditOrder(accepted)
       ? { node: requestedNode, requiredProviderId: undefined } : bindExecutionProvider(requestedNode, options);
     if (!accepted) requireUpscaleReview(effectiveNode, options);
-    let requestedCount = effectiveNode.type === 'image' || effectiveNode.type === 'video'
+    const requestedCount = !(replace && switched) && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
       ? Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1))) : 1;
     let succeededCount = 0;
     const startGeneration = () => trace.start({
@@ -2323,6 +2324,16 @@ export class WorkflowExecutor {
     };
     let savedTakeCost = 0;
     let savedBatchTake = false;
+    let pendingStale = false;
+    const markOutputChanged = async (updated: CanvasDocument) => {
+      pendingStale = false;
+      const label = updated.nodes.find(n => n.id === nodeId)?.data.label || effectiveNode.type;
+      const result = await this.propagateDownstreamStale(project.id, updated, nodeId, `上游节点「${label}」已更新`, revision, runId);
+      if (result.staleIds.length) emitEvent({
+        type: 'canvas:updated', projectId: project.id, canvasId: updated.id, payload: { canvas: result.canvas },
+      });
+      return result.canvas;
+    };
     const recordCost = async (total: number) => {
       if (total <= 0) return;
       const updated = await this.store.addProjectCost(project.id, total);
@@ -2446,13 +2457,13 @@ export class WorkflowExecutor {
 
       const updatePatch: Partial<CanvasNode['data']> = {};
       const saveBatchTake = async (fields: Pick<NodeTake, 'costUsd' | 'outputAssets' | 'aspectRatio' | 'durationSec' | 'mode' | 'outputMetadataSource'>) => {
-        const take: NodeTake = {
+        const take: NodeTake = videoOrder ? { ...videoOrder.take, ...fields } : {
           id: `take-${randomUUID().slice(0, 6)}`, createdAt: new Date().toISOString(),
           modelId: usedModel, providerId: usedProviderId, prompt: combinedPrompt,
           ...(resolvedTakeResolution !== undefined ? { resolution: resolvedTakeResolution } : {}),
           ...fields,
         };
-        const total = savedTakeCost + (take.costUsd ?? 0);
+        const total = (job.totalCostUsd ?? 0) + (take.costUsd ?? 0);
         canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, 'running', existing => {
           const history = existing.data.takeHistory ?? [];
           return {
@@ -2461,8 +2472,12 @@ export class WorkflowExecutor {
           };
         }, jobId, revision, runId);
         succeededCount++;
-        savedBatchTake = true;
-        savedTakeCost = total;
+        pendingStale = true;
+        // Video orders already contribute to the project total through their receipts.
+        if (!videoOrder) {
+          savedBatchTake = true;
+          savedTakeCost += take.costUsd ?? 0;
+        }
         job = this.upsertJob({ ...job, totalCostUsd: total });
       };
       const modeLower = (effectiveNode.data.mode || '').toLowerCase();
@@ -2766,7 +2781,6 @@ export class WorkflowExecutor {
 
         const inputKey = videoOrderInputKey(project, canvas, requestedNode, Boolean(editModel));
         const batchCount = supersededOrder ? 1 : Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1)));
-        requestedCount = batchCount;
         const savedRefs: AssetRef[] = [];
         let totalVideoCost = 0;
         let hasVideoProviderCost = false;
@@ -2954,12 +2968,7 @@ export class WorkflowExecutor {
           if (batchIdx < batchCount - 1 && videoOrder) {
             // Commit paid items before starting the next one so a later timeout
             // leaves exactly one recoverable order and no lost takes.
-            const history = canvas.nodes.find(n => n.id === nodeId)?.data.takeHistory ?? [];
-            canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, 'running', {
-              takeHistory: [...history, { ...videoOrder.take, outputAssets: batchRefs, outputMetadataSource: videoMetadataSource }],
-              activeTakeIndex: history.length, outputAssets: batchRefs,
-            }, jobId, revision);
-            succeededCount++;
+            await saveBatchTake({ outputAssets: batchRefs, outputMetadataSource: videoMetadataSource });
             await this.recordVideoOrder(project.id, { ...videoOrder, status: 'saved' });
             videoOrder = undefined;
             job = this.upsertJob({
@@ -3262,24 +3271,7 @@ export class WorkflowExecutor {
       );
 
       succeededCount++;
-      const nodeLabel = latestNode.data.label || effectiveNode.type;
-      const stalePropagated = await this.propagateDownstreamStale(
-        project.id,
-        canvas,
-        nodeId,
-        `上游节点「${nodeLabel}」已更新`,
-        revision,
-        runId,
-      );
-      if (stalePropagated.staleIds.length > 0) {
-        canvas = stalePropagated.canvas;
-        emitEvent({
-          type: 'canvas:updated',
-          projectId: project.id,
-          canvasId: canvas.id,
-          payload: { canvas },
-        });
-      }
+      canvas = await markOutputChanged(canvas);
 
       if (videoOrder) {
         await this.recordVideoOrder(project.id, { ...videoOrder, status: 'saved' });
@@ -3365,7 +3357,13 @@ export class WorkflowExecutor {
           revision,
           runId,
         ).catch(() => undefined);
-        if (rejected && failed?.revision && !isCancelled) options.onRejected?.(failed.revision, failed);
+        const settled = pendingStale && failed
+          ? await markOutputChanged(failed).catch(() => {
+              console.warn('Could not mark downstream nodes stale after a partial batch');
+              return failed;
+            })
+          : failed;
+        if (rejected && settled?.revision && !isCancelled) options.onRejected?.(settled.revision, settled);
       }
       this.upsertJob({
         ...job,

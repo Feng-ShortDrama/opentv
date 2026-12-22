@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import type { WorkflowJob } from '../shared/types.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
@@ -138,4 +139,99 @@ test('guarded conflict preserves checkpoints and concurrent edits', async t => {
 
 test('a failed batch blocks downstream until a user explicitly runs it with the selected take', async t => {
   await batch(t, 'image', 3, 'workflow');
+});
+
+async function interruptedBatch(t: TestContext, mode: 'cancel' | 'cancel-workflow' | 'failure' | 'order', managed = false) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'batch-interrupt-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = new ProjectStore(dir);
+  const { project, canvas } = await store.createProject({ name: 'interrupted' });
+  const ids = [project.id, canvas.id] as const;
+  const type = mode === 'order' ? 'video' : 'image';
+  const workflow = mode === 'cancel-workflow' || mode === 'order';
+  const cancelled = mode.startsWith('cancel');
+  const model = 'test-' + type;
+  await store.updateCanvas(...ids, {
+    nodes: [
+      { id: 'source', type, position: { x: 0, y: 0 },
+        data: { nodeType: type, batchCount: 2, model, label: 'source', prompt: 'test', status: 'idle' } },
+      { id: 'next', type: 'image', position: { x: 400, y: 0 },
+        data: { nodeType: 'image', label: 'next', status: 'completed', stale: false } },
+    ],
+    edges: [{ id: 'link', source: 'source', target: 'next' }],
+  });
+  const keys: (string | undefined)[] = [];
+  const unexpected = async (): Promise<never> => { throw new Error('unexpected provider'); };
+  const executor = new WorkflowExecutor(store, {
+    generateAudio: unexpected, generateText: unexpected,
+    generateImage: async input => {
+      keys.push(input.idempotencyKey);
+      if (keys.length === 2 && !cancelled) throw new Error('second failed');
+      return { model, costUsd: 0.25, outputs: [{ buffer: makeValidPng(keys.length), mimeType: 'image/png' }] };
+    },
+    generateVideo: async input => {
+      keys.push(input.idempotencyKey);
+      if (keys.length === 2) throw new Error('second failed');
+      await input.onReceipt!({ taskId: 'clip', accountHash: 'fixture', modelId: model, status: 'succeeded', actualCostUsd: 0.25 });
+      return { model, costUsd: 0.25, outputs: [{ buffer: Buffer.from('clip'), mimeType: 'video/mp4' }] };
+    },
+  });
+  const save = store.saveAssetBuffer.bind(store);
+  const cancellations: WorkflowJob[] = [];
+  t.mock.method(store, 'saveAssetBuffer', async (...args: Parameters<typeof save>) => {
+    const asset = await save(...args);
+    if (cancelled && keys.length === 2) {
+      assert.ok(executor.cancelJob('run'));
+      cancellations.push(executor.getJob('run')!);
+    }
+    return asset;
+  });
+  if (managed) executor.submitJob({
+    id: 'run', projectId: project.id, canvasId: canvas.id, kind: workflow ? 'workflow' : 'node',
+    status: 'queued', progress: 0, startedAt: new Date().toISOString(), cancellable: true,
+  }, new AbortController());
+  const options = { jobId: 'run', idempotencyKey: 'batch' };
+  const run = workflow ? executor.runWorkflow(...ids, { ...options, nodeIds: ['source'] })
+    : executor.runNode(...ids, 'source', options);
+  await assert.rejects(run, cancelled ? /cancelled/i : /second failed/);
+  const prefix = workflow ? 'batch:source' : 'batch';
+  assert.deepEqual(keys, [prefix + '-b0', prefix + '-b1']);
+  const [source, next] = (await store.getCanvas(...ids)).nodes;
+  const updated = await store.getProject(project.id);
+  return { source, next, updated, cancellation: cancellations[0], job: executor.settledJob('run')!,
+    child: executor.listJobs().find(item => item.nodeId === 'source')! };
+}
+
+for (const mode of ['cancel', 'cancel-workflow'] as const) {
+  for (const managed of [false, true]) {
+    test(mode + ' during the last save updates only the cancelled job cost, managed=' + managed, async t => {
+      const { job, cancellation, child, source, updated } = await interruptedBatch(t, mode, managed);
+      assert.equal(job.status, 'cancelled');
+      assert.equal(job.totalCostUsd, 0.5);
+      assert.equal(child.totalCostUsd, 0.5);
+      assert.equal(source.data.lastCostUsd, 0.5);
+      assert.equal(updated.totalCostUsd, 0.5);
+      assert.deepEqual(job, { ...cancellation, totalCostUsd: 0.5, seq: job.seq });
+    });
+  }
+}
+
+for (const mode of ['failure', 'cancel'] as const) {
+  test(mode + ' after a saved take invalidates completed dependents', async t => {
+    const { source, next } = await interruptedBatch(t, mode);
+    assert.equal(source.data.status, mode === 'failure' ? 'error' : 'completed');
+    assert.equal(next.data.status, 'completed');
+    assert.equal(next.data.stale, true);
+    assert.ok(next.data.staleSince);
+  });
+}
+
+test('a saved platform order contributes once to partial node and workflow totals', async t => {
+  const { job, child, source, updated } = await interruptedBatch(t, 'order');
+  assert.deepEqual(updated.videoOrders?.map(order => order.status), ['saved']);
+  assert.equal(updated.totalCostUsd, 0.25);
+  assert.equal(source.data.lastCostUsd, 0.25);
+  assert.equal(job.totalCostUsd, 0.25);
+  assert.equal(child.totalCostUsd, 0.25);
+  assert.equal(job.status, 'error');
 });
