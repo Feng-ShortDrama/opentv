@@ -1,7 +1,9 @@
+import { detectLocalVideoEngine, parseLocalVideoNotes, type LocalVideoEngine } from '../../shared/local-video-engine.ts';
 import { probeH3cWeights, readH3Output, resolveH3cExecutable } from './h3-cli.ts';
 import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './local-image.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
 import { BRAND } from '../../shared/brand.ts';
+import { comfySystemStats, localModelCount } from './local-probe.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
@@ -27,7 +29,12 @@ import {
   testTelaConnection,
   validateHttpEndpointUrl,
 } from './h3-tela.ts';
-import { matchingComfyMime, readComfyHistoryEntry } from './comfy-output.ts';
+import {
+  type ComfyHistoryOutputItem,
+  extractComfyOutputs,
+  matchingComfyMime,
+  readComfyHistoryEntry,
+} from './comfy-output.ts';
 import { buildLocalVideoModels } from './local-video-models.ts';
 export { buildH3NcnnArgs, computeH3NcnnDimensions, hasH3NcnnWeights, resolveH3NcnnConfig };
 export { DEFAULT_TELA_URL, isTelaEndpointUrl, pickTelaCheckpointId, validateHttpEndpointUrl };
@@ -38,7 +45,6 @@ import type { LocalH3DoctorReport, ModelDescriptor, ProviderConfig, ProviderTest
 import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
 
 export const DEFAULT_LOCAL_H3_URL = 'http://127.0.0.1:8188';
-export type LocalVideoEngine = 'freevideo' | 'comfyui' | 'sglang' | 'tela' | 'h3c' | 'h3-ncnn';
 
 export interface LocalMediaOutput {
   buffer: Buffer;
@@ -92,22 +98,6 @@ export function clearLocalH3DoctorCache(): void {
   doctorCache = null;
 }
 
-function parseNotesMap(notes?: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!notes) return out;
-  for (const part of notes.split(/[;\n]+/)) {
-    const trimmed = part.trim();
-    const eq = trimmed.indexOf('=');
-    if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim().toLowerCase();
-    const value = trimmed.slice(eq + 1).trim();
-    if (key && value) {
-      out[key] = value;
-    }
-  }
-  return out;
-}
-
 function cleanHttpBaseUrl(baseUrl?: string): string {
   const trimmed = (baseUrl || DEFAULT_LOCAL_H3_URL).trim().replace(/\/+$/, '');
   return trimmed || DEFAULT_LOCAL_H3_URL;
@@ -124,51 +114,14 @@ function withTimeout(signal: AbortSignal | undefined, timeoutMs: number): AbortS
   return signal ? AbortSignal.any([signal, t]) : t;
 }
 
-export function detectLocalVideoEngine(
-  provider: Pick<ProviderConfig, 'baseUrl' | 'notes'>,
-): LocalVideoEngine {
-  const notesMap = parseNotesMap(provider.notes);
-  const explicit = notesMap.engine?.toLowerCase();
-  if (
-    explicit === 'freevideo' ||
-    explicit === 'comfyui' ||
-    explicit === 'sglang' ||
-    explicit === 'tela' ||
-    explicit === 'h3c' ||
-    explicit === 'h3-ncnn'
-  ) {
-    return explicit;
-  }
-
-  const rawUrl = (provider.baseUrl || '').trim();
-  const lowerUrl = rawUrl.toLowerCase();
-  if (lowerUrl.startsWith('h3c://')) return 'h3c';
-  if (lowerUrl.startsWith('h3ncnn://')) return 'h3-ncnn';
-  if (isTelaEndpointUrl(rawUrl)) return 'tela';
-  if (
-    lowerUrl.includes(':30000') ||
-    lowerUrl.includes(':8000') ||
-    lowerUrl.endsWith('/v1') ||
-    lowerUrl.includes('/v1/')
-  ) {
-    return 'sglang';
-  }
-
-  const lowerNotes = (provider.notes || '').toLowerCase();
-  if (lowerNotes.includes('h3-ncnn') || lowerNotes.includes('h3ncnnbin=')) return 'h3-ncnn';
-  if (lowerNotes.includes('h3.c') || lowerNotes.includes('h3cbin=')) return 'h3c';
-  if (lowerNotes.includes('tela')) return 'tela';
-  if (lowerNotes.includes('sglang')) return 'sglang';
-  if (lowerNotes.includes('comfyui')) return 'comfyui';
-  return 'freevideo';
-}
+export { detectLocalVideoEngine, type LocalVideoEngine };
 
 export function listLocalVideoModels(provider: ProviderConfig): ModelDescriptor[] {
   return buildLocalVideoModels(provider, detectLocalVideoEngine(provider));
 }
 
 function resolveH3cPaths(baseUrl?: string, notes?: string): { bin: string; modelDir: string } {
-  const notesMap = parseNotesMap(notes);
+  const notesMap = parseLocalVideoNotes(notes);
   const exeName = process.platform === 'win32' ? 'h3.exe' : 'h3';
   const defaultInstallDir = path.join(os.homedir(), '.opentv', 'local-h3');
 
@@ -271,15 +224,11 @@ export async function testLocalVideoConnection(
           latencyMs: Date.now() - startedAt,
         };
       }
-      const json = (await res.json().catch(() => null)) as { data?: unknown[] } | null;
-      const remoteCount = Array.isArray(json?.data) ? json.data.length : undefined;
+      const remoteCount = await localModelCount(res);
       return {
         ok: true,
-        message:
-          remoteCount !== undefined
-            ? `Connected to SGLang local video server (${remoteCount} server models)`
-            : 'Connected to SGLang local video server',
-        modelCount: Math.max(modelCount, remoteCount ?? 0),
+        message: `Connected to SGLang local video server (${remoteCount} server models)`,
+        modelCount: Math.max(modelCount, remoteCount),
         latencyMs: Date.now() - startedAt,
       };
     }
@@ -297,12 +246,7 @@ export async function testLocalVideoConnection(
         latencyMs: Date.now() - startedAt,
       };
     }
-    const stats = (await res.json().catch(() => null)) as {
-      system?: { comfyui_version?: string };
-      devices?: Array<{ name?: string }>;
-    } | null;
-    const device = stats?.devices?.[0]?.name;
-    const ver = stats?.system?.comfyui_version;
+    const { version: ver, device } = await comfySystemStats(res);
     const meta = [ver ? `v${ver}` : null, device || null].filter(Boolean).join(' · ');
     return {
       ok: true,
@@ -585,38 +529,6 @@ async function buildComfyVideoWorkflow(opts: {
   return workflow;
 }
 
-interface ComfyHistoryOutputItem {
-  filename?: string;
-  subfolder?: string;
-  type?: string;
-  format?: string;
-}
-
-function extractComfyOutputs(
-  historyEntry: Record<string, unknown>,
-  preferImages = false,
-): ComfyHistoryOutputItem[] {
-  const outputsObj = historyEntry.outputs as Record<string, Record<string, unknown>> | undefined;
-  if (!outputsObj || typeof outputsObj !== 'object') return [];
-
-  const keys = preferImages
-    ? ['images', 'files', 'gifs', 'videos', 'video']
-    : ['videos', 'video', 'gifs', 'files', 'images'];
-
-  const found: ComfyHistoryOutputItem[] = [];
-  for (const nodeOut of Object.values(outputsObj)) {
-    if (!nodeOut || typeof nodeOut !== 'object') continue;
-    for (const k of keys) {
-      const list = nodeOut[k];
-      if (!Array.isArray(list)) continue;
-      for (const item of list) {
-        if (item && typeof item === 'object' && typeof (item as ComfyHistoryOutputItem).filename === 'string') { const candidate = item as ComfyHistoryOutputItem; const key = `${candidate.type || 'output'}\0${candidate.subfolder || ''}\0${candidate.filename}`; if (!found.some((existing) => `${existing.type || 'output'}\0${existing.subfolder || ''}\0${existing.filename}` === key)) found.push(candidate); }
-      }
-    }
-  }
-  return found;
-}
-
 async function runComfyPromptAndDownload(opts: {
   baseUrl: string;
   apiKey?: string;
@@ -691,10 +603,21 @@ async function runComfyPromptAndDownload(opts: {
     throw new Error(`Local generation timed out waiting for job ${promptId}`);
   }
 
+  // LoadVideo echoes the source and edit nodes emit intermediate MP4s.
+  // Try saved clips first, keeping the original order within each group.
+  let firstPreview: ComfyHistoryOutputItem | undefined;
+  if (!opts.preferImages) {
+    const clips = outputItems.filter(item => item.type !== 'input');
+    const previews = clips.filter(item => item.type === 'temp');
+    firstPreview = previews[0];
+    outputItems = [...clips.filter(item => item.type !== 'temp'), ...previews];
+  }
+
   const outputs: LocalMediaOutput[] = [];
   let formalDownloadFailure: Error | undefined, invalidFormalOutput: Error | undefined, tempDownloadFailure: Error | undefined;
   for (const item of outputItems) {
-    const filename = item.filename!, itemType = item.type || 'output', isPreview = itemType !== 'output';
+    if (item === firstPreview && outputs.length) break;
+    const filename = item.filename, itemType = item.type || 'output', isPreview = itemType !== 'output';
     const qs = new URLSearchParams({
       filename,
       subfolder: item.subfolder || '',

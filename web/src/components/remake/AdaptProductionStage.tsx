@@ -1,3 +1,4 @@
+import { formatProgress, progressKey } from '@/i18n/job-progress';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { InlineVideo } from '@/components/common/InlineVideo';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
@@ -19,7 +20,7 @@ import Wand2 from 'open-design-ui/icons/magic-line';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import type { AdaptWorkflowResult } from '@shared/remake-types';
-import type { AdaptProductionSettings, CanvasDocument, CanvasNode } from '@shared/types';
+import type { AdaptProductionSettings, CanvasDocument, CanvasNode, StoryEntity } from '@shared/types';
 import { audioModeLocked, configureProduction, editedPortraitRisk, readProduction, directVideoLocked, supportsDirectVideo } from '@shared/adapt-production';
 import { episodeLimitWarning, planShotTiming } from '@shared/adapt-timing';
 import { sanitizeUserErrorMessage } from '@shared/media-limit';
@@ -28,9 +29,11 @@ import { checkFrameChoice, frameReason, frameSnapshot, type FrameChoice, type Qu
 import { ProductionAccountError, productionScope } from './production-scope';
 import { remakeApi, remakeErrorMessage } from '../../api/remake';
 import { ElapsedTime, sourceClock } from './ElapsedTime';
-import { currentObservation, directVideoNotice, reviewNotice, revisionFromIssue, seekFilm, supportsRevision } from './film-review';
+import { currentObservation, directVideoNotice, hasRevisionFrame, reviewNotice, revisionFromIssue, seekFilm, shotPolicy, supportsRevision } from './film-review';
 import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
+import { isInputImageRejection } from '@shared/content-policy';
+import { inputImageNotice } from '../../i18n/content-policy';
 import { humanizeVideoDownloadErrorForAdaptation, isContentSafetyError } from '../../utils/errorDisplay';
 import { videoOrders } from '../../i18n/video-orders';
 import { ProductionSettings, useProductionModels } from './ProductionSettings';
@@ -52,11 +55,9 @@ interface AdaptProductionStageProps {
 
 const issueKind = { picture: '画面', motion: '动作', sound: '声音', story: '剧情' };
 const isNodeContentSafety = (text: string) => isContentSafetyError(text) || /safety|风控|违规/i.test(text);
-function needsRevision(node?: CanvasNode) {
-  return node?.data.status === 'error' && isNodeContentSafety(node.data.errorMessage || '');
-}
 export function humanizeNodeError(raw?: string): string {
   if (!raw) return '这一镜生成未成功，可直接点下方按钮重试。';
+  if (isInputImageRejection(raw)) return inputImageNotice[useAppStore.getState().locale];
   const downloadError = humanizeVideoDownloadErrorForAdaptation(raw);
   if (downloadError) return downloadError;
   const sanitized = sanitizeUserErrorMessage(raw, true);
@@ -132,6 +133,8 @@ export function AdaptProductionStage({
   };
 
   const [canvas, setCanvas] = useState<CanvasDocument | null>(null);
+  const [entities, setEntities] = useState<StoryEntity[]>();
+  const { imageBlocked, needsRevision } = shotPolicy(canvas, entities, isNodeContentSafety);
   const [runningMode, setRunningMode] = useState<'idle' | 'preview' | 'full' | 'retry' | 'stitch'>('idle');
   const [serverRunning, setServerRunning] = useState(false);
   const [batchId, setBatchId] = useState<string>();
@@ -169,6 +172,7 @@ export function AdaptProductionStage({
         api.getCanvas(workflow.projectId, workflow.canvasId),
         api.listJobs(workflow.projectId).catch(() => []),
       ]);
+      const project = next.consistencyLock?.locked ? (await api.getProject(workflow.projectId)).project : undefined;
       const activeJobs = jobs.filter(
         (j) =>
           j.projectId === workflow.projectId &&
@@ -179,17 +183,17 @@ export function AdaptProductionStage({
       if (mountedRef.current) {
         const starts = activeJobs.map(job => Date.parse(job.startedAt)).filter(Number.isFinite);
         setJobStarted(starts.length ? Math.min(...starts) : undefined);
+        setEntities(project?.entities);
         setCanvas(next);
         setServerRunning(hasActiveJob);
         setBatchId(activeJobs.find(j => j.kind === 'workflow')?.id);
         const nodeJobs = activeJobs.filter(j => j.kind === 'node' && j.nodeId);
-        const detail = nodeJobs.find(j =>
-          /^(视频已生成，正在(?:重新)?下载|会员权益服务暂时不可用，正在重试|正在核对上一段)/.test(j.message ?? '')) ??
-          nodeJobs.find(j => /^云端(?:排队|生成|处理)中（已等待/.test(j.message ?? ''));
+        const detail = nodeJobs.find(j => ['downloadVideo', 'retryVideo', 'retryImage', 'checkFrame'].includes(progressKey(j.message) ?? '')) ??
+          nodeJobs.find(j => progressKey(j.message)?.startsWith('cloud'));
         const progressNode = detail && next.nodes.find(n => n.id === detail.nodeId);
-        setNodeProgress(progressNode ? progressNode.data.label + ' · ' + detail?.message : undefined);
-        const reviewingFilm = activeJobs.some(j => /正在(?:审片|核对成片|回看成片)/.test(j.message ?? ''));
-        const reviewingFrames = activeJobs.some(j => j.kind === 'workflow' && j.message?.startsWith('正在核对相邻首帧'));
+        setNodeProgress(progressNode ? progressNode.data.label + ' · ' + formatProgress(detail?.message ?? '', useAppStore.getState().locale) : undefined);
+        const reviewingFilm = activeJobs.some(j => ['film', 'reviewRetake'].includes(progressKey(j.message) ?? '') || /正在(?:审片|核对成片|回看成片)/.test(j.message ?? ''));
+        const reviewingFrames = activeJobs.some(j => j.kind === 'workflow' && progressKey(j.message) === 'frames');
         setReviewing(reviewingFilm ? 'film' : reviewingFrames ? 'frames' : undefined);
       }
       return { canvas: next, hasActiveJob };
@@ -247,7 +251,9 @@ export function AdaptProductionStage({
       const result = await api.recoverVideoOrder(workflow.projectId, orderId);
       await refreshCanvas();
       if (result.status === 'failed') {
-        if (mountedRef.current) setStageError('云端确认原订单未完成，可重新拍摄这一镜。');
+        if (mountedRef.current) setStageError(result.code === 'input_image_rejected'
+          ? inputImageNotice[useAppStore.getState().locale]
+          : '云端确认原订单未完成，可重新拍摄这一镜。');
         return;
       }
       if (result.status !== 'saved') {
@@ -311,13 +317,10 @@ export function AdaptProductionStage({
   const canRevise = (num: number) => {
     const card = shotCards[num - 1];
     const script = nodeMap.get('adapt-script')?.data.scriptShots?.find(s => s.index === num && s.videoNodeId === card?.vidNode?.id);
-    const frame = card?.imgNode?.data;
-    const image = frame?.outputAssets?.[0];
-    const hasFrame = script?.imageNodeId === card?.imgNode?.id && frame?.status === 'completed' &&
-      !frame.stale && image?.kind === 'image' && !image.sourceProjectId;
+    if (card?.vidNode && imageBlocked(card.vidNode)) return false;
     return Boolean(analysisId && workflow.runId && canvas && card && !card.held && !card.redrawn &&
       script && (script.dialogue ?? '').trim() === card.shot.dialogue.trim() &&
-      supportsRevision(num, direct, card.vidNode?.data, canvas.edges, hasFrame));
+      supportsRevision(num, direct, card.vidNode?.data, canvas.edges, hasRevisionFrame(script, card.imgNode)));
   };
   const failedPrep = prepNodes.find(n => n.data.status === 'error');
   const pendingCheck = shotCards.find(c => c.held || c.redrawn);
@@ -544,7 +547,7 @@ export function AdaptProductionStage({
   const handleRetryAllFailed = async () => {
     if (busy) return;
     if (blockedShot) return showBlockedShot();
-    const failedIds = stats.failedNodes.map((n) => n.id);
+    const failedIds = stats.failedNodes.filter(n => !imageBlocked(n)).map((n) => n.id);
     if (failedIds.length === 0) return;
     await runBatch('retry', failedIds);
   };
@@ -987,17 +990,15 @@ export function AdaptProductionStage({
                 切换为文生视频
               </Button>
             )}
-            {failedPrep && (
+            {failedPrep && !imageBlocked(failedPrep) && (
               <Button type="button" variant="secondary" size="sm"
                 data-testid="adapt-retry-prep" onClick={() => void handleRunSingleNode(failedPrep.id)}>
                 只重试这张
               </Button>
             )}
             <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              icon={<RefreshCw size={12} aria-hidden="true" />}
+              type="button" variant="secondary" size="sm" icon={<RefreshCw size={12} aria-hidden="true" />}
+              disabled={!blockedShot && stats.failedNodes.every(node => imageBlocked(node))}
               onClick={handleRetryAllFailed}
             >
               {blockedShot ? '查看第 ' + blockedShot.num + ' 镜' : '一键重试失败项'}
@@ -1315,11 +1316,9 @@ export function AdaptProductionStage({
                     ) : errNode ? (
                       <>
                         <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
+                          type="button" variant="ghost" size="sm"
                           icon={<RefreshCw size={12} aria-hidden="true" />}
-                          disabled={busy}
+                          disabled={busy || imageBlocked(errNode)}
                           onClick={() => {
                             if (imgNode && errNode.id === imgNode.id) {
                               const ids = [
@@ -1341,7 +1340,7 @@ export function AdaptProductionStage({
                             variant="ghost"
                             size="sm"
                             icon={<VideoGenerate size={13} aria-hidden="true" />}
-                            disabled={busy}
+                            disabled={busy || imageBlocked(errNode)}
                             onClick={() =>
                               void handleRunSingleNode(errNode.id, { model: fallbackVideoModel })
                             }

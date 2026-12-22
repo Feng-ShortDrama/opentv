@@ -103,7 +103,12 @@ export interface ToolCallFinished {
   ctx?: RequestTrackingContext;
 }
 
+export type GenerationStage = 'prepare' | 'queue' | 'submit' | 'generate' | 'save';
+
 export interface GenerationFinished {
+  failureStage?: GenerationStage | 'read' | 'upload' | 'quote' | 'poll' | 'download';
+  videoFrames?: { first: boolean; last: boolean };
+  upstreamErrorCode?: string;
   scultaStage?: 'build' | 'render' | 'save';
   localEngine?: import('./providers/local-video.ts').LocalVideoEngine;
   generationId: string;
@@ -168,7 +173,7 @@ export function resolveProjectCreateTracking(body: {
 }
 
 export interface WorkflowRunFinished {
-  failureStage?: 'preflight' | 'workflow' | 'prepare' | 'queue' | 'submit' | 'generate' | 'save';
+  failureStage?: 'preflight' | 'workflow' | GenerationStage;
   failedNodeType?: string;
   failedGenerationId?: string;
   workId?: string;

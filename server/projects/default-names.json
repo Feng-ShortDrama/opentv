@@ -1,0 +1,30 @@
+{
+  "en-US": {
+    "director": "AI Director",
+    "copy": "Copy",
+    "project": "Untitled Project",
+    "imported": "Imported Project",
+    "template": "Template Canvas"
+  },
+  "zh-CN": {
+    "director": "AI 导演台",
+    "copy": "副本",
+    "project": "未命名创作项目",
+    "imported": "导入的项目",
+    "template": "模板画布"
+  },
+  "ja-JP": {
+    "director": "AI監督",
+    "copy": "コピー",
+    "project": "無題のプロジェクト",
+    "imported": "インポートしたプロジェクト",
+    "template": "テンプレートキャンバス"
+  },
+  "ko-KR": {
+    "director": "AI 감독",
+    "copy": "복사본",
+    "project": "제목 없는 프로젝트",
+    "imported": "가져온 프로젝트",
+    "template": "템플릿 캔버스"
+  }
+}

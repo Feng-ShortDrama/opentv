@@ -231,34 +231,45 @@ test('an unreadable local account cannot give its draft to a signed-out user', a
   gate.resolve();
 });
 
-for (const [locale, expected] of [['en-US', 'Canvas 1'], ['zh-CN', '画布 1']] as const) {
-  test(`a new home project's first canvas keeps its ${locale} name after reopening`, async t => {
+for (const [locale, prefix, otherPrefix] of [['en-US', 'Canvas', '画布'], ['zh-CN', '画布', 'Canvas']] as const) {
+  test(`home and the add-canvas button persist ${locale} names and skip occupied numbers`, async t => {
     const fixture = await localStartup(t);
     if (!fixture) return;
     const { server, browser, gate } = fixture;
+    await server.providers.updateUserSettings({ locale });
     gate.resolve();
     const { url } = await server.listen(0, '127.0.0.1');
     const page = await browser.newPage();
     await page.setRequestInterception(true);
     page.on('request', req => new URL(req.url()).origin === url ? req.continue() : req.abort());
-    await page.evaluateOnNewDocument(language => localStorage.setItem('opentv.locale', language), locale);
+    const post = (path: string) => page.waitForResponse(res => res.url() === url + path && res.request().method() === 'POST');
+    const shows = (name: string) => page.waitForFunction(
+      expected => document.querySelector('.otv-current-canvas')?.textContent?.trim() === expected, {}, name);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
-    const created = page.waitForResponse(res => res.url() === url + '/api/projects' && res.request().method() === 'POST');
+    const created = post('/api/projects');
     await page.locator('[data-testid="new-canvas-card"]').click();
     const { project, canvas } = await (await created).json();
-    const label = '.otv-current-canvas';
-    const visibleName = async () => {
-      const el = await page.waitForSelector(label, { visible: true });
-      return el!.evaluate(node => node.textContent?.trim());
-    };
-    assert.equal(await visibleName(), expected);
-    assert.equal(canvas.name, expected);
-    assert.equal((await server.store.getCanvas(project.id, canvas.id)).name, expected);
+    assert.equal(canvas.name, prefix + ' 1');
+    await shows(canvas.name);
     await page.reload({ waitUntil: 'domcontentloaded' });
-    assert.equal(await visibleName(), expected);
+    await shows(canvas.name);
+
+    async function add(expected: string) {
+      const result = post(`/api/projects/${project.id}/canvases`);
+      await page.locator('[data-testid="add-canvas-btn"]').click();
+      const { canvas: added } = await (await result).json();
+      assert.equal(added.name, expected);
+      await shows(expected);
+      return added;
+    }
+    const second = await add(prefix + ' 2');
     await server.store.updateCanvas(project.id, canvas.id, { name: 'Storyboard' });
+    await server.store.updateCanvas(project.id, second.id, { name: otherPrefix + ' 3' });
     await page.reload({ waitUntil: 'domcontentloaded' });
-    assert.equal(await visibleName(), 'Storyboard');
+    await shows(otherPrefix + ' 3');
+    await add(prefix + ' 4');
+    assert.deepEqual((await server.store.getProject(project.id)).canvases.map(ref => ref.name),
+      ['Storyboard', otherPrefix + ' 3', prefix + ' 4']);
   });
 }
 
@@ -297,7 +308,17 @@ test('quick account resolution never flashes a read-only message for an implicit
   });
   const page = await browser.newPage();
   await page.setRequestInterception(true);
-  page.on('request', req => new URL(req.url()).origin === url ? req.continue() : req.abort());
+  const workspace = Promise.withResolvers<void>();
+  let requested = false;
+  page.on('request', async req => {
+    const { origin, pathname } = new URL(req.url());
+    if (origin !== url) return req.abort();
+    if (pathname.startsWith('/assets/WorkspaceLayout-') && pathname.endsWith('.js')) {
+      requested = true;
+      await workspace.promise;
+    }
+    return req.continue();
+  });
   await page.evaluateOnNewDocument(() => {
     // Keep the 300 ms notice clock independent of lazy chunk loading and the PAC round trip.
     const schedule = window.setTimeout.bind(window);
@@ -317,7 +338,13 @@ test('quick account resolution never flashes a read-only message for an implicit
       if (document.querySelector('[data-testid="canvas-draft-checking"]')) document.body.dataset.flashed = 'yes';
     }).observe(document, { childList: true, subtree: true });
   });
-  await page.goto(url + '/?projectId=' + project.id + '&canvasId=' + canvas.id, { waitUntil: 'domcontentloaded' });
+  try {
+    await page.goto(url + '/?projectId=' + project.id + '&canvasId=' + canvas.id, { waitUntil: 'domcontentloaded' });
+    await t.waitFor(() => assert.ok(requested), { timeout: 15_000 });
+    assert.equal(await page.evaluate(() => Reflect.get(window, 'noticeTimers').size), 0);
+  } finally {
+    workspace.resolve();
+  }
   await page.waitForSelector('.otv-workspace[inert]');
   await page.waitForFunction(() => Reflect.get(window, 'noticeTimers').size > 0);
   gate.resolve();

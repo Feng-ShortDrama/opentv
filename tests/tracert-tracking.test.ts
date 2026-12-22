@@ -1,3 +1,4 @@
+import './helpers/source-tracking.ts';
 import { assertMcpTracking } from './helpers/mcp-tracking.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -2856,14 +2857,14 @@ exec sleep 30`);
       normalizeFeedbackReasons(['off_target', '不合预期', 'too_slow', 'off_target', 'free text']),
       ['off_target', 'too_slow'],
     );
-
-    // Structured error classification splits 402/403/401 accurately
     assert.equal(classifyTrackingError({ billing: { code: 'insufficient_balance' } }), 'insufficient_balance');
     assert.equal(classifyTrackingError({ status: 402 }), 'insufficient_balance');
     assert.equal(classifyTrackingError({ billing: { code: 'tier_limit_exceeded' } }), 'tier_limit_exceeded');
     assert.equal(classifyTrackingError({ status: 403 }), 'tier_limit_exceeded');
     assert.equal(classifyTrackingError({ authExpired: true }), 'auth_expired');
     assert.equal(classifyTrackingError({ status: 401 }), 'auth_expired');
+    assert.equal(classifyTrackingError({ code: 'input_image_rejected' }), 'content_policy');
+    assert.equal(classifyTrackingError(new Error('InputImageSensitiveContentDetected.PrivacyInformation')), 'content_policy');
   });
 
   it('tracks single-emitter executor generations (single + batch zero double-count), external MCP business events, and turn feedback', async (t) => {
@@ -3193,7 +3194,6 @@ exec sleep 30`);
         ),
       );
 
-      // 9. Video reuse fast-path and NodeValidationError exits must not advance attempt_no before the next real generation
       collector.reset();
       const reuseProject = await handle.store.createProject({
         name: 'Video Reuse Attempt Test',

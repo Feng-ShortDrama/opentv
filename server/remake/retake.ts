@@ -99,7 +99,7 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
   };
   const dir = await mkdtemp(path.join(tmpdir(), 'opentv-retake-'));
   try {
-    report('正在补拍第 ' + shotNumber + ' 段，原片仍保留…');
+    report(`progress.retake:${shotNumber}`);
     await check();
     const trace = new GenerationTrace(opts.tracker, {
       workId: project.id,
@@ -146,7 +146,7 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
     }
     if (!probe.hasVideo || !probe.hasAudio || !probe.durationSec ||
         Math.abs(probe.durationSec - clip.durationSec) > 0.25) return keep('kept');
-    report('正在审片，核对补拍前后衔接…');
+    report('progress.reviewRetake');
     const finishExport = opts.tracker?.startExport({
       workId: project.id, exportKind: 'video_stitch', caller: opts.tracking?.caller, ctx: opts.tracking?.ctx,
     });

@@ -92,8 +92,8 @@ import {
   detectClientPlatform,
   normalizeWheelDeltas,
 } from '@/utils/canvasInput';
+import { workflowTargets } from '@/store/workflowTargets';
 import {
-  isWorkflowSource,
   validateCanvasNodeMediaHealth,
   validateCanvasWorkflowInputs,
 } from '@shared/node-validation';
@@ -247,6 +247,7 @@ const CanvasInner: React.FC = () => {
   const modelWarnings = useAppStore((s) => s.modelWarnings);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const activeEntities = useAppStore((s) => s.getActiveProject()?.entities);
+  const projectTags = useAppStore((s) => s.getActiveProject()?.tags);
   const canvasMediaHealth = useAppStore((s) =>
     activeProjectId && activeCanvasId
       ? s.canvasMediaHealth[`${activeProjectId}:${activeCanvasId}`]
@@ -581,16 +582,13 @@ const CanvasInner: React.FC = () => {
 
   const workflowDisabledReasonFor = useCallback(
     (targetIds?: string[]): string | undefined => {
-      const nodes = canvas?.nodes ?? [];
-      const targets = targetIds?.length
-        ? nodes.filter((n) => targetIds.includes(n.id))
-        : nodes;
+      if (!canvas) return undefined;
+      const { targets, plannedNodeIds } = workflowTargets(canvas, targetIds, projectTags);
       for (const target of targets) {
-        if (canvas && isWorkflowSource(canvas, target)) continue;
-        const availability = evaluateNodeAvailability(target);
+        const availability = evaluateNodeAvailability(target, plannedNodeIds);
         if (!availability.ready) return `${target.data.label || target.id} · ${availability.reason}`;
       }
-      if (canvas && canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0 && targets.length > 0) {
+      if (canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0 && targets.length > 0) {
         const wfIssue = validateCanvasWorkflowInputs(
           canvas,
           targetIds,
@@ -603,7 +601,7 @@ const CanvasInner: React.FC = () => {
       }
       return undefined;
     },
-    [evaluateNodeAvailability, canvas, canvasMediaHealth, locale, activeEntities, models],
+    [evaluateNodeAvailability, canvas, canvasMediaHealth, locale, activeEntities, models, projectTags],
   );
   const selectedRunDisabledReason = useMemo(
     () => workflowDisabledReasonFor(selectedNodeIds),

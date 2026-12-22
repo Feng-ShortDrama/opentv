@@ -36,12 +36,14 @@
     "local-first"
   ],
   "private": true,
+  "files": ["cli", "mcp", "server", "shared", "scripts", "web/dist", "examples", "dist/skills", "dist/community-skills.json", "NOTICE"],
   "type": "module",
   "engines": {
     "node": ">=22.19.0",
     "npm": ">=11.10.0"
   },
   "scripts": {
+    "prepack": "node --experimental-strip-types scripts/skill-distribution.ts && npm pack --ignore-scripts --dry-run --json | node --experimental-strip-types scripts/skill-distribution.ts --check-npm",
     "postinstall": "node --experimental-strip-types -e \"if (!process.env.CI && process.env.OPENTV_SKIP_YTDLP_DOWNLOAD !== '1') import('./server/remake/resolver.ts').then(m => m.resolver.ensure()).catch(() => console.warn('OpenTV will retry video link setup on first use.'))\"",
     "dev": "concurrently -n server,web -c cyan,magenta \"node --experimental-strip-types server/index.ts --dev\" \"vite --config web/vite.config.ts\"",
     "dev:server": "node --experimental-strip-types server/index.ts --dev",

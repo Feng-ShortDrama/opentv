@@ -1,3 +1,5 @@
+import { stageSculta } from './sculta.mjs';
+import { stageSkills } from '../../scripts/skill-distribution.ts';
 import { stageMacLocalizations } from './mac-localizations.mjs';
 import { resourceDeliveryOrigin } from '@powerformer/prism-client/contract';
 import { testEndpointDefine } from '../../shared/test-endpoints.ts';
@@ -183,6 +185,7 @@ function startupFiles(graph, dir, entries) {
   }
   return [...files].map(file => file.slice(dir.length + 1));
 }
+await stageSkills('.stage');
 await writeFile('.stage/startup-files.json', JSON.stringify(startupFiles(metafile, '.stage', ['server/index.mjs'])));
 // The bootstrap dynamically imports main, which loads update tracking on stable builds.
 const mainEntries = Object.entries(mainBuild.metafile.outputs)
@@ -221,7 +224,7 @@ await chmod(target, 0o755);
 
 await stageMacLocalizations();
 if (process.platform === 'win32') buildWindowsTools('.stage');
-await writeFile('.stage/THIRD_PARTY_LICENSES', generateLicenses(process.cwd()));
+await writeFile('.stage/THIRD_PARTY_LICENSES', generateLicenses(process.cwd()) + await stageSculta('.stage'));
 
 const ids = await collectSymbols(['dist', '.stage', '../web/dist'], 'symbols');
 await writeFile('dist/debug-ids.json', JSON.stringify(ids));

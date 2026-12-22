@@ -1,16 +1,16 @@
+import { unchangedRejectedImage } from '../../../../shared/rejected-image.ts';
+import { inputImageNotice } from '../../i18n/content-policy.ts';
+import type { Locale } from '../../i18n/locale.ts';
 import { videoUpscaleProtocol } from '../../../../shared/video-upscale.ts';
 import { compatibleBlockReason, resolveProviderDisplayName } from '../../i18n/provider-failures.ts';
-import { runwayDuration } from '../../../../shared/media-model.ts';
+import { isCanvasVideoEdit } from '../../../../shared/run-review.ts';
 import {
-  accountModality,
-  accountVideoMode,
-  missingAccountRequirement,
-  requiresSpecializedModel,
+  accountModality, accountVideoMode, missingAccountRequirement, requiresSpecializedModel,
 } from '../../../../shared/account-models.ts';
 import { compatibleCanvasBlock } from './compatibleModelAdvice.ts';
 import type { ModelAlternative } from '../../../../shared/model-alternatives.ts';
 import type { CompatibleFailure } from '../../../../shared/compatible-failure.ts';
-import { compatibleVideoModel } from '../../../../shared/media-model.ts';
+import { compatibleVideoModel, runwayDuration } from '../../../../shared/media-model.ts';
 import {
   compatibleMediaFallback, compatibleVideoResolution,
   isArkMediaModel, isArkProvider, KEY_REQUIRED_PRESETS, requiresCompatibleKey,
@@ -32,17 +32,11 @@ import {
   connectedImageAssets,
   normalizeAudioMode,
   normalizeImageMode,
-  isCompatibleVideoEdit, normalizeVideoMode, resolveCanvasVideoMode,
+  normalizeVideoMode, resolveCanvasVideoMode,
 } from '../../../../shared/node-validation.ts';
 import type {
-  AccountStatus,
-  CanvasDocument,
-  CanvasNode,
-  LocalAgentInfo,
-  ModelCatalogWarning,
-  ModelDescriptor,
-  ModelModality,
-  ProviderConfig, StoryEntity,
+  AccountStatus, CanvasDocument, CanvasNode, LocalAgentInfo, ModelCatalogWarning,
+  ModelDescriptor, ModelModality, ProviderConfig, StoryEntity,
 } from '../../../../shared/types.ts';
 import type { ExpectedVideoSpecs, VideoSpec } from '../../../../shared/workflow-scope.ts';
 
@@ -50,6 +44,7 @@ export type CatalogLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type CatalogAvailabilityState = 'loading' | 'error' | 'ready';
 
 export type NodeModelUnavailableKind =
+  | 'input_image_rejected'
   | 'catalog_pending'
   | 'missing_account_modality'
   | 'missing_account_specialized'
@@ -985,6 +980,7 @@ export function evaluateCanvasNodeAvailability(params: Omit<EvaluateNodeModelAva
   'nodeModality' | 'modelId' | 'currentModel' | 'mappedOpenDesignModel'> & {
   preferredVideoModelId?: string;
   forExecution?: boolean;
+  locale?: Locale;
 }): NodeModelAvailability {
   const { node, models, textModels, selectedTextModelId, providers, accountStatus } = params;
   const nodeModality = getModalityForNode(node.type);
@@ -1018,8 +1014,12 @@ export function evaluateCanvasNodeAvailability(params: Omit<EvaluateNodeModelAva
     textModels,
     selectedTextModelId,
   });
+  if (params.forExecution && unchangedRejectedImage(params.canvas, node, params.entities, params.plannedNodeIds)) {
+    return { ready: false, catalogState: result.catalogState, kind: 'input_image_rejected',
+      reason: inputImageNotice[params.locale ?? 'en-US'] };
+  }
   if (params.forExecution && result.ready && node.type === 'video' && !videoUpscaleProtocol(node.data.model) &&
-      !isCompatibleVideoEdit(node.data, compatibleVideoModel(models, node.data.model, node.data.providerId))) {
+      !isCanvasVideoEdit(params.canvas, node, compatibleVideoModel(models, node.data.model, node.data.providerId), params.plannedNodeIds)) {
     let model = mappedOpenDesignModel ?? currentModel;
     if (!modelId?.trim() && (nodeUsesOpenDesignAccount(node, accountStatus, providers) ||
         node.data.providerId === 'opendesign-account')) {

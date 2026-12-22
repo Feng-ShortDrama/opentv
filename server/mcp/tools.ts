@@ -1,4 +1,4 @@
-import { diagnosticMessage, mutationMessage, publicSnapshot, toolFailure } from './tool-failure.ts';
+import { diagnosticMessage, mutationMessage, publicSnapshot, rejectedInputImage, toolFailure } from './tool-failure.ts';
 import type { McpRetryAction } from '../tracking-inputs.ts';
 import { isOpenDesignVideoTake } from '../../shared/video-take.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -14,7 +14,7 @@ import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import { rankAgentModels } from '../agents/model-catalog.ts';
 import { canvasWrites, type TurnGuard } from '../agents/turn-guard.ts';
 import { healthVersion } from '../diagnostics.ts';
-import { REPO_ROOT } from '../paths.ts';
+import { REPO_ROOT, skillResourcesRoot } from '../paths.ts';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { z } from 'zod';
@@ -229,10 +229,10 @@ export function createDefaultMcpDeps(options: {
   tracker?: OpenTvTracker;
   transport?: 'http' | 'stdio';
 } = {}): McpDeps {
-  const projectStore = new ProjectStore(options.projectsRoot);
   const providers = options.configPath
     ? new ProviderService(options.configPath)
     : getProviderService();
+  const projectStore = new ProjectStore(options.projectsRoot, { settingsLocale: async () => (await providers.getUserSettings()).locale });
   const executor = new WorkflowExecutor(
     projectStore,
     createWorkflowProviderAdapter(providers),
@@ -366,7 +366,7 @@ export function resolveDefaultDimensions(aspectRatio: AspectRatio | undefined): 
 }
 
 async function readSkillMarkdown(skillSlug: string): Promise<string> {
-  const skillPath = path.join(REPO_ROOT, 'skills', skillSlug, 'SKILL.md');
+  const skillPath = path.join(skillResourcesRoot(), 'skills', skillSlug, 'SKILL.md');
   if (!existsSync(skillPath)) {
     throw new Error(`Skill file not found: ${skillPath}`);
   }
@@ -414,7 +414,7 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
     mimeType: 'text/markdown',
     read: async () => {
       // MCP clients cannot follow relative filesystem links inside SKILL.md.
-      const sop = loadCreativeSopBundle(path.join(REPO_ROOT, 'skills', 'opentv-drama-adaptation'));
+      const sop = loadCreativeSopBundle();
       const introduction = await readSkillMarkdown('opentv-drama-adaptation');
       return [introduction, sop.breakdownSop, sop.screenwritingSop, sop.directorSop].filter(Boolean).join('\n\n');
     },
@@ -3605,7 +3605,7 @@ export async function readMcpResourceByUri(
     const matched = allSkills.find((s) => s.resourceSlug === slug || s.id === slug);
     if (matched) {
       if (!matched.enabled) return null;
-      const { bytes } = await store.readSkillFileBytes(matched.id, 'SKILL.md');
+      const bytes = await store.readActiveGuide(matched);
       return {
         uri: matched.resourceUri,
         mimeType: 'text/markdown',
@@ -3745,7 +3745,7 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
     // A failed response cannot prove a write or paid submission did not occur.
     const retryAction: McpRetryAction = deps.signal?.aborted || error instanceof CancelledNodeRun ? 'cancelled'
       : error instanceof CanvasRevisionConflictError ? 'refresh_canvas'
-      : error instanceof z.ZodError ? 'fix_input'
+      : error instanceof z.ZodError || rejectedInputImage(error) ? 'fix_input'
       : attempts === 0 && error instanceof Error && 'code' in error && error.code === 'EBUSY' ? 'retry_later'
       : 'check_state';
     const retry = mutation ? { retryable: retryAction === 'retry_later', retryAction } : {};

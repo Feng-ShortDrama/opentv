@@ -1,3 +1,5 @@
+import canvasPrefixes from '../../../shared/canvas-prefixes.json' with { type: 'json' };
+
 export const locales = ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'] as const;
 export type Locale = typeof locales[number];
 export type LanguagePreference = Locale | 'system';
@@ -16,13 +18,10 @@ export function systemLocale(): Locale {
   return 'en-US';
 }
 
-// Persist the workspace-language default at creation, not when rendering existing titles.
-export const firstCanvasName: Record<Locale, string> = {
-  'zh-CN': '画布 1',
-  'en-US': 'Canvas 1',
-  'ja-JP': 'キャンバス 1',
-  'ko-KR': '캔버스 1',
-};
+// Persist the workspace's first title at creation, never when rendering stored names.
+export function homeCanvasNames(locale: Locale) {
+  return { locale, initialCanvasName: `${canvasPrefixes[locale]} 1` };
+}
 
 export const languageNames: Record<Locale, string> = {
   'zh-CN': '简体中文',
