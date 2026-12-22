@@ -1,11 +1,13 @@
 import { localVideoJobMessage } from '../i18n/local-video-job.ts';
-import { localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
+import { byok } from '../i18n/byok.ts';
+import { failureGuide, localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
 import { localImageMessage } from '../i18n/local-image.ts';
 import { extractRequiredCredits, localH3WeightMessage, requiredCreditsLabel } from '../../../shared/media-limit.ts';
+import { scultaSetup } from '../i18n/sculta-setup.ts';
 import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
-import { contentPolicyCategory } from '../../../shared/content-policy.ts';
-import { outputPolicyNotice } from '../i18n/content-policy.ts';
+import { contentPolicyCategory, isInputImageRejection } from '../../../shared/content-policy.ts';
+import { inputImageNotice, outputPolicyNotice } from '../i18n/content-policy.ts';
 import type { Locale } from '../i18n/locale.ts';
 import {
   isOpenDesignVideoDownloadAuthExpiredMessage,
@@ -31,6 +33,7 @@ export function registerTemplateMediaMessage(fn: TemplateMediaMessage) {
 }
 
 export type UserErrorCode =
+  | 'input_image_rejected'
   | 'insufficient_balance'
   | 'tier_limit_exceeded'
   | 'auth_expired'
@@ -38,6 +41,7 @@ export type UserErrorCode =
   | 'video_concurrency_limit_exceeded';
 
 export interface FormatUserErrorOptions {
+  batchWarning?: boolean;
   errorCode?: UserErrorCode;
   context?: 'node' | 'agent' | 'toast' | 'general';
 }
@@ -75,6 +79,7 @@ function hasAuthExpired(input: unknown): boolean {
 }
 
 function detectByokProvider(raw: string): string | undefined {
+  if (/^OpenDesign\b/i.test(raw)) return;
   if (/atlas\s*cloud|atlascloud/i.test(raw)) return 'AtlasCloud';
   if (/wavespeed/i.test(raw)) return 'WaveSpeed';
   if (/volcengine|\bark\b/i.test(raw)) return 'Volcengine Ark';
@@ -190,7 +195,14 @@ export function isContentSafetyError(raw: string): boolean {
   return displayPolicy(raw) !== undefined;
 }
 
-export function scultaOutputError(input: unknown, t: Pick<TranslationDict, 'invalidScultaOutput' | 'emptyScultaOutput'>) {
+export function scultaSetupIssue(input: unknown) {
+  return /Sculta setup \[(files|blocked|version|runtime|storage)\]/.exec(extractRawMessage(input))?.[1] as
+    Exclude<keyof TranslationDict['scultaSetup'], 'ready'> | undefined;
+}
+
+export function scultaOutputError(input: unknown, t: Pick<TranslationDict, 'invalidScultaOutput' | 'emptyScultaOutput' | 'scultaSetup'>) {
+  const issue = scultaSetupIssue(input);
+  if (issue) return t.scultaSetup[issue];
   const match = /Sculta produced an (invalid|empty) (PNG|GLB|SVG) file/.exec(extractRawMessage(input));
   if (!match) return undefined;
   return match[1] === 'empty' ? t.emptyScultaOutput(match[2]) : t.invalidScultaOutput(match[2]);
@@ -203,6 +215,9 @@ export function formatUserError(
 ): string {
   const isZh = locale === 'zh-CN';
   const raw = localizeWorkflowSummary(extractRawMessage(input), locale);
+  if (opts?.errorCode === 'input_image_rejected' || isInputImageRejection(raw)) return inputImageNotice[locale];
+  const issue = scultaSetupIssue(raw);
+  if (issue) return scultaSetup[locale][issue];
   const weights = localImageMessage(raw, locale) ?? localH3WeightMessage(raw, isZh);
   if (weights) return weights;
   const context = opts?.context ?? 'general';
@@ -238,7 +253,6 @@ export function formatUserError(
   }
 
   const byokProvider = detectByokProvider(raw);
-
   // 0. Provider configuration / connection test requirements (before generic BYOK / HTTP rules)
   if (/api\s*key\s+is\s+(required|missing|not\s+configured)/i.test(raw)) {
     if (byokProvider) {
@@ -268,6 +282,7 @@ export function formatUserError(
   }
 
   // 1. Billing / Credits / Quota (402)
+  if (byokProvider && /insufficient[_\s]*quota/i.test(raw)) return byok[locale].balance;
   if (/\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i.test(raw)) {
     if (byokProvider) {
       return isZh
@@ -281,15 +296,6 @@ export function formatUserError(
   if (/tier[_\s]*limit[_\s]*exceeded|plan[_\s]*required|not[_\s]*entitled/i.test(raw)) {
     return formatByErrorCode('tier_limit_exceeded', raw, isZh);
   }
-  if (
-    !byokProvider &&
-    (/link_forbidden/i.test(raw) || (/opendesign/i.test(raw) && /\bHTTP\s*403\b/i.test(raw)))
-  ) {
-    return isZh
-      ? '当前账号暂无权限执行此操作，请刷新账号状态或稍后重试'
-      : 'Your account does not have permission for this action. Refresh your account status or try again.';
-  }
-
   // 3. Auth / Not signed in / Session Expired (401)
   if (/opendesign\s+account\s+is\s+not\s+signed\s+in/i.test(raw)) {
     return isZh
@@ -348,6 +354,7 @@ export function formatUserError(
 
   // 8. Timeout
   if (/timed\s*out|timeout\b|AbortError/i.test(raw)) {
+    if (opts?.batchWarning) return failureGuide[locale].timeout;
     return isZh
       ? '生成超时，请点击重试（未生成结果不会扣费）'
       : 'Generation timed out. Please try again (incomplete runs are not charged).';
@@ -411,6 +418,15 @@ export function formatUserError(
       : 'Content review failed. Edit the prompt or replace the reference image.';
   }
 
+  if (
+    !byokProvider &&
+    (/link_forbidden/i.test(raw) || (/opendesign/i.test(raw) && /\bHTTP\s*403\b/i.test(raw)))
+  ) {
+    return isZh
+      ? '当前账号暂无权限执行此操作，请刷新账号状态或稍后重试'
+      : 'Your account does not have permission for this action. Refresh your account status or try again.';
+  }
+
   // 15. Connector / Vela / OpenDesign Upload & Download
   if (/vela[\s-]*cli/i.test(raw) && /not\s+(found|installed)|ENOENT|missing/i.test(raw)) {
     return isZh
@@ -446,7 +462,9 @@ export function formatUserError(
 
   // 17. BYOK Provider Errors
   if (byokProvider) {
-    if (/\bHTTP\s*(401|403)\b|invalid\s*(api\s*)?key|unauthorized|authentication/i.test(raw)) {
+    if (/model[_ ]not[_ ]found|model.{0,100}does not exist|unknown model/i.test(raw)) return byok[locale].missing;
+    if (/\bHTTP\s*403\b/i.test(raw)) return byok[locale].denied;
+    if (/\bHTTP\s*401\b|invalid\s*(api\s*)?key|unauthorized|authentication/i.test(raw)) {
       return isZh
         ? `${byokProvider} API Key 无效或无权限，请在「设置 → 模型服务」核对`
         : `Invalid or unauthorized ${byokProvider} API key. Check Settings → Model Providers.`;

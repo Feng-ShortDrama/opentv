@@ -1,4 +1,4 @@
-import { diagnosticMessage, mutationMessage, publicSnapshot, toolFailure } from './tool-failure.ts';
+import { diagnosticMessage, mutationMessage, publicSnapshot, rejectedInputImage, toolFailure } from './tool-failure.ts';
 import type { McpRetryAction } from '../tracking-inputs.ts';
 import { isOpenDesignVideoTake } from '../../shared/video-take.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -229,10 +229,10 @@ export function createDefaultMcpDeps(options: {
   tracker?: OpenTvTracker;
   transport?: 'http' | 'stdio';
 } = {}): McpDeps {
-  const projectStore = new ProjectStore(options.projectsRoot);
   const providers = options.configPath
     ? new ProviderService(options.configPath)
     : getProviderService();
+  const projectStore = new ProjectStore(options.projectsRoot, { settingsLocale: async () => (await providers.getUserSettings()).locale });
   const executor = new WorkflowExecutor(
     projectStore,
     createWorkflowProviderAdapter(providers),
@@ -3605,7 +3605,7 @@ export async function readMcpResourceByUri(
     const matched = allSkills.find((s) => s.resourceSlug === slug || s.id === slug);
     if (matched) {
       if (!matched.enabled) return null;
-      const { bytes } = await store.readSkillFileBytes(matched.id, 'SKILL.md');
+      const bytes = await store.readActiveGuide(matched);
       return {
         uri: matched.resourceUri,
         mimeType: 'text/markdown',
@@ -3745,7 +3745,7 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
     // A failed response cannot prove a write or paid submission did not occur.
     const retryAction: McpRetryAction = deps.signal?.aborted || error instanceof CancelledNodeRun ? 'cancelled'
       : error instanceof CanvasRevisionConflictError ? 'refresh_canvas'
-      : error instanceof z.ZodError ? 'fix_input'
+      : error instanceof z.ZodError || rejectedInputImage(error) ? 'fix_input'
       : attempts === 0 && error instanceof Error && 'code' in error && error.code === 'EBUSY' ? 'retry_later'
       : 'check_state';
     const retry = mutation ? { retryable: retryAction === 'retry_later', retryAction } : {};

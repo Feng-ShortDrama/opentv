@@ -130,3 +130,19 @@ test('review eligibility, scoped retakes, malformed verdicts, cancellation and c
   await assert.rejects(check(hold), /aborted/i);
   assert.equal(requests, 4);
 });
+
+test('a held batch with a previous job does not warn about a repeat charge', async t => {
+  const f = await fixture(t);
+  if (!f) return;
+  const { graph, store, projectId, videos } = f;
+  await store.updateNode(projectId, graph.id, videos[1], { data: { batchCount: 2, lastJobId: 'previous' } });
+  const unexpected = async () => { throw new Error('Unexpected generation'); };
+  const executor = new WorkflowExecutor(store, {
+    reviewFrames: async () => hold, generateImage: unexpected, generateVideo: unexpected,
+    generateAudio: unexpected, generateText: unexpected,
+  });
+  const { canvas } = await executor.runWorkflow(projectId, graph.id, { nodeIds: [videos[1]] });
+  const data = canvas.nodes.find(n => n.id === videos[1])!.data;
+  assert.equal(data.adaptFrameReview?.status, 'hold');
+  assert.equal(data.batchWarning, 0);
+});

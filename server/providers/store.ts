@@ -6,7 +6,7 @@ export type { VideoGenerationRequest } from './video-request.ts';
 import type { NodeModelValidationContext, WorkflowVideoInput } from '../workflows/execution-provider.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
 import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
-import { currentGeneration } from '../generation-tracking.ts';
+import { currentGeneration, generationStep } from '../generation-tracking.ts';
 import { CatalogCache, catalogFresh, type ModelCatalog } from './catalog-cache.ts';
 import type { CatalogQuery } from './catalog-query.ts';
 import { telemetryConsent } from '../../shared/telemetry-consent.ts';
@@ -63,7 +63,7 @@ import {
   speechVoiceState,
 } from '../../shared/model-capabilities.ts';
 import { explicitFrameIssue, imageReferenceModelError, NodeValidationError, normalizeVideoMode } from '../../shared/node-validation.ts';
-import { buildProviderConnectionFailure, classifyProviderConnectionError } from '../../shared/provider-errors.ts';
+import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import type {
   AccountStatus,
@@ -92,7 +92,6 @@ import {
   generateAtlasImage,
   generateAtlasText,
   generateAtlasVideo,
-  testAtlasCloudConnection,
   withUpscaleSchema,
   type AtlasTextResponse,
   type ChatMessage,
@@ -1309,20 +1308,7 @@ export class ProviderService {
       if (provider.kind === 'runway') {
         models = await (await import('./runway.ts')).testRunway(baseUrl, apiKey);
       } else if (provider.kind === 'atlascloud') {
-        if (!input.catalogOnly && input.apiKey === undefined) return testAtlasCloudConnection({ baseUrl, apiKey });
-        try {
-          models = await fetchAtlasCloudModels({ baseUrl, apiKey, preview: true });
-        } catch (error) {
-          if (classifyProviderConnectionError(error)) {
-            return buildProviderConnectionFailure(error, {
-              providerKind: 'atlascloud',
-              baseUrl,
-              apiKey,
-              latencyMs: Date.now() - started,
-            });
-          }
-          models = [];
-        }
+        models = await fetchAtlasCloudModels({ baseUrl, apiKey, preview: true });
       } else if (provider.kind === 'openai-compatible') {
         if (!baseUrl) return { ok: false, message: 'Base URL is required.' };
         const customModels = !changed || sameCompatibleGateway(provider.baseUrl, baseUrl) ? provider.customModels : undefined;
@@ -1336,15 +1322,8 @@ export class ProviderService {
           },
         });
         if (failed) {
-          if (catalogError !== undefined && classifyProviderConnectionError(catalogError)) {
-            return buildProviderConnectionFailure(catalogError, {
-              providerKind: 'openai-compatible',
-              baseUrl,
-              apiKey,
-              latencyMs: Date.now() - started,
-            });
-          }
-          return { ok: false, message: 'Failed to fetch the model catalog.' };
+          if (catalogError !== undefined) throw catalogError;
+          return { ok: false, message: 'Invalid model catalog.' };
         }
       } else if (provider.kind === 'fal') {
         models = await listFalModels({
@@ -1353,14 +1332,6 @@ export class ProviderService {
           preview: true,
           onCatalogError: (error) => { catalogError = error; },
         });
-        if (!models.length && catalogError !== undefined && classifyProviderConnectionError(catalogError)) {
-          return buildProviderConnectionFailure(catalogError, {
-            providerKind: 'fal',
-            baseUrl: falCatalogUrl(baseUrl),
-            apiKey,
-            latencyMs: Date.now() - started,
-          });
-        }
       } else if (provider.kind === 'wavespeed') {
         models = await listWaveSpeedModels({
           apiKey,
@@ -1368,17 +1339,10 @@ export class ProviderService {
           preview: true,
           onCatalogError: (error) => { catalogError = error; },
         });
-        if (!models.length && catalogError !== undefined && classifyProviderConnectionError(catalogError)) {
-          return buildProviderConnectionFailure(catalogError, {
-            providerKind: 'wavespeed',
-            baseUrl,
-            apiKey,
-            latencyMs: Date.now() - started,
-          });
-        }
       } else {
         return { ok: false, message: `Unsupported provider kind: ${provider.kind}` };
       }
+      if (!models.length && catalogError !== undefined) throw catalogError;
       return {
         ok: models.length > 0,
         message: models.length > 0 ? `Connected (${models.length} models).` : 'Catalog request failed or returned 0 models.',
@@ -1387,9 +1351,10 @@ export class ProviderService {
         latencyMs: Date.now() - started,
       };
     } catch (error) {
+      if (error instanceof SyntaxError) return { ok: false, message: 'Invalid model catalog.' };
       return buildProviderConnectionFailure(error, {
         providerKind: provider.kind,
-        baseUrl: input.baseUrl?.trim() || provider.baseUrl,
+        baseUrl: provider.kind === 'fal' ? falCatalogUrl(input.baseUrl?.trim() ?? provider.baseUrl) : input.baseUrl?.trim() || provider.baseUrl,
         apiKey: (input.apiKey ?? provider.apiKey)?.trim(),
         latencyMs: Date.now() - started,
       });
@@ -1397,7 +1362,7 @@ export class ProviderService {
   }
 
   async estimateMediaCostUsd(body: unknown, scope?: string) {
-    return estimateTextToMediaUsd(body, scope, await this.getOpenDesignScopeOptions());
+    return generationStep('quote', async () => estimateTextToMediaUsd(body, scope, await this.getOpenDesignScopeOptions()));
   }
 
   // Suggestions must never trigger discovery, reuse another workflow's account or revive stale rows.
@@ -2790,7 +2755,7 @@ export class ProviderService {
           await req.onProgress?.(status);
           const elapsedSec = Math.max(0, Math.round((Date.now() - atlasStarted) / 1000));
           const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 30)) * 73) + Math.min(4, atlasPolls));
-          req.onProgressUpdate?.(pct, `生成图片中 (${status} · ${elapsedSec}s)...`);
+          req.onProgressUpdate?.(pct, `progress.image:${status} · ${elapsedSec}s`);
         },
         signal: req.signal,
       });
@@ -2825,15 +2790,15 @@ export class ProviderService {
         resolution: res.resolution,
       });
       if (res.actualCostUsd === undefined && estimatedCostUsd > 0) currentGeneration()?.recordCharge(estimatedCostUsd);
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
+      const downloaded = await generationStep('download', () =>
+        Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal }))));
       return {
         modelId: model.id,
         providerId: provider.id,
         imageEdited: Boolean(req.referenceImages?.length),
         predictionId: res.taskId,
         estimatedCostUsd,
-        outputs,
+        outputs: await saveOutputIfRequested(downloaded, req.saveToPath),
       };
     }
 
@@ -2937,11 +2902,11 @@ export class ProviderService {
   async generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult> {
     currentGeneration()?.move('prepare');
     req.signal?.throwIfAborted();
+    currentGeneration()?.frames(!!req.image, !!req.lastImage);
     const { model, provider } = await this.resolveModel(req.model, 'video', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
       mode: req.mode, nodeMode: req.nodeMode ?? req.mode ?? '', videoEditInputs: req.videoEditInputs,
-      hasFirstFrame: Boolean(req.image),
-      hasLastFrame: Boolean(req.lastImage),
+      hasFirstFrame: Boolean(req.image), hasLastFrame: Boolean(req.lastImage),
       hasReferenceImages: Boolean(req.referenceImages?.length),
       hasVideoInput: Boolean(req.video),
       hasAudioInput: Boolean(req.audio),
@@ -2969,7 +2934,7 @@ export class ProviderService {
       throw new Error('当前视频通道仅支持一张参考图，请移除多余图片或切换到支持多参考图的通道。');
     }
     const image = referenceOnly && singleInput ? req.referenceImages?.[0] ?? (engine ? req.image : undefined) : req.image;
-
+    if (singleInput) currentGeneration()?.frames(!!image, engine === 'sglang' && !!req.lastImage);
     if (compatibleVideo && provider.baseUrl) {
       const result = await compatibleVideo.generateCompatibleVideo({
         ...req, beforeDispatch, channel: provider, providerId: provider.id, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id, descriptor: model,
@@ -3007,7 +2972,7 @@ export class ProviderService {
           await req.onProgress?.(status);
           const elapsedSec = Math.max(0, Math.round((Date.now() - atlasStarted) / 1000));
           const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 90)) * 73) + Math.min(3, atlasPolls));
-          req.onProgressUpdate?.(pct, `生成视频中 (${status} · ${elapsedSec}s)...`);
+          req.onProgressUpdate?.(pct, `progress.video:${status} · ${elapsedSec}s`);
         },
         signal: req.signal,
       });
@@ -3216,15 +3181,15 @@ export class ProviderService {
         durationSec: req.duration, charCount: Array.from(req.prompt.trim()).length,
       });
       if (res.actualCostUsd === undefined && estimatedCostUsd > 0) currentGeneration()?.recordCharge(estimatedCostUsd);
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
+      const downloaded = await generationStep('download', () =>
+        Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal }))));
       return {
         modelId: model.id,
         voiceId: res.voiceId,
         providerId: provider.id,
         predictionId: res.taskId,
         estimatedCostUsd,
-        outputs,
+        outputs: await saveOutputIfRequested(downloaded, req.saveToPath),
       };
     }
 
@@ -3620,7 +3585,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
               imgStatusPolls += 1;
               const elapsedSec = Math.max(0, Math.round((Date.now() - imgStartedAt) / 1000));
               const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 30)) * 70) + Math.min(4, imgStatusPolls));
-              input.onProgress?.(pct, `生成图片中 (${status} · ${elapsedSec}s)...`);
+              input.onProgress?.(pct, `progress.image:${status} · ${elapsedSec}s`);
             }
           : undefined,
         signal: input.signal,
@@ -3679,7 +3644,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
               vidStatusPolls += 1;
               const elapsedSec = Math.max(0, Math.round((Date.now() - vidStartedAt) / 1000));
               const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 90)) * 70) + Math.min(4, vidStatusPolls));
-              input.onProgress?.(pct, `生成视频中 (${status} · ${elapsedSec}s)...`);
+              input.onProgress?.(pct, `progress.video:${status} · ${elapsedSec}s`);
             }
           : undefined,
         model: input.model,
