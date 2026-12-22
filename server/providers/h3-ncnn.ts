@@ -73,7 +73,10 @@ export function resolveH3NcnnConfig(baseUrl?: string, notes?: string): H3NcnnCon
     path.join(os.homedir(), 'h3-ncnn-vulkan', exeName),
   ].filter((v): v is string => Boolean(v));
 
-  const bin = binCandidates.find((p) => existsSync(p)) || notesMap.h3ncnnbin || exeName;
+  // Generation changes cwd to the binary directory after the connection check.
+  // Resolve paths before that switch, but keep bare commands on PATH.
+  const selected = binCandidates.find((p) => existsSync(p)) || notesMap.h3ncnnbin || exeName;
+  const bin = path.basename(selected) === selected ? selected : path.resolve(selected);
 
   let modelDir = notesMap.h3ncnnmodeldir || '';
   if (!modelDir && baseUrl?.toLowerCase().startsWith('h3ncnn://')) {
@@ -104,14 +107,14 @@ export function resolveH3NcnnConfig(baseUrl?: string, notes?: string): H3NcnnCon
 
   return {
     bin,
-    modelDir,
+    modelDir: path.resolve(modelDir),
     loras,
     roughMode,
     steps,
     ramBudgetMib: parseIntOpt(notesMap.h3ncnnrambudget),
     vramBudgetMib: parseIntOpt(notesMap.h3ncnnvrambudget),
     gpu: parseIntOpt(notesMap.h3ncnngpu),
-    weightTmpDir: notesMap.h3ncnnweighttmpdir || undefined,
+    weightTmpDir: notesMap.h3ncnnweighttmpdir ? path.resolve(notesMap.h3ncnnweighttmpdir) : undefined,
   };
 }
 
