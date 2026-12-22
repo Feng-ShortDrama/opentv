@@ -69,7 +69,7 @@ import { ComposerAttachmentTray, FileKindIcon } from '@/components/common/Compos
 import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { agentDraftKey, agentDraftScope, canvasKey, useAppStore } from '@/store/useAppStore';
 import { useSkillsStore } from '@/store/useSkillsStore';
-import { hasPendingSelection, resolveAgentSend, saveAgentSelection } from '@/store/agentSend';
+import { hasPendingSelection, saveAgentSelection } from '@/store/agentSend';
 import {
   MAX_COMPOSER_FILES,
   MAX_UPLOAD_FILE_BYTES,
@@ -401,7 +401,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
     setSelection((prev) => (prev?.key === draftKey ? prev : undefined));
   }, [draftKey]);
 
-  useRejectedDraft({ draftKey, rejected, sending, input, mentions, attachments,
+  useRejectedDraft({ draftKey, rejected, sending: sending || !!setup, input, mentions, attachments,
     setInput, setMentions, setAttachments, setSelection, setFollowUpMode });
 
   // Coalesced sticky auto-scroll during streaming (never fights user scroll-up)

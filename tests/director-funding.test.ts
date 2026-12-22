@@ -136,6 +136,98 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     'ms p95=' + durations[18].toFixed(2) + 'ms');
   mode = 'empty';
   const browser = await fixture.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  await t.test('invalid firstTurn metadata returns 400 without creating sessions', async () => {
+    const { project, canvas } = await handle.store.createProject({ name: 'Validate' });
+    for (const firstTurn of [null, true, {}, { models: 3 }, { models: '', mentions: {} },
+      { models: '', mentions: [null] }, { models: '', mentions: [{ kind: 'model', id: 4 }] }]) {
+      const response = await fetch(url + '/api/projects/' + project.id + '/agent/sessions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ canvasId: canvas.id, firstTurn }),
+      });
+      assert.equal(response.status, 400);
+    }
+    assert.deepEqual(await handle.agentRuntime.listSessions(project.id), []);
+  });
+  for (const origin of ['home', 'canvas', 'files']) await t.test(origin + ' recovers an unfunded draft', async t => {
+    const homeLaunch = origin === 'home';
+    const filesOnly = origin === 'files';
+    let signedIn = filesOnly;
+    const text = filesOnly ? '' : 'Plan a sunrise after sign-in';
+    await handle.providers.updateUserSettings({ locale: 'en-US' });
+    const initial = homeLaunch ? undefined : await handle.store.createProject({ name: 'Sunrise' });
+    const page = await browser.newPage();
+    t.after(() => page.close());
+    page.setDefaultTimeout(9000);
+    await page.setViewport({ width: 1440, height: 900 });
+    await page.setRequestInterception(true);
+    queries.length = 0;
+    let turns = 0;
+    page.on('request', req => {
+      const target = new URL(req.url());
+      if (target.origin !== url) return req.abort();
+      const reply = (data: unknown) => req.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+      const route = target.pathname;
+      if (route.endsWith('/turn')) turns++;
+      if (route === '/api/account/login') signedIn = true;
+      if (route.startsWith('/api/account/')) return reply({ account: { signedIn, connectorInstalled: true } });
+      if (route === '/api/providers') return reply({ providers: [
+        { id: 'opendesign-account', kind: 'opendesign-account', name: 'Cloud', enabled: true },
+        { id: 'atlascloud', kind: 'atlascloud', name: 'Atlas', enabled: true, hasApiKey: false },
+      ] });
+      if (route === '/api/models') {
+        const providerId = signedIn ? 'opendesign-account' : 'atlascloud';
+        return reply({ models: [{ id: signedIn ? 'opendesign:director' : 'deepseek-ai/deepseek-v4.1-flash',
+          name: 'Director', displayName: 'Director', modality: 'text', available: signedIn,
+          providerKind: providerId, providerId, categories: [], isDefault: true }] });
+      }
+      if (route === '/api/skills') return reply({ source: { stale: false }, hosts: [], skills: [{
+        id: 'storyboard-script-breakdown', titleEn: 'Storyboard', titleZh: '分镜', slashCommand: '/storyboard', enabled: true,
+      }] });
+      return req.continue();
+    });
+    await page.goto(initial ? url + '/projects/' + initial.project.id + '/canvas/' + initial.canvas.id : url,
+      { waitUntil: 'domcontentloaded' });
+    const composer = '.otv-agent-composer textarea';
+    const input = homeLaunch ? '[data-testid="home-composer-input"]' : composer;
+    const fileInput = homeLaunch ? 'input[data-testid="home-attach-files-input"]' : 'input[data-testid="agent-file-input"]';
+    const upload = async (name: string) => {
+      const file = path.join(home, name);
+      await writeFile(file, 'Sunrise');
+      await (await page.waitForSelector(fileInput))!.uploadFile(file);
+      await page.waitForFunction(name => document.body.innerText.includes(name), {}, name);
+    };
+    await page.waitForSelector(input + ':enabled');
+    await page.type(input, '/');
+    await page.locator('[data-testid="' + (homeLaunch ? 'home' : 'agent') + '-slash-skill-storyboard-script-breakdown"]').click();
+    await upload('sunrise.txt');
+    await page.click(input);
+    if (text) await page.keyboard.type(text);
+    await page.keyboard.press('Enter');
+    if (!filesOnly) {
+      await page.locator('[data-testid="provider-setup-signin-btn"]').click();
+      await page.locator('[data-testid="provider-setup-continue-btn"]:enabled').click();
+    }
+    const card = '[data-testid="director-funding"]';
+    await page.waitForSelector(card, { visible: true });
+    await page.waitForSelector('[data-testid="provider-setup-modal"]', { hidden: true });
+    const id = new URL(page.url()).pathname.split('/')[2];
+    assert.ok(id);
+    assert.equal((await handle.agentRuntime.listSessions(id)).length, 0);
+    assert.equal(turns, 0);
+    assert.equal(queries.length, 1);
+    if (filesOnly) {
+      await upload('second.txt');
+      await page.click('[aria-label="Remove attachment"]');
+      await page.$eval(card, element => [...element.querySelectorAll('button')].find(b => b.textContent === 'Use my API key')!.click());
+      await page.waitForSelector('[data-testid="settings-providers-panel"]');
+      await page.goBack();
+      await page.waitForSelector(card);
+    }
+    await page.waitForFunction(text => document.querySelector<HTMLTextAreaElement>('.otv-agent-composer textarea')?.value === text, {}, text);
+    const retained = await page.$eval('.otv-agent-composer', el => el.textContent);
+    assert.match(retained ?? '', /Storyboard/);
+    assert.match(retained ?? '', filesOnly ? /second.txt/ : /sunrise.txt/);
+    if (browserTestConfig.screenshots) await page.screenshot({ path: path.join(browserTestConfig.screenshots, origin + '-recovery.png') });
+  });
   for (const modelId of ['', 'default', 'opendesign:director']) await t.test('empty conversation ' + (modelId || 'implicit'), async t => {
     const { project, canvas } = await handle.store.createProject({ name: 'Empty conversation' });
     const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id, modelId });
@@ -162,9 +254,10 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     assert.equal((await response).status(), 409);
     await page.waitForSelector('[data-testid="director-funding"]', { timeout: 3000 });
     await page.click(composer);
-    await page.keyboard.down('Control');
+    const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+    await page.keyboard.down(modifier);
     await page.keyboard.press('a');
-    await page.keyboard.up('Control');
+    await page.keyboard.up(modifier);
     await page.keyboard.press('Backspace');
     await page.waitForSelector('[data-testid="director-funding"]', { hidden: true, timeout: 3000 });
   });
@@ -186,11 +279,18 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     await page.setViewport({ width: 1440, height: 900 });
     page.setDefaultTimeout(20000);
     await page.setRequestInterception(true);
+    const switching = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let holdSelection = false;
     const turns: string[] = [];
     const payloads: Array<{ mentions: unknown[]; attachments: unknown[]; skillIds?: string[] }> = [];
     page.on('request', req => {
       const { origin, pathname } = new URL(req.url());
       if (origin !== url) return req.abort();
+      if (holdSelection && pathname.endsWith('/agent/sessions') && req.method() === 'POST') {
+        switching.resolve();
+        return release.promise.then(() => req.continue());
+      }
       if (route === 'local' && pathname === '/api/agents') return req.respond({
         contentType: 'application/json', body: JSON.stringify({ agents: [{ id: 'codex', label: 'Codex', installed: true, models: ['quick'] }] }),
       });
@@ -265,7 +365,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     }
     await page.keyboard.press('Escape');
     await page.click(composer);
-    await page.keyboard.press('End');
+    await page.$eval(composer, el => { const field = el as HTMLTextAreaElement; field.setSelectionRange(field.value.length, field.value.length); });
     await page.keyboard.type(' 2');
     await action(key);
     await page.waitForSelector('[data-testid="settings-providers-panel"]');
@@ -283,17 +383,22 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     });
     assert.equal(completions, 0);
     if (byok) {
+      // Hold the selected model's session POST until Enter is already in flight.
+      holdSelection = true;
       await page.click('.otv-agent-composer .otv-picker-trigger');
       await page.locator('.otv-picker-model-select[data-model="' + byokId + '"]').click();
-      await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-value="' + byokId + '"]');
-      await page.waitForFunction(() => document.querySelector('.otv-agent-composer')?.textContent?.includes('scene.txt'));
-      assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), draft + ' 2');
-      assert.equal(await page.$('.otv-text-service'), null);
+      await switching.promise;
       await page.click(composer);
       await page.keyboard.press('Enter');
+      release.resolve();
+      await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-value="' + byokId + '"]');
+      assert.equal(await page.$('.otv-text-service'), null);
       await page.waitForFunction(() => document.body.innerText.includes('Mini received'));
       assert.equal(queries.length, 1);
       assert.equal(completions, 0);
+      await page.waitForSelector(composer + ':enabled');
+      assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), '');
+      assert.equal(await page.$('[aria-label="Remove attachment"]'), null);
       assert.equal(received.length, 1);
       assert.ok(received[0].tools?.length);
       assert.equal(payloads.length, 1);

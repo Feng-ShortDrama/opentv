@@ -87,6 +87,8 @@ export function setupModelId(state: AppState, action: SetupAction, location: Set
 
 export type SendOptions = {
   retryOf?: Draft;
+  onPrepared?: (sessionId: string) => void;
+  onShortfall?: () => void;
   resumeRevision?: string;
   implicitModelId?: string;
   onSetupAccepted?: () => void;
@@ -239,6 +241,9 @@ export async function sendMessage(
   // picker target counts as an explicit choice, never an implicit default.
   if (pending) {
     const { agentId, modelId } = pending.target;
+    if (agentId !== 'opentv-native' && options.retryOf) {
+      draft = { ...draft, skillIds: undefined, mentions: draft.mentions?.filter(item => item.kind !== 'skill') };
+    }
     draft = { ...draft, agentId, modelId, explicitSettings: { ...draft.explicitSettings, agentId, modelId } };
   }
   let sessionId = expected?.id;
@@ -247,7 +252,10 @@ export async function sendMessage(
     // instruction must never be restored into the separate Agent composer.
     if (context.signal.aborted || (delivery === 'message' && (options.onSetupAccepted || options.resumeRevision))) return false;
     const key = agentDraftKey(projectId, targetCanvasId, sessionId);
-    set(state => ({ rejectedTurns: { ...state.rejectedTurns, [key]: shortfallModel ? { ...draft, shortfall: true, modelId: shortfallModel } : draft } }));
+    const rejected = shortfallModel
+      ? { ...draft, shortfall: true, modelId: shortfallModel } : draft;
+    set(state => ({ rejectedTurns: { ...state.rejectedTurns, [key]: rejected } }));
+    if (shortfallModel) options.onShortfall?.();
     return false;
   };
   const { userSettings } = get();
@@ -265,6 +273,7 @@ export async function sendMessage(
   if (!target || context.signal.aborted) return reject();
   const { session, modelId } = target;
   sessionId = session.id;
+  options.onPrepared?.(sessionId);
   const payload = {
     ...input, agentId: session.agentId, modelId,
     ...(pending ? { reasoning: session.reasoning } : {}),
@@ -345,10 +354,12 @@ export async function sendMessage(
     if (delivery === 'turn') {
       // A home retry rebuilds the payload. Only retire the exact rejected
       // submission, never a later draft with identical content.
-      const key = agentDraftKey(projectId, targetCanvasId, expected?.id);
-      if (options.retryOf && get().rejectedTurns[key] === options.retryOf) {
+      if (options.retryOf) {
         const remaining = { ...get().rejectedTurns };
-        delete remaining[key];
+        const original = agentDraftKey(projectId, targetCanvasId, expected?.id);
+        const destination = agentDraftKey(projectId, targetCanvasId, sessionId);
+        if (remaining[original] === options.retryOf) delete remaining[original];
+        if (remaining[destination]?.movedFrom === options.retryOf) delete remaining[destination];
         set({ rejectedTurns: remaining });
       }
       return true;

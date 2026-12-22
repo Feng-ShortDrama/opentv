@@ -25,7 +25,7 @@ export function moveBlockedDraft(key: string, session: AgentSession) {
   const { agentId, modelId } = session;
   const native = agentId === 'opentv-native';
   replaceDraft(key, draft, {
-    ...draft, shortfall: false, agentId, modelId,
+    ...draft, shortfall: false, movedFrom: draft, agentId, modelId,
     skillIds: native ? draft.skillIds : undefined,
     mentions: native ? draft.mentions : draft.mentions?.filter(item => item.kind !== 'skill'),
     explicitSettings: { ...draft.explicitSettings, agentId, modelId },
@@ -56,7 +56,7 @@ export function useRejectedDraft({ draftKey, rejected, sending, input, mentions,
       const cleared = !input.trim() && !!rejected.content.trim();
       const retained = cleared ? mentions.filter(item => item.kind !== 'skill') : mentions;
       if (retained.length !== mentions.length) setMentions(retained);
-      const updated = { ...rejected, content: input, attachments, mentions: retained,
+      const updated = { ...rejected, movedFrom: undefined, content: input, attachments, mentions: retained,
         skillIds: cleared ? undefined : rejected.skillIds };
       restored.current = updated;
       replaceDraft(draftKey, rejected, !input.trim() && !retained.length && !attachments.length ? undefined : updated);
