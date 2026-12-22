@@ -101,7 +101,7 @@ import type {
 import type { LinkBilling } from '@shared/link-billing';
 import { pricingPageAreas, type OpenPricingPage } from '../tracking/pricing';
 import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
-import { matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
+import { firstCanvasName, matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
 import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricingErrors';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
@@ -2106,6 +2106,7 @@ function createAppStore(
     workspaceNavSeq += 1;
     const { project, canvas, draftScope } = await api.createProject({
       name: input.name,
+      initialCanvasName: firstCanvasName[get().locale],
       kind: input.kind ?? 'short-drama',
       aspectRatio: input.aspectRatio ?? get().defaultAspectRatio,
       description: input.description,

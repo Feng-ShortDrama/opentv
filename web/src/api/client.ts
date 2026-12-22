@@ -358,6 +358,7 @@ export const api = {
 
   async createProject(input: {
     name: string;
+    initialCanvasName?: string;
     kind?: ProjectMetadata['kind'];
     aspectRatio?: AspectRatio;
     description?: string;

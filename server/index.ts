@@ -686,6 +686,7 @@ export async function createServer(
   api.post('/projects', c => store.withProjectCreation(async () => {
     const body = (await c.req.json().catch(() => ({}))) as {
       id?: string;
+      initialCanvasName?: string;
       name?: string;
       kind?: ProjectMetadata['kind'];
       aspectRatio?: AspectRatio;
@@ -703,6 +704,7 @@ export async function createServer(
         })
       : await store.createProject({
           id: body.id, name: body.name || '未命名创作项目', kind: body.kind,
+          initialCanvasName: typeof body.initialCanvasName === 'string' ? body.initialCanvasName : undefined,
           aspectRatio: body.aspectRatio, description: body.description, tags: body.tags,
         });
 

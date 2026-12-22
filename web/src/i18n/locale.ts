@@ -16,6 +16,14 @@ export function systemLocale(): Locale {
   return 'en-US';
 }
 
+// Persist the workspace-language default at creation, not when rendering existing titles.
+export const firstCanvasName: Record<Locale, string> = {
+  'zh-CN': '画布 1',
+  'en-US': 'Canvas 1',
+  'ja-JP': 'キャンバス 1',
+  'ko-KR': '캔버스 1',
+};
+
 export const languageNames: Record<Locale, string> = {
   'zh-CN': '简体中文',
   'en-US': 'English',

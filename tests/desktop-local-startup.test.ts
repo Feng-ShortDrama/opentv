@@ -231,6 +231,37 @@ test('an unreadable local account cannot give its draft to a signed-out user', a
   gate.resolve();
 });
 
+for (const [locale, expected] of [['en-US', 'Canvas 1'], ['zh-CN', '画布 1']] as const) {
+  test(`a new home project's first canvas keeps its ${locale} name after reopening`, async t => {
+    const fixture = await localStartup(t);
+    if (!fixture) return;
+    const { server, browser, gate } = fixture;
+    gate.resolve();
+    const { url } = await server.listen(0, '127.0.0.1');
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request', req => new URL(req.url()).origin === url ? req.continue() : req.abort());
+    await page.evaluateOnNewDocument(language => localStorage.setItem('opentv.locale', language), locale);
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    const created = page.waitForResponse(res => res.url() === url + '/api/projects' && res.request().method() === 'POST');
+    await page.locator('[data-testid="new-canvas-card"]').click();
+    const { project, canvas } = await (await created).json();
+    const label = '.otv-current-canvas';
+    const visibleName = async () => {
+      const el = await page.waitForSelector(label, { visible: true });
+      return el!.evaluate(node => node.textContent?.trim());
+    };
+    assert.equal(await visibleName(), expected);
+    assert.equal(canvas.name, expected);
+    assert.equal((await server.store.getCanvas(project.id, canvas.id)).name, expected);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    assert.equal(await visibleName(), expected);
+    await server.store.updateCanvas(project.id, canvas.id, { name: 'Storyboard' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    assert.equal(await visibleName(), 'Storyboard');
+  });
+}
+
 test('a home project created during account startup can edit and back up immediately', async t => {
   const fixture = await localStartup(t);
   if (!fixture) return;
