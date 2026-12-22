@@ -1,6 +1,4 @@
-import { installationState, previousCatalog } from './installation.ts';
 import { readSkillMarker } from '../mcp/skill-target.ts';
-import { installedGuide, skillRecord, withUpdateState } from './record.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { endpoints } from '../../shared/api-environment.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -40,10 +38,9 @@ import {
   type SkillOrigin,
   type SkillRecord,
 } from '../../shared/skill-catalog.ts';
-import { OPENTV_INSTALLER_APP_VERSION, OPENTV_INSTALLER_OWNER } from '../mcp/hosts.ts';
+import { OPENTV_INSTALLER_OWNER } from '../mcp/hosts.ts';
 import { resolveOpenTvHome } from '../mcp/runtime-state.ts';
-import { communityData } from './community.ts';
-import { REPO_ROOT, skillResourcesRoot } from '../paths.ts';
+import { skillResourcesRoot } from '../paths.ts';
 
 const MAX_SKILL_FILE_BYTES = 512 * 1024;
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
@@ -608,6 +605,7 @@ export class SkillStore {
   }
 
   private async loadCatalogBundle(refresh = false): Promise<LoadedCatalogBundle> {
+    const { communityData } = await import('./marketplace.ts');
     const [bundle, local] = await Promise.all([this.officialBundle(refresh), communityData(this.repoSkillsDir)]);
     const skills = [...bundle.manifest.skills];
     for (const entry of local.skills) {
@@ -679,6 +677,7 @@ export class SkillStore {
     file: string, envelope: CachedCatalogEnvelope, bundled: SkillCatalogManifest | null,
   ): Promise<void> {
     const write = async () => {
+      const { previousCatalog } = await import('./marketplace.ts');
       const previous = await previousCatalog(file, envelope.catalogUrl, envelope.manifest.catalogVersion);
       return writeTextAtomic(file, JSON.stringify({ ...envelope, previous }, null, 2) + '\n');
     };
@@ -805,7 +804,8 @@ export class SkillStore {
     }
   }
 
-  private toSkillRecord(entry: SkillCatalogEntry, origin: SkillOrigin, disabledIds: Set<string>) {
+  private async toSkillRecord(entry: SkillCatalogEntry, origin: SkillOrigin, disabledIds: Set<string>) {
+    const { skillRecord } = await import('./marketplace.ts');
     return skillRecord(this.includeCustom ? this.getInstallTargets() : [], entry, origin, disabledIds, this.repoSkillsDir, this.cacheDir);
   }
 
@@ -833,6 +833,7 @@ export class SkillStore {
     hosts: SkillInstallTargetInfo[];
   }> {
     const bundle = await this.loadCatalogBundle(Boolean(filter.refresh));
+    const { withUpdateState } = await import('./marketplace.ts');
     const merged = await this.catalogRecords(bundle);
     const q = filter.q?.trim().toLowerCase() ?? '';
     const filtered = merged.filter((skill) => {
@@ -865,6 +866,7 @@ export class SkillStore {
 
   async readActiveGuide(skill: SkillRecord) {
     if (skill.origin !== 'community') return (await this.readSkillFileBytes(skill.id)).bytes;
+    const { installedGuide } = await import('./marketplace.ts');
     const target = this.getInstallTargets().find(t => t.id === skill.installedHosts[0]);
     const dir = target && path.join(target.skillsDirectory, skill.id);
     if (!skill.enabled || !dir || !await installedGuide(dir)) {
@@ -1076,6 +1078,7 @@ export class SkillStore {
   }
 
   async getSkillDetail(idOrSlug: string, filePath = 'SKILL.md'): Promise<SkillDetail> {
+    const { withUpdateState } = await import('./marketplace.ts');
     const { skill, bytes } = await this.readSkillFileBytes(idOrSlug, filePath);
     const ext = path.extname(filePath).toLowerCase();
     const activeText = ALLOWED_SKILL_TEXT_EXTENSIONS.has(ext)
@@ -1198,6 +1201,7 @@ export class SkillStore {
               );
             }
           } else {
+            const { installationState } = await import('./marketplace.ts');
             const marker = await readSkillMarker(targetDir);
             if (!force && marker?.managedBy === OPENTV_INSTALLER_OWNER && (await installationState(targetDir, marker, skill, this.repoSkillsDir, this.cacheDir)).modified) {
               if (!options.skillIds) continue;
@@ -1222,13 +1226,10 @@ export class SkillStore {
 
       // Phase 2: Stage complete package + ownership marker in sibling temp dir, then swap non-destructively.
       await mkdir(resolvedDest, { recursive: true });
+      const { replaceSkillDirectory, installationMarker } = await import('./marketplace.ts');
       let backupDirectory: string | undefined;
       for (const item of staged) {
-        const stageDir = path.join(resolvedDest, `.opentv-stage-${item.skill.id}-${randomUUID().slice(0, 8)}`);
-        const backupDir = path.join(resolvedDest, `.opentv-backup-${item.skill.id}-${randomUUID().slice(0, 8)}`);
-        let movedBackup = false;
-        try {
-          await mkdir(stageDir, { recursive: true });
+        const backup = await replaceSkillDirectory(item.targetDir, Boolean(force), async stageDir => {
           for (const f of item.files) {
             const outPath = path.resolve(stageDir, f.relPath);
             if (!isInsideDir(outPath, stageDir)) {
@@ -1238,48 +1239,10 @@ export class SkillStore {
           }
           await writeTextAtomic(
             path.join(stageDir, 'opentv-install.json'),
-            JSON.stringify(
-              {
-                managedBy: OPENTV_INSTALLER_OWNER,
-                skillId: item.skill.id,
-                version: item.skill.version,
-                host: hostId,
-                origin: item.skill.origin,
-                repoRoot: this.repoSkillsDir === path.join(skillResourcesRoot(), 'skills') ? REPO_ROOT : path.dirname(this.repoSkillsDir),
-                ...(item.skill.origin === 'official' ? { installHome: this.homeDir } : {}),
-                files: Object.fromEntries(item.files.map(f => [path.normalize(f.relPath), sha256Hex(f.bytes)])),
-                appVersion: this.env.OPENTV_APP_VERSION?.trim() || OPENTV_INSTALLER_APP_VERSION,
-                ...(item.skill.origin === 'custom' ? {} : {
-                  catalogVersion: bundle.manifest.catalogVersion,
-                  generatedAt: bundle.manifest.generatedAt,
-                }),
-                updatedAt: new Date().toISOString(),
-              },
-              null,
-              2,
-            ) + '\n',
+            installationMarker(item, hostId, this.repoSkillsDir, this.homeDir, this.env.OPENTV_APP_VERSION, bundle.manifest),
           );
-
-          try {
-            await lstat(item.targetDir);
-            await rename(item.targetDir, backupDir);
-            movedBackup = true;
-          } catch (err) {
-            if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
-          }
-
-          await rename(stageDir, item.targetDir);
-          if (movedBackup && force) backupDirectory = backupDir;
-          if (movedBackup && !force) {
-            await rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
-          }
-        } catch (err) {
-          if (movedBackup && !existsSync(item.targetDir)) {
-            await rename(backupDir, item.targetDir).catch(() => undefined);
-          }
-          await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
-          throw err;
-        }
+        });
+        if (backup) backupDirectory = backup;
       }
 
       return {
