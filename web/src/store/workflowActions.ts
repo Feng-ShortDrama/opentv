@@ -384,16 +384,14 @@ export async function runWorkflow(
   }
   const activeNodes = canvas.nodes.filter(node => !isWorkflowSource(canvas, node));
   const nodeIds = 'nodeIds' in scope ? scope.nodeIds : undefined;
-  const activeEntities = get().getActiveProject()?.entities;
+  const project = get().getActiveProject();
   const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
-  const requestedIds = new Set(nodeIds ?? activeNodes.map(n => n.id));
-  const { isVideoEditOrder } = await import('@shared/video-order-inputs');
-  const edit = get().getActiveProject()?.videoOrders?.findLast(order => order.canvasId === activeCanvasId &&
-    requestedIds.has(order.nodeId) && !order.supersededBy && isVideoEditOrder(order) &&
-    (order.status === 'pending' || order.status === 'succeeded'));
-  if (edit) return get().recoverVideoOrder(edit.id);
-  const needsReview = canvas && activeNodes.some(n =>
-    requestedIds.has(n.id) && reviewRow(canvas, n, models, requestedIds, get().getActiveProject()?.aspectRatio).state !== 'run');
+  const selected = nodeIds ? activeNodes.filter(n => nodeIds.includes(n.id)) : activeNodes;
+  const requestedIds = new Set(selected.map(n => n.id));
+  const { workflowEditOrders } = await import('@shared/video-order-inputs');
+  const recovering = workflowEditOrders(project, activeCanvasId, selected);
+  const targetNodes = selected.filter(n => !recovering.has(n.id));
+  const needsReview = targetNodes.some(n => reviewRow(canvas, n, models, requestedIds, project?.aspectRatio).state !== 'run');
   const issues: WorkflowErrors['issues'] = [];
   const reportBlockedWorkflow = (reason: string) => {
     trackUiClick('canvas_run', 'run_blocked', {
@@ -404,7 +402,7 @@ export async function runWorkflow(
     return showWorkflowErrors(store, canvas, issues);
   };
   let firstValidationCode: string | undefined;
-  for (const { issue } of workflowInputIssues(canvas, nodeIds, locale, activeEntities, models, mediaHealth)) {
+  for (const { issue } of workflowInputIssues(canvas, nodeIds, locale, project?.entities, models, mediaHealth, recovering)) {
     if (needsReview && issue.code === 'image_reference_model_conflict') continue;
     if (!issues.length) firstValidationCode = issue.code;
     issues.push(issue);
@@ -423,18 +421,14 @@ export async function runWorkflow(
     });
   };
   let providerName: string | undefined;
-  if (needsProviderSetupForWorkflow(activeNodes, nodeIds, accountStatus, providers, bootstrapped, models,
+  if (needsProviderSetupForWorkflow(targetNodes, undefined, accountStatus, providers, bootstrapped, models,
     node => { providerName = setupProvider(node, providers); })) {
     promptForProvider(canvas?.revision, false, providerName);
     return;
   }
-  const targetNodes = nodeIds?.length
-    ? activeNodes.filter((node) => nodeIds.includes(node.id))
-    : activeNodes;
   const expectedVideoSpecs: ExpectedVideoSpecs = Object.create(null);
   if (targetNodes.length > 0) {
-    const plannedNodeIds = new Set(targetNodes.map(node => node.id));
-    const results = await evaluateNodesForRun(store, canvas, targetNodes, selectTextModels, plannedNodeIds);
+    const results = await evaluateNodesForRun(store, canvas, targetNodes, selectTextModels, requestedIds);
     if (!stillOnCanvas(canvas)) return;
     for (const { node: targetNode, availability } of results) {
       if (!availability.ready) {

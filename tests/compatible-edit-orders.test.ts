@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { clientProject, ProjectStore } from '../server/projects/store.ts';
 import { configureCompatibleProxy } from '../server/providers/compatible.ts';
-import { reviewRun } from '../server/workflows/run-review.ts';
+import { confirmRun, reviewRun } from '../server/workflows/run-review.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { requestedVideoEdit } from '../server/providers/media-model.ts';
 import { videoOrderInputsChanged } from '../shared/video-order-inputs.ts';
 import { VALID_MP4_BUFFER } from './fixtures/media.ts';
 
@@ -28,11 +29,11 @@ async function pendingEdit(t: TestContext, inferred = false, firstReplacementSta
   const calls: string[] = [];
   const controller = new AbortController();
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === baseUrl + '/models') return Response.json({ data: [{ id: model, type: mode }] });
+    if (url === baseUrl + '/models') return Response.json({ data: [{ id: model, type: mode }, { id: 'sun', type: 'video' }] });
     assert.ok('dispatcher' in init, 'submission, polling and download must use the configured proxy');
     calls.push((init.method ?? 'GET') + ' ' + url.slice(baseUrl.length));
     if (init.method === 'POST') {
-      assert.ok(init.body instanceof FormData && init.body.has('video'));
+      if (url.endsWith('/edits')) assert.ok(init.body instanceof FormData && init.body.has('video'));
       if (calls.length === 1) {
         controller.abort();
         return Response.json({ id: 'original', status: 'queued' });
@@ -40,7 +41,7 @@ async function pendingEdit(t: TestContext, inferred = false, firstReplacementSta
       if (firstReplacementStatus && calls.length === 2) return new Response(null, { status: firstReplacementStatus });
       return Response.json({ id: 'replacement', status: 'completed' });
     }
-    return url.endsWith('/content') ? new Response(VALID_MP4_BUFFER) : Response.json({ id: 'original', status: 'completed' });
+    return url.endsWith('/content') ? new Response(VALID_MP4_BUFFER) : Response.json({ id: url.split('/').at(-1), status: 'completed' });
   });
   const { project, canvas } = await store.createProject({ name: 'Orders' });
   const ids = [project.id, canvas.id] as const;
@@ -57,7 +58,7 @@ async function pendingEdit(t: TestContext, inferred = false, firstReplacementSta
   const [order] = current.videoOrders!;
   assert.equal(order.status, 'pending');
   assert.equal(order.take.mode, mode);
-  return { executor, store, ids, node, replacement, order, current, calls };
+  return { executor, store, ids, node, replacement, order, current, calls, service };
 }
 
 for (const workflow of [false, true]) {
@@ -149,3 +150,97 @@ test('a mixed model binds the source bytes to review only when the draft uses ed
   await writeFile(file, VALID_MP4_BUFFER);
   assert.equal((await review()).signature, creation.signature);
 });
+
+for (const input of ['missing video', 'first_frame', 'last_frame'] as const) {
+  test('implicit mixed model blocks text generation for ' + input, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'mixed-input-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const store = new ProjectStore(root);
+    const service = new ProviderService(join(root, 'config.json'));
+    await service.upsertProvider({ id: providerId, kind: 'openai-compatible', apiKey: 'offline', baseUrl });
+    const calls: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      if (url === baseUrl + '/models') return Response.json({ data: [{ id: model, type: 'video',
+        capabilities: { supported_modes: [mode, 'text-to-video', 'image-to-video'], first_frame: true } }] });
+      calls.push(init.method + ' ' + new URL(url).pathname);
+      return Response.json({ error: 'unexpected submission' }, { status: 422 });
+    });
+    const { project, canvas } = await store.createProject({ name: 'Input' });
+    const ids = [project.id, canvas.id] as const;
+    const { node } = await store.addNode(...ids, { type: 'video', data: { model, providerId, prompt: 'Snow' } });
+    delete node.data.mode;
+    if (input === 'missing video') {
+      const source = await store.saveAssetBuffer(project.id, { kind: 'video', buffer: VALID_MP4_BUFFER, filename: 'missing.mp4' });
+      node.data.inputAssets = [source];
+      await rm(join(project.rootDir, source.relativePath));
+      await store.updateCanvas(...ids, { nodes: [node] });
+    } else {
+      const { node: image } = await store.addNode(...ids, { type: 'image', data: { prompt: 'Sky' } });
+      await store.updateCanvas(...ids, { nodes: [node, image],
+        edges: [{ id: 'edge', source: image.id, target: node.id, targetHandle: input }] });
+    }
+    const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+    const error = await executor.runNode(...ids, node.id).then(() => undefined, e => e);
+    assert.deepEqual(calls, []);
+    assert.equal(error?.code, input === 'missing video' ? 'media_input_missing' : 'video_i2v_missing_first_frame');
+  });
+}
+
+test('a replacement text-to-video 502 cannot resubmit the same edit confirmation', async t => {
+  const { executor, store, ids, node, order, calls } = await pendingEdit(t, true, 502);
+  Object.assign(node.data, { model: 'sun', mode: 'text-to-video', inputAssets: [] });
+  await store.updateCanvas(...ids, { nodes: [node] });
+  const run = () => executor.runNode(...ids, node.id, { confirmedVideoOrderId: order.id });
+  await assert.rejects(run(), /502/);
+  const retry = await run().then(() => undefined, e => e);
+  assert.deepEqual(calls, ['POST /videos/edits', 'POST /videos']);
+  assert.match(retry?.message ?? '', /outcome unknown/);
+});
+
+test('an unavailable mixed model is an edit request only with video input or explicit edit mode', () => {
+  const mixed = [mode, 'text-to-video'];
+  assert.ok(!requestedVideoEdit({ nodeMode: '', hasVideoInput: false }, mixed));
+  assert.ok(requestedVideoEdit({ nodeMode: '', hasVideoInput: true }, mixed));
+  assert.ok(requestedVideoEdit({ nodeMode: '' }, [mode]));
+  assert.ok(requestedVideoEdit({ nodeMode: mode }, mixed));
+});
+
+test('reviewing a sibling keeps an outstanding edit in the workflow without validating its new draft', async t => {
+  const { store, ids, node, service, calls } = await pendingEdit(t, true);
+  Object.assign(node.data, { model: 'black-forest-labs/flux-video-upscale', mode: 'upscale', prompt: '', inputAssets: [] });
+  const { node: sibling } = await store.addNode(...ids, { type: 'video', data: {
+    providerId, model: 'sun', mode: 'text-to-video', prompt: 'Sun', durationSec: 9,
+  } });
+  await store.updateCanvas(...ids, { nodes: [node, sibling] });
+  const canvas = await store.getCanvas(...ids);
+  const models = await service.listModels({ providerId });
+  const sun = models.find(m => m.id === 'sun')!;
+  sun.capabilities = { ...sun.capabilities, durations: [5] };
+  const review = await reviewRun(store, ...ids, { all: true }, canvas.revision!, models, () => true, service);
+  assert.deepEqual(review.rows.map(row => row.state), ['run', 'blocked']);
+  const checked = confirmRun(review, { signature: review.signature, selections: { [sibling.id]: 0 } },
+    canvas, models, await store.getProject(ids[0]));
+  assert.deepEqual(checked.nodeIds, [node.id, sibling.id]);
+  assert.deepEqual(calls, ['POST /videos/edits']);
+});
+
+for (const both of [true, false]) {
+  test('executor recovers an edit alongside ' + (both ? 'a second edit' : 'new creation'), async t => {
+    const { store, ids, node, order, executor, calls } = await pendingEdit(t, true);
+    const { node: sibling } = await store.addNode(...ids, { type: 'video', data: {
+      providerId, model: 'sun', mode: 'text-to-video', prompt: 'Sky',
+    } });
+    Object.assign(node.data, { model: 'removed', mode: 'image-to-video', inputAssets: [] });
+    if (both) {
+      sibling.data.prompt = '';
+      await store.addProjectCost(ids[0], 0, { ...order, id: 'second', taskId: 'second', jobId: 'second',
+        nodeId: sibling.id, take: { ...order.take, id: 'take-second' } });
+    }
+    await store.updateCanvas(...ids, { nodes: [node, sibling] });
+    calls.length = 0;
+    await executor.runWorkflow(...ids, { all: true });
+    assert.deepEqual(calls.sort(), ['GET /videos/original', 'GET /videos/original/content', ...(both
+      ? ['GET /videos/second', 'GET /videos/second/content'] : ['POST /videos', 'GET /videos/replacement/content'])].sort());
+    assert.deepEqual((await store.getProject(ids[0])).videoOrders?.map(o => o.status), ['saved', 'saved']);
+  });
+}

@@ -1918,15 +1918,15 @@ export class WorkflowExecutor {
       effectiveNode,
       upstream.promptParts,
     );
-    const hasDirectOrMissingImage =
-      upstream.directImagePaths.length > 0 || upstream.missingDirectImages.length > 0;
+    const hasDirectOrMissingImage = upstream.directImagePaths.length > 0 || upstream.missingDirectImages.length > 0;
+    const hasDirectOrMissingVideo = upstream.videoClipPaths.length > 0 || upstream.missingVideos.length > 0;
     const videoMode = effectiveNode.type === 'video'
-      ? resolveCanvasVideoMode(canvas, effectiveNode, hasDirectOrMissingImage, implicit, upstream.videoClipPaths.length > 0)
+      ? resolveCanvasVideoMode(canvas, effectiveNode, hasDirectOrMissingImage, implicit, hasDirectOrMissingVideo)
       : undefined;
     if (videoMode && referenceRoleConflict(canvas, effectiveNode, videoMode, plannedUpstreamNodeIds)) {
       throw new NodeValidationError('Check reference media roles.', 'video_ref_role');
     }
-    if (implicit && upstream.videoClipPaths.length && videoMode !== 'video-to-video') {
+    if (implicit && hasDirectOrMissingVideo && videoMode !== 'video-to-video') {
       throw new NodeValidationError('Compatible video model does not support video-to-video.');
     }
     const firstFramePath = videoMode === 'image-to-video' || videoMode === 'first-last-frame'
@@ -2451,7 +2451,7 @@ export class WorkflowExecutor {
 
       const updatePatch: Partial<CanvasNode['data']> = {};
       const modeLower = (effectiveNode.data.mode || '').toLowerCase();
-      const executionIdempotencyKey = supersededOrder && isVideoEditOrder(supersededOrder) && editModel
+      const executionIdempotencyKey = supersededOrder && isVideoEditOrder(supersededOrder)
         ? `replace-edit:${project.id}:${supersededOrder.id}` : options.idempotencyKey?.trim() || `${jobId}:${effectiveNode.id}`;
       // Effective generation params resolved for the provider call, persisted on the take.
       let resolvedTakeAspectRatio: AspectRatio | undefined;

@@ -60,7 +60,7 @@ export async function usesCompatibleVideo(service: ProviderService, { data }: Ca
 
 export function requestedVideoEdit(context?: ResolveModelContext, modes?: readonly string[]) {
   return context?.videoEditInputs || canonicalizeVideoMode(context?.nodeMode ?? context?.mode) === 'video-to-video' ||
-    (context?.nodeMode === '' && modes?.includes('video-to-video'));
+    (context?.nodeMode === '' && modes?.includes('video-to-video') && (modes.length === 1 || context.hasVideoInput));
 }
 
 export function videoBindingError(error: unknown, data: CanvasNode['data'], compatible: ProviderConfig[]): never {

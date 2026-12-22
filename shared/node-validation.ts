@@ -940,7 +940,8 @@ export function resolveCanvasVideoMode(canvas: CanvasDocument | undefined, node:
   resolved?: ModelDescriptor, hasVideo = false) {
   if (!node.data.mode?.trim() && resolved?.compatible?.protocol === 'openai-videos') {
     if (isCompatibleVideoEdit(node.data, resolved, hasVideo)) return 'video-to-video';
-    return hasImage ? 'image-to-video' : 'text-to-video';
+    return hasImage || getOrderedIncomingEntries(canvas, node.id).some(({ edge }) => isFramePort(edge.targetHandle))
+      ? 'image-to-video' : 'text-to-video';
   }
   const { mode, model, inputAssets } = node.data;
   const seedance = isSeedanceModel(model ?? '');
@@ -1447,6 +1448,7 @@ export function* workflowInputIssues(
   entities?: readonly StoryEntity[],
   models?: readonly ModelDescriptor[],
   mediaHealth?: MediaHealthMap,
+  recovering?: ReadonlyMap<string, string>,
 ) {
   if (!canvas) return;
   const targetSet = nodeIds && nodeIds.length > 0 ? new Set(nodeIds) : undefined;
@@ -1459,6 +1461,7 @@ export function* workflowInputIssues(
   const completedInEarlierLevels = new Set<string>();
   for (const level of levels) {
     for (const node of level) {
+      if (recovering?.has(node.id)) continue;
       const issue = validateCanvasNodeInputs(canvas, node, {
         locale,
         plannedUpstreamNodeIds: completedInEarlierLevels,
@@ -1468,9 +1471,7 @@ export function* workflowInputIssues(
       });
       if (issue) yield { issue, node, totalNodes: nodes.length, locale };
     }
-    for (const node of level) {
-      completedInEarlierLevels.add(node.id);
-    }
+    for (const node of level) completedInEarlierLevels.add(node.id);
   }
 }
 

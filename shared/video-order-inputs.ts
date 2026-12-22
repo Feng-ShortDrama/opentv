@@ -28,6 +28,20 @@ export function isVideoEditOrder(order?: OrderInputs) {
   return order?.compatible?.protocol === 'openai-videos' && order.take?.mode === 'video-to-video';
 }
 
+// The saved edit supplies the planned output. Keep it in the execution scope and
+// bind any sibling's review to that receipt, without preflighting the new draft.
+export function workflowEditOrders(project: Pick<ProjectMetadata, 'videoOrders'> | undefined,
+  canvasId: string, nodes: readonly CanvasNode[]) {
+  const orders = new Map<string, string>();
+  if (!project?.videoOrders?.length) return orders;
+  for (const node of nodes) {
+    if (node.type !== 'video') continue;
+    const order = outstandingVideoOrder(project, canvasId, node.id);
+    if (order && isVideoEditOrder(order)) orders.set(node.id, order.id);
+  }
+  return orders;
+}
+
 function modelKey(model?: string) {
   return model?.trim().replace(/^opendesign:/i, '').toLowerCase() || undefined;
 }
