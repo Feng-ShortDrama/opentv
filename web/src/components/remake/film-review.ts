@@ -1,5 +1,6 @@
 import { isInputImageRejection } from '../../../../shared/content-policy.ts';
-import type { AdaptProductionSettings, CanvasEdge, CanvasNode, CanvasNodeData, ScriptShot } from '../../../../shared/types.ts';
+import { unchangedRejectedImage } from '../../../../shared/rejected-image.ts';
+import type { AdaptProductionSettings, CanvasDocument, CanvasEdge, CanvasNode, CanvasNodeData, ScriptShot, StoryEntity } from '../../../../shared/types.ts';
 
 export const directVideoNotice = '纯文生视频不使用参考图，会跳过首帧检查。跨段的人物外观和动作可能不连贯。';
 
@@ -12,6 +13,19 @@ export function reviewNotice(settings: AdaptProductionSettings) {
   return '自动审片会调用视频理解模型，可能产生费用。' + (settings.autoRetake
     ? '仅生成全片时，整集最多多拍一段，额外计费。只在复审通过后自动换用。'
     : '不会自动重拍。');
+}
+
+export function shotPolicy(canvas: CanvasDocument | null, entities: StoryEntity[] | undefined, isSafetyError: (text: string) => boolean) {
+  const imageBlocked = (node: CanvasNode) => unchangedRejectedImage(canvas, node, entities);
+  function needsRevision(node?: CanvasNode) {
+    if (node?.data.status !== 'error') return false;
+    const { errorCode, errorMessage = '', rejectedImage } = node.data;
+    if (errorCode === 'input_image_rejected' || isInputImageRejection(errorMessage)) {
+      return !rejectedImage || imageBlocked(node);
+    }
+    return isSafetyError(errorMessage);
+  }
+  return { imageBlocked, needsRevision };
 }
 
 export function hasRevisionFrame(script?: ScriptShot, frame?: CanvasNode) {

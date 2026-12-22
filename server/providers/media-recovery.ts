@@ -149,6 +149,7 @@ export function confirmedPollRejection(status: number, text: string) {
     return isInputImageRejection(text) ? inputImageCode : 'content_policy_violation';
   }
   const side = /^(input|output)(?:_policy(?:_rejected)?|(?:image|text|prompt|audio|video)?sensitivecontentdetected(?:\..*)?)$/i.exec(code);
+  if (side?.[1].toLowerCase() === 'input' && isInputImageRejection(text)) return inputImageCode;
   if (side) return side[1].toLowerCase() + '_policy_rejected';
 }
 

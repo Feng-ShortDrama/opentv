@@ -133,3 +133,14 @@ test('a recovered rejection replaces the pending-order warning and blocks only t
   assert.equal((await run()).job.status, 'completed');
   assert.equal(state.videoAttempts.length, 2);
 });
+
+test('OpenDesign error wrappers ignore image codes echoed in prompt data', () => {
+  const body = { error: 'content_policy_violation', prompt: upstream };
+  for (const error of [
+    new OpenDesignMediaError('video', 400, JSON.stringify(body)),
+    new OpenDesignMediaError('video', 422, JSON.stringify(body)),
+    createOpenDesignTaskFailureError('video', 'failed', body, ' (task_id=vwt_123)'),
+  ]) {
+    assert.equal(formatUserError(error.message, 'en-US'), 'Content review failed. Edit the prompt or replace the reference image.');
+  }
+});

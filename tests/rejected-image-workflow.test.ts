@@ -55,7 +55,7 @@ test('canvas run controls account for upstream images regenerated in the same wo
   const { url } = await studio.listen(0, '127.0.0.1');
   const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
   try {
-    const page = await browser.newPage();
+    let page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 960 });
     await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
     await page.waitForSelector('.otv-bar-run-btn');
@@ -86,6 +86,16 @@ test('canvas run controls account for upstream images regenerated in the same wo
     const selected = await page.$$eval('.otv-multiselect-bar button', buttons =>
       buttons.find(button => /批量运行|Run Selected/.test(button.innerText))?.disabled);
     assert.deepEqual({ fromNode, selected, all, stale }, { fromNode: false, selected: false, all: false, stale: false });
+    await studio.store.updateProject(project.id, { tags: ['adaptation'] });
+    video.data.status = 'error';
+    await studio.store.updateCanvas(project.id, canvas.id, graph);
+    const target = page.url();
+    await page.close();
+    page = await browser.newPage();
+    await page.goto(target);
+    await page.waitForSelector(frame);
+    assert.equal(await menu(frame, downstream), false);
+    assert.equal(await disabled('.otv-bar-run-btn'), true, 'Run All reuses the completed adaptation frame');
   } finally {
     await browser.close();
   }

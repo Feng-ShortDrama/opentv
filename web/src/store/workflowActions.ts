@@ -2,7 +2,7 @@ import { referenceProtocol } from '@shared/video-references';
 import { findDownstreamNodeIds, getDirectorBranches, getStaleNodeIds } from '@shared/canvas-graph';
 import { getTranslations } from '../i18n';
 import type { StoreApi } from 'zustand';
-import { isWorkflowSource } from '@shared/node-validation';
+import { workflowTargets } from './workflowTargets';
 import { extractRequiredCredits, mediaLimitMessage } from '@shared/media-limit';
 import { isOpenDesignVideoDownloadError } from '@shared/video-download-error';
 import type { RunConfirmation } from '@shared/run-review';
@@ -382,12 +382,10 @@ export async function runWorkflow(
     get().pushToast(get().locale === 'zh-CN' ? '请先选择要运行的节点。' : 'Select nodes to run.', 'warning');
     return;
   }
-  const activeNodes = canvas.nodes.filter(node => !isWorkflowSource(canvas, node));
   const nodeIds = 'nodeIds' in scope ? scope.nodeIds : undefined;
   const project = get().getActiveProject();
   const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
-  const selected = nodeIds ? activeNodes.filter(n => nodeIds.includes(n.id)) : activeNodes;
-  const requestedIds = new Set(selected.map(n => n.id));
+  const { targets: selected, plannedNodeIds: requestedIds } = workflowTargets(canvas, nodeIds, project?.tags);
   const { workflowEditOrders } = await import('@shared/video-order-inputs');
   const recovering = workflowEditOrders(project, activeCanvasId, selected);
   const targetNodes = selected.filter(n => !recovering.has(n.id));

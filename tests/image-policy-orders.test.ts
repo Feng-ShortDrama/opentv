@@ -162,3 +162,13 @@ for (const status of [400, 422]) {
     assert.equal((await order()).status, 'pending');
   });
 }
+
+test('recovery recognizes the image refusal in an input_policy error message', async t => {
+  const { state, pending, recover, read, canvas } = await shot(t);
+  await pending();
+  state.pollFailure = { status: 422, body: { error: { code: 'input_policy', message: upstream } } };
+  assert.equal((await recover()).status, 'failed');
+  const node = await read();
+  assert.equal(node.data.errorCode, 'input_image_rejected');
+  assert.ok(unchangedRejectedImage(canvas, node));
+});

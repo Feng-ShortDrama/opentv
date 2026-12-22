@@ -44,12 +44,14 @@ export function hasInputImageMarker(field: Fields) {
 const imageSignal = /(?<![a-z0-9])(?:InputImageSensitiveContentDetected|input_image_rejected\b)/i;
 
 export function isInputImageRejection(text: string) {
-  if (!text.trimStart().startsWith('{')) return imageSignal.test(text);
+  const json = text.trimStart().replace(/^OpenDesign [^:\n]+:\s*(?=\{)/i, '');
+  if (!json.startsWith('{')) return imageSignal.test(text);
   let body: Fields;
   try {
-    body = JSON.parse(text);
+    body = JSON.parse(json.slice(0, json.lastIndexOf('}') + 1));
   } catch {
-    return imageSignal.test(text);
+    // fail-open: Truncated JSON may contain echoed prompts and cannot establish an image rejection.
+    return false;
   }
   const error = policyFields(body.error) ?? body;
   const details = policyFields(error.details);

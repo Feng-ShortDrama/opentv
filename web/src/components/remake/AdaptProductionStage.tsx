@@ -19,7 +19,7 @@ import Wand2 from 'open-design-ui/icons/magic-line';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import type { AdaptWorkflowResult } from '@shared/remake-types';
-import type { AdaptProductionSettings, CanvasDocument, CanvasNode } from '@shared/types';
+import type { AdaptProductionSettings, CanvasDocument, CanvasNode, StoryEntity } from '@shared/types';
 import { audioModeLocked, configureProduction, editedPortraitRisk, readProduction, directVideoLocked, supportsDirectVideo } from '@shared/adapt-production';
 import { episodeLimitWarning, planShotTiming } from '@shared/adapt-timing';
 import { sanitizeUserErrorMessage } from '@shared/media-limit';
@@ -28,10 +28,9 @@ import { checkFrameChoice, frameReason, frameSnapshot, type FrameChoice, type Qu
 import { ProductionAccountError, productionScope } from './production-scope';
 import { remakeApi, remakeErrorMessage } from '../../api/remake';
 import { ElapsedTime, sourceClock } from './ElapsedTime';
-import { currentObservation, directVideoNotice, hasRevisionFrame, reviewNotice, revisionFromIssue, seekFilm, supportsRevision } from './film-review';
+import { currentObservation, directVideoNotice, hasRevisionFrame, reviewNotice, revisionFromIssue, seekFilm, shotPolicy, supportsRevision } from './film-review';
 import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
-import { unchangedRejectedImage } from '@shared/rejected-image';
 import { isInputImageRejection } from '@shared/content-policy';
 import { inputImageNotice } from '../../i18n/content-policy';
 import { humanizeVideoDownloadErrorForAdaptation, isContentSafetyError } from '../../utils/errorDisplay';
@@ -55,10 +54,6 @@ interface AdaptProductionStageProps {
 
 const issueKind = { picture: '画面', motion: '动作', sound: '声音', story: '剧情' };
 const isNodeContentSafety = (text: string) => isContentSafetyError(text) || /safety|风控|违规/i.test(text);
-function needsRevision(node?: CanvasNode) {
-  return node?.data.status === 'error' &&
-    (node.data.errorCode === 'input_image_rejected' || isNodeContentSafety(node.data.errorMessage || ''));
-}
 export function humanizeNodeError(raw?: string): string {
   if (!raw) return '这一镜生成未成功，可直接点下方按钮重试。';
   if (isInputImageRejection(raw)) return inputImageNotice[useAppStore.getState().locale];
@@ -137,6 +132,8 @@ export function AdaptProductionStage({
   };
 
   const [canvas, setCanvas] = useState<CanvasDocument | null>(null);
+  const [entities, setEntities] = useState<StoryEntity[]>();
+  const { imageBlocked, needsRevision } = shotPolicy(canvas, entities, isNodeContentSafety);
   const [runningMode, setRunningMode] = useState<'idle' | 'preview' | 'full' | 'retry' | 'stitch'>('idle');
   const [serverRunning, setServerRunning] = useState(false);
   const [batchId, setBatchId] = useState<string>();
@@ -174,6 +171,7 @@ export function AdaptProductionStage({
         api.getCanvas(workflow.projectId, workflow.canvasId),
         api.listJobs(workflow.projectId).catch(() => []),
       ]);
+      const project = next.consistencyLock?.locked ? (await api.getProject(workflow.projectId)).project : undefined;
       const activeJobs = jobs.filter(
         (j) =>
           j.projectId === workflow.projectId &&
@@ -184,6 +182,7 @@ export function AdaptProductionStage({
       if (mountedRef.current) {
         const starts = activeJobs.map(job => Date.parse(job.startedAt)).filter(Number.isFinite);
         setJobStarted(starts.length ? Math.min(...starts) : undefined);
+        setEntities(project?.entities);
         setCanvas(next);
         setServerRunning(hasActiveJob);
         setBatchId(activeJobs.find(j => j.kind === 'workflow')?.id);
@@ -318,7 +317,7 @@ export function AdaptProductionStage({
   const canRevise = (num: number) => {
     const card = shotCards[num - 1];
     const script = nodeMap.get('adapt-script')?.data.scriptShots?.find(s => s.index === num && s.videoNodeId === card?.vidNode?.id);
-    if (card?.vidNode && unchangedRejectedImage(canvas, card.vidNode)) return false;
+    if (card?.vidNode && imageBlocked(card.vidNode)) return false;
     return Boolean(analysisId && workflow.runId && canvas && card && !card.held && !card.redrawn &&
       script && (script.dialogue ?? '').trim() === card.shot.dialogue.trim() &&
       supportsRevision(num, direct, card.vidNode?.data, canvas.edges, hasRevisionFrame(script, card.imgNode)));
@@ -548,7 +547,7 @@ export function AdaptProductionStage({
   const handleRetryAllFailed = async () => {
     if (busy) return;
     if (blockedShot) return showBlockedShot();
-    const failedIds = stats.failedNodes.filter(n => !unchangedRejectedImage(canvas, n)).map((n) => n.id);
+    const failedIds = stats.failedNodes.filter(n => !imageBlocked(n)).map((n) => n.id);
     if (failedIds.length === 0) return;
     await runBatch('retry', failedIds);
   };
@@ -991,7 +990,7 @@ export function AdaptProductionStage({
                 切换为文生视频
               </Button>
             )}
-            {failedPrep && !unchangedRejectedImage(canvas, failedPrep) && (
+            {failedPrep && !imageBlocked(failedPrep) && (
               <Button type="button" variant="secondary" size="sm"
                 data-testid="adapt-retry-prep" onClick={() => void handleRunSingleNode(failedPrep.id)}>
                 只重试这张
@@ -999,7 +998,7 @@ export function AdaptProductionStage({
             )}
             <Button
               type="button" variant="secondary" size="sm" icon={<RefreshCw size={12} aria-hidden="true" />}
-              disabled={!blockedShot && stats.failedNodes.every(node => unchangedRejectedImage(canvas, node))}
+              disabled={!blockedShot && stats.failedNodes.every(node => imageBlocked(node))}
               onClick={handleRetryAllFailed}
             >
               {blockedShot ? '查看第 ' + blockedShot.num + ' 镜' : '一键重试失败项'}
@@ -1319,7 +1318,7 @@ export function AdaptProductionStage({
                         <Button
                           type="button" variant="ghost" size="sm"
                           icon={<RefreshCw size={12} aria-hidden="true" />}
-                          disabled={busy || unchangedRejectedImage(canvas, errNode)}
+                          disabled={busy || imageBlocked(errNode)}
                           onClick={() => {
                             if (imgNode && errNode.id === imgNode.id) {
                               const ids = [
@@ -1341,7 +1340,7 @@ export function AdaptProductionStage({
                             variant="ghost"
                             size="sm"
                             icon={<VideoGenerate size={13} aria-hidden="true" />}
-                            disabled={busy || unchangedRejectedImage(canvas, errNode)}
+                            disabled={busy || imageBlocked(errNode)}
                             onClick={() =>
                               void handleRunSingleNode(errNode.id, { model: fallbackVideoModel })
                             }

@@ -92,8 +92,8 @@ import {
   detectClientPlatform,
   normalizeWheelDeltas,
 } from '@/utils/canvasInput';
+import { workflowTargets } from '@/store/workflowTargets';
 import {
-  isWorkflowSource,
   validateCanvasNodeMediaHealth,
   validateCanvasWorkflowInputs,
 } from '@shared/node-validation';
@@ -247,6 +247,7 @@ const CanvasInner: React.FC = () => {
   const modelWarnings = useAppStore((s) => s.modelWarnings);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const activeEntities = useAppStore((s) => s.getActiveProject()?.entities);
+  const projectTags = useAppStore((s) => s.getActiveProject()?.tags);
   const canvasMediaHealth = useAppStore((s) =>
     activeProjectId && activeCanvasId
       ? s.canvasMediaHealth[`${activeProjectId}:${activeCanvasId}`]
@@ -582,10 +583,7 @@ const CanvasInner: React.FC = () => {
   const workflowDisabledReasonFor = useCallback(
     (targetIds?: string[]): string | undefined => {
       if (!canvas) return undefined;
-      const targets = canvas.nodes.filter(node =>
-        (!targetIds?.length || targetIds.includes(node.id)) && !isWorkflowSource(canvas, node),
-      );
-      const plannedNodeIds = new Set(targets.map(node => node.id));
+      const { targets, plannedNodeIds } = workflowTargets(canvas, targetIds, projectTags);
       for (const target of targets) {
         const availability = evaluateNodeAvailability(target, plannedNodeIds);
         if (!availability.ready) return `${target.data.label || target.id} · ${availability.reason}`;
@@ -603,7 +601,7 @@ const CanvasInner: React.FC = () => {
       }
       return undefined;
     },
-    [evaluateNodeAvailability, canvas, canvasMediaHealth, locale, activeEntities, models],
+    [evaluateNodeAvailability, canvas, canvasMediaHealth, locale, activeEntities, models, projectTags],
   );
   const selectedRunDisabledReason = useMemo(
     () => workflowDisabledReasonFor(selectedNodeIds),

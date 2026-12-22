@@ -54,6 +54,7 @@ test('adaptation handles rejected connected first frames', async t => {
   const key = imageInputKey({ ...canvas, ...graph }, node);
   assert.notEqual(key, '[]');
   node.data.rejectedImage = { key };
+  const rejectedGraph = structuredClone(graph);
   const { url } = await studio.listen(0, '127.0.0.1');
   const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
   try {
@@ -127,6 +128,28 @@ test('adaptation handles rejected connected first frames', async t => {
       });
       frame.data.outputAssets = [toAssetRef(replacement)];
       assert.deepEqual(await retryStates(), [false, false]);
+    });
+    await t.test('a locked character reference is part of the rejected input', async () => {
+      const actor = await studio.store.saveAssetBuffer(project.id, {
+        filename: 'actor.png', kind: 'image', buffer: makeValidPng(70),
+      });
+      const entities = [{ id: 'actor', name: 'Actor', kind: 'character' as const, description: '', visualPrompt: '',
+        refAssetPath: actor.relativePath }];
+      const consistencyLock = { locked: true, characterIds: ['actor'] };
+      const shot = rejectedGraph.nodes.find(n => n.id === node.id)!;
+      const locked = { ...rejectedGraph, consistencyLock };
+      shot.data.rejectedImage = { key: imageInputKey({ ...canvas, ...locked }, shot, entities) };
+      assert.notEqual(shot.data.rejectedImage.key, imageInputKey({ ...canvas, ...locked }, shot));
+      await studio.store.updateCanvas(project.id, canvas.id, locked);
+      async function actions() {
+        await studio.store.updateProject(project.id, { entities });
+        await page.goto(url + '/remake?session=review&run=run');
+        await page.waitForSelector('.adp-prod-shot-actions button');
+        return page.$eval('.adp-prod-shot-actions', el => el.textContent);
+      }
+      assert.equal(await actions(), '去画布调整内容');
+      entities[0]!.refAssetPath = asset.relativePath;
+      assert.match(await actions(), /重试这一镜/);
     });
   } finally {
     await browser.close();
