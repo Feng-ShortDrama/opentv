@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { createServer } from './fixtures/server.ts';
+import { createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import JSZip from 'jszip';
 import { importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -32,3 +34,33 @@ for (const [locale, canvas, director] of [
     assert.equal((await new ProjectStore(root).creationNames()).canvasName(), 'Canvas 1');
   });
 }
+
+test('HTTP uses the active UI language and headless callers read the current settings', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'language-'));
+  const configPath = join(root, 'config.json');
+  const templatesPath = join(root, 'templates.json');
+  const projectsDir = join(root, 'projects');
+  await writeFile(configPath, JSON.stringify({ settings: { locale: 'ja-JP' } }));
+  const server = await createServer({
+    configPath, templatesPath, projectsDir, enableWatcher: false, writeRuntimeState: false, prismCatalog: { env: 'off' },
+  });
+  t.after(async () => {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const post = async (locale?: string) => {
+    const response = await server.app.request('/api/projects', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Example', initialPrompt: 'Night train', locale }),
+    });
+    assert.equal(response.status, 201);
+    return (await response.json()).canvas;
+  };
+  assert.equal((await post('en-US')).nodes[0].data.label, 'AI Director');
+  assert.equal((await post()).nodes[0].data.label, 'AI監督');
+  const { projectStore } = createDefaultMcpDeps({ configPath, templatesPath, projectsRoot: projectsDir, transport: 'stdio' });
+  const { project, canvas } = await projectStore.createProject({ name: 'Example' });
+  assert.equal(canvas.name, 'キャンバス 1');
+  await writeFile(configPath, JSON.stringify({ settings: { locale: 'ko-KR' } }));
+  assert.equal((await projectStore.createCanvas(project.id)).name, '캔버스 2');
+});

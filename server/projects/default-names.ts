@@ -1,5 +1,4 @@
 import { parseUiLocale } from '../../shared/ui-preferences.ts';
-
 import names from './default-names.json' with { type: 'json' };
 
 export async function creationNames(request?: string, settings?: () => Promise<string | undefined>) {

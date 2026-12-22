@@ -1,4 +1,4 @@
-import type { Locale } from './locale';
+import type { Locale } from './locale.ts';
 
 const messages: Record<string, Record<Locale, string>> = {
   import: { 'zh-CN': '正在导入项目包', 'en-US': 'Importing project', 'ja-JP': 'プロジェクトをインポート中', 'ko-KR': '프로젝트 가져오는 중' },
@@ -17,6 +17,9 @@ const messages: Record<string, Record<Locale, string>> = {
   template: { 'zh-CN': '正在载入模板', 'en-US': 'Loading template', 'ja-JP': 'テンプレートを読み込み中', 'ko-KR': '템플릿 불러오는 중' },
   saveTemplate: { 'zh-CN': '正在保存模板', 'en-US': 'Saving template', 'ja-JP': 'テンプレートを保存中', 'ko-KR': '템플릿 저장 중' },
   model: { 'zh-CN': '正在处理 3D 模型', 'en-US': 'Processing 3D model', 'ja-JP': '3Dモデルを処理中', 'ko-KR': '3D 모델 처리 중' },
+  cancelled: { 'zh-CN': '已取消', 'en-US': 'Cancelled', 'ja-JP': 'キャンセル済み', 'ko-KR': '취소됨' },
+  workflowCancelled: { 'zh-CN': '工作流已取消', 'en-US': 'Workflow cancelled', 'ja-JP': 'ワークフローをキャンセルしました', 'ko-KR': '워크플로가 취소되었습니다' },
+  stopped: { 'zh-CN': '仅停止本地等待，仍可能扣费 / Stopped locally. Charges may still apply.', 'en-US': 'Stopped locally. Charges may still apply.', 'ja-JP': 'ローカルでの待機のみ停止しました。料金が発生する場合があります。', 'ko-KR': '로컬 대기만 중단했습니다. 요금이 부과될 수 있습니다.' },
   done: { 'zh-CN': '已完成', 'en-US': 'Completed', 'ja-JP': '完了', 'ko-KR': '완료' },
   generated: { 'zh-CN': '生成完成', 'en-US': 'Generation complete', 'ja-JP': '生成完了', 'ko-KR': '생성 완료' },
   recovered: { 'zh-CN': '已取回原视频 / Original video recovered', 'en-US': 'Original video recovered', 'ja-JP': '元の動画を復元しました', 'ko-KR': '원본 동영상 복구 완료' },
