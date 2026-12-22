@@ -25,7 +25,7 @@ import {
   SKILL_CATEGORY_CATALOG,
   SKILL_CATALOG_CLOCK_SKEW_MS,
   SKILL_SLUG_PATTERN,
-  validateSkillCatalogManifest,
+  validateOfficialSkillCatalog,
   type SkillCatalogEntry,
   type SkillCatalogManifest,
   type SkillCatalogSourceInfo,
@@ -40,7 +40,7 @@ import {
 } from '../../shared/skill-catalog.ts';
 import { OPENTV_INSTALLER_APP_VERSION, OPENTV_INSTALLER_OWNER } from '../mcp/hosts.ts';
 import { resolveOpenTvHome } from '../mcp/runtime-state.ts';
-import { REPO_ROOT } from '../paths.ts';
+import { skillResourcesRoot } from '../paths.ts';
 
 const MAX_SKILL_FILE_BYTES = 512 * 1024;
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
@@ -455,7 +455,7 @@ export class SkillStore {
     this.hostedCatalogEnabled = options.hostedCatalogEnabled ?? (() => true);
     this.packagedDesktop = this.env.OPENTV_DESKTOP_APP === '1' && this.env.OPENTV_DESKTOP_PACKAGED === '1';
     this.fetcher = options.fetcher ?? fetch;
-    this.repoSkillsDir = path.resolve(options.repoSkillsDir ?? path.join(REPO_ROOT, 'skills'));
+    this.repoSkillsDir = path.resolve(options.repoSkillsDir ?? path.join(skillResourcesRoot(), 'skills'));
     this.homeDir = path.resolve(options.homeDir ?? resolveOpenTvHome(this.env));
     this.cacheDir = path.join(this.homeDir, 'skills-cache');
     this.customSkillsDir = path.join(this.homeDir, 'custom-skills');
@@ -591,7 +591,7 @@ export class SkillStore {
         500,
       );
     }
-    const validated = validateSkillCatalogManifest(raw);
+    const validated = validateOfficialSkillCatalog(raw);
     if (!validated.ok) {
       throw new SkillStoreError(
         'SKILL_CATALOG_INVALID',
@@ -649,7 +649,7 @@ export class SkillStore {
   ): Promise<CachedCatalogEnvelope | null> {
     const cached = await readJsonSafe<CachedCatalogEnvelope>(file);
     if (cached?.catalogUrl !== url) return null;
-    const validated = validateSkillCatalogManifest(cached.manifest);
+    const validated = validateOfficialSkillCatalog(cached.manifest);
     if (!validated.ok) return null;
     // A clock rollback can temporarily hide a snapshot without permitting a downgrade.
     // Legacy snapshots lack a desktop verification time and still use the current clock.
@@ -658,7 +658,7 @@ export class SkillStore {
       ? Math.max(Date.now(), verifiedAt)
       : Date.now();
     if (this.packagedDesktop && !acceptDesktopCatalog(validated.manifest, bundled, now)) return null;
-    return cached;
+    return { ...cached, manifest: validated.manifest };
   }
 
   private async writeCatalogSnapshot(
@@ -720,7 +720,7 @@ export class SkillStore {
       }
       const rawBytes = await readResponseBytesWithLimit(res, MAX_MANIFEST_BYTES, 'Hosted skill catalog');
       const rawJson = JSON.parse(rawBytes.toString('utf8')) as unknown;
-      const validated = validateSkillCatalogManifest(rawJson);
+      const validated = validateOfficialSkillCatalog(rawJson);
       if (!validated.ok) {
         throw new Error(`Invalid hosted manifest: ${validated.errors.join('; ')}`);
       }

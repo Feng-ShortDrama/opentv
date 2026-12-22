@@ -14,7 +14,8 @@ import { readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { desktopEnvironment } from '../../shared/api-environment.ts';
-import { mcpArgs, REPO_ROOT } from '../paths.ts';
+import { bundledSkillIds, type SkillCatalogManifest } from '../../shared/skill-catalog.ts';
+import { mcpArgs, REPO_ROOT, skillResourcesRoot } from '../paths.ts';
 import type { StdioMcpTransportConfig } from './doctor.ts';
 import { DEFAULT_OPENTV_PORT, resolveOpenTvHome } from './runtime-state.ts';
 
@@ -564,13 +565,13 @@ export function removeCodexTomlSection(text: string, name: string) {
 }
 
 export async function listBundledSkills(repoRoot = OPENTV_REPO_ROOT): Promise<string[]> {
-  const sourceSkillsRoot = path.join(repoRoot, 'skills');
-  if (!existsSync(sourceSkillsRoot)) return [];
-  const entries = (await readdir(sourceSkillsRoot, { withFileTypes: true }))
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-    .map((entry) => entry.name)
-    .sort();
-  return entries.filter((skillName) => existsSync(path.join(sourceSkillsRoot, skillName, 'SKILL.md')));
+  const sourceSkillsRoot = path.join(skillResourcesRoot(repoRoot), 'skills');
+  const catalog = await readJsonTolerant<SkillCatalogManifest>(path.join(sourceSkillsRoot, 'catalog.json'));
+  if (!Array.isArray(catalog?.skills)) return [];
+  const allowed = bundledSkillIds(catalog);
+  return (await readdir(sourceSkillsRoot, { withFileTypes: true }))
+    .filter(entry => entry.isDirectory() && allowed.has(entry.name) && existsSync(path.join(sourceSkillsRoot, entry.name, 'SKILL.md')))
+    .map(entry => entry.name).sort();
 }
 
 interface PlannedSkillCopy {
@@ -597,9 +598,8 @@ async function planManagedSkillCopies(options: {
   home: string;
   skipped?: Set<string>;
 }): Promise<PlannedSkillCopy[]> {
-  const sourceSkillsRoot = path.join(options.repoRoot, 'skills');
+  const sourceSkillsRoot = path.join(skillResourcesRoot(options.repoRoot), 'skills');
   const entries = await listBundledSkills(options.repoRoot);
-  if (entries.length === 0) return [];
 
   const plan: PlannedSkillCopy[] = [];
   for (const skillName of entries) {
@@ -1338,7 +1338,7 @@ async function uninstallMcpHostUnlocked(
           if (relative !== 'opentv-install.json') {
             // Early markers predate file digests. Only remove files still
             // identical to their bundled counterparts in that case.
-            const source = path.join(repoRoot, 'skills', entry.name, relative);
+            const source = path.join(skillResourcesRoot(repoRoot), 'skills', entry.name, relative);
             const expected = marker.files ? marker.files[relative] : await readBytes(source).then(b => b && hash(b));
             if (!removal.before || hash(removal.before) !== expected) continue;
           }
@@ -1853,7 +1853,7 @@ async function syncSkillsNonDestructive(options: {
   const tx = new InstallTransaction(options.home);
   let complete = true;
   for (const skillName of options.availableSkills) {
-    const srcDir = path.resolve(options.repoRoot, 'skills', skillName);
+    const srcDir = path.resolve(skillResourcesRoot(options.repoRoot), 'skills', skillName);
     const targetDir = path.resolve(options.skillsDirectory, skillName);
     if (targetDir === srcDir) continue;
     try {
