@@ -291,11 +291,11 @@ function resolveEditorShots(
     if (id && !clipIndex.has(id)) clipIndex.set(id, index);
   });
 
-  // A direct script is an explicit selection. Otherwise use the director's
-  // clip bindings or an actual script → image → video dependency (templates).
+  // Only originally unbound shots may use template order instead of explicit clip IDs.
+  const requiresBinding = (shot: ScriptShot) => shot.videoNodeId || shot.imageNodeId || shot.visualBindingDetached;
   const matched = new Map<number, ScriptShot>();
   const bind = (shot: ScriptShot, position?: number) => {
-    const index = shot.videoNodeId || shot.imageNodeId
+    const index = requiresBinding(shot)
       ? clipIndex.get(shot.videoNodeId ?? '') ?? clipIndex.get(shot.imageNodeId ?? '')
       : position;
     if (index !== undefined && index < clipNodeIds.length && !matched.has(index)) {
@@ -318,7 +318,7 @@ function resolveEditorShots(
       if (node.type !== 'director' && node.type !== 'script' && node.type !== 'text') continue;
       const shots = node.data.scriptShots;
       if (!shots?.length) continue;
-      if (shots.some(s => s.videoNodeId || s.imageNodeId)) {
+      if (shots.some(requiresBinding)) {
         for (const shot of shots) bind(shot);
         continue;
       }

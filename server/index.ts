@@ -1862,7 +1862,7 @@ export async function createServer(
           storyboardShots = clipRelPaths.map((rel, index) => {
             const shot = bound.get(videoNodeByPath.get(rel));
             const positional = allCanvasShots[index];
-            return shot ?? (positional && !positional.videoNodeId ? positional : {});
+            return shot ?? (positional && !positional.videoNodeId && !positional.visualBindingDetached ? positional : {});
           });
         }
         const audioNodeIdToClipIndex = new Map<string, number>();
@@ -1871,7 +1871,7 @@ export async function createServer(
           if (!shot.audioNodeId) continue;
           if (shot.videoNodeId && videoNodeIdToClipIndex.has(shot.videoNodeId)) {
             audioNodeIdToClipIndex.set(shot.audioNodeId, videoNodeIdToClipIndex.get(shot.videoNodeId)!);
-          } else if (sIdx < clipRelPaths.length) {
+          } else if (!shot.visualBindingDetached && sIdx < clipRelPaths.length) {
             audioNodeIdToClipIndex.set(shot.audioNodeId, sIdx);
           }
         }

@@ -176,6 +176,7 @@ export interface ScriptShot {
   durationSec: number;
   imageNodeId?: string;
   videoNodeId?: string;
+  visualBindingDetached?: true;
   audioNodeId?: string;
 }
 

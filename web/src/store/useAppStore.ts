@@ -2865,29 +2865,29 @@ function createAppStore(
     const idMap = new Map<string, string>();
     const suffix = locale === 'zh-CN' ? ' (副本)' : ' (Copy)';
 
-    const pastedNodes: CanvasNode[] = clipboard.nodes.map((src, idx) => {
-      const nextId = `node-${src.type}-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
-      idMap.set(src.id, nextId);
-      const clonedData = structuredClone(src.data);
-      return {
-        ...structuredClone(src),
-        id: nextId,
-        position: {
-          x: Math.round(src.position.x + offsetX),
-          y: Math.round(src.position.y + offsetY),
-        },
-        data: {
-          ...clonedData,
-          label: `${clonedData.label}${suffix}`,
-          status: 'idle',
-          stale: false,
-          staleReason: undefined,
-          staleSince: undefined,
-          errorMessage: undefined,
-        },
-      };
+    const pastedNodes = clipboard.nodes.map((src, idx) => {
+      const node = structuredClone(src);
+      node.id = `node-${src.type}-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+      idMap.set(src.id, node.id);
+      node.position = { x: Math.round(src.position.x + offsetX), y: Math.round(src.position.y + offsetY) };
+      node.data.label += suffix;
+      node.data.status = 'idle';
+      node.data.stale = false;
+      node.data.staleReason = undefined;
+      node.data.staleSince = undefined;
+      node.data.errorMessage = undefined;
+      return node;
     });
 
+    for (const { data } of pastedNodes) {
+      for (const shot of data.scriptShots ?? []) {
+        const hadVisual = shot.imageNodeId || shot.videoNodeId;
+        if (shot.imageNodeId) shot.imageNodeId = idMap.get(shot.imageNodeId);
+        if (shot.videoNodeId) shot.videoNodeId = idMap.get(shot.videoNodeId);
+        if (hadVisual && !shot.imageNodeId && !shot.videoNodeId) shot.visualBindingDetached = true;
+        if (shot.audioNodeId) shot.audioNodeId = idMap.get(shot.audioNodeId);
+      }
+    }
     const pastedEdges: CanvasEdge[] = clipboard.edges
       .map((e, idx) => {
         const s = idMap.get(e.source);
