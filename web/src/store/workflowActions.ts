@@ -235,6 +235,7 @@ export async function runNode(
           (j.status === 'running' || j.status === 'queued') &&
           Boolean(j.queueReason === 'video_slot' || j.videoDispatch || j.videoTask),
       ));
+  const recovering = !supersede && (lastOrder?.status === 'pending' || lastOrder?.status === 'succeeded');
   const optimisticStatus =
     requestedNode?.type === 'video' && (isOpenDesignVideo || hasOtherActiveVideo)
       ? 'queued'
@@ -243,7 +244,7 @@ export async function runNode(
     nodeId,
     {
       status: optimisticStatus,
-      batchWarning: undefined,
+      ...(!recovering && { batchWarning: undefined }),
       errorMessage: undefined,
       errorCode: undefined,
       stale: false,

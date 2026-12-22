@@ -12,6 +12,7 @@ import { pollJob } from '../web/src/api/job-poll.ts';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { createServer } from '../server/index.ts';
 import { browserTestConfig } from './helpers/browser.ts';
+import { createTv104Fixture } from './helpers/opendesign-workspace-fixture.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
 async function setup(t: TestContext, locale: 'zh-CN' | 'en-US', executablePath: string) {
@@ -196,4 +197,55 @@ for (const route of ['node', 'list', 'retry', 'workflow']) test('failed batch ch
   if (screenshots) await page.screenshot({ path: path.join(screenshots, 'check-' + route + '-' + locale + '.png') });
   assert.equal(saved.batchWarning, 2);
   assert.equal(await page.$eval('.otv-node-error-strip .otv-batch-warning', el => el.textContent), failureGuide[locale].batch(2));
+});
+
+test('node retry keeps the batch warning when the original video download fails again', async t => {
+  const { executablePath, screenshots } = browserTestConfig;
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires build and Chrome');
+  const { studio, runtime, url, state } = await createTv104Fixture(t);
+  await studio.providers.updateUserSettings({ locale: 'en-US' });
+  const { project, canvas } = await studio.store.createProject({ name: 'Night train' });
+  const ids = [project.id, canvas.id] as const;
+  const model = 'opendesign:happywan';
+  await studio.store.addNode(...ids, { id: 'clip', type: 'video', data: {
+    label: 'Departure', batchCount: 2, prompt: 'Train departs', mode: 'text-to-video', durationSec: 4,
+    resolution: '480p', model, providerId: 'opendesign-account',
+  } });
+  await studio.store.updateNode(...ids, 'clip', { data: {
+    status: 'error', lastJobId: 'original', batchWarning: 2, errorMessage: 'OpenDesign video download failed',
+  } });
+  await studio.store.addProjectCost(project.id, 1, {
+    id: 'original', jobId: 'original', taskId: 'clip-2', canvasId: canvas.id, nodeId: 'clip',
+    accountHash: 'fixture', status: 'succeeded', actualCostUsd: 1,
+    take: { id: 'second', createdAt: 'now', modelId: model, mode: 'text-to-video', prompt: 'Train departs' },
+  });
+  const recovery = t.mock.fn(async () => {
+    throw new Error('OpenDesign video download failed after generation');
+  });
+  studio.executor['providers'].recoverVideo = recovery;
+  const browser = await runtime.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  await page.setViewport({ width: 1440, height: 900 });
+  // A terminal job event can refresh the canvas before the retry error reaches the UI.
+  await page.evaluateOnNewDocument(() => Reflect.deleteProperty(window, 'EventSource'));
+  await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
+  const warning = '.otv-node-error-strip .otv-batch-warning';
+  await page.waitForSelector(warning);
+  await page.$eval('.react-flow__node[data-id="clip"]', el => (el as HTMLElement).click());
+  const retry = '.otv-node-actions button[aria-label="Run node"]:enabled';
+  await page.waitForSelector(retry, { visible: true });
+  await page.$eval(retry, el => (el as HTMLButtonElement).click());
+  const confirm = '[data-testid="app-confirmation-confirm"]';
+  await page.waitForSelector(confirm, { visible: true });
+  await Promise.all([
+    page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/nodes/clip/run')),
+    page.click(confirm),
+  ]);
+  await page.waitForSelector('.otv-node-error-strip');
+  await page.waitForSelector('.otv-toast[data-variant="error"]');
+  assert.equal(recovery.mock.callCount(), 1);
+  assert.equal(state.videoSubmissions.length, 0);
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, 'retry-en-US.png') });
+  assert.equal(await page.$eval(warning, el => el.textContent), failureGuide['en-US'].batch(2));
 });
