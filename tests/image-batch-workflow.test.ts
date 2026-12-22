@@ -130,6 +130,26 @@ for (const edited of [true, false]) {
   });
 }
 
+for (const state of ['error', 'missing', 'idle', 'completed'] as const) {
+  test('adaptation all after a saved image batch with current state ' + state, async t => {
+    const { keys, run, runWorkflow, store, args, read } = await interrupted(t, 'upload failed', false, 2);
+    await store.updateProject(args[0], { tags: ['adaptation'] });
+    const { canvas } = await run();
+    assert.equal(keys.length, 2);
+    const data = canvas.nodes.find(n => n.id === args[2])!.data;
+    assert.equal(data.status, 'completed');
+    assert.equal(data.outputAssets?.length, 2);
+    if (state === 'missing') data.outputAssets = [];
+    else data.status = state;
+    await store.updateCanvas(args[0], args[1], { nodes: canvas.nodes });
+    assert.equal((await runWorkflow()).job.status, 'completed');
+    assert.equal(keys.length, state === 'completed' ? 2 : 4);
+    const result = await read();
+    assert.equal(result.lastJobId === data.lastJobId, state === 'completed');
+    assert.equal(result.outputAssets?.length, 2);
+  });
+}
+
 test('recovering the last image with a missing earlier take never publishes a complete batch', async t => {
   const { keys, downstream, read, runWorkflow, store, args } = await interrupted(t, 'accepted', true, 2);
   const canvas = await store.getCanvas(args[0], args[1]);
@@ -218,7 +238,7 @@ for (const mode of ['regular', 'adaptation', 'guarded']) {
     t.after(() => rm(root, { recursive: true, force: true }));
     const store = new ProjectStore(root, {}, {});
     const { project, canvas } = await store.createProject({ name: 'selection', tags: mode === 'regular' ? [] : ['adaptation'] });
-    const ids = ['done', 'stale', 'interrupted', 'missing', 'ready'];
+    const ids = ['done', 'stale', 'interrupted', 'missing', 'ready', 'error', 'idle'];
     for (const id of ids) {
       await store.addNode(project.id, canvas.id, { id, type: 'image', data: {
         prompt: id, model: 'fixture', providerId: 'opendesign-account',
@@ -238,6 +258,7 @@ for (const mode of ['regular', 'adaptation', 'guarded']) {
     for (const node of nodes) {
       if (node.id === 'ready') continue;
       node.data.status = node.id === 'interrupted' ? 'running' : 'completed';
+      if (node.id === 'error' || node.id === 'idle') node.data.status = node.id;
       node.data.stale = node.id === 'stale';
       if (node.id !== 'missing') node.data.outputAssets = seed.node.data.outputAssets;
     }
@@ -245,6 +266,6 @@ for (const mode of ['regular', 'adaptation', 'guarded']) {
     await executor.reconcileCanvasExecutionState(await store.getCanvas(project.id, canvas.id));
     calls.length = 0;
     await executor.runWorkflow(project.id, canvas.id, { all: true, guarded: mode === 'guarded' });
-    assert.deepEqual(calls.sort(), mode === 'adaptation' ? ['missing', 'ready'] : ids.sort());
+    assert.deepEqual(calls.sort(), mode === 'adaptation' ? ['error', 'idle', 'missing', 'ready'] : ids.sort());
   });
 }

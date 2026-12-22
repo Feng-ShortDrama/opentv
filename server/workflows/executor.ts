@@ -3743,8 +3743,8 @@ export class WorkflowExecutor {
     const targetIds = 'nodeIds' in scope ? new Set(scope.nodeIds)
       : isAdaptation && (!guarded || direct) ? new Set(initialCanvas.nodes
         .filter(n => !direct || n.type !== 'image' || !/^adapt-(?:char-\d+|scene-\d+|shot-\d+-img)$/.test(n.id))
-        .filter(n => guarded || (images?.imageState(project.rootDir, initialCanvas.id, n)?.needsRun ??
-          (n.data.status !== 'completed' || !(n.data.outputText || n.data.outputAssets?.length))))
+        .filter(n => guarded || n.data.status !== 'completed' || !(n.data.outputText || n.data.outputAssets?.length) ||
+          images?.imageState(project.rootDir, initialCanvas.id, n)?.needsRun)
         .map(n => n.id)) : undefined;
     const known = new Set(initialCanvas.nodes.map(n => n.id));
     const activeWorkflowTargets = new Set<string>(targetIds ?? known);
