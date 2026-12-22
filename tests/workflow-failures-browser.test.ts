@@ -90,6 +90,8 @@ for (const [locale, status] of [['zh-CN', 'pending'], ['en-US', 'succeeded']] as
   const summary = (id: string) => page.$eval('.react-flow__node[data-id="' + id + '"] .otv-node-error-summary', el => el.textContent);
   assert.equal(await summary('image-0'), { 'zh-CN': '生成超时', 'en-US': 'Generation timed out' }[locale]);
   assert.match((await summary('image-2'))!, { 'zh-CN': /上游节点未完成/, 'en-US': /upstream node/i }[locale]);
+  assert.equal(await page.$eval('.react-flow__node[data-id="image-2"] .otv-node-error-strip', el => el.getAttribute('title')),
+    await summary('image-2'));
   if (screenshots) await page.screenshot({ path: path.join(screenshots, 'after-' + locale + '.png') });
   await store.updateNode(...ids, 'image-0', { data: { batchCount: 1 } });
   await page.reload();
@@ -126,6 +128,7 @@ for (const [locale, status] of [['zh-CN', 'pending'], ['en-US', 'succeeded']] as
   await page.reload();
   await page.waitForSelector('.otv-failure-list');
   assert.equal(await page.$$eval('.otv-failure-list button', buttons => buttons.length), 1);
+  assert.ok((await page.$eval('.otv-failure-list', el => el.textContent!)).includes(failureGuide[locale].order));
   assert.equal(checks, 2);
   assert.equal(calls, 3);
   await page.setViewport({ width: 640, height: 800 });
@@ -183,6 +186,8 @@ for (const route of ['node', 'list', 'retry', 'workflow']) test('failed batch ch
   const saved = await data();
   assert.equal(saved.takeHistory?.length, 1);
   assert.equal(saved.status, 'error');
+  await page.waitForFunction(text => document.querySelector('.otv-failure-list')?.textContent?.includes(text),
+    { timeout: 5000 }, failureGuide[locale].other);
   if (screenshots) await page.screenshot({ path: path.join(screenshots, 'check-' + route + '-' + locale + '.png') });
   assert.equal(saved.batchWarning, 2);
   assert.equal(await page.$eval('.otv-node-error-strip .otv-batch-warning', el => el.textContent), failureGuide[locale].batch(2));

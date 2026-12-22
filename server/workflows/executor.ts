@@ -1,4 +1,4 @@
-import { nodeFailure, VideoOrderConfirmationError } from './failure-summary.ts';
+import { firstBatchOrder, nodeFailure, VideoOrderConfirmationError } from './failure-summary.ts';
 import { classifyNodeStatusPatch, settledIdleStatus, staleErrorUpdates } from './node-status.ts';
 import { inputImageMessage, inputImageCode } from '../../shared/content-policy.ts';
 import { imageInputSnapshot, sameImageInputs } from '../../shared/rejected-image.ts';
@@ -2070,7 +2070,7 @@ export class WorkflowExecutor {
     }, signal);
     if (!buffer && order.status === 'failed') {
       const canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'error', existing => ({
-        batchWarning: existing.data.batchWarning,
+        batchWarning: (failureMessage === inputImageCode && !order.actualCostUsd && firstBatchOrder(order)) ? 0 : existing.data.batchWarning,
         ...(failureMessage === inputImageCode && { errorCode: inputImageCode, rejectedImage: order.imageInputs }),
         errorMessage: failureMessage === inputImageCode ? inputImageMessage : failureMessage ?? `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
       }), order.jobId ?? order.id, revision);
@@ -3343,8 +3343,11 @@ export class WorkflowExecutor {
       const task = job.videoTask;
       const refused = task?.status === 'failed' && !task.actualCostUsd &&
         (imageRejection || (error instanceof OpenDesignMediaError && error.status === 402));
-      const possibleCharge = succeededCount > 0 || costUsd !== undefined || recovering || (!refused && (!!videoOrder || (dispatched && !rejected)));
-      const warning = requestedCount > 1 && !isCancelled && possibleCharge ? requestedCount : 0;
+      const possibleCharge = recovering
+        ? !(refused && firstBatchOrder(outstanding))
+        : succeededCount > 0 || costUsd !== undefined || (!refused && (!!videoOrder || (dispatched && !rejected)));
+      const warningCount = (recovering && targetNode.data.batchWarning) || requestedCount;
+      const warning = warningCount > 1 && !isCancelled && possibleCharge ? warningCount : 0;
       // A digest match can reject a reimport before a new job owns the node.
       const refreshImage = imageRejection && !isCancelled && !recovering && imageInputs;
       if ((started || refreshImage) && !(error instanceof CanvasRevisionConflictError)) {
@@ -3357,7 +3360,7 @@ export class WorkflowExecutor {
             errorMessage: isCancelled || error instanceof VideoPendingError ? undefined : msg,
             errorCode: isCancelled ? undefined : imageRejection ? inputImageCode : rejectionCode,
             ...(refreshImage && { rejectedImage: imageInputs }),
-            batchWarning: requestedCount > 1 && !isCancelled ? warning : undefined,
+            batchWarning: warningCount > 1 && !isCancelled ? warning : undefined,
             lastDurationMs: Date.now() - startMs,
             stale: false, staleReason: undefined, staleSince: undefined,
           },
@@ -4202,6 +4205,7 @@ export class WorkflowExecutor {
             status: 'queued',
             extra: {
               lastJobId: childJobId,
+              batchWarning: recovering(node) ? node.data.batchWarning : undefined,
               errorMessage: undefined,
               errorCode: undefined,
               stale: false,

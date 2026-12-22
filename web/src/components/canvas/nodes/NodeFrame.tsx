@@ -1,4 +1,4 @@
-import { failureGuide, warningCount } from '@/i18n/workflow-failure';
+import { failureGuide, localizeWorkflowSummary, warningCount } from '@/i18n/workflow-failure';
 import { editRecoveryId } from '../editRecovery';
 import { LoginButton } from '../../common/LoginButton';
 import { mediaLimitMessage, sanitizeUserErrorMessage } from '@shared/media-limit';
@@ -496,7 +496,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                   context: 'node',
                 });
         return (
-        <div role="alert" className="otv-node-error-strip nodrag" title={data.errorCode === 'input_image_rejected' ? displayError : errorMessage || errorSummary}>
+        <div role="alert" className="otv-node-error-strip nodrag" title={data.errorCode === 'input_image_rejected' ? displayError : localizeWorkflowSummary(errorMessage || errorSummary, locale)}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />

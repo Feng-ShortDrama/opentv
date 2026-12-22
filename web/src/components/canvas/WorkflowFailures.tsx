@@ -27,16 +27,22 @@ export function WorkflowFailures({ noticeRef }: { noticeRef: React.Ref<HTMLDivEl
   const queries = new Map<string, string>();
   const warnings = new Map<number, string[]>();
   const nodes = new Map(canvas.nodes.map(n => [n.id, n]));
-  for (const { nodeId, reason, taskId, batchWarning } of job.nodeFailures) {
+  for (const { nodeId, jobId, reason: original, taskId, batchWarning } of job.nodeFailures) {
+    let reason = original;
     const node = nodes.get(nodeId);
     if (!node) continue;
     const label = displayNodeLabel(node.data) || nodeId;
     if (reason === 'order' && taskId) {
       const order = project.videoOrders?.findLast(o => o.canvasId === canvas.id && o.nodeId === nodeId && o.taskId === taskId);
+      if (order?.status === 'failed' && jobId && order.jobId === jobId && node.data.lastJobId === jobId) {
+        reason = node.data.errorCode === 'input_image_rejected' ? 'policy'
+          : node.data.errorCode === 'insufficient_balance' ? 'balance' : 'other';
+      }
       if (order?.status === 'saved' && node.data.status === 'completed') continue;
       if (order?.status === 'pending' || order?.status === 'succeeded') queries.set(order.id, label);
     }
-    if (batchWarning && (node.data.status === 'error' ? node.data.batchWarning : node.data.status === 'waiting')) {
+    if (batchWarning && node.data.lastJobId === jobId &&
+        (node.data.status === 'waiting' || (node.data.status === 'error' && node.data.batchWarning))) {
       const count = warningCount(node.data.batchCount);
       const labels = warnings.get(count) ?? [];
       labels.push(label);

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { NodeValidationError } from '../shared/node-validation.ts';
+import { VideoPendingError } from '../server/providers/errors.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
 import { createOpenDesignTaskFailureError, OpenDesignMediaError, VideoSubmissionUnknownError } from '../server/providers/opendesign.ts';
@@ -258,4 +259,24 @@ test('upstream skips are localized and ordinary timeout guidance stays intact', 
   assert.match(formatUserError(skipped, 'ko-KR'), /노드/);
   assert.match(formatUserError('timeout', 'zh-CN'), /请点击重试/);
   assert.match(formatUserError('timeout', 'en-US'), /Please try again/);
+});
+
+for (const via of ['check', 'workflow']) test('first video refused after timeout via ' + via, async t => {
+  const { store, ids, providers, executor, run } = await fixture(t, 'video', 2);
+  let submissions = 0;
+  providers.generateVideo = async input => {
+    submissions++;
+    await input.onReceipt!({ taskId: 'first', modelId: 'video', accountHash: 'fixture', status: 'pending', waitTimedOut: true });
+    throw new VideoPendingError('first', true);
+  };
+  providers.recoverVideo = async (_order, update) => {
+    await update('failed', 0, undefined, 'input_image_rejected');
+    return undefined;
+  };
+  await run();
+  const [order] = (await store.getProject(ids[0])).videoOrders!;
+  if (via === 'check') await executor.recoverVideoOrder(ids[0], order.id);
+  else await assert.rejects(executor.runWorkflow(...ids, { all: true }));
+  assert.equal(submissions, 1);
+  assert.equal((await store.getCanvas(...ids)).nodes[0].data.batchWarning, 0);
 });
