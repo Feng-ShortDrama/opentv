@@ -1837,7 +1837,7 @@ export async function createServer(
         }
       } else {
         const clipRelPaths = plan.paths;
-        const { shots, audioNodeIdToClipIndex, omittedAudio } = resolveStitchShots(canvas.nodes, clipRelPaths, canvas.edges);
+        const { shots, audioNodeIdToClipIndex, omittedAudio, unselectedAudio } = resolveStitchShots(canvas.nodes, clipRelPaths, canvas.edges);
         if (body.generateSrt || body.burnSubtitles) storyboardShots = shots;
 
         const inferAudioRole = (node?: CanvasNode, asset?: AssetRef): 'voiceover' | 'bgm' | 'sfx' => {
@@ -1848,7 +1848,7 @@ export async function createServer(
         };
 
         const audioSources = Array.isArray(body.audioPaths)
-          ? matchStitchAssets(canvas.nodes, body.audioPaths, 'audio', omittedAudio)
+          ? matchStitchAssets(canvas.nodes, body.audioPaths, 'audio', unselectedAudio)
           : canvas.nodes
               .filter(node => node.type === 'audio' && !omittedAudio.has(node.id))
               .sort(compareCanvasPosition)
@@ -1877,9 +1877,14 @@ export async function createServer(
           });
         }
         signal?.throwIfAborted();
+        // Sequential alignment advances a shared voice cursor. Sort only indexed voice slots,
+        // leaving explicit standalone files, music and sound effects in their original places.
+        const indexedVoice = (track: StitchAudioInput) => track.role === 'voiceover' && track.clipIndex !== undefined;
+        const voices = rawAudios.filter(indexedVoice).sort((a, b) => a.clipIndex! - b.clipIndex!);
+        let nextVoice = 0;
         absAudios = await ffmpegMedia.alignSequentialAudioTracks(
           absClips,
-          rawAudios,
+          rawAudios.map(track => indexedVoice(track) ? voices[nextVoice++] : track),
           signal,
         );
       }

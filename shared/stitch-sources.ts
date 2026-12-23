@@ -43,89 +43,129 @@ export function matchStitchAssets(
   });
 }
 
+// Only a panel claimed by a remaining shot can identify a replacement.
+// A character reference, a shared panel or two competing shots give no such evidence.
+function matchPanels(
+  edges: CanvasDocument['edges'], clips: (CanvasNode | undefined)[], slots: (ScriptShot | undefined)[],
+  candidates: ScriptShot[], byId: Map<string, CanvasNode>,
+) {
+  const panels = new Map<string, Set<ScriptShot>>();
+  for (const shot of candidates) {
+    const id = shot.imageNodeId;
+    if (!id || byId.get(id)?.type !== 'image') continue;
+    const owners = panels.get(id) ?? new Set<ScriptShot>();
+    owners.add(shot);
+    panels.set(id, owners);
+  }
+  const links = new Map<string, Set<ScriptShot>>();
+  for (const { source, target } of edges) {
+    const owners = panels.get(source);
+    if (!owners) continue;
+    const matches = links.get(target) ?? new Set<ScriptShot>();
+    for (const shot of owners) matches.add(shot);
+    links.set(target, matches);
+  }
+  const targets = new Map<ScriptShot, Set<string>>();
+  const available = clips.map((clip, index) => {
+    if (slots[index] || clip?.type !== 'video') return;
+    const matches = links.get(clip.id);
+    for (const shot of matches ?? []) {
+      const videos = targets.get(shot) ?? new Set<string>();
+      videos.add(clip.id);
+      targets.set(shot, videos);
+    }
+    return matches?.size === 1 ? matches.values().next().value : undefined;
+  });
+  available.forEach((shot, index) => {
+    if (shot && targets.get(shot)?.size === 1) slots[index] = shot;
+  });
+}
+
 export function resolveStitchShots(nodes: CanvasNode[], paths: string[], edges: CanvasDocument['edges'] = []) {
   const groups = nodes.map(node => node.data.scriptShots ?? []).filter(group => group.length);
   const audioNodeIdToClipIndex = new Map<string, number>();
   const omittedAudio = new Set<string>();
-  if (!groups.length) return { shots: [], audioNodeIdToClipIndex, omittedAudio };
+  const unselectedAudio = new Set<string>();
+  if (!groups.length) return { shots: [], audioNodeIdToClipIndex, omittedAudio, unselectedAudio };
 
-  const clips = matchStitchAssets(nodes, paths, 'visual').map(match => match.node?.id);
-  const present = new Set(clips);
-  const existing = new Map(nodes.map(node => [node.id, node.type]));
+  const clips = matchStitchAssets(nodes, paths, 'visual').map(match => match.node);
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const firstClip = new Map<string, number>();
+  clips.forEach((clip, index) => {
+    if (clip && !firstClip.has(clip.id)) firstClip.set(clip.id, index);
+  });
+
+  // Last declaration wins a direct conflict. Multiple takes share captions but not a second voice.
+  const all = groups.flat();
   const bound = new Map<string, ScriptShot>();
-  for (const group of groups) {
-    for (const shot of group) {
-      if (shot.videoNodeId && present.has(shot.videoNodeId)) bound.set(shot.videoNodeId, shot);
-      else if (shot.imageNodeId) bound.set(shot.imageNodeId, shot);
-      if (shot.audioNodeId) omittedAudio.add(shot.audioNodeId);
-    }
+  for (const shot of all) {
+    if (shot.videoNodeId && firstClip.has(shot.videoNodeId)) bound.set(shot.videoNodeId, shot);
+    else if (shot.imageNodeId) bound.set(shot.imageNodeId, shot);
+    if (shot.audioNodeId) unselectedAudio.add(shot.audioNodeId);
   }
-
-  const direct = clips.map(id => id ? bound.get(id) : undefined);
-  const used = new Set(direct);
-  const selected = groups.filter(group => group.some(shot => used.has(shot)));
-  const candidates = selected.length ? selected : groups;
-  const shots: Partial<ScriptShot>[] = direct.map(shot => shot ?? {});
-  const replacements = candidates.flat().filter(shot => {
-    const visual = shot.videoNodeId || shot.imageNodeId;
-    return !used.has(shot) && !shot.visualBindingDetached && visual && !existing.has(visual);
+  const slots = clips.map(clip => clip && bound.get(clip.id));
+  const direct = new Set(slots);
+  const selected = groups.filter(group => group.some(shot => direct.has(shot)));
+  const candidates = (selected.length ? selected : groups).flat();
+  const pending = candidates.filter(shot => {
+    if (direct.has(shot) || shot.visualBindingDetached) return false;
+    const video = shot.videoNodeId && byId.get(shot.videoNodeId);
+    return !video || !(visualAssets(video.data.outputAssets, 'video').length ||
+      visualAssets(video.data.inputAssets, 'video').length);
   });
 
-  // A surviving panel can identify the replacement even when nodes were appended out of order.
-  // Require a unique match in both directions and never copy the old visual's caption.
-  const panelsByVideo = new Map<string, Set<string>>();
-  for (const { source, target } of edges) {
-    if (existing.get(source) !== 'image' || existing.get(target) !== 'video') continue;
-    const panels = panelsByVideo.get(target) ?? new Set<string>();
-    panels.add(source);
-    panelsByVideo.set(target, panels);
-  }
-  const links = new Map<number, ScriptShot[]>();
-  const linked = new Set<ScriptShot>();
-  const ambiguous = new Set<ScriptShot>();
-  const free: number[] = [];
-  clips.forEach((id, index) => {
-    if (direct[index]) return;
-    const panels = id ? panelsByVideo.get(id) : undefined;
-    if (!panels) {
-      free.push(index);
-      return;
-    }
-    // A link to a different panel rules out positional fallback for this video.
-    const matches = replacements.filter(shot => shot.imageNodeId && panels.has(shot.imageNodeId));
-    links.set(index, matches);
-    for (const shot of matches) {
-      if (linked.has(shot)) ambiguous.add(shot);
-      linked.add(shot);
-    }
-  });
-  for (const [index, matches] of links) {
-    const [shot] = matches;
-    if (matches.length === 1 && !ambiguous.has(shot)) shots[index] = { audioNodeId: shot.audioNodeId };
+  matchPanels(edges, clips, slots, pending, byId);
+  const matched = new Set(slots);
+  const active = selected.length ? selected : groups.filter(group => group.some(shot => matched.has(shot)));
+  const script = active.length ? active.flat() : all;
+  const remaining = new Set(pending.filter(shot => !matched.has(shot)));
+  const free = slots.flatMap((shot, index) => shot ? [] : [index]);
+  const fallback = script.filter(shot => remaining.has(shot));
+
+  // Keep positional gaps (including detached shots) when there are more clips than shots.
+  // Otherwise consume the remaining slots in script order, skipping every occupied clip.
+  let cursor = 0;
+  const originalIndex = new Map(script.map((shot, i) => [shot, i]));
+  for (const [i, shot] of fallback.entries()) {
+    if (cursor === free.length) break;
+    const last = free.length - (fallback.length - i);
+    while (cursor < last && free[cursor] < originalIndex.get(shot)!) cursor++;
+    slots[free[cursor++]] = shot;
   }
 
-  if (candidates.length === 1) {
-    const [group] = candidates;
-    const unmatched = free.filter(index => {
-      const slot = group[index];
-      if (!slot || slot.visualBindingDetached || slot.videoNodeId || slot.imageNodeId) return true;
-      shots[index] = slot;
-      return false;
-    });
-    const remaining = replacements.filter(shot => !linked.has(shot));
-    if (unmatched.length === 1 && remaining.length === 1) {
-      shots[unmatched[0]] = { audioNodeId: remaining[0].audioNodeId };
+  const positions = new Map<ScriptShot, number>();
+  slots.forEach((shot, index) => {
+    if (shot && !positions.has(shot)) positions.set(shot, index);
+  });
+  // Unbound overflow still plays sequentially. A missing video cannot displace a selected clip.
+  for (const shot of fallback) {
+    if (shot.audioNodeId && (!shot.videoNodeId || free.length)) unselectedAudio.delete(shot.audioNodeId);
+  }
+  const effects = new Set<string>();
+  for (const [index, shot] of all.entries()) {
+    const id = shot.audioNodeId;
+    if (!id) continue;
+    const position = positions.get(shot);
+    if (position !== undefined) unselectedAudio.delete(id);
+    const data = byId.get(id)?.data;
+    const effect = data?.audioTrackKind ? data.audioTrackKind !== 'voiceover' :
+      data?.mode === 'text-to-music' || data?.mode === 'text-to-sfx' ||
+      data?.outputAssets?.some(asset => asset.role === 'bgm' || asset.role === 'sfx');
+    if (effect) {
+      // Music and effects retain their original timing even on an unselected script.
+      effects.add(id);
+      const original = firstClip.get(shot.videoNodeId ?? '') ?? index;
+      if (original < paths.length) audioNodeIdToClipIndex.set(id, original);
+    } else if (position !== undefined) {
+      audioNodeIdToClipIndex.set(id, position);
     }
   }
-
-  // Unindexed voices play sequentially, so only admit audio from selected shots.
-  shots.forEach((shot, index) => {
-    if (shot.audioNodeId && !audioNodeIdToClipIndex.has(shot.audioNodeId)) {
-      audioNodeIdToClipIndex.set(shot.audioNodeId, index);
-      omittedAudio.delete(shot.audioNodeId);
-    }
-  });
-  return { shots, audioNodeIdToClipIndex, omittedAudio };
+  for (const id of unselectedAudio) {
+    if (!effects.has(id)) omittedAudio.add(id);
+  }
+  const shots = slots.map((shot): Partial<ScriptShot> =>
+    shot?.videoNodeId && !direct.has(shot) ? { audioNodeId: shot.audioNodeId } : shot ?? {});
+  return { shots, audioNodeIdToClipIndex, omittedAudio, unselectedAudio };
 }
 
 export function canvasSources(nodes: CanvasNode[], storyboard = false, edges: CanvasDocument['edges'] = []) {
