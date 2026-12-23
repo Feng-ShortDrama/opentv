@@ -2731,7 +2731,7 @@ export class ProviderService {
 
     if (req.referenceImages?.length && provider.kind !== 'openai-compatible') {
       for (const ref of req.referenceImages) {
-        await validateProviderMediaInput(ref, 'image', { signal: req.signal });
+        await generationStep('read', () => validateProviderMediaInput(ref, 'image', { signal: req.signal }));
       }
     }
 
