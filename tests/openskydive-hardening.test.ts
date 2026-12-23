@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -308,7 +308,8 @@ test('AmphionLive verifies the complete pinned legacy cache and repairs only cor
   t.after(() => rm(spec.localPath, { recursive: true, force: true }));
   await writeFile(path.join(spec.localPath, names[0]), 'good');
   assert.equal(await hasCachedAmphionLiveWeights(), false);
-  await writeFile(path.join(spec.localPath, names[1]), 'good');
+  const config = path.join(spec.localPath, names[1]);
+  await writeFile(config, 'good');
   assert.equal(await hasCachedAmphionLiveWeights(), true);
   assert.equal(await verifiedModel(spec), true);
   const calls: string[] = [];
@@ -318,7 +319,10 @@ test('AmphionLive verifies the complete pinned legacy cache and repairs only cor
   });
   await repair();
   assert.deepEqual(calls, []);
-  await writeFile(path.join(spec.localPath, names[1]), 'evil');
+  await writeFile(config, 'evil');
+  // Same-size writes can share a filesystem tick. Give the corrupt file a distinct mtime.
+  const past = new Date('2000-01-01T00:00:00Z');
+  await utimes(config, past, past);
   assert.equal(await hasCachedAmphionLiveWeights(), false);
   assert.equal(await verifiedModel(spec), false);
   await repair();
