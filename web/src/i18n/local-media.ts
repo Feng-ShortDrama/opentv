@@ -12,3 +12,14 @@ export function localMediaMessage(message: string | undefined, locale: Locale) {
     }
   }
 }
+
+// Older submissions and transfer failures have no structured code in saved jobs.
+// Match the provider operation, never just an engine name in a node label.
+export function localVideoHttpFailure(message: string) {
+  if (/(?:^| · )(?:Local )?(?:ComfyUI(?:\/FreeVideo)?|FreeVideo|SGLang|Tela)(?: \/(?:prompt|v1\/videos))? failed \(HTTP 4\d\d\)(?::|$)/i.test(message)) {
+    return 'submit';
+  }
+  if (/(?:^| · )(?:(?:ComfyUI \/upload\/image|(?:SGLang|Tela) video (?:poll|content download)) failed|Failed to download local output) \(HTTP 4\d\d\)$/i.test(message)) {
+    return 'transfer';
+  }
+}

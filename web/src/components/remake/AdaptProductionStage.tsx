@@ -35,7 +35,7 @@ import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
 import { isInputImageRejection } from '@shared/content-policy';
 import { inputImageNotice } from '../../i18n/content-policy';
-import { humanizeVideoDownloadErrorForAdaptation, isContentSafetyError } from '../../utils/errorDisplay';
+import { adaptationMediaError, isContentSafetyError } from '../../utils/errorDisplay';
 import { videoOrders } from '../../i18n/video-orders';
 import { ProductionSettings, useProductionModels } from './ProductionSettings';
 import { isNodeDone, nodePrimaryAssetUrl, ShotOrderChoice, shotRecoveries, switchedOrderError, switchedShotOrder, type ShotRecovery } from './ShotOrderChoice';
@@ -59,8 +59,8 @@ const isNodeContentSafety = (text: string) => isContentSafetyError(text) || /saf
 export function humanizeNodeError(raw?: string): string {
   if (!raw) return '这一镜生成未成功，可直接点下方按钮重试。';
   if (isInputImageRejection(raw)) return inputImageNotice[useAppStore.getState().locale];
-  const downloadError = humanizeVideoDownloadErrorForAdaptation(raw);
-  if (downloadError) return downloadError;
+  const mediaError = adaptationMediaError(raw, useAppStore.getState().locale);
+  if (mediaError) return mediaError;
   const sanitized = sanitizeUserErrorMessage(raw, true);
   if (sanitized && sanitized !== raw) return sanitized;
   const lower = raw.toLowerCase();
