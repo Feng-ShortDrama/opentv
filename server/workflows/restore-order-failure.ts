@@ -43,7 +43,8 @@ export async function restoreOrderFailure(store: ProjectStore, original: Project
     }
     const detached = superseded || (!!code && !!imageInputs &&
       !await matchesOrderImages(store, project, canvas, node, order, canAccessProject));
-    if (!superseded && workflow?.continueAfterFailure) {
+    // A matching rejection belongs to the current frame even if preflight saw a different one.
+    if (!superseded && workflow?.continueAfterFailure && (detached || !code || !imageInputs)) {
       return { status, canvas, code, detached, superseded, retry: { project, canvas, node } };
     }
     if (detached && (!workflow?.jobId || node.data.status !== 'queued')) {

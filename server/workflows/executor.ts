@@ -2302,14 +2302,14 @@ export class WorkflowExecutor {
                 this.store, this.providers, options, result.retry, order, controller.signal, state?.prompt,
                 (p, c, n) => this.prepareAndValidateNodeInputs(p, c, n, undefined, controller.signal, options.canAccessProject,
                   options.referenceReviews?.get(nodeId), trace)));
-            } else if (result.code === inputImageCode) rejectedImage = order.imageInputs;
+            }
             job = this.upsertJob({ ...job, videoTask: undefined });
             recovering = undefined;
             break recheck;
           }
           if (result.status === 'failed') {
             if ('detached' in result && result.detached) started = false;
-            if ('code' in result && result.code === inputImageCode && !continueAfterFailure) {
+            if ('code' in result && result.code === inputImageCode && (!continueAfterFailure || !result.detached)) {
               throw new OpenDesignMediaError('video', 200, inputImageMessage, undefined, undefined, 'poll');
             }
             throw new NodeValidationError(`Cloud task ${taskId} failed. No new order placed. / 云端任务（${taskId}）未成功，未重复下单。`);
@@ -3723,7 +3723,7 @@ export class WorkflowExecutor {
     options: RunWorkflowOptions = {},
   ): Promise<{ canvas: CanvasDocument; job: WorkflowJob }> {
     const wfStartMs = Date.now();
-    let project = await this.store.getProject(projectId);
+    const project = await this.store.getProject(projectId);
     const workflowTracking = {
       workId: project.id, chatId: options.tracking?.chatId, turnId: options.tracking?.turnId,
       caller: options.tracking?.caller ?? 'ui', ctx: options.tracking?.ctx,
@@ -3827,7 +3827,8 @@ export class WorkflowExecutor {
     const stopOnError = guarded || (options.stopOnError ?? !isAdaptation);
 
     // Check downstream consent even in workflows that continue after individual errors.
-    const recovering = (node: CanvasNode) => imageStates.get(node.id)?.lookup || restoreOnlyVideoOrder(project, initialCanvas,
+    let orderProject = project;
+    const recovering = (node: CanvasNode) => imageStates.get(node.id)?.lookup || restoreOnlyVideoOrder(orderProject, initialCanvas,
       applyNodeOverrides(node, { ...options.reviewedOverrides?.get(node.id) }));
     if (isAdaptation && totalNodes && this.providers.preflightAdaptationMedia) {
       const selected = levels.flat().filter(node => !recovering(node)).map(node => bindExecutionProvider(node, options).node);
@@ -3994,7 +3995,7 @@ export class WorkflowExecutor {
       }
 
       for (const level of levels) {
-        if (level.some(node => node.type === 'video')) project = await this.store.getProject(projectId);
+        if (level.some(node => node.type === 'video')) orderProject = await this.store.getProject(projectId);
         if (this.cancelledJobs.has(jobId) || signal.aborted) {
           throw new Error('工作流已取消');
         }
@@ -4159,7 +4160,7 @@ export class WorkflowExecutor {
           };
           childController.signal.addEventListener('abort', entry.onPreCancel, { once: true });
           preRegistered.set(node.id, entry);
-          const order = node.type === 'video' ? outstandingVideoOrder(project, initialCanvas.id, node.id) : undefined;
+          const order = node.type === 'video' ? outstandingVideoOrder(orderProject, initialCanvas.id, node.id) : undefined;
           queuePatch.set(node.id, {
             status: 'queued',
             extra: {

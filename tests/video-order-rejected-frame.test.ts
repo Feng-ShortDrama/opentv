@@ -474,3 +474,14 @@ for (const relativePath of ['remote\\still.png', '/remote/still.png']) {
     assert.equal(await matchesOrderImages(shot.store, project, canvas, node, { ...shot.order, imageInputs }), false);
   });
 }
+
+for (const route of ['single', 'workflow'] as const) {
+  test(route + ' duration retry blocks the rejected frame restored during polling', async t => {
+    const shot = await changedDuration(t);
+    await shot.change();
+    shot.reject(() => shot.store.updateNode(...shot.ids, 'shot', { data: { inputAssets: [shot.first] } }));
+    await assert.rejects(shot[route], { code: 'input_image_rejected' });
+    assert.equal(shot.requests(), 1);
+    assert.deepEqual((await shot.read()).data.rejectedImage, shot.order.imageInputs);
+  });
+}
