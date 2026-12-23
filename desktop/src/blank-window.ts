@@ -33,12 +33,13 @@ export function guardBlankWindow(
   let generation = 0;
   let done = false;
   let deferred = false;
-  let focuses = 0;
+  let retryHidden = false;
   function reset() {
     generation++;
     clearTimeout(timer);
     timer = undefined;
     deferred = false;
+    retryHidden = false;
   }
   function schedule() {
     if (done || timer) return;
@@ -47,27 +48,27 @@ export function guardBlankWindow(
     timer = setTimeout(() => void probe(attempt), 15_000);
     timer.unref();
   }
+  function defer() {
+    deferred = true;
+    // An activation can precede the visibility update. Consume it only once.
+    if (retryHidden) {
+      retryHidden = false;
+      schedule();
+    }
+  }
   async function probe(attempt: number, previousUrl?: string) {
     timer = undefined;
     try {
       const origin = current();
       if (done || !origin || win.isDestroyed()) return;
-      if (!win.isVisible() || win.isMinimized()) {
-        deferred = true;
-        return;
-      }
+      if (!win.isVisible() || win.isMinimized()) return defer();
       const url = contents.getURL();
       if (previousUrl && previousUrl !== url) return;
       if (new URL(url).origin !== new URL(origin).origin) return;
-      const before = focuses;
       const result = await contents.executeJavaScript(check);
       if (generation !== attempt || current() !== origin || win.isDestroyed() || contents.getURL() !== url) return;
-      if (result === 'hidden' || !win.isVisible() || win.isMinimized()) {
-        deferred = true;
-        // Activation may have raced the renderer's reply.
-        if (focuses !== before) schedule();
-        return;
-      }
+      if (result === 'hidden' || !win.isVisible() || win.isMinimized()) return defer();
+      retryHidden = false;
       if (result !== true) return;
       if (!previousUrl) {
         timer = setTimeout(() => void probe(attempt, url), 5000);
@@ -86,14 +87,14 @@ export function guardBlankWindow(
       if (generation === attempt) reset();
     }
   }
-  contents.on('did-finish-load', schedule);
+  contents.on('did-finish-load', () => { reset(); schedule(); });
   contents.on('did-start-loading', reset);
-  win.on('show', schedule);
-  win.on('restore', schedule);
-  win.on('focus', () => {
-    focuses++;
-    if (deferred) schedule();
-  });
+  for (const event of ['show', 'restore', 'focus']) {
+    win.on(event, () => {
+      retryHidden = true;
+      if (event !== 'focus' || deferred) schedule();
+    });
+  }
   win.on('closed', () => { done = true; reset(); });
   schedule();
 }
