@@ -194,7 +194,7 @@ const mainEntries = Object.entries(mainBuild.metafile.outputs)
 if (mainEntries.length < 2) throw new Error('Missing main startup modules');
 // Unsigned rebuilds can reuse a version even when the module graph changes.
 const cacheId = createHash('sha256');
-for (const file of [...Object.keys(mainBuild.metafile.outputs), ...Object.keys(metafile.outputs)].sort()) {
+for (const file of [zipEntry, ...Object.keys(mainBuild.metafile.outputs), ...Object.keys(metafile.outputs)].sort()) {
   if (file.endsWith('.mjs')) cacheId.update(await readFile(file));
 }
 await writeFile('dist/cache-id', cacheId.digest('hex'));

@@ -71,6 +71,9 @@ export function startupLog(logger: Pick<DesktopLogger, 'log'>) {
         void observe(false);
       }
     },
+    cacheFailed(exit: import('./cache-process.ts').WriterFailure) {
+      logger.log('main', 'warn', 'cache_writer_failed', exit);
+    },
     failed(error: unknown) {
       flush();
       logger.log('main', 'error', 'startup_failure', {

@@ -31,11 +31,11 @@ async function setup(t) {
 test('only a fully populated cache is visible and no bundled code runs', async t => {
   const { plan, run, dist, marker, root, version } = await setup(t);
   assert.equal(plan().ready, false);
-  assert.equal(cacheController(root, version, dist, root, {}, assert.fail).sidecar, undefined);
+  assert.equal(cacheController(root, version, dist, root, {}, assert.fail, assert.fail).sidecar, undefined);
   await run();
   assert.equal(existsSync(marker), false);
   assert.equal(plan().ready, true);
-  assert.equal(cacheController(root, version, dist, root, {}, assert.fail).sidecar, plan().target);
+  assert.equal(cacheController(root, version, dist, root, {}, assert.fail, assert.fail).sidecar, plan().target);
   const files = await readdir(plan().target, { recursive: true, withFileTypes: true });
   assert.equal(files.filter(entry => entry.isFile()).length, 3);
   await writeFile(join(dist, 'cache-id'), 'other build');
@@ -60,4 +60,108 @@ test('an interrupted, invalid or unwritable cache stays cold and can be retried'
   await run();
   assert.equal(plan().ready, true);
   assert.equal(existsSync(marker), false);
+});
+
+test('portable launchers never read or populate path-dependent caches', async t => {
+  const { plan, root, version, dist } = await setup(t);
+  await mkdir(plan().target, { recursive: true });
+  for (const name of ['PORTABLE_EXECUTABLE_FILE', 'PORTABLE_EXECUTABLE_DIR']) {
+    const env = { [name]: 'portable' };
+    assert.equal(cachePlan(root, version, dist, env), undefined);
+    assert.equal(cacheController(root, version, dist, root, env, assert.fail, assert.fail).sidecar, undefined);
+  }
+});
+
+test('a ready generation prunes only obsolete keys and abandoned staging directories', async t => {
+  const { plan, root, dist, version } = await setup(t);
+  const { directory, target } = plan();
+  const old = join(directory, 'a'.repeat(20));
+  for (const dir of [target, old, old + '.building-abcdef', target + '.building-123456', join(directory, 'other')]) {
+    await mkdir(dir, { recursive: true });
+  }
+  await cacheController(root, version, dist, root, {}, assert.fail, assert.fail).prune();
+  assert.deepEqual((await readdir(directory)).sort(), [target.slice(-20), 'other']);
+});
+
+test('stopping before a pending import cancels the writer and can be awaited', async t => {
+  const { plan, root, dist, version } = await setup(t);
+  const cache = cacheController(root, version, dist, root, {}, assert.fail, assert.fail);
+  cache.warm();
+  assert.ok(cache.stop() instanceof Promise);
+  await cache.stop();
+  assert.equal(plan().ready, false);
+});
+
+test('a locked abandoned directory does not block publication after transient rename errors', async t => {
+  const { plan, dist, run } = await setup(t);
+  const locked = plan().target + '.building-locked';
+  const other = plan().target + '.building-abcdef';
+  for (const folder of [locked, other]) await mkdir(folder, { recursive: true });
+  const writer = join(dist, 'cache-writer.mjs');
+  await writeFile(writer, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const remove = fs.rmSync, publish = fs.renameSync;
+    let attempts = 0;
+    fs.rmSync = (p, options) => {
+      if (p.endsWith('building-locked')) {
+        attempts++;
+        throw Object.assign(new Error(), { code: 'EBUSY' });
+      }
+      return remove(p, options);
+    };
+    const locks = ['EPERM', 'EACCES', 'EBUSY'];
+    fs.renameSync = (from, to) => {
+      if (attempts < 2) throw new Error('cleanup was not retried');
+      if (locks.length) throw Object.assign(new Error(), { code: locks.shift() });
+      return publish(from, to);
+    };
+    syncBuiltinESMExports();
+  ` + await readFile(writer, 'utf8'));
+  await run();
+  assert.ok(plan().ready);
+  assert.ok(existsSync(locked));
+  assert.ok(!existsSync(other));
+});
+
+test('cache retries are bounded and permanent errors are not retried', async () => {
+  const { retryLocked } = await import('../src/cache-writer.mjs');
+  for (const code of ['EBUSY', 'ENOSPC']) {
+    let count = 0;
+    await assert.rejects(retryLocked(() => {
+      count++;
+      throw Object.assign(new Error(), { code });
+    }, [1, 1]), { code });
+    assert.equal(count, code === 'EBUSY' ? 3 : 1);
+  }
+});
+
+test('abnormal writer exits expose only the code or signal and shutdown has a hard deadline', async t => {
+  const { watchWriter } = await import('../src/cache-process.ts');
+  const { EventEmitter } = await import('node:events');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const failures = [];
+  const watch = () => {
+    const child = Object.assign(new EventEmitter(), {
+      unref() {}, kill: t.mock.fn(), pid: 42, exitCode: null, signalCode: null,
+    });
+    const stop = watchWriter(child, assert.fail, event => failures.push(event));
+    return { child, stop };
+  };
+  const crash = watch();
+  crash.child.emit('error', new Error('/private/test'));
+  crash.child.emit('close', 7, null);
+  watch().child.emit('close', null, 'SIGTERM');
+  const { child, stop } = watch();
+  let done = false;
+  const wait = stop().then(() => { done = true; });
+  void stop();
+  assert.equal(child.kill.mock.callCount(), 1);
+  t.mock.timers.tick(1499);
+  await Promise.resolve();
+  assert.equal(done, false);
+  t.mock.timers.tick(1);
+  await wait;
+  child.emit('close', null, 'SIGKILL');
+  assert.deepEqual(failures, [{ code: 7 }, { signal: 'SIGTERM' }]);
 });

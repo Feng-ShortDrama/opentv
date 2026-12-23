@@ -123,7 +123,7 @@ const diagnostics = startDiagnostics({
 });
 const boot = startupLog(diagnostics.logger);
 app.on('quit', boot.close);
-const cache = cacheController(profile, app.getVersion(), srcDir, appRoot, env, boot.record);
+const cache = cacheController(profile, app.getVersion(), srcDir, appRoot, env, boot.record, boot.cacheFailed);
 app.on('will-quit', cache.stop);
 let refreshTaskProgress: (() => void) | undefined;
 const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
@@ -279,7 +279,10 @@ const recovery = desktopRecovery({
   },
 });
 shutdown = createShutdown(
-  () => stopThenRelaunch(() => { cache.stop(); return recovery.stop(); }, () => relaunchAfterStop,
+  () => stopThenRelaunch(() => {
+    const writer = cache.stop();
+    return recovery.stop().finally(() => writer);
+  }, () => relaunchAfterStop,
     () => diagnostics.logger.log('main', 'warn', 'relaunch_after_failed_sidecar_stop')),
   (automatic, rejected) => automatic !== undefined && relaunch && (startupProbe || reopenRequested || pending.length)
     ? relaunch.afterCommit(profile, app, automatic, pending, rejected)
@@ -1066,7 +1069,7 @@ void app.whenReady().then(async () => {
   const pendingUpdate = ['pending-update.json', 'pending-update-results.json'].some(file => existsSync(path.join(profile, file)));
   await Promise.all([openMainWindow(startupPreferences, true), pendingUpdate && initializeUpdates()]);
   if (startupFailed || shutdown.active) return;
-  cache.prune();
+  void cache.prune();
   const refresh = () => {
     sidecar.refreshProxy();
     sidecar.refreshProjects();

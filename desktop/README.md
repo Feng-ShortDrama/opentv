@@ -357,7 +357,7 @@ Only an external development API uses HTTP readiness checks. The bundled
 sidecar announces its bound origin over IPC. A single supervisor starts
 the service while Electron initializes and checks its PID every 15 seconds
 using `/api/health?media=0` to skip media tool discovery. The Linux AppImage
-warms static server imports on FUSE. AppImage and macOS App Translocation
+warms static server imports on FUSE. AppImage, portable Windows builds and macOS App Translocation
 skip the path-dependent Node cache. Other installations keep a per-version
 cache in the profile, with a separate profile for test builds.
 
@@ -367,7 +367,8 @@ first visible workspace frame, a disposable Electron-as-Node process compiles
 the bundled modules. It stops at the first import in each esbuild banner,
 before evaluation. Keep the `node:module` import first in both banners.
 Only a complete generation is renamed into place for subsequent launches.
-Closing the app or installing an update cancels the writer without draining it.
+Closing the app or installing an update cancels the writer
+and waits up to 1.5 seconds for it to exit, in parallel with service shutdown.
 Interrupted writes stay outside the active directory and are retried on a
 later launch. In local startup logs, `main.compile_cache` measures the
 background process lifetime. Missing timings can indicate an already warm

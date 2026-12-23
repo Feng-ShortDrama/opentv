@@ -4,7 +4,7 @@ import { cp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tempDirectory } from './lifecycle.mjs';
-import { expect, test } from './fixture.mjs';
+import { alive, expect, test } from './fixture.mjs';
 
 // Only the Linux unpacked smoke has an unsigned, replaceable ASAR.
 // Instrument all three processes without shipping a delay switch.
@@ -53,8 +53,11 @@ export function testSlowCache() {
     await expect.poll(() => existsSync(marker)).toBe(true);
     const response = await page.request.get(origin + standaloneApiPrefix + '/health?media=0', { timeout: 2000 });
     expect((await response.json()).ok).toBe(true);
+    const writer = Number(await readFile(marker, 'utf8'));
+    expect(alive(writer)).toBe(true);
     const start = performance.now();
     await stop();
+    expect(alive(writer)).toBe(false);
     expect(performance.now() - start).toBeLessThan(5000);
   });
 }
