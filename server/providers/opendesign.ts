@@ -2686,7 +2686,7 @@ async function pollOpenDesignTask(
   signal?: AbortSignal,
   workspaceId?: string,
   modality: 'image' | 'video' | 'audio' = 'image',
-  onFailed?: () => Promise<void>,
+  onFailed?: (cost?: number) => Promise<void>,
   onProgress?: (progress: number, message?: string) => void,
   videoTaskId?: string, recoverable = false, // Stop early on an unconfirmed task only with a recoverable order.
 ): Promise<Record<string, any>> {
@@ -2736,7 +2736,7 @@ async function pollOpenDesignTask(
     }
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(String(task.status))) {
       currentGeneration()?.taskFailed(task.error?.code ?? task.error);
-      await onFailed?.();
+      await onFailed?.(videoCost(task));
       // Support can find failed media without collecting a prompt or credentials.
       const id = new URL(taskUrl).pathname.split('/').pop();
       const ref = id && /^[A-Za-z0-9_-]{6,120}$/.test(id) ? ' (task_id=' + id + ')' : '';
@@ -2913,7 +2913,7 @@ async function collectImage(imageTaskId: string, auth: VideoAuth, opts: import('
     opts.signal,
     auth.workspaceId,
     'image',
-    opts.batchItem ? async () => opts.batchItem?.failed() : undefined,
+    opts.batchItem ? async cost => opts.batchItem?.failed(cost) : undefined,
     opts.onProgress,
   );
   const actualCostUsd = extractUpstreamCostUsd(task);
@@ -3125,7 +3125,7 @@ export async function recoverOpenDesignVideo(
     const task = await res.json();
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status)) {
       const error = createOpenDesignTaskFailureError('video', task.status, mediaTaskError(task));
-      await update('failed', undefined, undefined, error instanceof OpenDesignMediaError ? error.code : undefined);
+      await update('failed', order.batch ? videoCost(task) : undefined, undefined, error instanceof OpenDesignMediaError ? error.code : undefined);
       return;
     }
     if (task.status !== 'succeeded') return markPendingVideoOrder(order, task, update);
@@ -3444,7 +3444,7 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
         opts.signal,
         activeAuth.workspaceId,
         'video',
-        async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, activeSpec!),
+        async cost => opts.onReceipt?.({ ...receipt, status: 'failed', ...(opts.videoBatch && cost && { actualCostUsd: cost }) }, activeSpec!),
         opts.onProgress,
         submittedTaskId, Boolean(opts.recoverableOrder && (activeAuth.userId || activeAuth.email)),
       );

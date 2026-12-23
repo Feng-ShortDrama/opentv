@@ -9,7 +9,6 @@ import { workflowLevels, referencePlan, withReferenceDependencies } from '../../
 import { usesRunway } from '../../shared/runway.ts';
 import { imageAspectRatio } from '../../shared/image-ratios.ts';
 import { resolveImageMask } from './image-inputs.ts';
-import { intermediateTake, restoredVideoPatch, deliveredVideoTake, extFromMime, loadVideoResult, recordVideoOrder, saveVideoOutputs } from './video-output.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
 import { GenerationTrace, generationStep } from '../generation-tracking.ts';
 import { localizeTemplateInputs } from './template-inputs.ts';
@@ -1904,6 +1903,7 @@ export class WorkflowExecutor {
     const projectId = project.id;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
     const currentOrder = outstandingVideoOrder(project, canvasId, nodeId)?.id === order.id;
+    const { loadVideoResult, saveVideoOutputs, restoredVideoPatch, deliveredVideoTake, recordVideoOrder } = await import('./video-output.ts');
     const { buffer, attached, failureMessage } = await loadVideoResult(this.store, projectId, order,
       this.providers.recoverVideo.bind(this.providers), this.jobs.get(order.jobId ?? order.id)?.videoTask, !!workflow?.manual, signal, workflow?.locale);
     if (!buffer && order.status === 'failed' && currentOrder) return { ...await restoreOrderFailure(this.store, project, order,
@@ -1955,6 +1955,7 @@ export class WorkflowExecutor {
     options: RunNodeOptions = {},
     workflowRevision?: ExecutionRevision,
   ): Promise<{ node: CanvasNode; canvas: CanvasDocument; job: WorkflowJob }> {
+    const { intermediateTake, deliveredVideoTake, extFromMime, recordVideoOrder, saveVideoOutputs } = await import('./video-output.ts');
     let project = await this.store.getProject(projectId);
     let canvas = await this.store.getCanvas(projectId, canvasId);
     const guarded = isGuarded(options);
@@ -2120,8 +2121,7 @@ export class WorkflowExecutor {
     this.abortControllers.set(jobId, controller);
     this.activeNodeJobs.set(nodeExecKey, jobId);
     let releaseVideo: (() => void) | undefined;
-    const choice = options.mediaChoice;
-    const checkChoice = options.checkMediaChoice || choice;
+    const choice = options.mediaChoice, checkChoice = options.checkMediaChoice || choice;
     const verifyChoice = async () => (await import('./media-retry.ts')).verifyMediaChoice(
       this.store, project.id, canvas.id, nodeId, options.canAccessProject, choice, reviewInputs && reviewFingerprint(reviewInputs));
     let fill: Awaited<ReturnType<typeof verifyChoice>>;
@@ -2364,7 +2364,7 @@ export class WorkflowExecutor {
       let resolvedTakeResolution = effectiveNode.data.resolution;
       let resolvedTakeDurationSec: number | undefined;
 
-      const mediaRoute = { requiredProviderId, providerId: effectiveNode.data.providerId };
+      const mediaRoute = { requiredProviderId: choice && choice.action !== 'all' ? 'opendesign-account' : requiredProviderId, providerId: effectiveNode.data.providerId };
       await checkCurrent();
       trace.move('generate');
       if (effectiveNode.type === 'text') {
@@ -2535,7 +2535,7 @@ export class WorkflowExecutor {
         const savedRefs: AssetRef[] = batch?.prior.slice() ?? [];
         let totalImageCost = 0;
         let hasProviderCost = false;
-        let anyResultOutputs = 0;
+        let anyResultOutputs = savedRefs.length;
 
         for (let batchIdx = batch?.start ?? 0; batchIdx < batchCount; batchIdx++) {
           priorDispatch ||= dispatched;
@@ -2590,7 +2590,7 @@ export class WorkflowExecutor {
           }
 
           costUsd = hasProviderCost ? totalImageCost : usedModel
-            ? computeEstimatedCostUsd(usedModel, { count: Math.max(1, anyResultOutputs + res.outputs.length) }) : 0;
+            ? computeEstimatedCostUsd(usedModel, { count: Math.max(1, anyResultOutputs + res.outputs.length - (batch?.prior.length ?? 0)) }) : 0;
           trace.batchCompleted(costUsd);
           trace.move('save');
           const batchRefs: AssetRef[] = [];

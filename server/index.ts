@@ -85,7 +85,6 @@ import {
   inspectLocalAgent,
   saveCustomAgent,
 } from './agents/discovery.ts';
-import { nodeRunRequest, registerMediaRetry } from './workflows/node-run-request.ts';
 import { confirmRun, reviewRun } from './workflows/run-review.ts';
 import type { RunConfirmation } from '../shared/run-review.ts';
 import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-scope.ts';
@@ -1554,7 +1553,10 @@ export async function createServer(
     await next();
   });
 
-  api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
+  const nodeRunPaths = store.mediaBatches
+    ? ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/nodes/:nid/run-media'] as const
+    : ['/projects/:id/canvases/:cid/nodes/:nid/run'] as const;
+  api.on('POST', [...nodeRunPaths, '/projects/:id/canvases/:cid/run'], async (c, next) => {
     const expected = c.req.header('X-OpenTV-Account-Scope');
     // Bind before HttpJobs queues the callback, including clients without a scope header.
     try {
@@ -1602,14 +1604,14 @@ export async function createServer(
     return c.json(review);
   });
 
-  registerMediaRetry(api, store, providers, canReadProject);
+  if (store.mediaBatches) (await import('./workflows/node-run-request.ts')).registerMediaRetry(api, store, providers, canReadProject);
 
-  api.post('/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
+  api.on('POST', [...nodeRunPaths], async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const nodeId = c.req.param('nid');
     const { idempotencyKey, locale, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId,
-      mediaChoice, overrides } = await nodeRunRequest(c, store.mediaBatches);
+      mediaChoice, overrides } = await (await import('./workflows/node-run-request.ts')).nodeRunRequest(c, store.mediaBatches);
     let checked: ReturnType<typeof confirmRun> | undefined;
     if (confirmation !== undefined) {
       if (Object.keys(overrides).length) throw new NodeValidationError('Review overrides separately.');

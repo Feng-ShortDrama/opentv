@@ -49,7 +49,7 @@ export function MediaRetryActions({ retry, refresh, run, cost, blocked }: Return
           </Button>
         )}
         {(state === 'partial' || state === 'changed') && (
-          <Button type="button" size="xs" variant={saved ? 'outline' : 'primary'} disabled={blocked} onClick={action('all')} data-testid="media-all">
+          <Button type="button" size="xs" variant={saved ? 'outline' : 'primary'} disabled={blocked} onClick={action(state === 'partial' && !saved ? 'fill' : 'all')} data-testid="media-all">
             {copy.all(total)} {cost(total)}
           </Button>
         )}

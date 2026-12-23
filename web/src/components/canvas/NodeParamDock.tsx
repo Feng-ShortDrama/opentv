@@ -458,12 +458,8 @@ function SpeechVoicePicker({ state, data, isZh, apply, cancel }: {
   );
 }
 
-function getModalityForNode(type: CanvasNode['type']): ModelModality {
-  if (type === 'image') return 'image';
-  if (type === 'video') return 'video';
-  if (type === 'audio') return 'audio';
-  return 'text';
-}
+const getModalityForNode = (type: CanvasNode['type']): ModelModality =>
+  type === 'image' || type === 'video' || type === 'audio' ? type : 'text';
 
 const STAGE3D_LIGHTING_ORDER = ['studio', 'cyber', 'golden'] as const;
 const STAGE3D_LIGHTING_LABELS: Record<(typeof STAGE3D_LIGHTING_ORDER)[number], { zh: string; en: string }> = {
@@ -1547,6 +1543,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const runChoice = (choice?: import('@shared/media-retry').MediaChoice) => {
     setOpenPop(null);
     if (isRunning || runInFlightRef.current || editorPlan?.blocked) return;
+    if (choice?.action === 'recover' && media.retry && media.retry !== 'error' && media.retry.state === 'lookup') {
+      runInFlightRef.current = true;
+      void runNode(node.id, undefined, undefined, choice).finally(() => { runInFlightRef.current = false; media.refresh(); });
+      return;
+    }
     if (!recoverEdit && mediaIssue && !editorTimeline) return pushToast(mediaIssue.message, 'warning');
     if (!recoverEdit && !nodeModelCheck.ready) return pushToast(nodeModelCheck.reason, 'warning');
     if (isRunBlocked && !editorTimeline) return;
@@ -2069,6 +2070,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const costId = React.useId();
   const estimate = useDockCostLabel({
     node, canvas, models, modelId, model: effectiveModel, promptLength: billableLength, atlasHasApiKey,
+    retryCount: media.retry && media.retry !== 'error' && media.retry.state === 'partial' ? media.retry.remaining : undefined,
     blocked: isRunBlocked || !!recoverEdit, catalogReady: nodeModelCheck.catalogState === 'ready',
   });
   const costLabel = estimate();

@@ -34,7 +34,7 @@ function imageSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
   if (!batch || batch.total < 2) return;
   const pending = batch.items.filter(i => i.status === 'submitted' || i.status === 'unknown');
   const saved = batch.items.filter(i => i.status === 'saved');
-  if (saved.length === batch.total) return;
+  if (!pending.length && saved.length === batch.total) return;
   return {
     ...batch, records: batch.items, saved: saved.length, pending: pending[0], prior: [],
     blocked: pending.length > 1 || batch.items.length !== batch.total || batch.items.some((item, i) =>
@@ -94,6 +94,8 @@ export async function mediaRetry(store: ProjectStore, projectId: string, canvasI
   const snapshot = node.type === 'image' ? imageSnapshot(project, canvasId, node)
     : node.type === 'video' ? videoSnapshot(project, canvasId, node) : undefined;
   if (!snapshot) return;
+  const provider = node.data.providerId;
+  if (!snapshot.pending && provider && !['opendesign-account', 'opendesign', 'atlascloud'].includes(provider)) return;
   const inputs = await captureRunInputs(store, project, canvas, node, access).catch(error => {
     if (error instanceof NodeValidationError) return undefined;
     throw error;
@@ -107,7 +109,7 @@ export async function mediaRetry(store: ProjectStore, projectId: string, canvasI
   if (!snapshot.blocked && sameOwner(snapshot, await owner())) {
     if (pending?.taskId) state = 'lookup';
     else if (pending && age >= VIDEO_REPLAY_WINDOW_MS) state = 'expired';
-    else if (pending && age >= 0 && same) state = 'retry';
+    else if (pending && age >= 0 && same && (!video || video.batch?.requestBody)) state = 'retry';
     else if (!pending && key) state = same ? 'partial' : 'changed';
   }
   const version = createHash('sha256').update(JSON.stringify([projectId, canvasId, nodeId, node.type, key, state, snapshot.records])).digest('hex');

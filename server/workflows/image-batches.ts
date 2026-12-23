@@ -354,8 +354,8 @@ export class ImageBatch {
         this.receiptPending = true;
         this.retryReceipt();
       },
-      failed: () => {
-        if (replay && !item.taskId) throw unknownImageOrder();
+      failed: (cost?: number) => {
+        if (cost || (replay && !item.taskId)) throw unknownImageOrder();
         persist({ status: 'failed' });
       },
     };

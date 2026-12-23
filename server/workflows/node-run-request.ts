@@ -6,7 +6,7 @@ import { NodeValidationError } from '../../shared/node-validation.ts';
 
 export function registerMediaRetry(api: Hono, store: ProjectStore, providers: ProviderService,
   canReadProject: (c: Context, id: string) => boolean) {
-  if (store.mediaBatches) api.get('/projects/:id/canvases/:cid/nodes/:nid/media-retry', async c => {
+  api.get('/projects/:id/canvases/:cid/nodes/:nid/media-retry', async c => {
     const { mediaRetry, mediaOwner } = await import('./media-retry.ts');
     const { id, cid, nid } = c.req.param();
     const result = await mediaRetry(store, id, cid, nid,
@@ -26,7 +26,8 @@ export async function nodeRunRequest(c: Context, enabled: boolean) {
   const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
   const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
   const { idempotencyKey: _ignoredKey, locale, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId, mediaChoice, ...overrides } = rawBody;
-  if (mediaChoice !== undefined && (!enabled || !mediaChoice || confirmedVideoOrderId || idempotencyKey)) {
+  const mediaRun = c.req.path.endsWith('/run-media');
+  if (mediaRun !== (mediaChoice !== undefined) || mediaRun && (!enabled || !mediaChoice || confirmedVideoOrderId || idempotencyKey)) {
     throw new NodeValidationError('Refresh the media order.');
   }
   return { idempotencyKey, locale, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId,

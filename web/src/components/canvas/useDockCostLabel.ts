@@ -93,19 +93,20 @@ interface DockQuote {
   model?: ModelDescriptor;
   promptLength: number;
   blocked: boolean;
+  retryCount?: number;
   catalogReady: boolean;
   atlasHasApiKey: boolean;
 }
 
 export function useDockCostLabel({
-  node, canvas, models, modelId, model, promptLength, blocked, catalogReady, atlasHasApiKey,
+  node, canvas, models, modelId, model, promptLength, blocked, retryCount, catalogReady, atlasHasApiKey,
 }: DockQuote) {
   const cloud = model?.providerKind === 'opendesign-account' || (!model && modelId?.startsWith('opendesign:'));
   const lite = isLiteModelId(modelId ?? '');
   const media = node.type === 'image' || node.type === 'video';
   const online = useMediaEstimate(node, media && cloud && !blocked && catalogReady && !lite ? model : undefined, canvas);
   const { usage } = useI18n();
-  usePublishDockPrice(node.id, online);
+  usePublishDockPrice(node.id, online, retryCount);
   const text = tvMembership[useAppStore(s => s.locale)];
   return (quantity?: number) => {
     if (blocked || node.type === 'editor') return '';
