@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { ProjectStore } from '../server/projects/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { imageLedger, readImageBatches, reserveImage } from '../server/workflows/image-batches.ts';
 import { makeValidPng } from './fixtures/media.ts';
 
-async function interrupted(t: TestContext, reason: string, workflow: boolean, count = 4) {
+async function interrupted(t: TestContext, reason: string, workflow: boolean, count = 4, operation?: string) {
   const dir = await mkdtemp(path.join(tmpdir(), 'image-batch-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = new ProjectStore(dir, {}, { OPENTV_MEDIA_BATCHES: '1' });
@@ -58,14 +59,15 @@ async function interrupted(t: TestContext, reason: string, workflow: boolean, co
       return { model: 'fixture', costUsd: 0.25, outputs: [{ buffer: makeValidPng(keys.length), mimeType: 'image/png' }] };
     },
   });
-  const options = reason === 'before prepare' ? { externalMcp: true, guarded: true, idempotencyKey: 'operation' } : {};
+  const key = operation ?? (reason === 'before prepare' ? 'operation' : undefined);
+  const options = key ? { externalMcp: true, guarded: true, idempotencyKey: key } : {};
   await assert.rejects(executor.runNode(...args, { ...options, signal: controller.signal }));
   const [first] = readImageBatches(file);
   assert.equal(first.items[0].status, 'saved');
   assert.equal(first.items[1].status, reason === 'accepted' ? 'submitted' : 'unsubmitted');
   const read = async () => (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === 'shot')!.data;
   const runWorkflow = () => executor.runWorkflow(project.id, canvas.id, { all: true });
-  return { keys, first, downstream, read, runWorkflow, store, args, run: () => executor.runNode(...args, options),
+  return { keys, first, downstream, read, runWorkflow, store, args, executor, file, run: () => executor.runNode(...args, options),
     edit: () => store.updateNode(...args, { data: { prompt: 'changed' } }) };
 }
 
@@ -267,5 +269,110 @@ for (const mode of ['regular', 'adaptation', 'guarded']) {
     calls.length = 0;
     await executor.runWorkflow(project.id, canvas.id, { all: true, guarded: mode === 'guarded' });
     assert.deepEqual(calls.sort(), mode === 'adaptation' ? ['error', 'idle', 'missing', 'ready'] : ids.sort());
+  });
+}
+
+for (const count of [4, 3]) {
+  for (const manual of [false, true]) {
+    test('replaying op-1 cannot reorder ' + count + ' images completed by ' + (manual ? 'Studio' : 'op-2'), async t => {
+      const { executor, args, keys, first, run } = await interrupted(t, count === 3 ? 'accepted' : 'upload failed', false, count, 'op-1');
+      const resume = () => executor.runNode(...args, manual ? {} : { externalMcp: true, guarded: true, idempotencyKey: 'op-2' });
+      if (count === 3) {
+        const recovered = await resume();
+        assert.equal(recovered.node.data.stale, true);
+        assert.equal(keys.length, 2);
+      }
+      assert.equal((await resume()).node.data.outputAssets?.length, count);
+      const before = first.items.map(item => item.key);
+      assert.deepEqual(keys, before);
+      await assert.rejects(run(), /already/);
+      if (!manual) await assert.rejects(resume(), /already/);
+      assert.deepEqual(keys, before);
+    });
+  }
+}
+
+test('a legacy receipt and an intervening lookup both survive a manual continuation', async t => {
+  const { executor, args, file, first, keys, run } = await interrupted(t, 'accepted', false, 3, 'op-1');
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("UPDATE batches SET data=json_remove(data, '$.operations')");
+  } finally { db.close(); }
+  const lookup = () => executor.runNode(...args, { guarded: true, idempotencyKey: 'op-2' });
+  assert.equal((await lookup()).node.data.stale, true);
+  assert.equal(keys.length, 2);
+  await executor.runNode(...args);
+  const [saved] = readImageBatches(file);
+  assert.equal(saved.operations?.length, 2);
+  assert.ok(saved.operations?.includes(first.operation!));
+  assert.ok(saved.operations?.every(value => /^[0-9a-f]{64}$/.test(value)));
+  await assert.rejects(run(), /already/);
+  await assert.rejects(lookup(), /already/);
+  assert.deepEqual(keys, first.items.map(item => item.key));
+});
+
+test('adaptation all refreshes an edited final recovery only once after a canvas commit interruption', async t => {
+  const { args, store, edit, runWorkflow, keys, read, file } = await interrupted(t, 'accepted', false, 2);
+  await store.updateProject(args[0], { tags: ['adaptation'] });
+  await edit();
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("CREATE TRIGGER fail BEFORE UPDATE ON batches WHEN json_extract(NEW.data, '$.items[1].status')='saved' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    assert.equal((await runWorkflow()).job.status, 'error');
+    assert.equal((await read()).stale, true);
+    assert.equal(readImageBatches(file)[0].items[1].status, 'submitted');
+    assert.equal(keys.length, 2);
+    db.exec('DROP TRIGGER fail');
+  } finally { db.close(); }
+  assert.equal((await runWorkflow()).job.status, 'completed');
+  assert.equal(keys.length, 4);
+  assert.equal((await read()).stale, false);
+  assert.equal((await runWorkflow()).job.status, 'completed');
+  assert.equal(keys.length, 4);
+});
+
+for (const change of ['regeneration', 'take selection']) {
+  test('adaptation all skips a completed image after upstream ' + change, async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'image-stale-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const store = new ProjectStore(root, {}, { OPENTV_MEDIA_BATCHES: '1' });
+    const { project, canvas } = await store.createProject({ name: 'stale', tags: ['adaptation'] });
+    const ids = [project.id, canvas.id] as const;
+    for (const id of ['source', 'shot']) {
+      await store.addNode(...ids, { id, type: 'image', data: {
+        prompt: id, model: 'fixture', providerId: id === 'shot' ? 'opendesign-account' : 'custom',
+        mode: id === 'shot' ? 'image-to-image' : 'text-to-image',
+      } });
+    }
+    await store.updateCanvas(...ids, { edges: [{ id: 'link', source: 'source', target: 'shot' }] });
+    const calls: string[] = [];
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected provider'); };
+    const executor = new WorkflowExecutor(store, {
+      generateText: unexpected, generateAudio: unexpected, generateVideo: unexpected,
+      async generateImage({ prompt, batchItem, beforeDispatch }) {
+        if (prompt === 'shot') {
+          assert.ok(batchItem);
+          batchItem.prepare({ accountHash: 'member' }, 'fixture');
+          await beforeDispatch?.();
+          batchItem.dispatch('generate', prompt, []);
+          batchItem.accepted('task-' + calls.length);
+        }
+        calls.push(prompt);
+        return { model: 'fixture', outputs: [{ buffer: makeValidPng(calls.length), mimeType: 'image/png' }] };
+      },
+    });
+    await executor.runNode(...ids, 'source');
+    if (change === 'take selection') await executor.runNode(...ids, 'source');
+    const saved = await executor.runNode(...ids, 'shot');
+    const { canvas: updated } = change === 'take selection'
+      ? await executor.selectNodeTake(...ids, 'source', 0) : await executor.runNode(...ids, 'source');
+    const shot = updated.nodes.find(n => n.id === 'shot')!;
+    assert.equal(shot.data.status, 'completed');
+    assert.equal(shot.data.stale, true);
+    calls.length = 0;
+    const result = await executor.runWorkflow(...ids, { all: true });
+    assert.equal(result.job.status, 'completed');
+    assert.deepEqual(calls, []);
+    assert.equal(result.canvas.nodes.find(n => n.id === 'shot')?.data.lastJobId, saved.job.id);
   });
 }

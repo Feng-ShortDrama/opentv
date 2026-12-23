@@ -22,6 +22,8 @@ type Item = Attempt & { index: number; previous: Attempt[]; outputs?: Pick<Asset
 type Batch = Scope & {
   id: string; total: number; items: Item[]; inputFingerprint: string; model: string;
   warnedFor?: string; jobId: string; operation?: string;
+  operations?: string[];
+  staleRecoveryTake?: string;
 };
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -117,8 +119,8 @@ export function imageState(root: string, canvasId: string, node: CanvasNode) {
     // Preflight can proceed to the locked check, but never bypass an unknown submission.
     receiptJob: pending?.status === 'unknown' ? undefined : batch.jobId,
     // A reconciled canvas can look complete after only the first take was saved.
-    needsRun: !saved(batch) ||
-      Boolean(node.data.stale && batch.items.some(item => attached(node, item)?.length)),
+    needsRun: !saved(batch) || Boolean(batch.staleRecoveryTake &&
+      node.data.takeHistory?.at(node.data.activeTakeIndex ?? -1)?.id === batch.staleRecoveryTake),
     unknown: pending?.status === 'unknown',
   };
 }
@@ -228,12 +230,12 @@ export class ImageBatch {
         throw new Error('Check the previous image order. It may have been charged. Run again with these changed inputs to place a new order.');
       }
     }
-    const next = last?.items.find(i => i.status !== 'saved');
-    if (last && next && (lookup || same)) {
-      if (!lookup) {
-        last.jobId = jobId;
-        last.operation = operation;
-      }
+    const next = lookup || same ? last?.items.find(i => i.status !== 'saved') : undefined;
+    if (operation && !lookup && readImageBatches(file).some(b =>
+      (!next || b.id !== last?.id) && (b.operation === operation || b.operations?.includes(operation)))) {
+      throw new Error('Image operation already recorded. Check its orders before retrying.');
+    }
+    if (last && next) {
       this.batch = last;
       this.start = next.index;
       for (const item of last.items.slice(0, next.index)) {
@@ -244,14 +246,21 @@ export class ImageBatch {
       if (!lookup && this.missingPrior) {
         throw new Error('An earlier image is missing from the canvas. Check its version or change the prompt to start over.');
       }
+      // The pending receipt has one owner, but every caller that continued this batch must remain deduplicated.
+      const operations = new Set(last.operations);
+      if (last.operation) operations.add(last.operation);
+      if (same && operation) operations.add(operation);
+      last.operations = [...operations];
+      if (!lookup) {
+        last.jobId = jobId;
+        last.operation = operation;
+      }
+      last.staleRecoveryTake = lookup && (!same || this.missingPrior) ? 'take-' + next.key : undefined;
       return;
-    }
-    if (operation && readImageBatches(file).some(b => b.operation === operation)) {
-      throw new Error('Image operation already recorded. Check its orders before retrying.');
     }
     const id = randomUUID();
     this.start = 0;
-    this.batch = { id, jobId, operation, total, inputFingerprint, accountHash: '', model: '',
+    this.batch = { id, jobId, operation, operations: operation ? [operation] : [], total, inputFingerprint, accountHash: '', model: '',
       items: Array.from({ length: total }, (_, i) => fresh(id, i)) };
   }
 
@@ -315,6 +324,8 @@ export class ImageBatch {
         if (replay) checkTime();
         Object.assign(batch, scope, { model });
         this.current = item;
+        // A crash can leave the take on the canvas before committed() updates the ledger.
+        if (item.taskId) save(this.file, batch);
         return item.key;
       },
       dispatch: (endpoint: string, body: string, uploaded: string[]) => {
