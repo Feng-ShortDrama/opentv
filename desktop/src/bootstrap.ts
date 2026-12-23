@@ -8,6 +8,6 @@ import { cachePlan } from './compile-cache.ts';
 // top-level await, including registration of the pre-ready lifecycle hooks.
 declare const __OPENTV_UPDATE_CHANNEL__: string;
 const name = desktopEnvironment?.candidate || __OPENTV_UPDATE_CHANNEL__ === 'test' ? 'OpenTV Test' : 'OpenTV';
-const cache = cachePlan(path.join(app.getPath('appData'), name), app.getVersion(), import.meta.dirname);
+const cache = cachePlan(path.join(app.getPath('appData'), name), app.getVersion(), import.meta.dirname, undefined, app.isPackaged);
 if (cache?.ready) enableCompileCache(cache.target);
 await import('./main.ts');

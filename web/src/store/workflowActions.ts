@@ -35,6 +35,7 @@ export async function runNode(
   overrides?: Record<string, unknown>,
   /** The user chose one new order while this unconfirmed order still exists. */
   supersedeOrderId?: string,
+  mediaChoice?: import('@shared/media-retry').MediaChoice,
 ): Promise<void> {
   const {
     store,
@@ -64,6 +65,7 @@ export async function runNode(
 
   // An accepted task can be retrieved even if the current draft or catalog
   // no longer passes the preflight for a new paid generation.
+  const recoveringMedia = mediaChoice?.action === 'recover';
   const activeProject = get().getActiveProject();
   // A superseded order no longer gates runs. It stays recoverable from Jobs.
   const latestOrder = targetNode?.type === 'video' ? activeProject?.videoOrders?.findLast(
@@ -82,7 +84,7 @@ export async function runNode(
   if (lastOrder && isVideoEditOrder(lastOrder) && !supersede &&
       (lastOrder.status === 'pending' || lastOrder.status === 'succeeded')) return get().recoverVideoOrder(lastOrder.id);
   const protocol = lastOrder?.compatible?.protocol;
-  if (lastOrder && !changed && (lastOrder.waitTimedOut || protocol?.endsWith('-upscale') ||
+  if (!mediaChoice && lastOrder && !changed && (lastOrder.waitTimedOut || protocol?.endsWith('-upscale') ||
       protocol === 'sync-lipsync' || referenceProtocol(protocol)) &&
       (lastOrder.status === 'pending' || lastOrder.status === 'succeeded')) {
     return get().recoverVideoOrder(lastOrder.id);
@@ -92,9 +94,9 @@ export async function runNode(
   // saving canvas, optimistic running state, or creating any job.
   const activeEntities = get().getActiveProject()?.entities;
   const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
-  const needsReview = Boolean(currentCanvas && targetNode && !Object.keys(overrides ?? {}).length &&
+  const needsReview = Boolean(!recoveringMedia && currentCanvas && targetNode && !Object.keys(overrides ?? {}).length &&
     reviewRow(currentCanvas, targetNode, models, new Set([nodeId]), activeProject?.aspectRatio).state !== 'run');
-  if (targetNode) {
+  if (targetNode && !recoveringMedia) {
     const validationIssue = validateCanvasNodeInputs(currentCanvas, targetNode, {
       overrides,
       locale,
@@ -138,14 +140,14 @@ export async function runNode(
       },
     });
   };
-  if (needsProviderSetupForNode(requestedNode, accountStatus, providers, bootstrapped, models)) {
+  if (!recoveringMedia && needsProviderSetupForNode(requestedNode, accountStatus, providers, bootstrapped, models)) {
     promptForProvider(currentCanvas?.revision);
     return;
   }
 
   const expectedVideoSpecs: ExpectedVideoSpecs = Object.create(null);
   let isOpenDesignVideo = false;
-  if (requestedNode) {
+  if (requestedNode && !recoveringMedia) {
     if (requestedNode.type === 'video') {
       const { nodeUsesOpenDesignAccount } = await import('../components/canvas/nodeModelAvailability');
       const explicitNonOpenDesignProvider = Boolean(
@@ -153,7 +155,7 @@ export async function runNode(
       );
       const explicitLocalOrByokPrefix = Boolean(
         requestedNode.data.model &&
-          /^(?:fal:|wavespeed:|ark:|local\/|local-|minimax-h3-local)/i.test(requestedNode.data.model.trim()),
+          /^(?:fal:|wavespeed:|imagineart:|ark:|local\/|local-|minimax-h3-local)/i.test(requestedNode.data.model.trim()),
       );
       isOpenDesignVideo =
         !explicitNonOpenDesignProvider &&
@@ -189,14 +191,14 @@ export async function runNode(
   if (!stillOnCanvas(currentCanvas)) return;
   // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
   const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-  if (!revision || (!needsReview && !supersede && !checkOnly && targetNode && !await confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
+  if (!revision || (!mediaChoice && !needsReview && !supersede && !checkOnly && targetNode && !await confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
   const confirmation = needsReview && currentCanvas
     ? await reviewBeforeRun(
         { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
         expectedVideoSpecs, currentCanvas, { nodeIds: [nodeId] }, revision) : undefined;
   if (needsReview && !confirmation) return;
-  if (!checkOnly && requestedNode && !await confirmLipSync(get(), [requestedNode], expectedVideoSpecs)) return;
-  if (requestedNode?.data.imageMask && !await confirmImageMasks(get(), currentCanvas, [requestedNode])) return;
+  if (!recoveringMedia && !checkOnly && requestedNode && !await confirmLipSync(get(), [requestedNode], expectedVideoSpecs)) return;
+  if (!recoveringMedia && requestedNode?.data.imageMask && !await confirmImageMasks(get(), currentCanvas, [requestedNode])) return;
   const confirmations: [RunConfirmation?, string?] = confirmation ? [confirmation] : [];
   if (supersede) {
     // Ask only once the new request passed every check. The order may settle meanwhile.
@@ -209,7 +211,7 @@ export async function runNode(
       return;
     }
     confirmations[1] = lastOrder!.id;
-  } else if (lastOrder?.waitTimedOut && !(changed && lastOrder.status !== 'saved')) {
+  } else if (!mediaChoice && lastOrder?.waitTimedOut && !(changed && lastOrder.status !== 'saved')) {
     // With changed settings the server first checks an open order and places
     // none while it is unconfirmed. A failed order is final and needs no reorder
     // confirmation.
@@ -254,7 +256,7 @@ export async function runNode(
     false,
   );
   try {
-    const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, expectedVideoSpecs, confirmations[0], confirmations[1], locale);
+    const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, expectedVideoSpecs, confirmations[0], confirmations[1], locale, ...(mediaChoice ? [mediaChoice] as const : []));
     if (res.canvas) {
       applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       const result = res.canvas.nodes.find(node => node.id === nodeId);
@@ -268,6 +270,13 @@ export async function runNode(
     void get().refreshProjects();
   } catch (err) {
     if (handlePendingVideo(err, activeProjectId, activeCanvasId)) return;
+    if (get().health?.mediaBatches && err instanceof ApiError && err.status === 409 &&
+        (mediaChoice || (err.body as { code?: string } | undefined)?.code === 'media_node_busy')) {
+      refreshRemoteCanvas(activeProjectId, activeCanvasId, true);
+      void get().refreshProjects();
+      get().pushToast(getTranslations(locale).mediaRetry.stale, 'warning');
+      return;
+    }
     const errorCode = classifyNodeError(err);
     const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
     const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
@@ -593,7 +602,7 @@ export async function runWorkflow(
     if (err instanceof ApiError && err.status === 409) {
       rollbackClearedErrors();
       refreshRemoteCanvas(activeProjectId, activeCanvasId, true);
-      get().pushToast(msg, 'warning');
+      get().pushToast(get().health?.mediaBatches && detail?.code === 'media_node_busy' ? getTranslations(locale).mediaRetry.hint : msg, 'warning');
       return;
     }
     if (typeof detail?.code === 'string' && detail.code.startsWith('local_image_') && get().canvases[targetKey] === clearedCanvas) {

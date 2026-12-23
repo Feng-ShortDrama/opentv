@@ -294,7 +294,7 @@ export function ModelProvidersSection() {
     const apiKey = fields.apiKey?.trim() || undefined;
     const baseUrl = fields.baseUrl === undefined ? undefined : cleanEndpoint(fields.baseUrl);
     const draft = Boolean(apiKey || (baseUrl !== undefined && baseUrl !== (provider.baseUrl ?? '')));
-    const media = kind === 'fal' || kind === 'wavespeed';
+    const media = kind === 'fal' || kind === 'wavespeed' || kind === 'imagineart';
     const preview = draft || ((media || kind === 'atlascloud') && (!provider.enabled || id !== kind));
     const current = ++requestId.current;
     setPending(action);
@@ -450,7 +450,7 @@ export function ModelProvidersSection() {
   const emptyMessage = !visibleModels.length && emptyModels();
 
   const isBuiltinProvider = ({ id, kind }: ProviderConfig) => kind === 'runway' ||
-    ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
+    ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'imagineart', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
 
   return (
     <div className="otv-sc-split otv-sc-providers" data-testid="settings-providers-panel">
@@ -583,12 +583,11 @@ export function ModelProvidersSection() {
                         ariaLabel={isZh ? '协议类型' : 'Protocol'}
                         onValueChange={(val) => setNewKind(val as ProviderKind)}
                         options={[
-                          { value: 'openai-compatible', label: 'OpenAI-Compatible', icon: <ProviderAvatar providerId="openai" size="xs" /> },
-                          { value: 'local-video', label: 'Local Video (MiniMax H3 / h3.c / ComfyUI)', icon: <ProviderAvatar providerId="minimax" size="xs" /> },
-                          { value: 'atlascloud', label: 'AtlasCloud', icon: <ProviderAvatar providerId="atlascloud" size="xs" /> },
-                          { value: 'fal', label: 'fal.ai', icon: <ProviderAvatar providerId="fal" size="xs" /> },
-                          { value: 'wavespeed', label: 'WaveSpeedAI', icon: <ProviderAvatar providerId="wavespeed" size="xs" /> },
-                        ]}
+                          ['openai-compatible', 'OpenAI-Compatible', 'openai'],
+                          ['local-video', 'Local Video (MiniMax H3 / h3.c / ComfyUI)', 'minimax'],
+                          ['atlascloud', 'AtlasCloud'], ['fal', 'fal.ai'],
+                          ['wavespeed', 'WaveSpeedAI'], ['imagineart', 'ImagineArt'],
+                        ].map(([value, label, icon]) => ({ value, label, icon: <ProviderAvatar providerId={icon ?? value} size="xs" /> }))}
                       />
                     </div>
                     <label className="otv-sc-field">

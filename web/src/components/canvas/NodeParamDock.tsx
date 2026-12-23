@@ -157,9 +157,10 @@ import {
 import { ImageSpecPopoverContent, VideoSpecPopoverContent } from './DockSpecControls';
 import { DockPortraitHint } from './DockPortraitHint';
 import { RatioGlyph } from './RatioGlyph';
+import { MediaRetryActions, useMediaRetry } from './MediaRetryActions';
 import { useDockCostLabel } from './useDockCostLabel';
 import {
-  computeDockPopoverLayout,
+  computeDockPopoverLayout, getCanvasElements,
   type DockPopoverAlign,
   type DockPopoverLayoutResult,
 } from './dockPopoverPosition';
@@ -195,15 +196,6 @@ const POPOVER_ALIGN: Record<DockPopoverKind, DockPopoverAlign> = {
 };
 
 const TOP_ROW_POPOVERS = new Set<DockPopoverKind>(['add-ref', 'presets', 'top-more', 'at-ref', 'more']);
-
-function getCanvasElements(dock: HTMLElement | null) {
-  const stage = dock?.closest('.otv-flow-wrap');
-  const bottomBar = stage?.querySelector('.otv-canvas-bottom-bar');
-  const actions = dock?.dataset.nodeId
-    ? stage?.querySelector(`.otv-node-actions[data-id="${CSS.escape(dock.dataset.nodeId)}"]`)
-    : null;
-  return { stage, bottomBar, actions };
-}
 
 interface DockPopoverPortalProps {
   kind: DockPopoverKind;
@@ -467,12 +459,8 @@ function SpeechVoicePicker({ state, data, isZh, apply, cancel }: {
   );
 }
 
-function getModalityForNode(type: CanvasNode['type']): ModelModality {
-  if (type === 'image') return 'image';
-  if (type === 'video') return 'video';
-  if (type === 'audio') return 'audio';
-  return 'text';
-}
+const getModalityForNode = (type: CanvasNode['type']): ModelModality =>
+  type === 'image' || type === 'video' || type === 'audio' ? type : 'text';
 
 const STAGE3D_LIGHTING_ORDER = ['studio', 'cyber', 'golden'] as const;
 const STAGE3D_LIGHTING_LABELS: Record<(typeof STAGE3D_LIGHTING_ORDER)[number], { zh: string; en: string }> = {
@@ -1549,9 +1537,16 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const editorTimeline = node.type === 'editor' ? node.data.editorTimeline : undefined;
   const editorPlan = node.type !== 'editor' ? undefined
     : editorTimeline ? timelineSources(editorTimeline) : connectedSources(canvas, node.id);
-  const handleRun = () => {
+  const media = useMediaRetry(node, canvas, isRunning || embedded);
+  const handleRun = () => { if (!media.retry) runChoice(); };
+  const runChoice = (choice?: import('@shared/media-retry').MediaChoice) => {
     setOpenPop(null);
     if (isRunning || runInFlightRef.current || editorPlan?.blocked) return;
+    if (choice?.action === 'recover' && media.retry && media.retry !== 'error' && media.retry.state === 'lookup') {
+      runInFlightRef.current = true;
+      void runNode(node.id, undefined, undefined, choice).finally(() => { runInFlightRef.current = false; media.refresh(); });
+      return;
+    }
     if (!recoverEdit && mediaIssue && !editorTimeline) return pushToast(mediaIssue.message, 'warning');
     if (!recoverEdit && !nodeModelCheck.ready) return pushToast(nodeModelCheck.reason, 'warning');
     if (isRunBlocked && !editorTimeline) return;
@@ -1574,9 +1569,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     runInFlightRef.current = true;
     if (node.type === 'editor') setStitching(true);
     const task = recoverEdit ? useAppStore.getState().recoverVideoOrder(recoverEdit)
-      : node.type === 'editor' ? stitchCanvas(timelineStitchOptions(node.id, editorTimeline)) : runNode(node.id);
+      : node.type === 'editor' ? stitchCanvas(timelineStitchOptions(node.id, editorTimeline)) : runNode(node.id, undefined, undefined, choice);
     void Promise.resolve(task).finally(() => {
       runInFlightRef.current = false;
+      if (choice) media.refresh();
       if (node.type === 'editor') setStitching(false);
     });
   };
@@ -2071,10 +2067,12 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [isAudioNode, node, canvas, promptLength],
   );
   const costId = React.useId();
-  const costLabel = useDockCostLabel({
+  const estimate = useDockCostLabel({
     node, canvas, models, modelId, model: effectiveModel, promptLength: billableLength, atlasHasApiKey,
+    retryCount: media.retry && media.retry !== 'error' && media.retry.state === 'partial' ? media.retry.remaining : undefined,
     blocked: isRunBlocked || !!recoverEdit || (hasScriptShots && selectedMode === 'manual'), catalogReady: nodeModelCheck.catalogState === 'ready',
   });
+  const costLabel = estimate();
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
   const isVisualNode = node.type === 'image' || node.type === 'video';
@@ -3454,6 +3452,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         )}
 
         </div>
+        <MediaRetryActions {...media} run={runChoice} cost={estimate} blocked={isRunBlocked} />
         <div className="otv-dock-footer-bar">
           <div className="otv-dock-footer-controls">
             {/* Model Picker */}
@@ -4051,7 +4050,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               )}
             </div></>}
 
-            <span
+            {!media.retry && <span
               className={cn(
                 'otv-dock-run-wrap',
                 isActive && 'is-running',
@@ -4154,7 +4153,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   </span>
                 </Button>
               )}
-            </span>
+            </span>}
           </div>
         </div>
       </div>

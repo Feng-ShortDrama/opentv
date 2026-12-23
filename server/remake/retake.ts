@@ -1,3 +1,4 @@
+import { MediaNodeBusyError } from '../providers/errors.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -98,7 +99,14 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
     return nodes;
   };
   const dir = await mkdtemp(path.join(tmpdir(), 'opentv-retake-'));
+  let release: (() => void) | undefined;
   try {
+    // The workflow released this shot before reviewing the assembled film.
+    if (store.mediaBatches) {
+      const media = await import('../workflows/media-batches.ts');
+      await store.claimVideoNodes(project.id, p => { release = media.reserveMediaNode(p.rootDir, canvas.id, video.id); });
+      media.requireClearMedia(await store.getProject(project.id), canvas.id, video);
+    }
     report(`progress.retake:${shotNumber}`);
     await check();
     const trace = new GenerationTrace(opts.tracker, {
@@ -188,11 +196,13 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
     appendTake(newEditor, final, '', 0);
     newEditor.data.adaptFilmReview = { ...checked, assetId: final.id, retake: { shotNumber, outcome: 'accepted' } };
     return nodes;
-  } catch {
+  } catch (error) {
+    if (error instanceof MediaNodeBusyError) throw error;
     signal.throwIfAborted();
     await check();
     return keep('failed');
   } finally {
+    release?.();
     await rm(dir, { recursive: true, force: true });
   }
 }

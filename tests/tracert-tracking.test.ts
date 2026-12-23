@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import './helpers/connection-results.ts';
 import { assertTurnMetrics, startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
-import { assertEmptyStitches, assertLocalDiagnostics, assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
+import { assertAssetFailures, assertEmptyStitches, assertLocalDiagnostics, assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
 import { triggerProviderGateFromDock } from './helpers/tracking-dock.ts';
 import { checkBrowserIdentity } from './helpers/tracking-identity.ts';
 import { launchBrowser } from './helpers/browser.ts';
@@ -601,7 +601,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
         const billing = target === 'billing_plan' ? 'plan' : 'recharge';
         const hookId = target === 'billing_plan' ? 'agent_upgrade' : 'agent_topup';
         const dashboard = `https://open-design.ai/cloud/dashboard?billing=${billing}&workspaceId=old&workspaceId=stale&od_entry_id=old`;
-        for (const billingUrl of [undefined, dashboard]) {
+        for (const billingUrl of [undefined, 'https://example.invalid/checkout', dashboard]) {
           const link = buildOpenDesignOutboundUrl({
             target, telemetryEnabled, billingWorkspaceId: 'ws & personal', hookId, billingUrl,
           });
@@ -676,9 +676,9 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     const cases: Array<{ file: string; expectedContent: string }> = [
       { file: 'README.md', expectedContent: 'readme_en' },
       { file: 'README.zh-CN.md', expectedContent: 'readme_zh' },
-      { file: 'README.ja.md', expectedContent: 'readme_ja' },
-      { file: 'README.ko.md', expectedContent: 'readme_ko' }, { file: 'README.id.md', expectedContent: 'readme_id' },
-      { file: 'install.md', expectedContent: 'install_md' },
+      { file: 'README.ja.md', expectedContent: 'readme_ja' }, { file: 'README.ko.md', expectedContent: 'readme_ko' },
+      { file: 'README.id.md', expectedContent: 'readme_id' }, { file: 'README.th.md', expectedContent: 'readme_th' },
+      { file: 'README.tr.md', expectedContent: 'readme_tr' }, { file: 'install.md', expectedContent: 'install_md' },
     ];
 
     for (const { file, expectedContent } of cases) {
@@ -3296,7 +3296,7 @@ exec sleep 30`);
     assert.equal('prompt' in sanitized, false);
   });
 
-  it('tracks outbound placementId/recommendedPlan, Sculta provider route, pre-stitch failures, and remake/adapt sources', async () => {
+  it('tracks outbound placementId/recommendedPlan, Sculta provider route, pre-stitch failures, and remake/adapt sources', async t => {
     // 1. Outbound link builder surfaces validated placementId and recommendedPlan for event attribution
     const attributedLink = buildOpenDesignOutboundUrl({
       target: 'billing_plan',
@@ -3374,15 +3374,12 @@ exec sleep 30`);
         ctx: { surface: 'external_mcp' },
       });
 
-      // Trigger pre-stitch validation failure (missing media file throws inside stitch job)
-      const stitchRes = await fetch(
-        `${url}/api/projects/${created.project.id}/canvases/${created.canvas.id}/stitch?wait=1`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ clipPaths: ['assets/videos/nonexistent-clip.mp4'] }),
-        },
-      );
+      const endpoint = `${url}/api/projects/${created.project.id}/canvases/${created.canvas.id}/stitch?wait=1`;
+      const stitchRes = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clipPaths: ['assets/videos/nonexistent-clip.mp4'] }),
+      });
       assert.ok(stitchRes.status >= 400, 'Expected missing clip stitch request to fail');
 
       await handle.tracker.flush(3000);
@@ -3414,8 +3411,8 @@ exec sleep 30`);
       );
       assert.ok(failedStitch, 'Pre-stitch validation failure must emit export_finished with failure outcome');
       assertExportPairs(collector.events, 1, created.project.id);
-      await assertEmptyStitches(`${url}/api/projects/${created.project.id}/canvases/${created.canvas.id}/stitch?wait=1`,
-        created.project.id, handle.tracker, collector.events);
+      await assertAssetFailures(t, handle.store, collector.events, endpoint, handle.tracker);
+      await assertEmptyStitches(endpoint, created.project.id, handle.tracker, collector.events);
     } finally {
       await handle.close();
       await collector.close();

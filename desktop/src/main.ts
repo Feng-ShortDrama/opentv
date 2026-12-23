@@ -123,7 +123,7 @@ const diagnostics = startDiagnostics({
 });
 const boot = startupLog(diagnostics.logger);
 app.on('quit', boot.close);
-const cache = cacheController(profile, app.getVersion(), srcDir, appRoot, env, boot.record, boot.cacheFailed);
+const cache = cacheController(profile, app.getVersion(), srcDir, appRoot, env, boot.record, boot.cacheFailed, app.isPackaged);
 app.on('will-quit', cache.stop);
 let refreshTaskProgress: (() => void) | undefined;
 const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
@@ -281,7 +281,7 @@ const recovery = desktopRecovery({
 shutdown = createShutdown(
   () => stopThenRelaunch(() => {
     const writer = cache.stop();
-    return recovery.stop().finally(() => writer);
+    return writer ? recovery.stop().finally(() => writer) : recovery.stop();
   }, () => relaunchAfterStop,
     () => diagnostics.logger.log('main', 'warn', 'relaunch_after_failed_sidecar_stop')),
   (automatic, rejected) => automatic !== undefined && relaunch && (startupProbe || reopenRequested || pending.length)

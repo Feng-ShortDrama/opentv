@@ -21,13 +21,14 @@ import { assetResponse } from '../asset-response.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
 import { MissingArkCredentialsError, MissingProviderCredentialsError, ModelUnavailableError, NoAccountModelError } from '../providers/store.ts';
 import { OpenDesignMediaError, WorkspaceUnavailableError } from '../providers/opendesign.ts';
-import { VideoPendingError, VideoRecoveryAccessError } from '../providers/errors.ts';
+import { MediaNodeBusyError, VideoPendingError, VideoRecoveryAccessError } from '../providers/errors.ts';
 import { LocalImageError } from '../providers/local-image.ts';
 import { LinkError } from '../providers/link.ts';
 import { NodeValidationError, type JobRetention, type WorkflowExecutor } from './executor.ts';
 
 // Keep the public error details identical for ?wait=1 and polled jobs.
 export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 403 | 409 | 429 } & Record<string, unknown>) | undefined {
+  if (error instanceof MediaNodeBusyError) return { status: 409, code: 'media_node_busy' };
   if (error instanceof LocalImageError) return { status: 400, code: error.code };
   if (error instanceof VideoPendingError) {
     return {
@@ -348,7 +349,7 @@ export class HttpJobs {
         ...this.executor.settledJob(id)!, status: controller.signal.aborted ? 'cancelled' : pending ? 'waiting' : 'error',
         queueReason: undefined, queueAhead: undefined, ...(pending ? { progress: 100 } : {}),
         message, error: error instanceof VideoPendingError ? undefined : message, finishedAt: new Date().toISOString(),
-      });
+      }, error);
     } finally {
       this.active.delete(controller);
       this.activeNodes.delete(controller);

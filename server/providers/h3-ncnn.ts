@@ -1,6 +1,6 @@
 import { h3ReferenceImages, readH3Output, writeH3Input } from './h3-cli.ts';
 import { localFailure } from './local-diagnostics.ts';
-import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
+import { runCommand as execFileAsync, spawnManaged as spawn, stopAndCloseChild } from '../child-processes.ts';
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -285,6 +285,7 @@ export interface H3NcnnGenerateInput {
 export async function generateViaH3NcnnCli(
   opts: H3NcnnGenerateInput,
 ): Promise<{ outputs: Array<{ buffer: Buffer; mimeType: string }>; predictionId: string }> {
+  opts.signal?.throwIfAborted();
   const cfg = resolveH3NcnnConfig(opts.baseUrl, opts.notes);
   if (!hasH3NcnnWeights(cfg.modelDir)) {
     throw localFailure(Object.assign(new Error(
@@ -295,7 +296,9 @@ export async function generateViaH3NcnnCli(
   const { width, height } = computeH3NcnnDimensions(opts.aspectRatio, opts.resolution);
   const frames = Math.min(362, Math.max(24, Math.round((opts.duration ?? 5) * 24)));
   // Check weights before committing a guarded attempt, but fence all input I/O and process work.
+  opts.signal?.throwIfAborted();
   await opts.beforeDispatch?.();
+  opts.signal?.throwIfAborted();
   const binDir = path.dirname(cfg.bin);
   const cwd = binDir && binDir !== '.' && existsSync(binDir) ? binDir : undefined;
 
@@ -309,6 +312,7 @@ export async function generateViaH3NcnnCli(
       : 't2va';
 
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-h3ncnn-'));
+  let stopping: Promise<void> | undefined;
   try {
     const outPath = path.join(tmpDir, 'output.webm');
     let firstImagePath: string | undefined;
@@ -358,6 +362,7 @@ export async function generateViaH3NcnnCli(
 
     await opts.onProgress?.(`Running h3-ncnn-vulkan (${workflow}, ${width}x${height}, ${frames} frames)...`);
 
+    opts.signal?.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
       const child = spawn(cfg.bin, args, {
         cwd,
@@ -368,16 +373,11 @@ export async function generateViaH3NcnnCli(
       let outputTail = '';
 
       const onAbort = () => {
-        void stopChild(child);
+        stopping = stopAndCloseChild(child);
         reject(new Error('h3-ncnn-vulkan generation cancelled'));
       };
-      if (opts.signal) {
-        if (opts.signal.aborted) {
-          onAbort();
-          return;
-        }
-        opts.signal.addEventListener('abort', onAbort, { once: true });
-      }
+      if (opts.signal?.aborted) onAbort();
+      else opts.signal?.addEventListener('abort', onAbort, { once: true });
 
       const handleChunk = (chunk: Buffer) => {
         const text = chunk.toString('utf8');
@@ -409,6 +409,7 @@ export async function generateViaH3NcnnCli(
       predictionId: `h3ncnn-${Date.now().toString(36)}`,
     };
   } finally {
+    await stopping;
     await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }

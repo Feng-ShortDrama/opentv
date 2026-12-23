@@ -17,7 +17,7 @@ import { useSyncExternalStore } from 'react';
 import type { Preferences } from './preferences';
 import { createUiPreferencesSync } from './uiPreferencesSync';
 import { createStore, useStore, type StoreApi } from 'zustand';
-import { hasConnectionContent, markConnectionChanges } from './canvasRegeneration';
+import { hasConnectionContent, markConnectionChanges, reconnectScriptShots } from './canvasRegeneration';
 import { canvasPersistence, matchesSavedCanvas } from './canvasPersistence';
 import { recoveryFields, type CanvasDraft, type DraftKey } from './canvasDrafts';
 import { rememberCanvasBase } from './canvasBase';
@@ -31,8 +31,8 @@ import {
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
 import type { WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
-import { accountAccessChanged, accountUpdate } from './account-update';
-import { LOGIN_CHANGE_KEY, createLoginFallback, checkBrowserLoginOnce, loginFailure, loginOutcome, pollBrowserLogin, shareLogin } from './login-poll';
+import { accountAccessChanged, accountUpdate, loginPollUpdates } from './account-update';
+import { LOGIN_CHANGE_KEY, createLoginFallback, checkBrowserLoginOnce, loginFailure, loginOutcome, loginTimeLeft, pollBrowserLogin, shareLogin } from './login-poll';
 declare const __OPENTV_MOUNTED__: boolean;
 const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 import { readLastAgentSelection, writeLastAgentSelection, type RememberedAgentSelection } from '../utils/agentSelectionMemory';
@@ -790,6 +790,7 @@ export interface AppState extends ConfirmationState {
   cancelLogin: (restart?: boolean) => Promise<void>;
   dismissLoginNotice: () => void;
   beginPeerLogin: () => boolean;
+  recheckLogin: () => void;
   retryLogin: () => Promise<boolean>;
   loginIncomplete: boolean;
   billing: BillingSummary;
@@ -952,7 +953,7 @@ export interface AppState extends ConfirmationState {
   undo: () => void;
   redo: () => void;
 
-  runNode: (nodeId: string, overrides?: Record<string, unknown>, supersedeOrderId?: string) => Promise<void>;
+  runNode: (nodeId: string, overrides?: Record<string, unknown>, supersedeOrderId?: string, mediaChoice?: import('@shared/media-retry').MediaChoice) => Promise<void>;
   runWorkflow: (scope: WorkflowScope) => Promise<void>;
   runStaleNodes: () => Promise<void>;
   runFromNode: (nodeId: string) => Promise<void>;
@@ -1572,23 +1573,12 @@ function createAppStore(
         getAccountRequest: () => accountRequest,
         isSignedIn: () => Boolean(get().accountStatus?.signedIn),
         fetchStatus: async () => {
+          const current = get().accountStatus;
+          if (current && loginTimeLeft(current) <= 0) get().recheckLogin();
           const result = await accountSnapshot(capabilities, refresh);
           return result.ok ? { ...result.data.accountStatus, summary: result.data.billing } : null;
         },
-        onPending: ({ summary, ...status }) => {
-          fallback.open(status);
-          set({ accountStatus: status, billing: summary, loginNotice: 'pending' });
-        },
-        onIncomplete: ({ summary, ...status }) => {
-          notifyAccountChange(LOGIN_CHANGE_KEY);
-          set(state => ({ ...accountUpdate(state, status), billing: summary, ...loginOutcome(status) }));
-        },
-        onSignedIn: async ({ summary, ...status }) => {
-          set(state => ({ ...accountUpdate(state, status), billing: summary }));
-          syncTrackingIdentity(status);
-          notifyAccountChange();
-          await get().refreshModels({ refresh: true });
-        },
+        ...loginPollUpdates(store, fallback, notifyAccountChange),
       }),
       window, document, expired => {
         const timedOut = expired && attempt === loginAttempt;
@@ -2577,6 +2567,7 @@ function createAppStore(
     const nextEdges = [...current.edges];
     if (opts?.connectFromId) {
       const sourceNode = current.nodes.find((n) => n.id === opts.connectFromId);
+      if (sourceNode) nextNodes = reconnectScriptShots(nextNodes, sourceNode, newNode);
       const check = sourceNode
         ? canConnectPorts(
             sourceNode.type,
@@ -2634,8 +2625,7 @@ function createAppStore(
         targetHandle: resolvedTargetHandle,
       });
       const reason = locale === 'zh-CN' ? '新增上游参考输入' : 'Upstream input connected';
-      const nowIso = new Date().toISOString();
-      nextNodes = markConnectionChanges(current, nextNodes, nextEdges, reason, nowIso);
+      nextNodes = markConnectionChanges(current, nextNodes, nextEdges, reason, new Date().toISOString());
     }
 
     const nextCanvasDoc: CanvasDocument = {
@@ -2865,29 +2855,29 @@ function createAppStore(
     const idMap = new Map<string, string>();
     const suffix = locale === 'zh-CN' ? ' (副本)' : ' (Copy)';
 
-    const pastedNodes: CanvasNode[] = clipboard.nodes.map((src, idx) => {
-      const nextId = `node-${src.type}-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
-      idMap.set(src.id, nextId);
-      const clonedData = structuredClone(src.data);
-      return {
-        ...structuredClone(src),
-        id: nextId,
-        position: {
-          x: Math.round(src.position.x + offsetX),
-          y: Math.round(src.position.y + offsetY),
-        },
-        data: {
-          ...clonedData,
-          label: `${clonedData.label}${suffix}`,
-          status: 'idle',
-          stale: false,
-          staleReason: undefined,
-          staleSince: undefined,
-          errorMessage: undefined,
-        },
-      };
+    const pastedNodes = clipboard.nodes.map((src, idx) => {
+      const node = structuredClone(src);
+      node.id = `node-${src.type}-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+      idMap.set(src.id, node.id);
+      node.position = { x: Math.round(src.position.x + offsetX), y: Math.round(src.position.y + offsetY) };
+      node.data.label += suffix;
+      node.data.status = 'idle';
+      node.data.stale = false;
+      node.data.staleReason = undefined;
+      node.data.staleSince = undefined;
+      node.data.errorMessage = undefined;
+      return node;
     });
 
+    for (const { data } of pastedNodes) {
+      for (const shot of data.scriptShots ?? []) {
+        const hadVisual = shot.imageNodeId || shot.videoNodeId;
+        if (shot.imageNodeId) shot.imageNodeId = idMap.get(shot.imageNodeId);
+        if (shot.videoNodeId) shot.videoNodeId = idMap.get(shot.videoNodeId);
+        if (hadVisual && !shot.imageNodeId && !shot.videoNodeId) shot.visualBindingDetached = true;
+        if (shot.audioNodeId) shot.audioNodeId = idMap.get(shot.audioNodeId);
+      }
+    }
     const pastedEdges: CanvasEdge[] = clipboard.edges
       .map((e, idx) => {
         const s = idMap.get(e.source);
@@ -3169,7 +3159,7 @@ function createAppStore(
         ? edgesWorking.filter((e) => !replaceSet.has(e.id))
         : edgesWorking;
     const nextEdges = [...baseEdges, newEdge];
-
+    nodesWorking = reconnectScriptShots(nodesWorking, srcNode, tgtNode);
     const reason = isZh
       ? `已接入上游「${srcNode.data.label}」`
       : `Connected upstream "${srcNode.data.label}"`;
@@ -3281,12 +3271,12 @@ function createAppStore(
 
   ...canvasPersistence({ get, set, signal, canvasSaves, clientSaveId, deletingCanvases, acknowledged, hosted: Boolean(host), canvasKey }),
 
-  runNode: async (nodeId, overrides, supersedeOrderId) => {
+  runNode: async (nodeId, overrides, supersedeOrderId, mediaChoice) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const { runNode } = await import('./workflowActions');
     if (get().activeProjectId !== activeProjectId || get().activeCanvasId !== activeCanvasId) return;
-    return runNode(workflowContext, nodeId, overrides, supersedeOrderId);
+    return runNode(workflowContext, nodeId, overrides, supersedeOrderId, mediaChoice);
   },
 
   runWorkflow: async (target) => {
@@ -3825,6 +3815,12 @@ function createAppStore(
     set({ loginNotice: 'starting', loginIncomplete: false });
     stopLoginPoll?.();
     return true;
+  },
+  recheckLogin: () => {
+    if (mountedBuild || get().loginNotice !== 'pending' || !stopLoginPoll?.isActive()) return;
+    fallback.id = undefined;
+    set({ loginNotice: 'starting' });
+    stopLoginPoll.recheck();
   },
   retryLogin: () => get().loginOpenDesign({ hookId: lastLoginHook }),
   dismissLoginNotice: () => set({ loginNotice: undefined }),

@@ -1,4 +1,4 @@
-import { resolveGitHubRepository } from '../../shared/brand.ts';
+import { isGitHubRepositorySlug } from '../../shared/brand.ts';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -87,7 +87,9 @@ export async function recoverRun(id: string, client: Client) {
 }
 
 if (import.meta.main) {
-  const base = 'repos/' + resolveGitHubRepository({ GITHUB_REPOSITORY: process.argv[3] }) + '/';
+  const repository = process.argv[3];
+  if (!isGitHubRepositorySlug(repository)) throw new Error('Invalid GitHub repository, expected owner/repo');
+  const base = 'repos/' + repository + '/';
   await recoverRun(process.argv[2], {
     get: path => execFileSync('gh', ['api', base + path], { encoding: 'utf8', timeout: 15000 }),
     rerun: path => execFileSync('gh', ['api', '--method', 'POST', base + path], { timeout: 30000 }),

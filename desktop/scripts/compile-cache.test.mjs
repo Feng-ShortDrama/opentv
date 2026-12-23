@@ -23,7 +23,7 @@ async function setup(t) {
     await writeFile(join(root, file), "import { createRequire } from 'node:module';\n" +
       "import {writeFileSync} from 'node:fs'; writeFileSync(" + JSON.stringify(marker) + ", 'ran');");
   }
-  const plan = () => cachePlan(root, version, dist);
+  const plan = () => cachePlan(root, version, dist, {});
   const run = () => promisify(execFile)(process.execPath, [writer, root, plan().target],
     { env: { HOME: root, USERPROFILE: root }, timeout: 5000 });
   return { plan, run, root, dist, marker, version };
@@ -73,7 +73,37 @@ test('portable launchers never read or populate path-dependent caches', async t 
   }
 });
 
-test('development launches without a bundled server never spawn the cache writer', async t => {
+for (const value of ['1', '0', 'true', '']) {
+  test(`NODE_DISABLE_COMPILE_CACHE=${value} skips cold writes and warm reads`, async t => {
+    const { root, dist, version, plan } = await setup(t);
+    const env = { NODE_DISABLE_COMPILE_CACHE: value };
+    const spawn = t.mock.method(ChildProcess.prototype, 'spawn', () => assert.fail('unexpected writer'));
+    const controller = () => cacheController(root, version, dist, root, env, assert.fail, assert.fail);
+    await controller().warm();
+    assert.equal(spawn.mock.callCount(), 0);
+    await mkdir(plan().target, { recursive: true });
+    assert.equal(controller().sidecar, undefined);
+    assert.equal(cachePlan(root, version, dist, env), undefined);
+  });
+}
+
+test('development skips planning even with a previously populated cache', async t => {
+  const { root, dist, version, plan } = await setup(t);
+  await mkdir(plan().target, { recursive: true });
+  await rm(join(root, 'server/index.mjs'));
+  await rm(join(root, 'chunks'), { recursive: true });
+  assert.equal(cachePlan(root, version, dist, {}, false), undefined);
+  assert.equal(cacheController(root, version, dist, root, {}, assert.fail, assert.fail, false).sidecar, undefined);
+});
+
+test('shutdown without a writer has nothing to await', async t => {
+  const { root, dist, version } = await setup(t);
+  const cache = cacheController(root, version, dist, root, {}, assert.fail, assert.fail);
+  assert.equal(cache.stop(), undefined);
+  assert.equal(cache.warm(), undefined);
+});
+
+test('packaged launches without a bundled server never spawn the cache writer', async t => {
   const { root, dist, version } = await setup(t);
   await rm(join(root, 'server/index.mjs'));
   await writeFile(join(root, 'server/index.ts'), '');
@@ -120,12 +150,15 @@ test('a ready generation prunes only obsolete keys and abandoned staging directo
   assert.deepEqual((await readdir(directory)).sort(), [target.slice(-20), 'other']);
 });
 
-test('stopping before a pending import cancels the writer and can be awaited', async t => {
+test('stopping during a pending import cancels the writer without waiting', async t => {
   const { plan, root, dist, version } = await setup(t);
   const cache = cacheController(root, version, dist, root, {}, assert.fail, assert.fail);
-  cache.warm();
-  assert.ok(cache.stop() instanceof Promise);
-  await cache.stop();
+  const spawn = t.mock.method(ChildProcess.prototype, 'spawn', () => assert.fail('unexpected writer'));
+  const pending = cache.warm();
+  assert.ok(pending instanceof Promise);
+  assert.equal(cache.stop(), undefined);
+  await pending;
+  assert.equal(spawn.mock.callCount(), 0);
   assert.equal(plan().ready, false);
 });
 

@@ -1,3 +1,5 @@
+import imagineArtCopy from '../../../shared/imagineart-copy.json' with { type: 'json' };
+import { localVideoJobMessage } from '../i18n/local-video-job.ts';
 import { byok } from '../i18n/byok.ts';
 import { failureGuide, localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
 import { localImageMessage } from '../i18n/local-image.ts';
@@ -215,6 +217,8 @@ export function formatUserError(
   const isZh = locale === 'zh-CN';
   const raw = localizeWorkflowSummary(extractRawMessage(input), locale);
   if (opts?.errorCode === 'input_image_rejected' || isInputImageRejection(raw)) return inputImageNotice[locale];
+  const mediaHint = imagineArtCopy.publicMedia;
+  if (raw.endsWith(mediaHint['en-US'])) return raw.slice(0, -mediaHint['en-US'].length) + mediaHint[locale];
   const issue = scultaSetupIssue(raw);
   if (issue) return scultaSetup[locale][issue];
   const weights = localImageMessage(raw, locale) ?? localH3WeightMessage(raw, isZh);
@@ -329,6 +333,8 @@ export function formatUserError(
       ? '本地视频模型运行异常，请检查本机环境或切换云端模型'
       : 'Local video model failed to run. Check your local setup or switch to a cloud model.';
   }
+  const jobMessage = localVideoJobMessage(raw, locale);
+  if (jobMessage) return jobMessage;
   if (/comfyui|sglang|local\s+server|system_stats|ECONNREFUSED/i.test(raw)) {
     return isZh
       ? '无法连接本地模型服务，请确认服务已启动后重试'

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { recoverRun } from '../scripts/release/retry-unacquired.ts';
 import { checkRerunArtifacts, type Run } from '../scripts/release/evidence.ts';
@@ -100,7 +102,26 @@ test('retained artifacts must identify the same run and commit with unique names
   const win = { ...file, name: 'desktop-windows-2025-x64' };
   const verify = (other: object) => checkRerunArtifacts(run, () => JSON.stringify({ total_count: 2, artifacts: [file, other] }));
   verify(win);
+  verify({ ...file, expired: true });
   assert.throws(() => verify(file), /Ambiguous/);
   assert.throws(() => verify({ ...win, workflow_run: { id: 123, head_sha: 'b'.repeat(40) } }), /mismatched/);
   assert.throws(() => verify({ ...win, workflow_run: { id: 456, head_sha: run.head_sha } }), /mismatched/);
 });
+
+test('reruns reject an entirely expired artifact list', () => {
+  const run = { id: 123, run_attempt: 2, head_sha: 'a'.repeat(40) } as Run;
+  const artifacts = [{ name: 'desktop', expired: true, workflow_run: { id: run.id, head_sha: run.head_sha } }];
+  assert.throws(() => checkRerunArtifacts(run, () => JSON.stringify({ total_count: 1, artifacts })), /all.*expired/i);
+});
+
+for (const args of [[], [''], ['owner'], ['owner/repo/extra'], ['../repo']]) {
+  test(`retry CLI rejects repository argument ${JSON.stringify(args)} before calling gh`, () => {
+    const script = fileURLToPath(new URL('../scripts/release/retry-unacquired.ts', import.meta.url));
+    const result = spawnSync(process.execPath, [script, '123', ...args], {
+      env: { PATH: '' }, encoding: 'utf8', timeout: 3000,
+    });
+    assert.match(result.stderr, /Invalid GitHub repository/);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+  });
+}

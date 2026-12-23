@@ -1,3 +1,4 @@
+import { useMediaRetry } from '../MediaRetryActions';
 import { failureGuide, localizeWorkflowSummary, warningCount } from '@/i18n/workflow-failure';
 import { editRecoveryId } from '../editRecovery';
 import { LoginButton } from '../../common/LoginButton';
@@ -128,6 +129,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isBusy = isActive || isQueued;
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
+  const mediaBatches = useAppStore(s => s.health?.mediaBatches);
   const batchWarning = isError && data.batchWarning && warningCount(data.batchCount);
   const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
   const isVideoDownloadFailure = isOpenDesignVideoDownloadError(data.errorMessage);
@@ -168,6 +170,11 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     () => ({ id, type: nodeType, position: { x: 0, y: 0 }, data }),
     [id, nodeType, data],
   );
+  const { retry } = useMediaRetry(nodeSnapshot, activeCanvas, !isError);
+  const retryState = retry === 'error' ? 'check' : retry?.state;
+  const orderMessage = retryState === 'lookup' ? t.mediaRetry.canCheck
+    : retryState === 'retry' || retryState === 'expired' || retryState === 'check' ? t.mediaRetry.unconfirmed
+    : retryState === 'charged' ? t.mediaRetry.charged : undefined;
   const models = useAppStore(s => s.models);
   const modelAvailability = useNodeRunAvailability(nodeSnapshot);
   const mediaIssue = useMemo(
@@ -483,7 +490,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         const isOtherWorkspaceTierFailure =
           data.errorCode === 'tier_limit_exceeded' && !showTierUpgrade && Boolean(errorMessage);
         const mediaLimitErr = isOtherWorkspaceTierFailure ? undefined : mediaLimitMessage(data.errorCode, isZh);
-        const displayError =
+        const displayError = orderMessage ?? (
           data.errorCode === 'auth_expired'
             ? errorSummary
             : isVideoDownloadFailure
@@ -494,15 +501,15 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                 formatUserError(errorMessage || errorSummary, locale, {
                   errorCode: data.errorCode, batchWarning: !!batchWarning,
                   context: 'node',
-                });
+                }));
         return (
-        <div role="alert" className="otv-node-error-strip nodrag" title={data.errorCode === 'input_image_rejected' ? displayError : localizeWorkflowSummary(errorMessage || errorSummary, locale)}>
+        <div role="alert" className="otv-node-error-strip nodrag" title={orderMessage || data.errorCode === 'input_image_rejected' ? displayError : localizeWorkflowSummary(errorMessage || errorSummary, locale)}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
-              <span className="otv-node-error-summary" data-wrap={data.errorCode === 'input_image_rejected' || undefined}>{displayError}</span>
+              <span className="otv-node-error-summary" data-wrap={!!orderMessage || data.errorCode === 'input_image_rejected' || undefined}>{displayError}</span>
             </div>
-            {!!batchWarning && <span className="otv-batch-warning">{failureGuide[locale].batch(batchWarning)}</span>}
+            {!!batchWarning && <span className="otv-batch-warning">{mediaBatches ? t.mediaRetry.hint : failureGuide[locale].batch(batchWarning)}</span>}
             {errorHookId === 'node_402_topup' && <NodeBalanceCost node={nodeSnapshot} />}
             {rejectedInput && !hasOpenOrder && (
               <Button

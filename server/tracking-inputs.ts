@@ -145,6 +145,7 @@ export interface ExportFinished {
   durationMs: number;
   outcome: 'success' | 'failure' | 'cancelled';
   clipCount?: number;
+  assetReadFailed?: boolean;
   hasSubtitles?: boolean;
   error?: unknown;
   ctx?: RequestTrackingContext;
