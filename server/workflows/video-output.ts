@@ -4,7 +4,7 @@ import { NodeValidationError } from '../../shared/node-validation.ts';
 import { expiredVideoSubmission } from '../../shared/video-order-inputs.ts';
 import { MediaNodeBusyError, VideoPendingError } from '../providers/errors.ts';
 import type { ProviderGatewayLike } from './executor.ts';
-import type { AssetRef, CanvasDocument, CanvasNodeData, NodeTake, VideoOrder, WorkflowJob } from '../../shared/types.ts';
+import type { AssetRef, CanvasDocument, CanvasNode, CanvasNodeData, NodeTake, VideoOrder, WorkflowJob } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
@@ -158,4 +158,9 @@ export async function loadVideoResult(store: ProjectStore, projectId: string, or
     }
   }, signal);
   return { buffer, failureMessage };
+}
+
+export function intermediateTake(existing: CanvasNode, take: NodeTake, total: number) {
+  const history = existing.data.takeHistory ?? [];
+  return { takeHistory: [...history, take], activeTakeIndex: history.length, outputAssets: take.outputAssets, lastCostUsd: total };
 }

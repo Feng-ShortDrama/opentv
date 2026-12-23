@@ -86,7 +86,7 @@ function unresolved(item: Item) {
   return item.status === 'submitted' || item.status === 'unknown';
 }
 
-function reconcile(file: string, node: CanvasNode, locked = false) {
+export function reconcile(file: string, node: CanvasNode, locked = false) {
   const [last] = readImageBatches(file, true);
   if (!last) return;
   for (const item of last.items) {
@@ -219,7 +219,7 @@ export class ImageBatch {
   private current?: Item;
 
   constructor(file: string, node: CanvasNode, total: number, inputFingerprint: string, manual: boolean,
-    jobId: string, operation?: string, expected?: Batch) {
+    jobId: string, operation?: string, expected?: Batch, restart = false) {
     if (!Number.isInteger(total) || total < 1 || total > 4) throw new Error('Invalid image count.');
     this.file = file;
     this.node = node;
@@ -237,7 +237,8 @@ export class ImageBatch {
         throw new Error('Check the previous image order. It may have been charged. Run again with these changed inputs to place a new order.');
       }
     }
-    const next = lookup || same ? last?.items.find(i => i.status !== 'saved') : undefined;
+    if (restart && pending) throw unknownImageOrder();
+    const next = !restart && (lookup || same) ? last?.items.find(i => i.status !== 'saved') : undefined;
     if (operation && !lookup && readImageBatches(file).some(b =>
       (!next || b.id !== last?.id) && (b.operation === operation || b.operations?.includes(operation)))) {
       throw new Error('Image operation already recorded. Check its orders before retrying.');

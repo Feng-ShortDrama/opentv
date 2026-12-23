@@ -85,6 +85,7 @@ import {
   inspectLocalAgent,
   saveCustomAgent,
 } from './agents/discovery.ts';
+import { nodeRunRequest, registerMediaRetry } from './workflows/node-run-request.ts';
 import { confirmRun, reviewRun } from './workflows/run-review.ts';
 import type { RunConfirmation } from '../shared/run-review.ts';
 import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-scope.ts';
@@ -558,6 +559,7 @@ export async function createServer(
       ok: true,
       version: healthVersion(),
       ...(desktopApp ? { pid: process.pid } : {}),
+      ...(store.mediaBatches && { mediaBatches: true }),
       projectsDir: store.projectsRoot,
       ...media,
     });
@@ -1600,16 +1602,14 @@ export async function createServer(
     return c.json(review);
   });
 
+  registerMediaRetry(api, store, providers, canReadProject);
+
   api.post('/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const nodeId = c.req.param('nid');
-    const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    const bodyIdempotencyKey =
-      typeof rawBody.idempotencyKey === 'string' ? rawBody.idempotencyKey.trim() : undefined;
-    const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
-    const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
-    const { idempotencyKey: _ignoredKey, locale, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId, ...overrides } = rawBody;
+    const { idempotencyKey, locale, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId,
+      mediaChoice, overrides } = await nodeRunRequest(c, store.mediaBatches);
     let checked: ReturnType<typeof confirmRun> | undefined;
     if (confirmation !== undefined) {
       if (Object.keys(overrides).length) throw new NodeValidationError('Review overrides separately.');
@@ -1624,18 +1624,13 @@ export async function createServer(
       return executor.runNode(projectId, canvasId, nodeId, {
         locale: parseUiLocale(locale), canAccessProject: id => canReadProject(c, id),
         checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
-        jobId,
-        idempotencyKey,
-        expectedRevision,
+        jobId, idempotencyKey, expectedRevision,
         referenceReviews: checked?.referenceReviews, upscales: checked?.upscales, expectedVideoSpecs: expectedVideoSpecs as ExpectedVideoSpecs | undefined,
+        checkMediaChoice: store.mediaBatches, mediaChoice,
         confirmedVideoOrderId: typeof confirmedVideoOrderId === 'string' ? confirmedVideoOrderId : undefined,
         overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
         signal,
-        tracking: {
-          ctx,
-          caller: 'ui',
-          runScope: 'single_node',
-        },
+        tracking: { ctx, caller: 'ui', runScope: 'single_node' },
       });
     });
   });

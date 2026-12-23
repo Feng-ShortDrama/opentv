@@ -3051,7 +3051,7 @@ export { dedupeOpenDesignVideoReferenceImages };
 type VideoAuth = NonNullable<Awaited<ReturnType<typeof getOpenDesignBearer>>>;
 export type { VideoReceipt } from './media-recovery.ts';
 
-function videoAccountHash(auth: VideoAuth) {
+export function videoAccountHash(auth: VideoAuth) {
   return createHash('sha256').update(JSON.stringify([auth.apiUrl, auth.userId ?? auth.email])).digest('hex');
 }
 
