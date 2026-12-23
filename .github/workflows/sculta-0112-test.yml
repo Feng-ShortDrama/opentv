@@ -1,0 +1,52 @@
+name: Sculta 0.1.12 smoke
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths: ['.github/workflows/sculta-0112-test.yml']
+permissions: {}
+jobs:
+  smoke:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location $env:RUNNER_TEMP
+          Invoke-WebRequest 'https://github.com/nexu-io/opentv/releases/download/v0.1.12/OpenTV-0.1.12-win-x64-setup.exe' -OutFile setup.exe
+          $sha = (Get-FileHash setup.exe).Hash
+          "QA installer $sha"
+          if ($sha -ne 'a4d277ccd970350946299fe94cdb875c9623be06dcd3a33bf70659c7357d6ddc') { throw 'Digest mismatch' }
+          7z x setup.exe -oouter -y | Out-Null
+          $payload = Get-ChildItem outer -Recurse -Filter 'app-64.7z' | Select-Object -First 1
+          if (!$payload) { throw 'Missing payload' }
+          7z x $payload.FullName -oapp -y | Out-Null
+          $exe = (Resolve-Path app/OpenTV.exe).Path
+          $root = (Resolve-Path app/resources/app-server/sculta).Path
+          $version = (Get-Content "$root/package.json" -Raw | ConvertFrom-Json).version
+          "QA sculta $version"
+          if ($version -ne '0.4.7') { throw 'Wrong version' }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          foreach ($bin in 'node','npm','npx') {
+            if (Get-Command $bin -ErrorAction SilentlyContinue) { throw "Found $bin" }
+            "QA $bin absent"
+          }
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          $env:OPENTV_TELEMETRY = '0'
+          'base = box(1.2, 0.8, 0.6, at=(0, 0, 0.3))' | Set-Content cube.sculta
+          $proc = Start-Process -FilePath $exe -ArgumentList @('"app/resources/app-server/sculta/bin/sculta.mjs"', 'eval --scene --unit m --no-strict --json --out cube.glb --render cube.png --view quad --size 768 cube.sculta') -WorkingDirectory $PWD.Path -RedirectStandardOutput result.json -Wait -PassThru
+          "QA exit $($proc.ExitCode)"
+          if ($proc.ExitCode) { throw 'Build failed' }
+          $data = Get-Content result.json -Raw | ConvertFrom-Json
+          $part = $data.parts.base
+          "QA ok=$($data.ok) vertices=$($part.verts) triangles=$($part.tris) watertight=$($part.watertight)"
+          if (!$data.ok -or $part.verts -ne 8 -or $part.tris -ne 12 -or !$part.watertight) { throw 'Geometry' }
+          $g = [IO.File]::ReadAllBytes((Resolve-Path cube.glb).Path)
+          if ([Text.Encoding]::ASCII.GetString($g,0,4) -ne 'glTF' -or [BitConverter]::ToUInt32($g,4) -ne 2 -or [BitConverter]::ToUInt32($g,8) -ne $g.Length) { throw 'GLB' }
+          Add-Type -AssemblyName System.Drawing
+          $im = [Drawing.Bitmap]::new((Resolve-Path cube.png).Path)
+          $colors = @(foreach ($x in 0..95) { foreach ($y in 0..95) { $im.GetPixel($x*8,$y*8).ToArgb() } }) | Sort-Object -Unique
+          "QA glb2=$($g.Length) png=$((Get-Item cube.png).Length) size=$($im.Width)x$($im.Height) colors=$($colors.Count)"
+          if ($im.Width -ne 768 -or $im.Height -ne 768 -or $colors.Count -lt 3) { throw 'PNG' }
+          $im.Dispose()
+          foreach ($f in 'cube.glb','cube.png') { "QA $f $((Get-FileHash $f).Hash)" }
