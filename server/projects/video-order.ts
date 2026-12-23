@@ -25,9 +25,17 @@ export function settleVideoOrder(project: ProjectMetadata, order: VideoOrder, de
   }
   if (previous?.status === 'saved' || previous?.status === 'failed' || (previous?.status === 'succeeded' && order.status === 'pending')) return;
   if (previous?.status === 'succeeded' || order.status !== 'succeeded') deltaUsd = 0;
-  if (order.taskId && order.batch?.replaces) {
-    const original = orders.find(o => o.id === order.batch?.replaces);
-    if (original) original.supersededBy ??= order.jobId ?? order.id;
+  if ((order.taskId || order.supersededBy) && order.batch?.replaces) {
+    // An unconfirmed replacement may itself be replaced before it has a task ID.
+    const visited = new Set([order.id]);
+    let id: string | undefined = order.batch.replaces;
+    while (id && !visited.has(id)) {
+      visited.add(id);
+      const ancestor = orders.find(o => o.id === id && o.canvasId === order.canvasId && o.nodeId === order.nodeId);
+      if (!ancestor) break;
+      ancestor.supersededBy ??= order.supersededBy ?? order.jobId ?? order.id;
+      id = ancestor.batch?.replaces;
+    }
   }
   if (previous) orders[index] = { ...order, supersededBy: order.supersededBy ?? previous.supersededBy };
   else orders.push(order);

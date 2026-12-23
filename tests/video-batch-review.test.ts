@@ -408,3 +408,21 @@ for (const id of ['iwt_image', 'awt_sound']) {
     assert.equal(state.requests.length, 1);
   });
 }
+
+for (const status of [400, 422]) {
+  for (const phase of ['submit', 'replay']) {
+    test('a free-text source video ID on HTTP ' + status + ' cannot accept a ' + phase, async t => {
+      const { state, unknown, run, orders } = await setup(t);
+      if (phase === 'replay') await unknown();
+      const polls: string[] = [];
+      state.pollHandler = id => { polls.push(id); return undefined; };
+      state.faultHandler = () => ({ status, body: { error: 'Source video vwt_old not found' } });
+      await assert.rejects(run);
+      assert.deepEqual(polls, []);
+      const [refused] = await orders();
+      assert.equal(refused.taskId, '');
+      assert.equal(refused.status, 'failed');
+      assert.equal(state.requests.length, phase === 'submit' ? 1 : 2);
+    });
+  }
+}

@@ -777,8 +777,8 @@ export class ProjectStore {
   }
 
   // Hold the project lock only while opening guards, never during a provider wait.
-  async claimVideoNodes(projectId: string, claim: (root: string) => void) {
-    await this.withProjectLock(projectId, async () => claim((await this.getProject(projectId)).rootDir));
+  async claimVideoNodes(projectId: string, claim: (project: ProjectMetadata) => void) {
+    await this.withProjectLock(projectId, async () => claim(await this.getProject(projectId)));
   }
 
   async deleteProject(

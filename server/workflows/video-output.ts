@@ -2,9 +2,9 @@ import videoErrorCopy from '../../shared/video-error-copy.json' with { type: 'js
 import { inputImageCode } from '../../shared/content-policy.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import { expiredVideoSubmission } from '../../shared/video-order-inputs.ts';
-import { VideoPendingError } from '../providers/errors.ts';
+import { MediaNodeBusyError, VideoPendingError } from '../providers/errors.ts';
 import type { ProviderGatewayLike } from './executor.ts';
-import type { AssetRef, NodeTake, VideoOrder, WorkflowJob } from '../../shared/types.ts';
+import type { AssetRef, CanvasDocument, NodeTake, VideoOrder, WorkflowJob } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
@@ -81,6 +81,13 @@ export async function saveVideoOutputs(
     });
   }
   return { outputAssets: savedRefs, outputMetadataSource: measured ? 'file' as const : undefined };
+}
+
+// An ownership change can make setNodeStatus skip its write without throwing.
+export function deliveredVideoTake(canvas: CanvasDocument, order: VideoOrder, requireOutput = true) {
+  const take = canvas.nodes.find(n => n.id === order.nodeId)?.data.takeHistory?.find(t => t.id === order.take.id);
+  if (requireOutput && !take?.outputAssets?.length) throw new MediaNodeBusyError();
+  return take;
 }
 
 export async function recordVideoOrder(store: ProjectStore, projectId: string, order: VideoOrder) {

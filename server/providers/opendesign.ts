@@ -2513,7 +2513,7 @@ async function uploadOpenDesignReference(
   });
 }
 
-export function parseUnknownRequestState(errText: string, modality: 'video' | 'image' | 'audio' = 'video'): { isUnknownState: boolean; taskId?: string } {
+export function parseUnknownRequestState(errText: string, modality: 'video' | 'image' | 'audio' = 'video', status?: number): { isUnknownState: boolean; taskId?: string } {
   let parsed: Record<string, any> | undefined;
   try {
     const json = JSON.parse(errText);
@@ -2523,6 +2523,8 @@ export function parseUnknownRequestState(errText: string, modality: 'video' | 'i
   }
   const code = String(parsed?.code ?? parsed?.error?.code ?? '').trim().toLowerCase();
   const isUnknownState = code === 'request_state_unknown' || /\brequest_state_unknown\b/i.test(errText);
+  // A refusal message can quote the ID of a source video.
+  const allowTextId = modality !== 'video' || status === undefined || status < 400 || (status === 409 && isUnknownState);
   const rawTaskId =
     parsed?.task_id ??
     parsed?.taskId ??
@@ -2530,7 +2532,7 @@ export function parseUnknownRequestState(errText: string, modality: 'video' | 'i
     parsed?.data?.taskId ??
     parsed?.error?.task_id ??
     parsed?.error?.taskId ??
-    errText.match(modality === 'video' ? /\bvwt_[A-Za-z0-9_-]+\b/ : /\b(?:vwt|iwt|awt)_[A-Za-z0-9_-]+\b/)?.[0];
+    (allowTextId ? errText.match(modality === 'video' ? /\bvwt_[A-Za-z0-9_-]+\b/ : /\b(?:vwt|iwt|awt)_[A-Za-z0-9_-]+\b/)?.[0] : undefined);
   const taskId = typeof rawTaskId === 'string' && rawTaskId.trim() ? rawTaskId.trim() : undefined;
   return { isUnknownState, taskId: modality === 'video' && taskId && /^(?:iwt|awt)_/i.test(taskId) ? undefined : taskId };
 }

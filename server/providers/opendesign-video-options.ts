@@ -77,8 +77,8 @@ export function dedupeOpenDesignVideoReferenceImages(opts: {
 }
 
 export function videoSubmission(text: string, status: number,
-  parse: (text: string) => { isUnknownState: boolean; taskId?: string }) {
-  const { taskId, isUnknownState } = parse(text);
+  parse: (text: string, modality: 'video', status: number) => { isUnknownState: boolean; taskId?: string }) {
+  const { taskId, isUnknownState } = parse(text, 'video', status);
   if (taskId && /^[A-Za-z0-9_-]+$/.test(taskId)) return { taskId };
   if (!isUnknownState && !taskId && [400, 402, 413, 415, 422].includes(status)) {
     try {

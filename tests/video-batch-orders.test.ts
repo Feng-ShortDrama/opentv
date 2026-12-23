@@ -5,8 +5,12 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 import { VideoPendingError } from '../server/providers/errors.ts';
-import { clientProject } from '../server/projects/store.ts';
+import { clientProject, ProjectStore } from '../server/projects/store.ts';
 import { originalVideoRequest } from '../server/workflows/video-batch.ts';
+import { outstandingVideoOrder } from '../shared/video-order-inputs.ts';
+import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
+import { MediaNodeBusyError } from '../server/workflows/video-reservation.ts';
+import { recordVideoOrder } from '../server/workflows/video-output.ts';
 import { createWorkflowProviderAdapter } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import type { ProjectMetadata } from '../shared/types.ts';
@@ -286,4 +290,121 @@ test('transient task receipt failure retries only the project write', async t =>
   assert.equal(writes, 2);
   assert.equal(state.requests.length, 1);
   assert.equal((await orders())[0].taskId, 'vwt_1');
+});
+
+test('chained video replacements retire every ancestor and close the original guarded receipt', async t => {
+  const { state, args, store, executor, orders, read } = await fixture(t);
+  const [projectId, canvasId, nodeId] = args;
+  const receipt = new ExecutionReceipt((await read()).rootDir, canvasId, nodeId, 'original');
+  state.pollFailure = { status: 401, body: {} };
+  await assert.rejects(executor.runNode(...args, { guarded: true, idempotencyKey: 'original' }));
+  const [original] = await orders();
+  await store.addProjectCost(projectId, 0, { ...original, waitTimedOut: true });
+  await store.updateNode(...args, { data: { durationSec: 10 } });
+  state.pollFailure = undefined;
+  state.faultHandler = () => ({ status: 409, body: { code: 'request_state_unknown' } });
+  await assert.rejects(executor.runNode(...args, { confirmedVideoOrderId: original.id }));
+  const [pending, first] = await orders();
+  assert.equal(pending.supersededBy, undefined);
+  assert.equal(first.batch?.replaces, original.id);
+  assert.equal(first.taskId, '');
+  assert.equal(await receipt.pendingJob(), original.jobId);
+  first.batch!.firstSubmittedAt -= 86_400_000;
+  await store.addProjectCost(projectId, 0, first);
+  state.faultHandler = undefined;
+  const { job, node } = await executor.runNode(...args, { confirmedVideoOrderId: first.id });
+  const project = await read();
+  assert.equal(outstandingVideoOrder(project, canvasId, nodeId), undefined);
+  assert.deepEqual(project.videoOrders?.map(o => o.supersededBy), [job.id, job.id, undefined]);
+  assert.equal(await receipt.pendingJob(), undefined);
+  await assert.rejects(receipt.check(), /already completed/);
+  await executor.recoverVideoOrder(projectId, original.id);
+  const data = (await store.getCanvas(projectId, canvasId)).nodes[0].data;
+  assert.equal(data.outputAssets?.[0].relativePath, node.data.outputAssets?.[0].relativePath);
+  assert.equal(data.durationSec, 10);
+  assert.equal(data.takeHistory?.[data.activeTakeIndex!].id, project.videoOrders![2].take.id);
+  assert.equal(state.requests.length, 3);
+});
+
+test('explicit replacement follows a cyclic video chain once', async t => {
+  const { state, store, args, run, orders } = await fixture(t);
+  state.faultHandler = () => ({ status: 409, body: { code: 'request_state_unknown' } });
+  await assert.rejects(run);
+  const [first] = await orders();
+  first.batch!.replaces = 'middle';
+  const middle = { ...first, id: 'middle', batch: { ...first.batch!, replaces: 'last' } };
+  const last = { ...first, id: 'last', batch: { ...first.batch!, replaces: first.id } };
+  for (const order of [first, middle, last]) await store.addProjectCost(args[0], 0, order);
+  await recordVideoOrder(store, args[0], { ...last, supersededBy: 'other-channel' });
+  assert.deepEqual((await orders()).map(o => o.supersededBy), Array(3).fill('other-channel'));
+});
+
+for (const route of ['draft', 'required']) {
+  test('two stores protect an in-flight video when the ' + route + ' provider changes', async t => {
+    const { state, args, store, studio, read, orders, run } = await fixture(t);
+    const [projectId, canvasId] = args;
+    const second = new ProjectStore(path.dirname((await read()).rootDir), {}, { OPENTV_MEDIA_BATCHES: '1' });
+    const other = new WorkflowExecutor(second, createWorkflowProviderAdapter(studio.providers));
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    state.faultHandler = async () => { entered.resolve(); await release.promise; return undefined; };
+    const owner = run();
+    try {
+      await Promise.race([entered.promise, owner.then(() => assert.fail('Missing POST'))]);
+      await second.updateNode(...args, { data: { model: 'other-model', providerId: route === 'draft' ? 'fal' : 'opendesign-account' } });
+      const before = (await second.getCanvas(projectId, canvasId)).nodes[0].data;
+      assert.equal(before.lastJobId, (await orders())[0].jobId);
+      const conflict = await other.runWorkflow(projectId, canvasId, {
+        all: true, requiredProviderId: route === 'required' ? 'fal' : undefined,
+      }).catch(error => error);
+      assert.deepEqual((await second.getCanvas(projectId, canvasId)).nodes[0].data, before);
+      assert.ok(conflict instanceof MediaNodeBusyError);
+    } finally {
+      release.resolve();
+      await owner;
+    }
+    const [paid] = await orders();
+    const data = (await store.getCanvas(projectId, canvasId)).nodes[0].data;
+    assert.equal(state.requests.length, 1);
+    assert.equal(paid.status, 'saved');
+    assert.equal(data.status, 'completed');
+    assert.equal(data.takeHistory?.[data.activeTakeIndex!].id, paid.take.id);
+    assert.ok(data.outputAssets?.length);
+    assert.equal(data.outputAssets[0].relativePath, paid.take.outputAssets?.[0].relativePath);
+    assert.equal(data.outputAssets[0].id, paid.take.outputAssets?.[0].id);
+  });
+}
+
+for (const count of [1, 2]) {
+  test('a skipped canvas write keeps the paid video recoverable for batch size ' + count, async t => {
+    const { args, store, state, orders, run, executor } = await fixture(t, count);
+    const save = store.saveAssetBuffer.bind(store);
+    t.mock.method(store, 'saveAssetBuffer', async (...input: Parameters<typeof save>) => {
+      const file = await save(...input);
+      await store.updateNode(...args, { data: { lastJobId: 'other-job' } });
+      return file;
+    }, { times: 1 });
+    await assert.rejects(run, MediaNodeBusyError);
+    const [paid] = await orders();
+    assert.equal(paid.status, 'succeeded');
+    await executor.recoverVideoOrder(args[0], paid.id);
+    assert.equal((await orders())[0].status, 'saved');
+    const data = (await store.getCanvas(args[0], args[1])).nodes[0].data;
+    assert.equal(data.takeHistory?.[0].id, paid.take.id);
+    assert.equal(state.requests.length, 1);
+  });
+}
+
+test('a busy video write never stamps the running node as failed', async t => {
+  const { store, args, run, orders, executor, state } = await fixture(t);
+  t.mock.method(store, 'saveAssetBuffer', async () => { throw new MediaNodeBusyError(); }, { times: 1 });
+  await assert.rejects(run, MediaNodeBusyError);
+  const [paid] = await orders();
+  assert.equal(paid.status, 'succeeded');
+  const data = (await store.getCanvas(args[0], args[1])).nodes[0].data;
+  assert.equal(data.status, 'running');
+  assert.equal(data.errorMessage, undefined);
+  await executor.recoverVideoOrder(args[0], paid.id);
+  assert.equal((await orders())[0].status, 'saved');
+  assert.equal(state.requests.length, 1);
 });

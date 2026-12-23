@@ -9,7 +9,7 @@ import { workflowLevels, referencePlan, withReferenceDependencies } from '../../
 import { usesRunway } from '../../shared/runway.ts';
 import { imageAspectRatio } from '../../shared/image-ratios.ts';
 import { resolveImageMask } from './image-inputs.ts';
-import { extFromMime, loadVideoResult, recordVideoOrder, saveVideoOutputs } from './video-output.ts';
+import { deliveredVideoTake, extFromMime, loadVideoResult, recordVideoOrder, saveVideoOutputs } from './video-output.ts';
 import { visibleVideoOrder } from '../projects/video-order.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
 import { GenerationTrace, generationStep } from '../generation-tracking.ts';
@@ -1880,7 +1880,7 @@ export class WorkflowExecutor {
     try {
       if (this.store.mediaBatches) {
         const { reserveMediaNode } = await import('./video-reservation.ts');
-        await this.store.claimVideoNodes(projectId, root => { release = reserveMediaNode(root, canvasId, nodeId); });
+        await this.store.claimVideoNodes(projectId, current => { release = reserveMediaNode(current.rootDir, canvasId, nodeId); });
         const latest = await this.store.getProject(projectId);
         const current = latest.videoOrders?.find(o => o.id === order.id);
         if (!current || current.status === 'failed' || (current.status === 'saved' && !current.batch?.awaitingDelivery)) {
@@ -1933,7 +1933,7 @@ export class WorkflowExecutor {
       if (!order.supersededBy) canvas = (await this.propagateDownstreamStale(projectId, canvas, nodeId, '上游视频已更新', revision)).canvas;
       emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
     }
-    const saved = canvas.nodes.find(n => n.id === nodeId)?.data.takeHistory?.find(t => t.id === order.take.id);
+    const saved = deliveredVideoTake(canvas, order, this.store.mediaBatches);
     const keepOutput = order.batch || (this.store.mediaBatches && order.compatible?.protocol === 'sync-lipsync');
     const take = keepOutput && saved ? { ...saved, outputAssets: saved.outputAssets?.slice(-1) } : order.take;
     await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
@@ -2216,17 +2216,17 @@ export class WorkflowExecutor {
       if (targetNode.type === 'video') {
         if (this.store.mediaBatches && !options.videoReservations?.has(nodeId)) {
           const guard = await import('./video-reservation.ts');
-          if (outstanding || guard.needsReservation(effectiveNode, requiredProviderId, options.confirmedVideoOrderId)) {
-            await this.store.claimVideoNodes(project.id, root => { releaseVideo = guard.reserveMediaNode(root, canvas.id, nodeId); });
-            guard.checkMediaSnapshot(targetNode, (await readCanvas()).nodes.find(n => n.id === nodeId));
-          }
+          await this.store.claimVideoNodes(project.id, current => {
+            releaseVideo = guard.reserveVideoNode(current, canvas.id, effectiveNode, requiredProviderId, options.confirmedVideoOrderId);
+          });
+          if (releaseVideo) guard.checkMediaSnapshot(targetNode, (await readCanvas()).nodes.find(n => n.id === nodeId));
         }
         const latest = await this.store.getProject(project.id);
         if (this.store.mediaBatches) project = latest;
         const order = deliveryOrder(latest, canvas.id, nodeId, this.store.mediaBatches);
-        if ((!order || order.batch?.replaces) && (releaseVideo || options.videoReservations?.has(nodeId))) {
-          await finishInterruptedBatch(latest, receipt, canvas.id, nodeId);
-        }
+        const reserved = releaseVideo || options.videoReservations?.has(nodeId);
+        if (order && this.store.mediaBatches && !reserved) throw new MediaNodeBusyError();
+        if (reserved && (!order || order.batch?.replaces)) await finishInterruptedBatch(latest, receipt, canvas.id, nodeId);
         if (outstanding && order?.id !== outstanding.id) {
           throw new NodeValidationError('Video order changed. Check Jobs again. / 视频订单已变化，请重新核对任务队列。');
         }
@@ -2344,6 +2344,7 @@ export class WorkflowExecutor {
             outputAssets: take.outputAssets, lastCostUsd: total,
           };
         }, jobId, revision, runId);
+        if (videoOrder && this.store.mediaBatches) deliveredVideoTake(canvas, videoOrder);
         succeededCount++;
         pendingStale = true;
         // Video orders already contribute to the project total through their receipts.
@@ -3163,11 +3164,10 @@ export class WorkflowExecutor {
           staleReason: undefined,
           staleSince: undefined,
         }),
-        jobId,
-        revision,
-        runId,
+        jobId, revision, runId,
       );
 
+      if (videoOrder && this.store.mediaBatches) deliveredVideoTake(canvas, videoOrder);
       batch?.committed(canvas);
       succeededCount++;
       canvas = await markOutputChanged(canvas);
@@ -3265,7 +3265,7 @@ export class WorkflowExecutor {
         : requestedCount > 1 && possibleCharge ? requestedCount : 0;
       // A digest match can reject a reimport before a new job owns the node.
       const refreshImage = imageRejection && !isCancelled && !recovering && imageInputs;
-      if ((started || refreshImage) && !(error instanceof CanvasRevisionConflictError)) {
+      if ((started || refreshImage) && !(error instanceof CanvasRevisionConflictError) && !(error instanceof MediaNodeBusyError)) {
         const failed = await this.setNodeStatus(
           project.id,
           canvas.id,
@@ -3972,7 +3972,7 @@ export class WorkflowExecutor {
     try {
       if (this.store.mediaBatches && levels.flat().some(n => n.type === 'video')) {
         videoReservations = new (await import('./video-reservation.ts')).WorkflowReservations();
-        await this.store.claimVideoNodes(project.id, root => videoReservations!.claim(root, initialCanvas.id, levels.flat(), options));
+        await this.store.claimVideoNodes(project.id, current => videoReservations!.claim(current, initialCanvas.id, levels.flat(), options));
       }
       if (imageReservations) await imageReservations.claim(project.rootDir, initialCanvas, levels.flat(), options, this.providers, validationContexts);
       // Upfront stale-error clearing across all target levels so waiting downstream
