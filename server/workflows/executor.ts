@@ -291,11 +291,11 @@ function resolveEditorShots(
     if (id && !clipIndex.has(id)) clipIndex.set(id, index);
   });
 
-  // Only originally unbound shots may use template order instead of explicit clip IDs.
-  const requiresBinding = (shot: ScriptShot) => shot.videoNodeId || shot.imageNodeId || shot.visualBindingDetached;
+  // Only a direct editor edge supplies a position for a detached shot.
+  const hasVisual = (shot: ScriptShot) => shot.videoNodeId || shot.imageNodeId;
   const matched = new Map<number, ScriptShot>();
   const bind = (shot: ScriptShot, position?: number) => {
-    const index = requiresBinding(shot)
+    const index = hasVisual(shot)
       ? clipIndex.get(shot.videoNodeId ?? '') ?? clipIndex.get(shot.imageNodeId ?? '')
       : position;
     if (index !== undefined && index < clipNodeIds.length && !matched.has(index)) {
@@ -318,7 +318,7 @@ function resolveEditorShots(
       if (node.type !== 'director' && node.type !== 'script' && node.type !== 'text') continue;
       const shots = node.data.scriptShots;
       if (!shots?.length) continue;
-      if (shots.some(requiresBinding)) {
+      if (shots.some(shot => hasVisual(shot) || shot.visualBindingDetached)) {
         for (const shot of shots) bind(shot);
         continue;
       }

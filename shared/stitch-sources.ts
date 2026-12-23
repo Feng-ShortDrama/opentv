@@ -1,5 +1,5 @@
 import { connectedImageAssets, getOrderedIncomingEntries } from './node-validation.ts';
-import type { AssetRef, CanvasDocument, CanvasNode, EditorTimelineState } from './types.ts';
+import type { AssetRef, CanvasDocument, CanvasNode, EditorTimelineState, ScriptShot } from './types.ts';
 
 function visualPath(path: string) {
   return typeof path === 'string' && Boolean(path.trim()) &&
@@ -15,13 +15,68 @@ export function compareCanvasPosition(a: CanvasNode, b: CanvasNode) {
   return Math.abs(dy) > 20 ? dy : a.position.x - b.position.x;
 }
 
+export function matchStitchAssets(nodes: CanvasNode[], paths: string[], track: 'visual' | 'audio') {
+  const outputs = new Map<string, Map<string, { node: CanvasNode; asset: AssetRef }>>();
+  const inputs: typeof outputs = new Map();
+  for (const node of nodes) {
+    const kind = node.type === 'editor' ? 'video' : node.type;
+    if (track === 'audio' ? kind !== 'audio' : kind !== 'video' && kind !== 'image') continue;
+    for (const [assets, byPath] of [[node.data.outputAssets, outputs], [node.data.inputAssets, inputs]] as const) {
+      for (const asset of assets ?? []) {
+        if (asset.kind !== kind || !asset.relativePath) continue;
+        const matches = byPath.get(asset.relativePath) ?? new Map();
+        if (!matches.has(node.id)) matches.set(node.id, { node, asset });
+        byPath.set(asset.relativePath, matches);
+      }
+    }
+  }
+  // A reference input must not take the place of a copy that outputs the same file.
+  return paths.map(path => {
+    const matches = outputs.get(path) ?? inputs.get(path);
+    const match = matches?.values().next().value;
+    if (match && matches && matches.size > 1) matches.delete(match.node.id);
+    return { path, node: match?.node, asset: match?.asset };
+  });
+}
+
+export function resolveStitchShots(nodes: CanvasNode[], paths: string[]) {
+  const allShots = nodes.flatMap(node => node.data.scriptShots ?? []);
+  const audioNodeIdToClipIndex = new Map<string, number>();
+  const omittedAudio = new Set<string>();
+  if (!allShots.length) return { shots: [], audioNodeIdToClipIndex, omittedAudio };
+
+  const clips = matchStitchAssets(nodes, paths, 'visual').map(match => match.node?.id);
+  const present = new Set(clips);
+  const bound = new Map<string, ScriptShot>();
+  for (const shot of allShots) {
+    if (shot.videoNodeId && present.has(shot.videoNodeId)) bound.set(shot.videoNodeId, shot);
+    else if (shot.imageNodeId) bound.set(shot.imageNodeId, shot);
+    if (shot.audioNodeId) omittedAudio.add(shot.audioNodeId);
+  }
+
+  // Unindexed voices play sequentially, so only admit audio from selected shots.
+  const shots = clips.map((id, index): Partial<ScriptShot> => {
+    const fallback = allShots[index];
+    let shot = id ? bound.get(id) : undefined;
+    if (!shot && fallback && !fallback.videoNodeId && !fallback.imageNodeId && !fallback.visualBindingDetached) {
+      shot = fallback;
+    }
+    if (shot?.audioNodeId && !audioNodeIdToClipIndex.has(shot.audioNodeId)) {
+      audioNodeIdToClipIndex.set(shot.audioNodeId, index);
+      omittedAudio.delete(shot.audioNodeId);
+    }
+    return shot ?? {};
+  });
+  return { shots, audioNodeIdToClipIndex, omittedAudio };
+}
+
 export function canvasSources(nodes: CanvasNode[], storyboard = false) {
   const ordered = storyboard ? nodes : [...nodes].sort(compareCanvasPosition);
   const missingNodes: CanvasNode[] = [];
   const videos: AssetRef[] = [];
   const images: AssetRef[] = [];
   const emptyImages: CanvasNode[] = [];
-  const audioAssets: AssetRef[] = [];
+  const audioNodes: CanvasNode[] = [];
   for (const node of ordered) {
     const refs = node.data.outputAssets;
     if (node.type === 'video') {
@@ -33,11 +88,14 @@ export function canvasSources(nodes: CanvasNode[], storyboard = false) {
       if (image) images.push(image);
       else emptyImages.push(node);
     } else if (node.type === 'audio') {
-      audioAssets.push(...(refs ?? []).filter(a => a.kind === 'audio' && a.relativePath?.trim()));
+      audioNodes.push(node);
     }
   }
   const sources = videos.length ? videos : images;
   if (!sources.length) missingNodes.push(...emptyImages);
+  const { omittedAudio } = resolveStitchShots(nodes, sources.map(a => a.relativePath));
+  const audioAssets = audioNodes.filter(n => !omittedAudio.has(n.id))
+    .flatMap(n => n.data.outputAssets ?? []).filter(a => a.kind === 'audio' && a.relativePath?.trim());
   return { sources, missingNodes, audioAssets, blocked: !sources.length };
 }
 

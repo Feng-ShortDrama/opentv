@@ -17,7 +17,7 @@ import { useSyncExternalStore } from 'react';
 import type { Preferences } from './preferences';
 import { createUiPreferencesSync } from './uiPreferencesSync';
 import { createStore, useStore, type StoreApi } from 'zustand';
-import { hasConnectionContent, markConnectionChanges } from './canvasRegeneration';
+import { hasConnectionContent, markConnectionChanges, reconnectScriptShots } from './canvasRegeneration';
 import { canvasPersistence, matchesSavedCanvas } from './canvasPersistence';
 import { recoveryFields, type CanvasDraft, type DraftKey } from './canvasDrafts';
 import { rememberCanvasBase } from './canvasBase';
@@ -2577,6 +2577,7 @@ function createAppStore(
     const nextEdges = [...current.edges];
     if (opts?.connectFromId) {
       const sourceNode = current.nodes.find((n) => n.id === opts.connectFromId);
+      if (sourceNode) nextNodes = reconnectScriptShots(nextNodes, sourceNode, newNode);
       const check = sourceNode
         ? canConnectPorts(
             sourceNode.type,
@@ -2634,8 +2635,7 @@ function createAppStore(
         targetHandle: resolvedTargetHandle,
       });
       const reason = locale === 'zh-CN' ? '新增上游参考输入' : 'Upstream input connected';
-      const nowIso = new Date().toISOString();
-      nextNodes = markConnectionChanges(current, nextNodes, nextEdges, reason, nowIso);
+      nextNodes = markConnectionChanges(current, nextNodes, nextEdges, reason, new Date().toISOString());
     }
 
     const nextCanvasDoc: CanvasDocument = {
@@ -3169,7 +3169,7 @@ function createAppStore(
         ? edgesWorking.filter((e) => !replaceSet.has(e.id))
         : edgesWorking;
     const nextEdges = [...baseEdges, newEdge];
-
+    nodesWorking = reconnectScriptShots(nodesWorking, srcNode, tgtNode);
     const reason = isZh
       ? `已接入上游「${srcNode.data.label}」`
       : `Connected upstream "${srcNode.data.label}"`;

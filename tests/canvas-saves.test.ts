@@ -1,6 +1,6 @@
-import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
+import { loadCanvasStore } from './helpers/canvas-store.ts';
 import assert from 'node:assert/strict';
-import { test, type TestContext } from 'node:test';
+import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import type { CanvasDocument } from '../shared/types.ts';
 import { getDirectorBranches } from '../shared/canvas-graph.ts';
@@ -109,27 +109,6 @@ test('cancel keeps edits protected on navigation and unload until explicit disca
   assert.equal(attempts, 2);
   assert.equal(unload(), false);
 });
-
-async function loadCanvasStore(t: TestContext) {
-  // Load the real store with the same aliases as the renderer. No HTTP listener,
-  // account, provider or workflow is needed for these mutation boundaries.
-  const server = await createTestViteModuleLoader(t);
-  let session: { dispose: () => Promise<void> } | undefined;
-  t.after(async () => {
-    await session?.dispose();
-    Reflect.deleteProperty(globalThis, 'document');
-    Reflect.deleteProperty(globalThis, 'window');
-  });
-  Object.assign(globalThis, {
-    document: { documentElement: { setAttribute() {}, style: {} } },
-    window: { confirm: () => true, matchMedia: () => ({ matches: false }), setTimeout() {}, clearTimeout() {} },
-  });
-  const { useAppStore, initializeStore } = await server.ssrLoadModule('/src/store/useAppStore.ts');
-  session = initializeStore({ get: () => null, set() {} });
-  const { api, ApiError } = await server.ssrLoadModule('/src/api/client.ts');
-  const { canvasSaves } = await server.ssrLoadModule('/src/store/canvasSaves.ts');
-  return { useAppStore, api, canvasSaves, ApiError, server };
-}
 
 test('pasted shots bind only to nodes from the same paste, including after save', async t => {
   const { useAppStore, api, canvasSaves } = await loadCanvasStore(t);
