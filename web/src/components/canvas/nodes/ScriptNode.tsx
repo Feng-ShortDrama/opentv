@@ -46,6 +46,9 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const copy = useI18n().scriptShots;
   const [editor, setEditor] = useState<{ shot: ScriptShot; position?: number }>();
   const busy = nodeData.status === 'running' || nodeData.status === 'queued';
+  React.useEffect(() => {
+    if (busy) setEditor(undefined);
+  }, [busy]);
   const shots = nodeData.scriptShots ?? [];
   const entities = project?.entities ?? [];
   const promptTrim = (nodeData.prompt ?? '').trim();
@@ -71,7 +74,8 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const addShot = () => {
     const index = shots.reduce((max, shot) => Math.max(max, shot.index), 0) + 1;
     setEditor({ shot: {
-      id: 'shot-' + crypto.randomUUID(), index, title: shotNames[locale].shot + ' ' + index,
+      id: 'shot-' + (globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)),
+      index, title: shotNames[locale].shot + ' ' + index,
       scene: '', visualPrompt: '', dialogue: '', durationSec: 5,
     } });
   };

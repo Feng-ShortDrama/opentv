@@ -247,7 +247,7 @@ function normalizeParsedShots(rawShots: Array<Record<string, unknown>>, shot: st
     id: String(item.id || `shot-${idx + 1}`),
     index: Number(item.index ?? idx + 1) || idx + 1,
     title: String(item.title || `${shot} ${idx + 1}`),
-    scene: String(item.scene ?? (item.description || item.visualPrompt || item.visual_prompt || '')),
+    scene: String(item.scene || item.description || (item.scene === '' ? '' : item.visualPrompt || item.visual_prompt || '')),
     camera: item.camera ? String(item.camera) : undefined,
     lighting: item.lighting ? String(item.lighting) : undefined,
     characters: Array.isArray(item.characters) ? item.characters.map(String) : undefined,

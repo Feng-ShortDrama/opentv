@@ -8,7 +8,7 @@ import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import type { ScriptShot } from '../shared/types.ts';
 import { buildTextNodeDataFromContent } from '../shared/asset-drop.ts';
 import { upstreamTextParts } from '../shared/canvas-inputs.ts';
-import { editShot, manualScript, scriptShotPatch, shotDialogue, shotScene } from '../web/src/components/canvas/nodes/scriptShotEdit.ts';
+import { editShot, manualScript, scriptShotPatch, shotDialogue, shotDurationBounds, shotScene } from '../web/src/components/canvas/nodes/scriptShotEdit.ts';
 import { resolveNodeModeSwitchPatch, showTakeSelector, textModeOptions } from '../web/src/components/canvas/nodeModeSelection.ts';
 import { scriptShots } from '../web/src/i18n/script-shots.ts';
 
@@ -44,6 +44,21 @@ test('editing one imported shot preserves other rows with the same ID and index'
   assert.equal(shots[1].scene, 'Harbor');
 });
 
+test('a stale editor cannot overwrite a regenerated shot with the same ID and position', () => {
+  const original = { ...shot, scene: 'Beach' };
+  const generated = { ...original, scene: 'Harbor', imageNodeId: 'new-image' };
+  const edited = editShot(original, { ...original, scene: 'Pier' })!;
+  assert.equal(scriptShotPatch([generated], { shot: original, position: 0 }, edited), undefined);
+});
+
+test('editing a legacy shot without a scene updates its image prompt', () => {
+  const legacy = { ...shot, visualPrompt: 'Beach' };
+  Reflect.deleteProperty(legacy, 'scene');
+  const edited = editShot(legacy, { title: legacy.title, durationSec: 5, scene: 'Pier' })!;
+  assert.equal(edited.visualPrompt, 'Pier');
+  assert.equal(edited.scene, 'Pier');
+});
+
 test('saving untouched fields does not switch mode or rewrite the script output', () => {
   const original = { ...shot, visualPrompt: 'Beach', dialogue: 'Hello' };
   const editor = { shot: original, position: 0 };
@@ -71,6 +86,14 @@ test('clearing a scene keeps the separate image prompt out of the editor and scr
   assert.equal(shotScene({ visualPrompt: 'Legacy scene' }), 'Legacy scene');
 });
 
+test('an empty imported scene still falls back to a description', () => {
+  const imported = buildTextNodeDataFromContent(JSON.stringify([
+    { scene: '', description: 'Beach', visualPrompt: 'Golden sand' },
+  ]), 'shots.json');
+  assert.equal(imported.scriptShots?.[0].scene, 'Beach');
+  assert.equal(imported.scriptShots?.[0].visualPrompt, 'Golden sand');
+});
+
 test('clearing and re-entering timed dialogue rebuilds the timeline', () => {
   const original = { ...shot, scene: 'Beach', lines: [{ speakerName: 'Ali', text: 'Sun', startSec: 1, endSec: 3 }] };
   const cleared = editShot(original, { ...original, dialogue: '' })!;
@@ -86,10 +109,46 @@ test('clearing and re-entering timed dialogue rebuilds the timeline', () => {
 
 test('reject empty shots and invalid durations, allow dialogue without scenery', () => {
   assert.equal(editShot(shot, { ...shot, scene: '  ' }), undefined);
-  for (const durationSec of [0, -1, NaN, Infinity]) {
+  for (const durationSec of [0, -1, NaN, Infinity, 0.001, 1.99, 12.01, 999999]) {
     assert.equal(editShot(shot, { ...shot, durationSec, scene: 'Sea' }), undefined);
   }
+  for (const durationSec of [2, 3.5, 12]) {
+    assert.equal(editShot(shot, { ...shot, durationSec, scene: 'Sea' })?.durationSec, durationSec);
+  }
   assert.equal(editShot(shot, { ...shot, dialogue: 'Hello' })?.dialogue, 'Hello');
+});
+
+test('editing an adapted shot preserves its original duration and timed dialogue', () => {
+  const original = { ...shot, scene: 'Pier', durationSec: 20,
+    lines: [{ speakerName: 'Ali', text: 'Wait!', startSec: 14, endSec: 17 }] };
+  const fields = { title: 'Harbor', scene: original.scene, dialogue: shotDialogue(original), durationSec: 20 };
+  const edited = editShot(original, fields);
+  assert.equal(edited?.title, 'Harbor');
+  assert.equal(edited?.durationSec, 20);
+  assert.equal(edited?.lines, original.lines);
+  assert.equal(editShot(original, { ...fields, durationSec: 15 }), undefined);
+  assert.equal(editShot(original, { ...fields, durationSec: 12 })?.durationSec, 12);
+});
+
+test('only valid existing durations may be kept outside the manual range', () => {
+  assert.deepEqual(shotDurationBounds(20), { min: 2, max: 12 });
+  assert.deepEqual(shotDurationBounds(20, 20), { min: 2, max: 20 });
+  assert.deepEqual(shotDurationBounds(15, 20), { min: 2, max: 12 });
+  for (const durationSec of [1, 60, 0.001, 61, 999999]) {
+    const original = { ...shot, scene: 'Sea', durationSec };
+    const edited = editShot(original, { ...original, title: 'Harbor' });
+    assert.equal(edited?.durationSec, durationSec === 1 || durationSec === 60 ? durationSec : undefined);
+  }
+});
+
+test('trim manual fields and omit blank text from script output', () => {
+  const edited = editShot(shot, { title: '  Dawn ', scene: ' Sea ', camera: '  ', dialogue: '  ', durationSec: 5 })!;
+  assert.equal(edited.visualPrompt, 'Sea');
+  assert.equal(manualScript([edited]).outputText, '#1 Dawn (5s) · Sea');
+  const spoken = editShot(edited, { title: ' ', scene: ' ', camera: ' Wide ', dialogue: ' Hello! ', durationSec: 5 })!;
+  assert.equal(spoken.scene, '');
+  assert.equal(spoken.dialogue, 'Hello!');
+  assert.equal(manualScript([spoken]).outputText, '#1 Dawn (5s) · Wide · Hello!');
 });
 
 test('keep separate image prompts, bindings and timed dialogue in sync during edits', () => {
@@ -101,7 +160,7 @@ test('keep separate image prompts, bindings and timed dialogue in sync during ed
   assert.equal(next.lines?.[0].text, 'Light');
   assert.equal(shotDialogue(next), next.dialogue);
   assert.equal(original.lines[0].text, 'Sun');
-  assert.throws(() => editShot(original, { ...shot, durationSec: 0.5, dialogue: 'Ali: Too long' }));
+  assert.throws(() => editShot(original, { ...shot, durationSec: 2, dialogue: 'Ali: This line needs much more time to finish' }));
 });
 
 test('only manual scripts with shots hide the selector for multiple text takes', () => {

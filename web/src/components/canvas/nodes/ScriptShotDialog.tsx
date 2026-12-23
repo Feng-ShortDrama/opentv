@@ -5,7 +5,7 @@ import type { ScriptShot } from '@shared/types';
 import { PortalContainer } from '../../../productRoot';
 import { ConfirmDialogStyles } from '../../common/ConfirmDialogStyles';
 import { useI18n } from '../../../store/useI18n';
-import { editShot, shotDialogue, shotScene, validShot } from './scriptShotEdit';
+import { editShot, shotDialogue, shotDurationBounds, shotScene, validShot } from './scriptShotEdit';
 
 interface Props {
   shot: ScriptShot;
@@ -24,7 +24,8 @@ export function ScriptShotDialog({ shot, adding, story, onSave, onCancel }: Prop
   const [dialogue, setDialogue] = useState(shotDialogue(shot));
   const [timingError, setTimingError] = useState(false);
   const durationSec = Number(duration);
-  const valid = validShot(scene, dialogue, durationSec);
+  const originalSec = adding ? undefined : shot.durationSec;
+  const valid = validShot(scene, dialogue, durationSec, originalSec);
 
   return (
     <Dialog.Root open onOpenChange={open => { if (!open) onCancel(); }}>
@@ -61,7 +62,8 @@ export function ScriptShotDialog({ shot, adding, story, onSave, onCancel }: Prop
                     <input className="otv-input" name="camera" value={camera} onChange={e => setCamera(e.target.value)} />
                   </label>
                   <label>{copy.duration}
-                    <input className="otv-input" name="durationSec" type="number" min="0" step="any" required value={duration}
+                    <input className="otv-input" name="durationSec" type="number" {...shotDurationBounds(durationSec, originalSec)}
+                      step="any" required value={duration}
                       onChange={e => { setDuration(e.target.value); setTimingError(false); }} />
                   </label>
                 </div>
