@@ -39,19 +39,20 @@ async function fundingFixture(t: TestContext, webDistDir?: string) {
   });
   const workspace = { workspaceId: 'studio', workspaceType: 'personal', workspaceName: 'Studio', isDefault: true,
     workspaceMemberId: 'member', role: 'owner', lifecycleState: 'active' };
-  const upstream = { mode: 'empty', completions: 0 };
+  const workspaces = [workspace];
+  const upstream = { mode: 'empty', completions: 0, slowCatalog: false };
   const queries: string[] = [];
   const received: { tools?: unknown[] }[] = [];
   const link = httpServer(async (req, res) => {
     const target = req.url ?? '';
     const json = (body: unknown) => res.end(JSON.stringify(body));
-    if (target.endsWith('/workspaces')) return json({ items: [workspace] });
+    if (target.endsWith('/workspaces')) return json({ items: workspaces });
     if (target.endsWith('/current')) return json(workspace);
     if (target.endsWith('/snapshot')) return json({ ...workspace, wallet: { balanceUsd: '0' } });
     if (target.includes('/funding-check?')) {
       queries.push(target);
       if (upstream.mode === 'timeout') return;
-      if (upstream.mode === 'failure') return res.writeHead(503).end();
+      if (upstream.mode === 'failure' || upstream.mode === 'late') return res.writeHead(503).end();
       return json(upstream.mode === 'empty' ? empty : { ...empty, balanceUsd: '2.00', taskCheck: 'ready', fundingCheck: 'available' });
     }
     if (target === '/mini/models') return json({ data: [{ id: 'gpt-4o' }] });
@@ -63,9 +64,14 @@ async function fundingFixture(t: TestContext, webDistDir?: string) {
       const choices = [{ index: 0, delta: { role: 'assistant', content: 'Mini received' }, finish_reason: 'stop' }];
       return res.end('data: ' + JSON.stringify({ id: 'mini', model: 'gpt-4o', choices }) + '\n\ndata: [DONE]\n\n');
     }
+    if (target === '/v1/models' && upstream.slowCatalog) await new Promise(resolve => setTimeout(resolve, 1100));
     if (target === '/v1/models') return json({ data: [{ id: 'director', default: true }] });
     if (target !== '/v1/chat/completions') return res.writeHead(404).end();
     upstream.completions++;
+    if (upstream.mode === 'late') {
+      res.writeHead(402, { 'Content-Type': 'application/json', 'x-should-retry': 'false' });
+      return res.end(JSON.stringify({ error: { code: 'insufficient_balance', message: 'Insufficient credits' } }));
+    }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const choices = [{ index: 0, delta: { role: 'assistant', content: 'Scene 1 · Sunrise' }, finish_reason: 'stop' }];
     res.end('data: ' + JSON.stringify({ id: 'chat', model: 'director', choices }) + '\n\ndata: [DONE]\n\n');
@@ -88,8 +94,60 @@ async function fundingFixture(t: TestContext, webDistDir?: string) {
   const { url } = await handle.listen(0, '127.0.0.1');
   const account = await handle.providers.getAccountStatus();
   assert.equal(account.workspaceId, 'studio');
-  return { home, fixture, handle, url, apiUrl, upstream, queries, received };
+  return { home, fixture, handle, url, apiUrl, upstream, queries, received, workspaces };
 }
+
+test('an explicit platform model checks funds even when the catalog takes over 800 ms', async t => {
+  const { handle, upstream, queries } = await fundingFixture(t);
+  upstream.slowCatalog = true;
+  const start = performance.now();
+  const result = await previewDirectorFunding(handle.providers, true, 'opendesign:director', true);
+  t.diagnostic('elapsed ms=' + (performance.now() - start).toFixed(1) + ', checks=' + queries.length);
+  assert.equal(result.blocked, true);
+  assert.equal(queries.length, 1);
+});
+
+test('funding follows the current route on every send', async t => {
+  const { home, handle, apiUrl, queries, workspaces } = await fundingFixture(t);
+  const providers = handle.providers;
+  const preview = (model = 'director', scope?: string) =>
+    previewDirectorFunding(providers, true, 'opendesign:' + model, true, scope);
+  assert.ok((await preview()).blocked);
+  await t.test('switching model ignores the prior model shortfall', async () => {
+    assert.equal((await preview('second')).blocked, false);
+    assert.match(queries.at(-1)!, /modelId=second$/);
+  });
+  await t.test('switching account rejects the previous account scope', async () => {
+    const prior = (await providers.getAccountStatus()).accountScope;
+    assert.ok(prior);
+    await writeFile(path.join(home, '.amr', 'config.json'), JSON.stringify({
+      profiles: { prod: { controlKey: 'second', runtimeKey: 'second-runtime', user: { id: 'other' }, apiUrl, linkUrl: apiUrl } },
+    }));
+    const current = await providers.getAccountStatus(true);
+    assert.notEqual(current.accountScope, prior);
+    const count = queries.length;
+    assert.equal((await preview('director', prior)).blocked, false);
+    assert.equal(queries.length, count);
+    assert.ok((await preview('director', current.accountScope)).blocked);
+  });
+  await t.test('switching workspace ignores the prior workspace shortfall', async () => {
+    workspaces.push({ ...workspaces[0], workspaceId: 'other', isDefault: false });
+    const current = await providers.setActiveOpenDesignWorkspace('other');
+    assert.equal(current.workspaceId, 'other');
+    assert.equal((await preview('director', current.accountScope)).blocked, false);
+    assert.match(queries.at(-1)!, /workspaces\/other\/billing/);
+  });
+});
+
+test('the 800 ms deadline releases a stalled funding lookup', async t => {
+  const { handle } = await fundingFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const lookup = Promise.withResolvers<never>();
+  t.mock.method(handle.providers, 'getAgentLinkProfile', () => lookup.promise);
+  const pending = previewDirectorFunding(handle.providers, true, 'opendesign:director', true);
+  t.mock.timers.tick(800);
+  assert.equal((await pending).blocked, false);
+});
 
 test('director admission and session API work without a browser or built UI', async t => {
   const { home, handle, url, upstream, queries } = await fundingFixture(t);
@@ -289,6 +347,8 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     providerKind: 'openai-compatible', providerId: 'Mini-A', categories: [] };
   const byokId = 'byok:Mini-A:gpt-4o';
   for (const [locale, draft, title, local, key, route] of [
+    ['en-US', 'Keep the sunrise scene', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'late'],
+    ['zh-CN', '保留海边日出分镜', '余额不足', '用本机 Agent', '用自己的密钥', 'late'],
     ['en-US', 'Plan a sunrise scene by the sea', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'funded'],
     ['zh-CN', '为海边日出设计一组分镜', '余额不足', '用本机 Agent', '用自己的密钥', 'funded'],
     ['en-US', 'Plan a scene with my own model', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'byok'],
@@ -299,7 +359,7 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     const byok = route === 'byok' || route === 'race' || route === 'retry';
     received.length = 0;
     await handle.providers.updateUserSettings({ locale });
-    upstream.mode = 'empty';
+    upstream.mode = route === 'late' ? 'late' : 'empty';
     upstream.completions = 0;
     queries.length = 0;
     const page = await browser.newPage();
@@ -357,6 +417,17 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     await upload!.uploadFile(file);
     await page.type('[data-testid="home-composer-input"]', draft);
     await page.keyboard.press('Enter');
+    if (route === 'late') {
+      await t.test(locale + ' cloud 402 after fail-open retains text and attachment', async () => {
+        await page.waitForSelector('[data-hook-id="agent_topup"]');
+        if (browserTestConfig.screenshots) await page.screenshot({ path: path.join(browserTestConfig.screenshots, locale + '-late.png') });
+        assert.ok((await page.evaluate(() => document.body.innerText)).includes(draft));
+        assert.match(await page.$eval('.otv-user-attachments', el => el.textContent ?? ''), /scene.txt/);
+        assert.equal(upstream.completions, 1);
+      });
+      await page.close();
+      continue;
+    }
     const card = '[data-testid="director-funding"]';
     await page.waitForSelector(card);
     assert.equal(upstream.completions, 0);
@@ -373,7 +444,12 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     };
     assert.match(await page.$eval('.otv-agent-composer', el => el.textContent ?? ''), /scene.txt/);
     assert.ok(await page.$eval(card, (el, text) => el.textContent?.includes(text), title));
-    if (route === 'funded') await capture('blocked');
+    if (route === 'funded') {
+      await capture('blocked');
+      const href = await page.$eval(card + ' a', el => (el as HTMLAnchorElement).href);
+      t.diagnostic(href);
+      assert.equal(href, 'https://open-design.ai/cloud/dashboard?billing=recharge&workspaceId=studio');
+    }
     const action = (label: string) => page.$eval('[data-testid="director-funding"]', (el, name) => {
       const button = [...el.querySelectorAll('button')].find(item => item.textContent === name);
       if (!button) throw new Error('Missing recovery action');

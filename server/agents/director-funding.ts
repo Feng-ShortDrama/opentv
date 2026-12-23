@@ -28,6 +28,13 @@ async function resolvePlatform(providers: ProviderService, requested: string, pi
   if (requested === 'default') requested = '';
   const request = agentModelRequest(requested);
   if (request.providerId) return;
+  // The picker already names the exact Link route. Admission needs only its
+  // ID. Dispatch still resolves the live catalog and checks availability.
+  if (pi && requested.startsWith('opendesign:')) {
+    const profile = await providers.getAgentLinkProfile('turn');
+    if (!profile?.runtimeKey) return;
+    return { modelId: requested.slice('opendesign:'.length), workspaceId: profile.workspaceId };
+  }
   if (pi) {
     const { selectAgentModel } = await import('./pi-models.ts');
     signal.throwIfAborted();
