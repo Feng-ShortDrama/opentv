@@ -1937,9 +1937,7 @@ export class WorkflowExecutor {
   }
 
   async runNode(
-    projectId: string,
-    canvasId: string | undefined,
-    nodeId: string,
+    projectId: string, canvasId: string | undefined, nodeId: string,
     options: RunNodeOptions = {},
     workflowRevision?: ExecutionRevision,
     trace = new GenerationTrace(this.tracker),
@@ -2587,6 +2585,7 @@ export class WorkflowExecutor {
                   },
                   signal: controller.signal,
                 });
+          if (verified?.retire && !res.outputs.length) throw new MediaNodeBusyError();
           usedModel = res.model || requestedModel;
           usedProviderId = res.providerId || usedProviderId;
           resolvedTakeResolution = res.imageSizeOmitted ? undefined : effectiveNode.data.resolution;
@@ -2847,6 +2846,7 @@ export class WorkflowExecutor {
             signal: controller.signal,
           });
           await markSuperseded();
+          if (verified?.retire && !res.outputs.length) throw new MediaNodeBusyError();
           usedModel = res.model || requestedModel;
           usedProviderId = res.providerId || usedProviderId;
           if (typeof res.costUsd === 'number') {
@@ -3174,7 +3174,7 @@ export class WorkflowExecutor {
       );
       if (videoOrder && this.store.mediaBatches) deliveredVideoTake(canvas, videoOrder);
       batch?.committed(canvas);
-      if (!batch && !videoOrder) await verified?.retire?.(canvas, jobId, take.id, succeededCount + 1 === requestedCount);
+      if (!batch && !videoOrder) await verified?.retire?.(canvas, jobId, take.id);
       succeededCount++;
       canvas = await markOutputChanged(canvas);
       if (videoOrder) {

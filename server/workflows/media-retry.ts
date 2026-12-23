@@ -1,5 +1,5 @@
 import { getOpenDesignBearer, videoAccountHash, type GetAccountStatusOptions } from '../providers/opendesign.ts';
-import { createHash } from 'node:crypto';
+import { digest } from './media-guard.ts';
 import { MediaNodeBusyError } from '../providers/errors.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import type { MediaChoice, MediaRetry } from '../../shared/media-retry.ts';
@@ -31,12 +31,20 @@ type Snapshot = Owner & {
 };
 const sameOwner = (a: Owner, b?: Owner) => !!a.accountHash && a.accountHash === b?.accountHash && a.workspaceId === b.workspaceId;
 
+// A refused single item normally retries in place. Changing channels needs an
+// explicit replacement too, so switching back cannot resume the old attempt.
+function otherProvider({ data }: CanvasNode) {
+  return data.providerId ? !['opendesign-account', 'opendesign'].includes(data.providerId)
+    : !!data.model && !data.model.startsWith('opendesign:');
+}
+
 function imageSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasNode, automatic = false): Snapshot | undefined {
   const batch = reconcile(imageLedger(project.rootDir, canvasId, node.id), node);
   if (!batch) return;
   const charged = batch.items.some(chargedImage);
   const pending = batch.items.filter(i => (i.status === 'submitted' && !chargedImage(i)) || i.status === 'unknown');
-  if (batch.total < 2 && !charged && !(automatic && pending.length)) return;
+  if (batch.total < 2 && !charged && !(automatic && pending.length) &&
+      !(batch.items[0]?.status === 'failed' && otherProvider(node))) return;
   const saved = batch.items.filter(i => i.status === 'saved');
   if (!pending.length && saved.length === batch.total) return;
   return {
@@ -54,7 +62,8 @@ function videoSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
   if (!orders || !last || last.supersededBy || last.compatible || !batch || !batch.inputFingerprint || !Number.isInteger(batch.total) ||
       batch.total < 1 || batch.total > 4) return;
   const charged = last.status === 'failed' && !!last.actualCostUsd;
-  if (batch.total === 1 && !charged && !(automatic && (last.status === 'pending' || last.status === 'succeeded' || batch.awaitingDelivery))) return;
+  if (batch.total === 1 && !charged && !(last.status === 'failed' && !batch.replaces && otherProvider(node)) &&
+      !(automatic && (last.status === 'pending' || last.status === 'succeeded' || batch.awaitingDelivery))) return;
   const records = orders.filter(o => o.batch?.id === batch.id && !o.supersededBy);
   const prior: AssetRef[] = [];
   let blocked = false;
@@ -132,7 +141,7 @@ export async function mediaRetry(store: ProjectStore, projectId: string, canvasI
     else if (pending && age >= 0 && same && (!video || video.batch?.requestBody)) state = 'retry';
     else if (!pending && key) state = same ? 'partial' : 'changed';
   }
-  const version = createHash('sha256').update(JSON.stringify([projectId, canvasId, nodeId, node.type, node.data.lastJobId, key, state, snapshot.records])).digest('hex');
+  const version = digest(JSON.stringify([projectId, canvasId, nodeId, node.type, node.data.lastJobId, key, state, snapshot.records]));
   const view: MediaRetry = { version, state, total, remaining: same ? total - saved : total };
   return { view, key, prior, video, saved, inputs, image: snapshot.image, root: project.rootDir };
 }
@@ -155,10 +164,10 @@ export async function verifyMediaChoice(store: ProjectStore, projectId: string, 
       if ((state === 'partial' || state === 'changed' || state === 'charged') && choice.action === 'all') {
         const { image, video, root } = current;
         const retire = image && imageReplacement(imageLedger(root, canvasId, nodeId), image);
-        return { retire(canvas: CanvasDocument, job: string, take: string, complete: boolean) {
+        return { retire(canvas: CanvasDocument, job: string, take: string) {
           // A stale job can lose canvas ownership without throwing. Only the final committed take counts.
           const data = canvas.nodes.find(n => n.id === nodeId)?.data;
-          if (!complete || data?.lastJobId !== job || !data.outputAssets?.length ||
+          if (data?.lastJobId !== job || !data.outputAssets?.length ||
               data.takeHistory?.[data.activeTakeIndex ?? -1]?.id !== take) throw new MediaNodeBusyError();
           return retire ? retire(job) : store.supersedeVideoBatch(projectId, video!, job);
         } };

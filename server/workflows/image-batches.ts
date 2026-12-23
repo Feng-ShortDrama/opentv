@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { digest, lockGuard, Reservations } from './media-guard.ts';
 import type { AssetRef, CanvasDocument, CanvasNode } from '../../shared/types.ts';
 import type { ExecutionReceipt } from './execution-guard.ts';
 import type { ProviderGatewayLike } from './executor.ts';
@@ -24,10 +25,9 @@ type Batch = Scope & {
   operations?: string[];
   staleRecoveryTake?: string;
 };
-const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
 export function imageLedger(root: string, canvasId: string, nodeId: string) {
-  return path.join(root, '.opentv', 'images', hash(JSON.stringify([canvasId, nodeId])));
+  return path.join(root, '.opentv', 'images', digest(JSON.stringify([canvasId, nodeId])));
 }
 
 export class ImageNodeBusyError extends Error {}
@@ -35,16 +35,7 @@ export class ImageNodeBusyError extends Error {}
 // A separate, empty SQLite lock survives suspend and is released by the OS on process exit.
 export function reserveImage(file: string) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const guard = new DatabaseSync(file + '.guard');
-  try {
-    guard.exec('BEGIN IMMEDIATE');
-  } catch (error) {
-    guard.close();
-    const code = Number((error as { errcode?: number }).errcode) & 255;
-    if (code !== 5 && code !== 6) throw error;
-    throw new ImageNodeBusyError('Image node busy. Check the current run before retrying.', { cause: error });
-  }
-  return () => { if (guard.isOpen) guard.close(); };
+  return lockGuard(file + '.guard', cause => new ImageNodeBusyError('Image node busy. Check the current run before retrying.', { cause }));
 }
 
 function withLedger<T>(file: string, run: (db: DatabaseSync) => T) {
@@ -59,11 +50,12 @@ function withLedger<T>(file: string, run: (db: DatabaseSync) => T) {
 export function readImageBatches(file: string, latest = false): Batch[] {
   if (!statSync(file, { throwIfNoEntry: false })?.size) return [];
   return withLedger(file, db => {
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='batches'").get()) return [];
+    const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+    if (!table.get('batches')) return [];
     const rows = db.prepare('SELECT data FROM batches ORDER BY rowid DESC' + (latest ? ' LIMIT 1' : '')).all();
     // Never fall back to an earlier batch. A legacy writer changing the row invalidates the marker.
-    if (latest && rows.length && db.prepare("SELECT 1 FROM sqlite_master WHERE name='retired'").get() &&
-        db.prepare('SELECT 1 FROM retired WHERE digest=?').get(hash(String(rows[0].data)))) return [];
+    if (latest && rows.length && table.get('retired') &&
+        db.prepare('SELECT 1 FROM retired WHERE digest=?').get(digest(String(rows[0].data)))) return [];
     return rows.map(row => JSON.parse(String(row.data)));
   });
 }
@@ -72,10 +64,10 @@ export function readImageBatches(file: string, latest = false): Batch[] {
 // original rows byte-for-byte readable by clients that only know the batches table.
 export function imageReplacement(file: string, batch: Batch) {
   if (batch.items.some(unresolved)) throw unknownImageOrder();
-  const digest = hash(JSON.stringify(batch));
+  const marker = digest(JSON.stringify(batch));
   return (jobId: string) => withLedger(file, db => {
     db.exec('PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS retired (digest TEXT PRIMARY KEY, job TEXT)');
-    db.prepare('INSERT OR IGNORE INTO retired VALUES (?, ?)').run(digest, jobId);
+    db.prepare('INSERT OR IGNORE INTO retired VALUES (?, ?)').run(marker, jobId);
     for (const item of batch.items) charged.delete(item.key);
   });
 }
@@ -187,29 +179,11 @@ export function checkImageOwner(node: CanvasNode, canvas: CanvasDocument) {
   return current;
 }
 
-export class ImageReservations {
-  private readonly held = new Map<string, () => void>();
-
+export class ImageReservations extends Reservations {
   claim(root: string, canvas: CanvasDocument, nodes: CanvasNode[]) {
     for (const node of nodes) {
-      if (node.type === 'image') this.held.set(node.id, reserveImage(imageLedger(root, canvas.id, node.id)));
+      if (node.type === 'image') this.held.set(node.id, { node, release: reserveImage(imageLedger(root, canvas.id, node.id)) });
     }
-  }
-
-  has(id: string) { return this.held.has(id); }
-
-  release(id: string) {
-    const release = this.held.get(id);
-    this.held.delete(id);
-    release?.();
-  }
-
-  close() {
-    const errors = [];
-    for (const id of this.held.keys()) {
-      try { this.release(id); } catch (error) { errors.push(error); }
-    }
-    if (errors.length) throw new AggregateError(errors, 'Failed to close image reservations.');
   }
 }
 
@@ -350,7 +324,7 @@ export class ImageBatch {
         return item.key;
       },
       dispatch: (endpoint: string, body: string, uploaded: string[]) => {
-        const requestFingerprint = hash(body);
+        const requestFingerprint = digest(body);
         if (replay || item.status === 'unknown') {
           checkTime();
           if (item.endpoint !== endpoint || item.requestFingerprint !== requestFingerprint) throw unknownImageOrder();

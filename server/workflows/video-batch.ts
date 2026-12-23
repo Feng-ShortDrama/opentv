@@ -1,11 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { digest } from './media-guard.ts';
+import { randomUUID } from 'node:crypto';
 import { VIDEO_REPLAY_WINDOW_MS } from '../../shared/video-order-inputs.ts';
 import type { VideoOrder } from '../../shared/types.ts';
 
 type Scope = Pick<VideoOrder, 'workspaceId' | 'accountHash'>;
 type Batch = NonNullable<VideoOrder['batch']>;
 type Draft = Pick<VideoOrder, 'canvasId' | 'nodeId' | 'inputKey' | 'imageInputs' | 'id' | 'jobId' | 'completionDigest'>;
-const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const sameScope = (a: Scope, b: Scope) => a.accountHash === b.accountHash && a.workspaceId === b.workspaceId;
 
 export function videoBatchRun(last: VideoOrder | undefined, total: number, inputFingerprint: string, replaces?: string, resume?: VideoOrder) {
