@@ -59,3 +59,83 @@ for (const engine of ['sglang', 'freevideo'] as const) {
     }
   });
 }
+
+test('a missing LoadImage blocks uploads, an upload refusal is an input failure', async t => {
+  const calls: string[] = [];
+  const catalog: Record<string, unknown> = free([opts.model]);
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    return path === '/object_info' ? Response.json(catalog) : new Response('private', { status: 403 });
+  });
+  const run = () => generateLocalVideo({ ...opts, image: Buffer.from('frame') });
+  await assert.rejects(run(), /LoadImage/);
+  assert.deepEqual(calls.splice(0), ['/object_info']);
+  catalog.LoadImage = {};
+  await assert.rejects(run(), error => {
+    assert.deepEqual(localDiagnostics('freevideo', error, true), {
+      local_engine: 'freevideo', local_failure_source: 'input', http_status: 403,
+    });
+    assert.doesNotMatch(formatUserError(error, 'zh-CN'), /无法连接|private/);
+    return true;
+  });
+  assert.deepEqual(calls, ['/object_info', '/upload/image']);
+});
+
+test('custom workflows do not depend on the built-in graph', async t => {
+  const env = t.mock.property(process, 'env');
+  env.env = { ...env.env, OPENTV_LOCAL_H3_WORKFLOW: '{"1":{"class_type":"Custom","inputs":{"text":"{{PROMPT}}"}}}' };
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(new URL(url).pathname);
+    assert.equal(JSON.parse(String(init.body)).prompt['1'].inputs.text, opts.prompt);
+    return Response.json({ error: 'private' });
+  });
+  await assert.rejects(generateLocalVideo(opts), { code: 'local_video_invalid_request' });
+  assert.deepEqual(calls, ['/prompt']);
+});
+
+test('cancelling discovery never starts a job', async t => {
+  const controller = new AbortController();
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(new URL(url).pathname);
+    controller.abort();
+    throw controller.signal.reason;
+  });
+  await assert.rejects(generateLocalVideo({ ...opts, signal: controller.signal }), { name: 'AbortError' });
+  assert.deepEqual(calls, ['/object_info']);
+});
+
+for (const [status, source, category] of [
+  [0, 'connection_failed', 'network'], [503, 'engine_not_ready', 'server_error'],
+  [405, 'endpoint_unsupported', 'validation'], [422, 'invalid_request', 'validation'],
+] as const) {
+  test('unsupported discovery still submits and classifies response ' + status, async t => {
+    const calls: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      calls.push(new URL(url).pathname);
+      if (url.endsWith('/models')) return new Response(null, { status: 404 });
+      if (!status) throw new TypeError('private');
+      return new Response('private', { status });
+    });
+    await assert.rejects(generateLocalVideo({ ...opts, notes: 'engine=tela' }), error => {
+      assert.equal(classifyTrackingError(error), category);
+      assert.deepEqual(localDiagnostics('tela', error, true), {
+        local_engine: 'tela', local_failure_source: source, ...(status ? { http_status: status } : {}),
+        ...(status === 405 ? { local_missing_resource: 'endpoint' } : {}),
+      });
+      assert.doesNotMatch(String(error), /private/);
+      return true;
+    });
+    assert.deepEqual(calls, ['/v1/models', '/v1/videos']);
+  });
+}
+
+test('saved HTTP refusals never become a disconnected service warning', () => {
+  for (const engine of ['ComfyUI', 'FreeVideo', 'SGLang', 'Tela']) {
+    const message = engine + ' failed (HTTP 400): Model not found';
+    assert.doesNotMatch(formatUserError(message, 'en-US'), /connect/i);
+    assert.doesNotMatch(formatUserError(message, 'zh-CN'), /无法连接/);
+  }
+});

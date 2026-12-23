@@ -1,4 +1,4 @@
-import { comfyVideoPlan, LocalVideoError, submitLocalVideo, videoCheckpoint } from './local-video-preflight.ts';
+import { comfyVideoPlan, LocalVideoError, resolveVideoModel, submitLocalVideo, videoModelIds } from './local-video-preflight.ts';
 import { detectLocalVideoEngine, parseLocalVideoNotes, type LocalVideoEngine } from '../../shared/local-video-engine.ts';
 import { h3ReferenceImages, probeH3cWeights, readH3Output, resolveH3cExecutable, writeH3Input } from './h3-cli.ts';
 import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './local-image.ts';
@@ -390,7 +390,6 @@ async function buildComfyVideoWorkflow(opts: {
   firstFrameName?: string;
   lastFrameName?: string;
   refImageNames: string[];
-  signal?: AbortSignal;
 }): Promise<Record<string, unknown>> {
   const custom = await loadCustomWorkflowTemplate(opts.spec, {
     PROMPT: opts.prompt,
@@ -521,8 +520,9 @@ async function runComfyPromptAndDownload(opts: {
   const clientId = `opentv-${randomUUID()}`;
   await opts.onProgress?.('Submitting workflow to local server...');
 
-  const request = opts.preferImages ? localImageFetch : submitLocalVideo;
-  const promptRes = await request(`${opts.baseUrl}/prompt`, {
+  const request = opts.preferImages ? localImageFetch : fetch;
+  const submit = opts.preferImages ? localImageFetch : submitLocalVideo;
+  const promptRes = await submit(`${opts.baseUrl}/prompt`, {
     method: 'POST',
     headers: buildAuthHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ prompt: opts.workflow, client_id: clientId }),
@@ -638,7 +638,8 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
   const videosUrl = v1 + '/videos';
   const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution);
 
-  const checkpoint = await videoCheckpoint(v1, buildAuthHeaders(opts.apiKey), opts.model, opts.signal);
+  const ids = await videoModelIds(v1, buildAuthHeaders(opts.apiKey), opts.signal);
+  const checkpoint = resolveVideoModel(ids, opts.model);
   await opts.beforeDispatch?.();
   const payload: Record<string, unknown> = {
     model: checkpoint ?? opts.model,
@@ -959,7 +960,6 @@ export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Pro
     firstFrameName,
     lastFrameName,
     refImageNames,
-    signal: opts.signal,
   });
 
   return runComfyPromptAndDownload({

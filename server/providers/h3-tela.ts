@@ -1,4 +1,4 @@
-import { submitLocalVideo, videoCheckpoint } from './local-video-preflight.ts';
+import { resolveVideoModel, submitLocalVideo, videoModelIds } from './local-video-preflight.ts';
 import { localImageFetch } from './local-image.ts';
 import { localModelCount } from './local-probe.ts';
 import { localResponseError } from './local-diagnostics.ts';
@@ -291,8 +291,9 @@ export async function generateViaTelaVideo(
   const { rootUrl, v1Url } = normalizeTelaEndpoints(opts.baseUrl);
   const videosUrl = `${v1Url}/videos`;
 
-  const resolvedModel = await videoCheckpoint(v1Url, buildHeaders(opts.apiKey), opts.model, opts.signal)
-    ?? pickTelaCheckpointId([], opts.model, 'video');
+  const availableModels = await videoModelIds(v1Url, buildHeaders(opts.apiKey), opts.signal);
+  const resolvedModel = resolveVideoModel(availableModels, opts.model)
+    ?? pickTelaCheckpointId(availableModels, opts.model, 'video');
   await opts.beforeDispatch?.();
   const duration = opts.duration ?? 5;
   const frames = Math.min(362, Math.max(5, Math.round(duration * 24)));

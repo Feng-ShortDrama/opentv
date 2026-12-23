@@ -23,7 +23,7 @@ import {
 import { validateCanvasNodeMediaHealth } from '@shared/node-validation';
 import { isOpenDesignVideoDownloadError } from '@shared/video-download-error';
 import type { CanvasNodeData, NodeType } from '@shared/types';
-import { localImageMessage } from '@/i18n/local-image';
+import { localMediaMessage } from '@/i18n/local-media';
 import { membership } from '@/i18n/membership';
 import { isPaidMultimodalPlan, nodeErrorHookId } from '@/utils/monetization';
 import { planLabel, useAppStore } from '@/store/useAppStore';
@@ -154,7 +154,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     ? membership[locale].tierFailure
     : isVideoDownloadFailure
       ? sanitizeUserErrorMessage(data.errorMessage, isZh)
-      : mediaLimitMessage(data.errorCode, isZh) ?? localImageMessage(data.errorMessage, locale) ?? sanitizeUserErrorMessage(data.errorMessage, isZh);
+      : mediaLimitMessage(data.errorCode, isZh) ?? localMediaMessage(data.errorMessage, locale) ?? sanitizeUserErrorMessage(data.errorMessage, isZh);
   const rejectedInput = isError && (!data.errorCode || data.errorCode === 'input_image_rejected') && (nodeType === 'video' || nodeType === 'image') &&
     !!errorMessage && isContentSafetyError(errorMessage);
   const hasOpenOrder = useAppStore(s => rejectedInput && nodeType === 'video' &&
@@ -500,7 +500,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
-              <span className="otv-node-error-summary" data-wrap={data.errorCode === 'input_image_rejected' || !!localImageMessage(data.errorMessage, locale) || undefined}>{displayError}</span>
+              <span className="otv-node-error-summary" data-wrap={data.errorCode === 'input_image_rejected' || !!localMediaMessage(data.errorMessage, locale) || undefined}>{displayError}</span>
             </div>
             {!!batchWarning && <span className="otv-batch-warning">{failureGuide[locale].batch(batchWarning)}</span>}
             {errorHookId === 'node_402_topup' && <NodeBalanceCost node={nodeSnapshot} />}

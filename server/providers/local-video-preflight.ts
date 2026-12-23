@@ -29,16 +29,23 @@ export async function submitLocalVideo(url: string, init: RequestInit, request: 
   if (response.ok) return response;
   const status = response.status;
   await response.body?.cancel();
-  if (status === 404 || status === 405) throw new LocalVideoError('endpoint', status, new URL(url).pathname.endsWith('/prompt') ? '/prompt' : '/v1/videos');
+  if (status === 404 || status === 405) {
+    const route = new URL(url).pathname.endsWith('/prompt') ? '/prompt' : '/v1/videos';
+    throw new LocalVideoError('endpoint', status, route);
+  }
   if (status === 503) throw new LocalVideoError('engine_not_ready', status);
   if (status === 400 || status === 422) throw new LocalVideoError('invalid_request', status);
   throw new LocalVideoError('response', status);
 }
 
 async function discover(url: string, headers: Record<string, string>, signal?: AbortSignal, request: typeof fetch = fetch) {
+  signal?.throwIfAborted();
   const timeout = AbortSignal.timeout(3000);
   try {
-    const response = await request(url, { method: 'GET', headers, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    const response = await request(url, {
+      method: 'GET', headers: { Accept: 'application/json', ...headers }, redirect: 'error',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
     if (!response.ok) {
       await response.body?.cancel();
       return;
@@ -55,28 +62,32 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-function resolveModel(ids: string[], requested: string, combo: boolean) {
+function modelVariant(id: string) {
+  return /(?:^|[/\\_-])(?:minimax[-_])?h3[-_](fl2va|ref2va|image)(?:[._-]|$)/i.exec(id)?.[1]?.toLowerCase();
+}
+
+export function resolveVideoModel(ids: string[], requested: string, combo = false) {
   if (ids.includes(requested)) return requested;
   const variant = /^local\/minimax-h3-(fl2va|ref2va)$/i.exec(requested)?.[1]?.toLowerCase();
   if (!variant) return;
-  const matches = ids.filter(id => /(?:^|[/_-])(?:minimax[-_])?h3[-_](fl2va|ref2va)(?:[._-]|$)/i.exec(id)?.[1]?.toLowerCase() === variant);
+  const matches = ids.filter(id => modelVariant(id) === variant);
   if (matches.length === 1) return matches[0];
   if (matches.length > 1) return;
-  // Some compatible servers list only a generic alias or use a default checkpoint.
-  if (!combo && (!ids.length || ids.some(id => !/(?:fl2va|ref2va|h3[-_]image)/i.test(id)))) return;
+  // An engine can advertise a generic alias or serve a default checkpoint.
+  if (!combo && (!ids.length || ids.some(id => !modelVariant(id)))) return;
   throw new LocalVideoError('model', undefined, 'MiniMax H3 ' + variant.toUpperCase());
 }
 
-export async function videoCheckpoint(v1: string, headers: Record<string, string>, model: string, signal?: AbortSignal) {
+export async function videoModelIds(v1: string, headers: Record<string, string>, signal?: AbortSignal) {
   const info = await discover(v1 + '/models', headers, signal);
   signal?.throwIfAborted();
-  if (!record(info) || info.error || !Array.isArray(info.data)) return;
+  if (!record(info) || info.error || info.has_more || !Array.isArray(info.data)) return [];
   const ids: string[] = [];
   for (const item of info.data) {
-    if (!record(item) || typeof item.id !== 'string' || !item.id.trim()) return;
+    if (!record(item) || typeof item.id !== 'string' || !item.id.trim()) return [];
     ids.push(item.id.trim());
   }
-  return resolveModel(ids, model, false);
+  return ids;
 }
 
 function modelOptions(node: unknown, key: string) {
@@ -91,20 +102,22 @@ function modelOptions(node: unknown, key: string) {
 export async function comfyVideoPlan(base: string, headers: Record<string, string>, model: string, images: boolean, signal?: AbortSignal) {
   const info = await discover(base + '/object_info', headers, signal);
   signal?.throwIfAborted();
-  const catalog = record(info) && !['error', 'detail', 'data', 'system', 'status', 'message'].some(key => key in info)
-    && Object.values(info).every(record) ? info : undefined;
-  const keys = Object.keys(catalog ?? {});
+  const catalog = record(info) ? info : {};
+  const keys = Object.keys(catalog);
+  const known = keys.length === 0 || keys.some(key => /^(?:MiniMaxH3|FreeVideo|LoadImage$|SaveVideo$|VHS_|KSampler$)/i.test(key)
+    || (record(catalog[key]) && record(catalog[key].input)));
   const freeVideoNode = keys.find(key => /^(FreeVideoMiniMaxH3|FreeVideoGenerate|MiniMaxH3Generate)$/i.test(key));
   const saveNode = keys.includes('SaveVideo') ? 'SaveVideo' : 'VHS_VideoCombine';
   const loader = freeVideoNode ?? 'MiniMaxH3Loader';
-  if (catalog) {
+  const complete = record(info) && known && !('error' in info) && Object.values(info).every(record);
+  if (complete) {
     const required = freeVideoNode ? [loader] : [loader, 'MiniMaxH3Sampler'];
     required.push(saveNode);
     if (images) required.push('LoadImage');
     const missing = required.filter(key => !keys.includes(key));
     if (missing.length) throw new LocalVideoError('node', undefined, missing.join(', '));
   }
-  const options = modelOptions(catalog?.[loader], freeVideoNode ? 'model' : 'model_name');
+  const options = complete ? modelOptions(catalog[loader], freeVideoNode ? 'model' : 'model_name') : undefined;
   const fallback = freeVideoNode ? model : model.includes('ref2va') ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va';
-  return { freeVideoNode, saveNode, checkpoint: (options && resolveModel(options, model, true)) ?? fallback };
+  return { freeVideoNode, saveNode, checkpoint: (options && resolveVideoModel(options, model, true)) ?? fallback };
 }

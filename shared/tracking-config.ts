@@ -637,6 +637,7 @@ function isForbiddenKey(key: string): boolean {
     /(?:path|pathname|url|uri|href|referrer|referer|title|file_?name|(?:project|canvas|page)_?(?:name|id))$/.test(normalized) ||
     /^(?:spm(?:_[bcd]|_pre)?|query|search|hash|fragment|file|name)$/.test(normalized);
 }
+
 function sanitizeValue(value: unknown, depth: number): unknown {
   if (value === null || typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
@@ -684,8 +685,7 @@ export function sanitizeTrackingProperties(props: Record<string, unknown> | unde
   if (!props || typeof props !== 'object' || Array.isArray(props)) return {};
   const cleaned = sanitizeValue(props, 0);
   return cleaned && typeof cleaned === 'object' && !Array.isArray(cleaned)
-    ? (cleaned as Record<string, unknown>)
-    : {};
+    ? (cleaned as Record<string, unknown>) : {};
 }
 
 declare const __OPENTV_MAIN_PROCESS__: boolean;
