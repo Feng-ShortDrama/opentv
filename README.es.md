@@ -296,11 +296,11 @@ Read assets/scripts/, cast distinct character voices, generate panels with gpt-i
 
 </details>
 
-> OpenTV no cobra cuotas de suscripción de software. Añade tus propias claves en **Ajustes → Proveedores** (AtlasCloud, Fal, WaveSpeed, OpenRouter, compatible con OpenAI) o inicia sesión en **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_es)**.
+> OpenTV no cobra cuotas de suscripción de software. Añade tus propias claves en **Ajustes → Proveedores** (AtlasCloud, Fal, WaveSpeed, ImagineArt, OpenRouter, compatible con OpenAI) o inicia sesión en **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_es)**.
 
 Para **vídeo compatible con OpenAI**, introduce la URL base de la API del endpoint (incluyendo `/v1` si hace falta) y la clave, luego actualiza la lista de modelos. Selecciona un modelo en un nodo de vídeo. El endpoint debe declarar `type: "video"` o `modality: "video"` en `GET /models`, o puedes proporcionar una anulación explícita del modelo. OpenTV envía `POST /videos`, consulta `GET /videos/{id}` y descarga el MP4 desde `GET /videos/{id}/content`.
 
-Un ID por sí solo puede ayudar a agrupar un modelo en el selector, pero no establece soporte para la API de Vídeos. Ajustes no tiene selector de tipo de modelo. Para anular el tipo, incluye `customModels` en la configuración del proveedor enviada a `POST /api/providers`. Usa el ID exacto devuelto por el servidor, establece `modality` en `"video"` y conserva las entradas personalizadas existentes. Por ejemplo:
+Un ID por sí solo puede ayudar a agrupar un modelo en el selector, pero no establece soporte para la API de Vídeos. Ajustes no tiene selector de tipo de modelo. Para anular el tipo, incluye `customModels` en la configuración del proveedor enviada a `POST /api/providers`. Usa el ID exacto devuelto por el servidor, establece `modality` en `"video"` y conserva las entradas personalizadas existentes. Por ejemplo, este es un fragmento de la configuración del proveedor:
 
 ```json
 {
