@@ -43,10 +43,10 @@ Return: (1) target dialect & register map, (2) a line-by-line adaptation table (
 
 | Seconds | Framing | Visible action | Spanish dialogue & lip-sync cue | On-screen subtitle (≤32 ch/line) |
 | --- | --- | --- | --- | --- |
-| 0–3 | Medium two-shot | Mateo slides a coffee cup toward Sofía across the wooden table. Sofía does not touch it. | Mateo (11 syl): *"Sofi, por fin llegaste. Te pedí tu café."* (casual, off-axis) | *Sofi, por fin llegaste.*<br>*Te pedí tu café.* |
-| 3–6 | Close on Sofía | Sofía sets a folded notarized deed on the table, covering the coaster. | Sofía (10 syl): *"No vine por café, señor Mateo."* (sharp `m` on *"Mateo"* in close-up) | *No vine por café,*<br>*señor Mateo.* |
-| 6–9 | Tight insert → Mateo | Camera tilts from the stamped signature to Mateo's frozen jaw. | 1.5 s café ambience only. Mateo (8 syl): *"Eso… ¿de dónde lo sacaste?"* | *Eso… ¿de dónde lo sacaste?* |
-| 9–12 | Over-shoulder on Sofía | Sofía taps the forged signature line once with her index finger. | Sofía (12 syl): *"La notaría me llamó ayer. Firmaste por mí."* (exposition over-shoulder) | *La notaría me llamó ayer.*<br>*Firmaste por mí.* |
-| 12–15 | Close on Mateo → two-shot | Mateo reaches for the paper; Sofía pulls it back into her coat pocket and stands. | Sofía (9 syl): *"Tienes hasta mañana. Devuélvela."* (drop to `tú`, cold finality) | *Tienes hasta mañana.*<br>*Devuélvela.* |
+| 0–3 | Medium two-shot | Mateo slides a coffee cup toward Sofía across the wooden table. Sofía does not touch it. | Mateo (13 syl): *"Sofi, por fin llegaste. Te pedí tu café."* (casual, off-axis) | *Sofi, por fin llegaste.* / *Te pedí tu café.* |
+| 3–6 | Close on Sofía | Sofía sets a folded notarized deed on the table, covering the coaster. | Sofía (11 syl): *"No vine por café, señor Mateo."* (sharp `m` on *"Mateo"* in close-up) | *No vine por café,* / *señor Mateo.* |
+| 6–9 | Tight insert → Mateo | Camera tilts from the stamped signature to Mateo's frozen jaw. | 1.5 s café ambience only. Mateo (7 syl, 1.5 s): *"¿De dónde lo sacaste?"* | *¿De dónde lo sacaste?* |
+| 9–12 | Over-shoulder on Sofía | Sofía taps the forged signature line once with her index finger. | Sofía (15 syl): *"La notaría me llamó ayer. Firmaste por mí."* (exposition over-shoulder) | *La notaría me llamó ayer.* / *Firmaste por mí.* |
+| 12–15 | Close on Mateo → two-shot | Mateo reaches for the paper; Sofía pulls it back into her coat pocket and stands. | Sofía (11 syl): *"Tienes hasta mañana. Devuélvela."* (drop to `tú`, cold finality) | *Tienes hasta mañana.* / *Devuélvela.* |
 
-**Alternate dialect option (Spain — Peninsular):** Keep the exact blocking and timing; change *"¿de dónde lo sacaste?"* → *"¿de dónde has sacado eso?"* (9 syl) and *"Te pedí tu café"* → *"Te he pedido un café"* (7 syl) while preserving the `usted → tú` turn and final exit.
+**Alternate dialect option (Spain — Peninsular):** Keep the exact blocking and timing; change *"¿De dónde lo sacaste?"* (7 syl) → *"¿De dónde sale esto?"* (7 syl) and *"Te pedí tu café."* (6 syl) → *"Te he pedido café."* (7 syl) while preserving the `usted → tú` turn and final exit.
