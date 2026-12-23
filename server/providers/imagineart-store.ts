@@ -1,12 +1,10 @@
+import imagineArtCopy from '../../shared/imagineart-copy.json' with { type: 'json' };
 import type { CanvasNode, ModelDescriptor, ModelModality, ProviderConfig, ProviderKind, VideoOrder } from '../../shared/types.ts';
 import type { NodeModelValidationContext } from '../workflows/execution-provider.ts';
 import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
 import { checkSavedKey } from './desktop-secrets.ts';
 import { MissingProviderCredentialsError, ModelUnavailableError, VideoRecoveryAccessError } from './errors.ts';
-import {
-  DEFAULT_IMAGINEART_BASE_URL, downloadImagineArtOutput, generateImagineArtMedia, imagineArtBaseUrl,
-  listImagineArtModels, lookupImagineArtVideo, prepareImagineArtInput,
-} from './imagineart.ts';
+import { DEFAULT_IMAGINEART_BASE_URL, imagineArtBaseUrl } from './imagineart-config.ts';
 import type { ImagineArtMediaOptions } from './imagineart.ts';
 import type { VideoOrderUpdate, VideoReceipt } from './media-recovery.ts';
 import { forgetFailedVideo, videoChannelHash, type VideoSubmissions } from './video-submission.ts';
@@ -31,7 +29,7 @@ export function imagineArtDefaultProvider(env: NodeJS.ProcessEnv, now: string): 
 
 export async function testImagineArtConnection(apiKey: string | undefined, baseUrl: string | undefined, started: number) {
   let catalogError: unknown;
-  const models = await listImagineArtModels({
+  const models = await (await import('./imagineart.ts')).listImagineArtModels({
     apiKey,
     baseUrl,
     preview: true,
@@ -102,6 +100,7 @@ async function finishImagineArt<T>(
   save: SaveOutputs<T>,
   modality: 'image' | 'video',
 ) {
+  const { downloadImagineArtOutput } = await import('./imagineart.ts');
   const downloaded = res.outputs?.length ? res.outputs : await Promise.all(res.urls.map((u) =>
     downloadImagineArtOutput(u, { apiKey: provider.apiKey, modality, signal: req.signal })));
   return {
@@ -143,7 +142,7 @@ export async function validateImagineArtImage(
   model: ModelDescriptor,
   req: ImagineArtMediaRequest & { referenceImages?: Array<string | Buffer> },
 ) {
-  await prepareImagineArtInput(imagineArtImageOptions(provider, model, req));
+  await (await import('./imagineart.ts')).prepareImagineArtInput(imagineArtImageOptions(provider, model, req));
 }
 
 export async function generateImagineArtImage<T>(
@@ -152,7 +151,7 @@ export async function generateImagineArtImage<T>(
   req: ImagineArtMediaRequest & { referenceImages?: Array<string | Buffer> },
   save: SaveOutputs<T>,
 ) {
-  const res = await generateImagineArtMedia(imagineArtImageOptions(provider, model, req));
+  const res = await (await import('./imagineart.ts')).generateImagineArtMedia(imagineArtImageOptions(provider, model, req));
   return finishImagineArt(provider, model, res, req, save, 'image');
 }
 
@@ -212,7 +211,7 @@ export async function validateImagineArtVideo(
   req: ImagineArtVideoRequest,
   image: string | Buffer | undefined,
 ) {
-  await prepareImagineArtInput(imagineArtVideoOptions(provider, model, req, image));
+  await (await import('./imagineart.ts')).prepareImagineArtInput(imagineArtVideoOptions(provider, model, req, image));
 }
 
 export async function generateImagineArtVideo<T>(
@@ -223,7 +222,7 @@ export async function generateImagineArtVideo<T>(
   save: SaveOutputs<T>,
   tasks: VideoSubmissions,
 ) {
-  const res = await generateImagineArtMedia(imagineArtVideoOptions(provider, model, req, image), tasks);
+  const res = await (await import('./imagineart.ts')).generateImagineArtMedia(imagineArtVideoOptions(provider, model, req, image), tasks);
   return finishImagineArt(provider, model, res, req, save, 'video');
 }
 
@@ -249,7 +248,7 @@ export async function recoverImagineArtVideo(
     throw new VideoRecoveryAccessError(403);
   }
   signal?.throwIfAborted();
-  return lookupImagineArtVideo({
+  return (await import('./imagineart.ts')).lookupImagineArtVideo({
     baseUrl,
     apiKey,
     model,
@@ -285,7 +284,7 @@ export function checkImagineArtLocalMedia(
   if (local !== undefined) {
     throw new ModelUnavailableError(
       modelId || 'imagineart',
-      `${label}: ImagineArt needs public https:// URLs for input media, so local canvas files cannot be used yet. Remove the local input or choose another provider.`,
+      `${label}: ${imagineArtCopy.publicMedia['en-US']}`,
     );
   }
 }

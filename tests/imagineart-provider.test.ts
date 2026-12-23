@@ -809,7 +809,7 @@ describe('ImagineArt provider', () => {
         modality: 'video',
         fetcher: (async () => { throw new Error('fetch https://cdn.example/out.mp4?signature=secret-sig failed'); }) as any,
       }),
-      /^(?!.*secret-sig)ImagineArt output download failed/,
+      { message: /^ImagineArt output download failed: fetch cdn\.example failed$/ },
     );
   });
 });

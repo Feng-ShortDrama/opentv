@@ -141,7 +141,6 @@ import {
   type GetAccountStatusOptions, type StartLoginOptions,
 } from './opendesign.ts';
 import { DEFAULT_WAVESPEED_BASE_URL, generateWaveSpeedMedia, listWaveSpeedModels } from './wavespeed.ts';
-import { listImagineArtModels } from './imagineart.ts';
 import { checkImagineArtPreflight, checkImagineArtWorkflowNode, generateImagineArtImage, generateImagineArtVideo, imagineArtDefaultProvider, recoverImagineArtVideo, resolveImagineArtModel, testImagineArtConnection, validateImagineArtImage, validateImagineArtVideo } from './imagineart-store.ts';
 
 export interface CustomAgentConfig {
@@ -1446,7 +1445,7 @@ export class ProviderService {
         }
         if ((p.kind === 'fal' || p.kind === 'wavespeed' || p.kind === 'imagineart') && p.apiKey?.trim()) {
           if (opts.modality === 'text' || (p.kind === 'imagineart' && opts.modality === 'audio')) return [];
-          const list = p.kind === 'fal' ? listFalModels : p.kind === 'imagineart' ? listImagineArtModels : listWaveSpeedModels;
+          const list = p.kind === 'fal' ? listFalModels : p.kind === 'imagineart' ? (await import('./imagineart.ts')).listImagineArtModels : listWaveSpeedModels;
           const models = await list({ apiKey: p.apiKey, baseUrl: p.baseUrl, forceRefresh: opts.refresh });
           return models.map(model => ({ ...model, providerId: p.id }));
         }
@@ -3554,6 +3553,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         upscaleReview: input.upscaleReview,
         beforeResume: input.beforeDispatch,
         beforeDispatch: input.beforeDispatch,
+        onDispatchRejected: input.onDispatchRejected,
         requiredProviderId: input.requiredProviderId,
         model: input.model,
         providerId: input.providerId,

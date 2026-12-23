@@ -2586,7 +2586,7 @@ export class WorkflowExecutor {
         let anyResultOutputs = savedRefs.length;
 
         for (let batchIdx = batch?.start ?? 0; batchIdx < batchCount; batchIdx++) {
-          priorDispatch ||= !!options.externalMcp && dispatched;
+          priorDispatch ||= dispatched;
           trace.move('generate');
           dispatched = !(batchIdx === 0 && tail) && !this.providers.checksDispatch;
           if (!batchIdx && tail) batch?.localFrame();

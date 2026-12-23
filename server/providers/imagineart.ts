@@ -1,3 +1,4 @@
+import { imagineArtBaseUrl } from './imagineart-config.ts';
 import { hash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sanitizeProviderErrorMessage } from '../../shared/provider-errors.ts';
@@ -10,7 +11,7 @@ import { acceptedVideo, isSubmissionRejected, submitVideoOnce, type VideoLookup,
 
 export type ImagineArtFetcher = (url: string, init: RequestInit) => Promise<Response>;
 
-export const DEFAULT_IMAGINEART_BASE_URL = 'https://api.imagine.art/v1';
+export { DEFAULT_IMAGINEART_BASE_URL, imagineArtBaseUrl } from './imagineart-config.ts';
 
 interface ImagineArtInputSpec {
   name: string;
@@ -58,10 +59,6 @@ function rememberSpecs(key: string, specs: Map<string, ImagineArtInputSpec[]>, f
 
 function headers(apiKey: string, extra: Record<string, string> = {}): Record<string, string> {
   return { Authorization: `Bearer ${apiKey}`, 'User-Agent': 'OpenTV/1.0', ...extra };
-}
-
-export function imagineArtBaseUrl(baseUrl?: string): string {
-  return (baseUrl || DEFAULT_IMAGINEART_BASE_URL).replace(/\/$/, '');
 }
 
 function connectionKey(baseUrl: string | undefined, apiKey: string | undefined): string {
@@ -274,7 +271,6 @@ export async function prepareImagineArtInput(
     let catalogError: unknown;
     await listImagineArtModels({
       apiKey: opts.apiKey, baseUrl: opts.baseUrl, signal: opts.signal, fetcher: opts.fetcher,
-      signal: opts.signal,
       onCatalogError: (error) => { catalogError = error; },
     });
     entry = freshSpecs(key);
