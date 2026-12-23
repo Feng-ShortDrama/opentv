@@ -1857,12 +1857,12 @@ export async function createServer(
         }
 
         const rawAudios: StitchAudioInput[] = [];
-        for (const { path: rel, node, asset } of audioSources) {
-          const abs = !options.canAccessProject && path.isAbsolute(rel)
-            ? rel
-            : await store.resolveAssetAbsolutePath(projectId, rel);
-          const role = inferAudioRole(node, asset);
-          const clipIndex = node ? audioNodeIdToClipIndex.get(node.id) : undefined;
+        for (const entry of audioSources) {
+          const role = inferAudioRole(entry.node, entry.asset);
+          const clipIndex = entry.node ? audioNodeIdToClipIndex.get(entry.node.id) : undefined;
+          const abs = !options.canAccessProject && path.isAbsolute(entry.path)
+            ? entry.path
+            : await store.resolveAssetAbsolutePath(projectId, entry.path);
           rawAudios.push({
             path: abs, role,
             ...(clipIndex !== undefined ? { clipIndex } : {}),
