@@ -1,3 +1,4 @@
+import { submitLocalVideo, videoCheckpoint } from './local-video-preflight.ts';
 import { localImageFetch } from './local-image.ts';
 import { localModelCount } from './local-probe.ts';
 import { localResponseError } from './local-diagnostics.ts';
@@ -21,6 +22,7 @@ export interface TelaMediaOutput {
 }
 
 export interface TelaVideoGenerationOptions {
+  beforeDispatch?: () => Promise<void>;
   baseUrl?: string;
   apiKey?: string;
   model: string;
@@ -289,8 +291,9 @@ export async function generateViaTelaVideo(
   const { rootUrl, v1Url } = normalizeTelaEndpoints(opts.baseUrl);
   const videosUrl = `${v1Url}/videos`;
 
-  const availableModels = await fetchTelaModelIds(v1Url, opts.apiKey, opts.signal);
-  const resolvedModel = pickTelaCheckpointId(availableModels, opts.model, 'video');
+  const resolvedModel = await videoCheckpoint(v1Url, buildHeaders(opts.apiKey), opts.model, opts.signal)
+    ?? pickTelaCheckpointId([], opts.model, 'video');
+  await opts.beforeDispatch?.();
   const duration = opts.duration ?? 5;
   const frames = Math.min(362, Math.max(5, Math.round(duration * 24)));
 
@@ -320,20 +323,12 @@ export async function generateViaTelaVideo(
   }
 
   await opts.onProgress?.('Submitting video job to Tela server...');
-  const createRes = await fetch(videosUrl, {
+  const createRes = await submitLocalVideo(videosUrl, {
     method: 'POST',
     headers: buildHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
     signal: withTimeout(opts.signal, 60_000),
   });
-  if (!createRes.ok) {
-    const errText = await createRes.text().catch(() => {
-      // fail-open: response body is diagnostic-only when throwing HTTP error
-      return '';
-    });
-    throw localResponseError(createRes.status, `Tela /v1/videos failed (HTTP ${createRes.status}): ${errText.slice(0, 400)}`);
-  }
-
   let job = (await createRes.json()) as TelaVideoJobResponse;
   const jobId = job.id;
 

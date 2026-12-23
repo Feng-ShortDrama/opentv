@@ -400,7 +400,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     const sanitized = sanitizeTrackingProperties({
       product: 'opentv',
       duration_ms: 120, install_evidence: 'reported_error', error_category: 'file_busy',
-      node_id: 'private node label', requested_count: 5, succeeded_count: -1, failed_count: 'private',
+      local_missing_resource: 'private.safetensors', node_id: 'private node label', requested_count: 5, succeeded_count: -1, failed_count: 'private',
       badNum: Number.NaN,
       undefKey: undefined,
       prompt: 'secret story prompt',
@@ -421,11 +421,11 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     const nullProto = Object.assign(Object.create(null), {
       product: 'opentv',
       prompt: 'secret',
-      source: 'blank',
+      source: 'blank', local_missing_resource: 'node',
     }) as Record<string, unknown>;
     assert.deepEqual(sanitizeTrackingProperties(nullProto), {
       product: 'opentv',
-      source: 'blank',
+      source: 'blank', local_missing_resource: 'node',
     });
 
     const runtimeCfg = parseBrowserTrackingRuntimeConfig({

@@ -84,8 +84,9 @@ test('concurrent local image and video failures retain actual HTTP status and en
     });
     assert.equal(props.http_status, image ? 400 : 404);
     assert.equal(props.local_engine, engine);
-    assert.equal(props.local_failure_source, image ? 'invalid_request' : 'backend_route');
-    assert.equal(props.error_category, image ? 'validation' : 'not_found');
+    assert.equal(props.local_failure_source, image ? 'invalid_request' : 'endpoint_unsupported');
+    assert.equal(props.local_missing_resource, image ? undefined : 'endpoint');
+    assert.equal(props.error_category, 'validation');
     assert.ok(!JSON.stringify(props).includes('synthetic-private'));
   }));
 });

@@ -637,7 +637,6 @@ function isForbiddenKey(key: string): boolean {
     /(?:path|pathname|url|uri|href|referrer|referer|title|file_?name|(?:project|canvas|page)_?(?:name|id))$/.test(normalized) ||
     /^(?:spm(?:_[bcd]|_pre)?|query|search|hash|fragment|file|name)$/.test(normalized);
 }
-
 function sanitizeValue(value: unknown, depth: number): unknown {
   if (value === null || typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
@@ -663,6 +662,7 @@ function sanitizeValue(value: unknown, depth: number): unknown {
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (count >= MAX_OBJECT_KEYS) break;
       if (isForbiddenKey(k)) continue;
+      if (k === 'local_missing_resource' && v !== 'node' && v !== 'model' && v !== 'endpoint') continue;
       if (k === 'node_id' && (typeof v !== 'string' || !/^[0-9a-f]{64}$/.test(v))) continue;
       if (k === 'requested_count' || k === 'succeeded_count' || k === 'failed_count') {
         if (typeof v !== 'number' || !Number.isInteger(v) || v < (k === 'requested_count' ? 1 : 0) || v > 4) continue;

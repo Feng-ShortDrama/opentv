@@ -1,5 +1,6 @@
 import { byok } from '../i18n/byok.ts';
 import { failureGuide, localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
+import videoErrors from '../../../shared/local-video-errors.json' with { type: 'json' };
 import { localImageMessage } from '../i18n/local-image.ts';
 import { extractRequiredCredits, localH3WeightMessage, requiredCreditsLabel } from '../../../shared/media-limit.ts';
 import { scultaSetup } from '../i18n/sculta-setup.ts';
@@ -219,6 +220,7 @@ export function formatUserError(
   if (issue) return scultaSetup[locale][issue];
   const weights = localImageMessage(raw, locale) ?? localH3WeightMessage(raw, isZh);
   if (weights) return weights;
+  if (/comfyui|freevideo|sglang|tela\b|local\s+server/i.test(raw) && /\b(?:HTTP\s*)?4\d\d\b/i.test(raw)) return videoErrors.response[locale];
   const context = opts?.context ?? 'general';
 
   // A successful generation can still fail while retrieving the finished MP4.
