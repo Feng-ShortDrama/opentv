@@ -168,7 +168,9 @@ test('a workflow keeps the replacement frame queued while it waits for a video s
   let queued;
   shot.providers.generateVideo = async input => {
     await input.onQueueState?.({ status: 'queued', reason: 'slot_wait' });
-    queued = (await shot.read()).data.status;
+    const { data } = await shot.read();
+    queued = data.status;
+    assert.equal(data.videoOrderCheck, undefined);
     await input.onQueueState?.({ status: 'running', reason: 'accepted' });
     return generate(input);
   };
@@ -290,11 +292,7 @@ for (const stop of ['cancel', 'sibling failure']) for (const route of ['recover'
       };
       await assert.rejects(shot.executor.runWorkflow(...shot.ids, { all: true, jobId: 'workflow' }), /cancelled/i);
     } else {
-      await shot.store.addNode(...shot.ids, { id: 'sibling', type: 'image', data: { prompt: 'Draw' } });
-      const canvas = await shot.store.getCanvas(...shot.ids);
-      await shot.store.updateCanvas(...shot.ids, { nodes: canvas.nodes.reverse() });
-      shot.providers.generateImage = async () => { throw new Error('Sibling failed'); };
-      await assert.rejects(shot.executor.runWorkflow(...shot.ids, { all: true, concurrency: 1 }), /Sibling failed/);
+      await failBeforeShot(shot);
     }
     const { data } = await shot.read();
     assert.notEqual(data.lastJobId, shot.order.jobId);
@@ -321,3 +319,60 @@ test('a key-only receipt cannot resolve a remote template from another project',
   await shot.recover();
   assert.equal((await shot.read()).data.rejectedImage, undefined);
 });
+
+async function failBeforeShot(shot: Awaited<ReturnType<typeof pendingShot>>) {
+  await shot.store.addNode(...shot.ids, { id: 'sibling', type: 'image', data: { prompt: 'Draw' } });
+  const canvas = await shot.store.getCanvas(...shot.ids);
+  await shot.store.updateCanvas(...shot.ids, { nodes: canvas.nodes.reverse() });
+  shot.providers.generateImage = async () => { throw new Error('Sibling failed'); };
+  await assert.rejects(shot.executor.runWorkflow(...shot.ids, { all: true, concurrency: 1 }), /Sibling failed/);
+}
+
+for (const stop of ['sibling failure', 'preflight cancellation']) {
+  test('duration change before ' + stop + ' preserves the original frame for manual recovery', async t => {
+    const shot = await pendingShot(t);
+    await shot.store.updateNode(...shot.ids, 'shot', { data: { durationSec: 10 } });
+    if (stop === 'sibling failure') {
+      await failBeforeShot(shot);
+    } else {
+      shot.providers.validateMediaBindings = async (_nodes, _signal, _contexts, workflowPreflight) => {
+        if (!workflowPreflight) assert.ok(shot.executor.cancelJob('workflow'));
+      };
+      await assert.rejects(shot.executor.runWorkflow(...shot.ids, { all: true, jobId: 'workflow' }), /cancelled/i);
+      shot.providers.validateMediaBindings = undefined;
+    }
+    assert.equal((await shot.read()).data.status, 'idle');
+    shot.restart();
+    shot.reject();
+    await shot.recover();
+    assert.deepEqual((await shot.read()).data.rejectedImage, shot.order.imageInputs);
+    await assert.rejects(shot.single, { code: 'input_image_rejected' });
+    assert.equal(shot.requests(), 1);
+  });
+}
+
+for (const failure of ['generic', 'legacy', 'image']) for (const route of ['recover', 'workflow'] as const) {
+  test(route + ' ignores superseded ' + failure + ' failure during polling', async t => {
+    const shot = await pendingShot(t);
+    const order = failure === 'legacy' ? { ...shot.order, imageInputs: undefined } : shot.order;
+    if (failure === 'legacy') await shot.store.addProjectCost(shot.ids[0], 0, order);
+    const before = await shot.read();
+    shot.providers.recoverVideo = async (_order, update) => {
+      await shot.store.addProjectCost(shot.ids[0], 0, { ...order, supersededBy: 'replacement' });
+      await update('failed', 0, undefined, failure === 'generic' ? 'Failed' : 'input_image_rejected');
+      return undefined;
+    };
+    if (route === 'recover') {
+      await shot.recover();
+      assert.deepEqual(await shot.read(), before);
+    } else {
+      await assert.rejects(shot.workflow, failure === 'generic' ? /Cloud task/ : { code: 'input_image_rejected' });
+      const { data } = await shot.read();
+      assert.equal(data.status, 'idle');
+      assert.equal(data.errorCode, undefined);
+      assert.equal(data.errorMessage, undefined);
+      assert.equal(data.rejectedImage, undefined);
+    }
+    assert.equal(shot.requests(), 1);
+  });
+}

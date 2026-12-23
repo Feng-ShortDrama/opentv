@@ -2278,7 +2278,8 @@ export class WorkflowExecutor {
     this.abortControllers.set(jobId, controller);
     this.activeNodeJobs.set(nodeExecKey, jobId);
     let costUsd: number | undefined;
-    let recovering = accepted && { order: accepted, orders: project.videoOrders };
+    const checking = preRegisteredOwned && !replace ? outstanding : accepted;
+    let recovering = checking && { order: checking, orders: project.videoOrders };
     let videoOrder: VideoOrder | undefined;
     let supersededOrder: VideoOrder | undefined; // Marked once the new order is accepted, with or without a receipt.
     const markSuperseded = async () => { if (supersededOrder) await this.recordVideoOrder(project.id, { ...supersededOrder, supersededBy: jobId }); supersededOrder = undefined; };
@@ -2383,9 +2384,9 @@ export class WorkflowExecutor {
           const result = await this.restoreVideoOrder(latest, order, revision, options.canAccessProject,
             controller.signal, preRegisteredOwned ? { jobId, continueAfterFailure } : undefined);
           if (result.status === 'failed') job = { ...job, videoTask: { taskId, workspaceId, status: 'failed', actualCostUsd: order.actualCostUsd } };
+          if (!continueAfterFailure && 'detached' in result && result.detached) started = false;
           if ('code' in result && result.code === inputImageCode) {
             if (!continueAfterFailure) {
-              if (result.detached) started = false;
               throw new OpenDesignMediaError('video', 200, inputImageMessage, undefined, undefined, 'poll');
             }
             rejectedImage = order.imageInputs;
@@ -2434,15 +2435,14 @@ export class WorkflowExecutor {
         claimed = true;
       }
       const initialVisualStatus: NodeStatus = deferVideoRunning ? 'queued' : 'running';
-      if (!preRegisteredOwned || initialVisualStatus !== currentNodeVisualStatus || options.frameReview || effectiveNode.data.adaptFrameReview) {
+      if (!preRegisteredOwned || targetNode.data.videoOrderCheck || initialVisualStatus !== currentNodeVisualStatus ||
+          options.frameReview || effectiveNode.data.adaptFrameReview) {
         canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, initialVisualStatus, {
           lastJobId: jobId, videoOrderCheck: undefined,
           errorMessage: undefined,
           ...(options.frameReview || effectiveNode.data.adaptFrameReview
             ? { adaptFrameReview: options.frameReview } : {}),
-          stale: false,
-          staleReason: undefined,
-          staleSince: undefined,
+          stale: false, staleReason: undefined, staleSince: undefined,
         }, undefined, revision, runId);
         currentNodeVisualStatus = initialVisualStatus;
       }
@@ -4200,13 +4200,13 @@ export class WorkflowExecutor {
           };
           childController.signal.addEventListener('abort', entry.onPreCancel, { once: true });
           preRegistered.set(node.id, entry);
-          const order = recovering(node);
+          const order = node.type === 'video' ? outstandingVideoOrder(project, initialCanvas.id, node.id) : undefined;
           queuePatch.set(node.id, {
             status: 'queued',
             extra: {
               lastJobId: childJobId,
               videoOrderCheck: order ? { orderId: order.id, jobId: childJobId } : undefined,
-              batchWarning: order ? node.data.batchWarning : undefined,
+              batchWarning: recovering(node) ? node.data.batchWarning : undefined,
               errorMessage: undefined,
               errorCode: undefined,
               stale: false, staleReason: undefined, staleSince: undefined,

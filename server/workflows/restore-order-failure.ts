@@ -23,20 +23,17 @@ export async function restoreOrderFailure(store: ProjectStore, original: Project
     ...(code && { errorCode: code, ...(imageInputs && { rejectedImage: imageInputs }) }),
     errorMessage: code ? inputImageMessage : message,
   });
-  if (!code || !imageInputs) {
-    const canvas = await write(projectId, canvasId, nodeId, 'error', patch, node => videoOrderOwner(order, node.data), revision);
-    return { status, canvas, code };
-  }
   for (let attempt = 0; ; attempt++) {
     const project = await store.getProject(projectId);
     if (!project.canvases.some(c => c.id === canvasId)) return { status, code, detached: true };
     const canvas = await store.getCanvas(projectId, canvasId);
     const node = canvas.nodes.find(n => n.id === nodeId);
     const current = project.videoOrders?.find(item => item.id === order.id);
-    if (!current || current.supersededBy || node?.type !== 'video' || node.data.lastJobId !== (workflow?.jobId ?? videoOrderOwner(order, node.data))) {
+    if (node?.type !== 'video' || node.data.lastJobId !== (workflow?.jobId ?? videoOrderOwner(order, node.data))) {
       return { status, canvas, code, detached: true };
     }
-    const detached = !await matchesOrderImages(store, project, canvas, node, order, canAccessProject);
+    const detached = !current || !!current.supersededBy ||
+      (!!code && !!imageInputs && !await matchesOrderImages(store, project, canvas, node, order, canAccessProject));
     if (detached && (!workflow || workflow.continueAfterFailure || node.data.status !== 'queued')) {
       return { status, canvas, code, detached: true };
     }
