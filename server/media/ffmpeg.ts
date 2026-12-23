@@ -748,7 +748,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
           const type = transitions[i];
           const duration = cuts[i];
           if (duration) {
-            const effect = type === 'fade' ? 'fadeblack' : type;
+            const effect = type === 'fade' ? 'fadeblack' : type === 'dissolve' ? 'fade' : type;
             filterSteps.push(`[still${i - 1}]tpad=stop_mode=clone:stop=${Math.ceil(duration * fps)}[hold${i}]`);
             filterSteps.push(`[hold${i}]${video}xfade=transition=${effect}:duration=${duration.toFixed(6)}:offset=0[v${i}]`);
             video = `[v${i}]`;

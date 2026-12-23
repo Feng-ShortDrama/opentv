@@ -94,6 +94,26 @@ test('clip audio and transitions stay aligned with the picture',
       assert.ok(peak(cut - 0.002, cut) < beforeFade * 0.4, 'fade must finish at the converted frame boundary');
     });
 
+    await t.test('dissolve blends both pictures uniformly at the midpoint', async () => {
+      const clip = { path: full, muted: true };
+      const { outputPath } = await render('dissolve', {
+        clips: [
+          { ...clip, brightness: -1 },
+          { ...clip, brightness: 1, transitionIn: 'dissolve', transitionDurationSec: 0.5 },
+        ],
+      });
+      // The black and white clips should yield solid gray, not a mix of black and white pixels.
+      const { stdout: pixels } = await exec(ffmpeg!, [
+        '-v', 'error', '-ss', '3.25', '-i', outputPath, '-frames:v', '1',
+        '-pix_fmt', 'gray', '-f', 'rawvideo', '-',
+      ], { encoding: 'buffer' });
+      assert.equal(pixels.length, width * height);
+      const mean = pixels.reduce((sum, value) => sum + value, 0) / pixels.length;
+      const variance = pixels.reduce((sum, value) => sum + (value - mean) ** 2, 0) / pixels.length;
+      assert.ok(Math.abs(mean - 127.5) < 8, `expected mid-gray, got mean ${mean}`);
+      assert.ok(variance < 16, `expected a uniform blend, got variance ${variance}`);
+    });
+
     await t.test('a fast short clip skips both adjacent transitions but preserves a later wipe', async () => {
       const clip = { path: full, muted: true, trimEndSec: 1, brightness: -1 };
       const { frames, outputPath } = await render('short-cuts', {
