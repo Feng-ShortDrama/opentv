@@ -5,6 +5,7 @@ import { extractRequiredCredits, localH3WeightMessage, requiredCreditsLabel } fr
 import { scultaSetup } from '../i18n/sculta-setup.ts';
 import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
+import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
 import { contentPolicyCategory, isInputImageRejection } from '../../../shared/content-policy.ts';
 import { inputImageNotice, outputPolicyNotice } from '../i18n/content-policy.ts';
 import type { Locale } from '../i18n/locale.ts';
@@ -214,6 +215,8 @@ export function formatUserError(
 ): string {
   const isZh = locale === 'zh-CN';
   const raw = localizeWorkflowSummary(extractRawMessage(input), locale);
+  const singleImage = referenceLinkCopy.video_ref_single_image;
+  if (Object.values(singleImage).includes(raw)) return singleImage[locale];
   if (opts?.errorCode === 'input_image_rejected' || isInputImageRejection(raw)) return inputImageNotice[locale];
   const issue = scultaSetupIssue(raw);
   if (issue) return scultaSetup[locale][issue];

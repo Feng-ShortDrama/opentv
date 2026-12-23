@@ -1,7 +1,7 @@
 import { videoUpscaleProtocol } from '../../shared/video-upscale.ts';
 import { runwayModel, runwayVideoModel, runwayProviderId, runwayUrl, usesRunway, type UpscaleReview } from '../../shared/runway.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
-import { validateVideoRequest, type VideoGenerationRequest } from './video-request.ts';
+import { assertVideoReferenceCount, validateVideoRequest, type VideoGenerationRequest } from './video-request.ts';
 export type { VideoGenerationRequest } from './video-request.ts';
 import type { NodeModelValidationContext, WorkflowVideoInput } from '../workflows/execution-provider.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
@@ -2930,9 +2930,7 @@ export class ProviderService {
       throw new NodeValidationError('Ref2VA requires a reference image.', 'video_ref_missing_image');
     }
     const singleInput = provider.kind === 'fal' || provider.kind === 'wavespeed' || engine === 'sglang';
-    if (referenceOnly && (singleInput || engine === 'comfyui' || engine === 'freevideo') && (req.referenceImages?.length ?? 0) > 1) {
-      throw new Error('当前视频通道仅支持一张参考图，请移除多余图片或切换到支持多参考图的通道。');
-    }
+    assertVideoReferenceCount(provider, videoMode, req.referenceImages?.length ?? 0);
     const image = referenceOnly && singleInput ? req.referenceImages?.[0] ?? (engine ? req.image : undefined) : req.image;
     if (singleInput) currentGeneration()?.frames(!!image, engine === 'sglang' && !!req.lastImage);
     if (compatibleVideo && provider.baseUrl) {
@@ -3438,9 +3436,11 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         const checkVideoSpecs = modeLower !== 'upscale' && (data.durationSec !== undefined || data.resolution);
         const inputs = context.videoInputs;
         const mixed = context.referenceReview || hasReferenceMedia(inputs?.references);
-        if (type === 'video' && (mixed || (rawModel && checkVideoSpecs) || (checkCompatible &&
+        const multipleRefs = context.mode === 'reference-to-video' && inputs && inputs.referenceImages.length > 1;
+        if (type === 'video' && (multipleRefs || mixed || (rawModel && checkVideoSpecs) || (checkCompatible &&
             (rawModel || data.providerId || inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
           const { model, provider } = await resolveBinding().catch(error => videoBindingError(error, data, compatibleProviders));
+          if (multipleRefs) assertVideoReferenceCount(provider, context.mode, inputs.referenceImages.length);
           if (mixed || referenceProtocol(model.compatible?.protocol)) {
             const { preflightReferences } = await import('./reference-inputs.ts');
             await preflightReferences(model, provider, data, context, workflowPreflight, signal);
