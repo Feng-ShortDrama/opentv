@@ -318,9 +318,17 @@ test('chained video replacements retire every ancestor and close the original gu
   assert.deepEqual(project.videoOrders?.map(o => o.supersededBy), [job.id, job.id, undefined]);
   assert.equal(await receipt.pendingJob(), undefined);
   await assert.rejects(receipt.check(), /already completed/);
+  const save = store.saveAssetBuffer.bind(store);
+  t.mock.method(store, 'saveAssetBuffer', async (...input: Parameters<typeof save>) => {
+    const file = await save(...input);
+    const history = node.data.takeHistory!;
+    await store.updateNode(...args, { data: { takeHistory: [...history, { ...history[0], id: 'concurrent' }] } });
+    return file;
+  }, { times: 1 });
   await executor.recoverVideoOrder(projectId, original.id);
   const data = (await store.getCanvas(projectId, canvasId)).nodes[0].data;
   assert.equal(data.outputAssets?.[0].relativePath, node.data.outputAssets?.[0].relativePath);
+  assert.deepEqual(data.takeHistory?.slice(-2).map(take => take.id), ['concurrent', original.take.id]);
   assert.equal(data.durationSec, 10);
   assert.equal(data.takeHistory?.[data.activeTakeIndex!].id, project.videoOrders![2].take.id);
   assert.equal(state.requests.length, 3);

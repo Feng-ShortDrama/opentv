@@ -4,7 +4,7 @@ import { NodeValidationError } from '../../shared/node-validation.ts';
 import { expiredVideoSubmission } from '../../shared/video-order-inputs.ts';
 import { MediaNodeBusyError, VideoPendingError } from '../providers/errors.ts';
 import type { ProviderGatewayLike } from './executor.ts';
-import type { AssetRef, CanvasDocument, NodeTake, VideoOrder, WorkflowJob } from '../../shared/types.ts';
+import type { AssetRef, CanvasDocument, CanvasNodeData, NodeTake, VideoOrder, WorkflowJob } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
@@ -81,6 +81,21 @@ export async function saveVideoOutputs(
     });
   }
   return { outputAssets: savedRefs, outputMetadataSource: measured ? 'file' as const : undefined };
+}
+
+export function restoredVideoPatch(data: CanvasNodeData, order: VideoOrder,
+  outputAssets: NodeTake['outputAssets'], outputMetadataSource: NodeTake['outputMetadataSource']): Partial<CanvasNodeData> {
+  const history = data.takeHistory ?? [];
+  const index = history.findIndex(take => take.id === order.take.id);
+  const takeHistory = index < 0 ? [...history, { ...order.take, outputMetadataSource, outputAssets }] : history;
+  if (order.supersededBy) return { takeHistory, errorCode: data.errorCode, batchWarning: data.batchWarning };
+  const { durationSec, resolution } = order.take;
+  return {
+    ...(!order.compatible?.protocol.endsWith('-upscale') && durationSec !== undefined ? { durationSec } : {}),
+    ...(resolution !== undefined ? { resolution } : {}),
+    outputAssets, takeHistory, activeTakeIndex: index < 0 ? history.length : index, lastCostUsd: order.take.costUsd,
+    videoOrderCheck: undefined, errorMessage: undefined, stale: false, staleReason: undefined, staleSince: undefined,
+  };
 }
 
 // An ownership change can make setNodeStatus skip its write without throwing.
