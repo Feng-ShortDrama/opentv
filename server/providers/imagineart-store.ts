@@ -1,4 +1,5 @@
-import type { ModelDescriptor, ModelModality, ProviderConfig, ProviderKind, VideoOrder } from '../../shared/types.ts';
+import type { CanvasNode, ModelDescriptor, ModelModality, ProviderConfig, ProviderKind, VideoOrder } from '../../shared/types.ts';
+import type { NodeModelValidationContext } from '../workflows/execution-provider.ts';
 import { buildProviderConnectionFailure, classifyProviderConnectionError } from '../../shared/provider-errors.ts';
 import { checkSavedKey } from './desktop-secrets.ts';
 import { MissingProviderCredentialsError, ModelUnavailableError, VideoRecoveryAccessError } from './errors.ts';
@@ -280,5 +281,40 @@ export function checkImagineArtLocalMedia(
       modelId || 'imagineart',
       `${label}: ImagineArt needs public https:// URLs for input media, so local canvas files cannot be used yet. Remove the local input or choose another provider.`,
     );
+  }
+}
+
+// Workflow preflight for one node: reject ImagineArt text/audio nodes and
+// local input media before any earlier paid node in the workflow runs.
+export function checkImagineArtWorkflowNode(
+  providers: ProviderConfig[],
+  node: Pick<CanvasNode, 'id' | 'type' | 'data'>,
+  context: NodeModelValidationContext,
+  modality: ModelModality,
+) {
+  const { id, type, data } = node;
+  const rawModel = data.model?.trim() || '';
+  const boundProvider = providers.find((provider) => provider.id === data.providerId);
+  checkImagineArtPreflight(rawModel, boundProvider?.kind === 'imagineart' ? 'imagineart' : data.providerId, modality);
+  if ((type === 'image' || type === 'video') &&
+    (boundProvider?.kind === 'imagineart' || rawModel.startsWith('imagineart:'))) {
+    checkImagineArtLocalMedia(rawModel, data.label || id, [
+      ...(context.imagePaths ?? []),
+      ...(context.consistencyImagePaths ?? []),
+      context.resolvedMask?.path,
+      context.videoInputs?.image,
+      context.videoInputs?.lastImage,
+      ...(context.videoInputs?.referenceImages ?? []),
+      context.videoInputs?.video,
+      ...(context.videoInputs?.references?.videos ?? []),
+      ...(context.videoInputs?.references?.audio ?? []),
+      ...(context.videoInputs?.references?.links.map((link) => link.url) ?? []),
+      // Without a validation context, attached assets are the only
+      // signal; with one, its paths are what generation will use.
+      ...(!context.imagePaths && !context.videoInputs ? (data.inputAssets ?? [])
+        .filter((asset) => asset.kind === 'image' || asset.kind === 'video' || asset.kind === 'audio')
+        .map((asset) => asset.url && /^https:\/\//i.test(asset.url) ? asset.url : asset.relativePath) : []),
+      ...(data.referenceLinks ?? []).map((link) => link.url),
+    ]);
   }
 }

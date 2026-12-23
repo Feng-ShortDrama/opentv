@@ -587,9 +587,7 @@ export function ModelProvidersSection() {
                           ['local-video', 'Local Video (MiniMax H3 / h3.c / ComfyUI)', 'minimax'],
                           ['atlascloud', 'AtlasCloud'], ['fal', 'fal.ai'],
                           ['wavespeed', 'WaveSpeedAI'], ['imagineart', 'ImagineArt'],
-                        ].map(([value, label, icon]) => ({
-                          value, label, icon: <ProviderAvatar providerId={icon ?? value} size="xs" />,
-                        }))}
+                        ].map(([value, label, icon]) => ({ value, label, icon: <ProviderAvatar providerId={icon ?? value} size="xs" /> }))}
                       />
                     </div>
                     <label className="otv-sc-field">

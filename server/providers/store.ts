@@ -142,7 +142,7 @@ import {
 } from './opendesign.ts';
 import { DEFAULT_WAVESPEED_BASE_URL, generateWaveSpeedMedia, listWaveSpeedModels } from './wavespeed.ts';
 import { listImagineArtModels } from './imagineart.ts';
-import { checkImagineArtLocalMedia, checkImagineArtPreflight, generateImagineArtImage, generateImagineArtVideo, imagineArtDefaultProvider, recoverImagineArtVideo, resolveImagineArtModel, testImagineArtConnection, validateImagineArtImage, validateImagineArtVideo } from './imagineart-store.ts';
+import { checkImagineArtPreflight, checkImagineArtWorkflowNode, generateImagineArtImage, generateImagineArtVideo, imagineArtDefaultProvider, recoverImagineArtVideo, resolveImagineArtModel, testImagineArtConnection, validateImagineArtImage, validateImagineArtVideo } from './imagineart-store.ts';
 
 export interface CustomAgentConfig {
   id: string;
@@ -2717,8 +2717,6 @@ export class ProviderService {
     // ImagineArt inputs are checked against the model catalog before the
     // dispatch hook, so an unsupported request never consumes a receipt.
     if (provider.kind === 'imagineart') await validateImagineArtImage(provider, model, req);
-    // OpenDesign validates the catalog and uploads references before submitting a task.
-    // Local video runs the hook itself once its inputs are validated.
     if (provider.kind !== 'opendesign-account' && provider.kind !== 'openai-compatible' && provider.kind !== 'local-video') await req.beforeDispatch?.();
 
     if (req.referenceImages?.length && provider.kind !== 'openai-compatible') {
@@ -3370,31 +3368,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         const context: ResolveModelContext = contexts?.get(id) ?? { mode: data.mode, audioTrackKind: data.audioTrackKind };
         const audioMode = type === 'audio' && canonicalizeAudioRequest(context.mode, context.audioTrackKind);
         const rawModel = data.model?.trim() || '';
-        // Reject ImagineArt text/audio nodes during preflight, before any
-        // earlier paid node in the workflow runs.
-        const boundProvider = providers.find((p) => p.id === data.providerId);
-        checkImagineArtPreflight(rawModel, boundProvider?.kind === 'imagineart' ? 'imagineart' : data.providerId, modality);
-        if ((type === 'image' || type === 'video') &&
-          (boundProvider?.kind === 'imagineart' || rawModel.startsWith('imagineart:'))) {
-          checkImagineArtLocalMedia(rawModel, data.label || id, [
-            ...(context.imagePaths ?? []),
-            ...(context.consistencyImagePaths ?? []),
-            context.resolvedMask?.path,
-            context.videoInputs?.image,
-            context.videoInputs?.lastImage,
-            ...(context.videoInputs?.referenceImages ?? []),
-            context.videoInputs?.video,
-            ...(context.videoInputs?.references?.videos ?? []),
-            ...(context.videoInputs?.references?.audio ?? []),
-            ...(context.videoInputs?.references?.links.map((link) => link.url) ?? []),
-            // Without a validation context, attached assets are the only
-            // signal; with one, its paths are what generation will use.
-            ...(!context.imagePaths && !context.videoInputs ? (data.inputAssets ?? [])
-              .filter((asset) => asset.kind === 'image' || asset.kind === 'video' || asset.kind === 'audio')
-              .map((asset) => asset.url && /^https:\/\//i.test(asset.url) ? asset.url : asset.relativePath) : []),
-            ...(data.referenceLinks ?? []).map((link) => link.url),
-          ]);
-        }
+        checkImagineArtWorkflowNode(providers, { id, type, data }, context, modality);
         if (type === 'audio' && audioMode === 'text-to-speech') {
           const { model } = await service.resolveModel(rawModel || undefined, type, data.providerId, signal, context);
           const state = speechVoiceState(model, data);
