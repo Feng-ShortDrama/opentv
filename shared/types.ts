@@ -10,8 +10,7 @@ import type {
   AgentFileOperation,
   AgentFollowUpMode,
   AgentMessagePhase, AgentModelOption, AgentPermissionMode, AgentSessionState,
-  AgentToolEvent, AgentTurnActivity, AgentTurnFeedback,
-  AgentUsage,
+  AgentToolEvent, AgentTurnActivity, AgentTurnFeedback, AgentUsage,
 } from './agent-types.ts';
 import type { LinkBilling } from './link-billing.ts';
 import type { NodeStylePresets } from './node-presets.ts';
@@ -176,6 +175,7 @@ export interface ScriptShot {
   durationSec: number;
   imageNodeId?: string;
   videoNodeId?: string;
+  visualBindingDetached?: true;
   audioNodeId?: string;
 }
 
