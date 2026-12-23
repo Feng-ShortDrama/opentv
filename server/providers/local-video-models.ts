@@ -1,5 +1,6 @@
 import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
+import { unavailableLocalImage } from './local-image.ts';
 import type { LocalVideoEngine } from './local-video.ts';
 
 const h3Models = [
@@ -22,12 +23,14 @@ export function providerH3Model(provider: ProviderConfig, raw: string) {
 
 // A short alias may already belong to an explicitly configured compatible server.
 // Never move a saved binding to another endpoint when its provider disappears.
-export function routedH3Model(providers: ProviderConfig[], raw: string, providerId?: string) {
+export function routedH3Model(providers: ProviderConfig[], raw: string, providerId?: string, modality?: string) {
   const model = localH3Model(raw);
   if (!model) return;
   const bound = providers.find(p => p.id === providerId);
   const staleHint = providerId === 'atlascloud' || providerId === 'opendesign-account';
   if (providerId && !staleHint && !bound?.enabled) {
+    if (modality === 'image' && model.modality === 'image' && (providerId === 'local-minimax-h3' ||
+      (bound?.kind === 'local-video' && providerH3Model(bound, raw)?.id === model.id))) unavailableLocalImage(providerId);
     throw new MissingProviderCredentialsError('Bound provider is unavailable or disabled. No fallback is authorized.');
   }
   if (bound && !staleHint && bound.kind !== 'local-video') {
@@ -38,9 +41,10 @@ export function routedH3Model(providers: ProviderConfig[], raw: string, provider
     const alias = raw.toLowerCase();
     // A compatible /models catalog can also own a short alias. Do not probe
     // unrelated services or send the prompt until the user selects a route.
-    const dynamic = providers.some(p => p.enabled && p.kind === 'openai-compatible');
-    if (dynamic || providers.some(p => p.customModels?.some(m =>
-      m.id.toLowerCase() === alias || m.aliases?.some(a => a.toLowerCase() === alias)))) {
+    const dynamic = (model.modality === 'image' || modality === 'text') && providers.some(p =>
+      p.enabled && p.kind === 'openai-compatible' && Boolean(p.baseUrl?.trim()));
+    if (dynamic || providers.some(p => p.enabled && p.kind !== 'local-video' && p.customModels?.some(m =>
+      m.id.toLowerCase() === alias || m.aliases?.some(a => a.toLowerCase() === alias))) || providers.some(p => p.enabled && p.kind === 'local-video' && p.customModels?.some(m => (m.id !== raw && (m.id.toLowerCase() === alias || m.aliases?.some(a => a.toLowerCase() === alias)))))) {
       throw new MissingProviderCredentialsError('Ambiguous local alias. Select a provider before generating.');
     }
   }

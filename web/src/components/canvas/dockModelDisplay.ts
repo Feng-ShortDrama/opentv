@@ -21,7 +21,7 @@ export function matchesDockSearch(m: ModelDescriptor, q: string): boolean {
     m.displayName.toLowerCase().includes(q) ||
     m.id.toLowerCase().includes(q) ||
     (m.description ?? '').toLowerCase().includes(q) ||
-    (m.providerKind === 'local-video' && hasDockAlias(m, q))
+    (m.providerKind === 'local-video' && Boolean(m.aliases?.some(alias => alias.toLowerCase().includes(q))))
   );
 }
 

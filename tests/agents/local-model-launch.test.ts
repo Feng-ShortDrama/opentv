@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { agentInvocation, clearAgentDiscoveryCache, discoverLocalAgents, inspectLocalAgent, waitForAgentDiscoveryIdle } from '../../server/agents/discovery.ts';
 import { sanitizeUserErrorMessage } from '../../shared/media-limit.ts';
-import { AgentRuntime } from '../../server/agents/runtime.ts';
+import { AgentRuntime, setDshIdleTimeoutForTests } from '../../server/agents/runtime.ts';
 import { ProjectStore } from '../../server/projects/store.ts';
 import { getProviderService, ProviderService } from '../../server/providers/store.ts';
 
@@ -203,11 +203,19 @@ else if (mode === 'tool') emit({type:'tool_result', callId:'x', status:'complete
 else if (mode === 'failedTool') emit({type:'tool_result', status:'error', result:'PRIVATE'});
 else if (mode === 'done') emit({type:'final',reason:{kind:'completed'},text:''});
 else if (mode === 'ok') console.log('recovered');
+else if (mode === 'hang') {
+  const pids = [process.pid];
+  if (process.platform === 'win32') pids.push(require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {stdio:'ignore'}).pid);
+  process.on('SIGTERM', () => {});
+  fs.writeFileSync(__dirname + '/hang.pids', JSON.stringify(pids));
+  emit({type:'assistant.delta',delta:'draft'}); setInterval(() => {}, 1000);
+}
+else if (mode === 'preerror') { emit({type:'error',message:'PRIVATE'}); process.exit(); }
 else {
   if (mode === 'abort') {
     const pids = [process.pid];
     if (process.platform === 'win32') {
-      const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'inherit' });
+      const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit' });
       pids.push(worker.pid);
     }
     fs.writeFileSync(__dirname + '/abort.pids', JSON.stringify(pids));
@@ -258,6 +266,28 @@ test('DSH preserves incomplete answers, requires completion evidence and retries
   assert.deepEqual((await readFile(path.join(dir, 'calls'), 'utf8')).trim().split('\n').sort(), calls.sort());
 });
 
+test('DSH idle timeout exits child before rejecting', { timeout: 30_000 }, async t => {
+  const { runtime, projectId, dir } = await fixture(t, 'dsh', dshScript);
+  const { id } = await runtime.createSession(projectId, { agentId: 'dsh' });
+  setDshIdleTimeoutForTests(5);
+  t.after(() => setDshIdleTimeoutForTests(undefined));
+  let sawDraft!: () => void;
+  const draft = new Promise<void>(resolve => { sawDraft = resolve; });
+  const unsubscribe = runtime.subscribeSession(projectId, id, session => {
+    if (session.messages.some(message => message.content === 'draft')) sawDraft();
+  });
+  t.after(unsubscribe);
+  const pending = runtime.sendMessage(projectId, id, { content: 'CASE:hang' });
+  const rejection = assert.rejects(pending, { code: 'dsh_timeout' });
+  await draft;
+  await rejection;
+  const saved = await runtime.getSession(projectId, id);
+  assert.equal(saved?.messages.at(-1)?.phase, 'partial_answer');
+  assert.match(saved?.error ?? '', /incomplete/);
+  const pids: number[] = JSON.parse(await readFile(path.join(dir, 'hang.pids'), 'utf8'));
+  for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+
 test('DSH cancellation wins over errors and permits an explicit retry', { timeout: 15_000 }, async t => {
   const { runtime, projectId, dir } = await fixture(t, 'dsh', dshScript);
   const { id } = await runtime.createSession(projectId, { agentId: 'dsh' });
@@ -305,31 +335,58 @@ test('DSH preserves plain multiline answers containing example diagnostics', asy
 
 for (const [mode, code] of [
   ['empty', 'dsh_empty_output'],
+  ['blank', 'dsh_empty_output'],
+  ['done', 'dsh_empty_output'],
+  ['tool', 'dsh_empty_output'],
   ['turn.failed', 'dsh_terminal_error'],
   ['bare', 'dsh_reported_error'],
 ]) {
   test(`DSH text nodes reject ${mode} with localized regeneration guidance`, async t => {
     const run = await textNodeRunner(t);
-    const message = mode === 'empty'
+    const message = ['empty', 'blank', 'done', 'tool'].includes(mode)
       ? 'DSH returned no text. Try generating again.'
       : 'DSH failed partway through text generation. Try generating again.';
     await assert.rejects(run(mode), { code, message });
     assert.equal(sanitizeUserErrorMessage(message, false), message);
-    assert.equal(sanitizeUserErrorMessage(message, true), mode === 'empty'
+    assert.equal(sanitizeUserErrorMessage(message, true), ['empty', 'blank', 'done', 'tool'].includes(mode)
       ? 'DSH 未返回文本，请重新生成。'
       : 'DSH 文本生成中途失败，请重新生成。');
   });
 }
+
+test('DSH text nodes localize failures before any text is emitted', async t => {
+  const run = await textNodeRunner(t);
+  for (const mode of ['preerror']) {
+    await assert.rejects(run(mode), error => {
+      const agentError = error as { code?: string; message?: string };
+      assert.equal(agentError.code, 'dsh_reported_error');
+      assert.equal(agentError.message, 'DSH text generation failed. Try generating again.');
+      assert.equal(sanitizeUserErrorMessage(agentError.message ?? '', true), 'DSH 文本生成失败，请重新生成。');
+      return true;
+    });
+  }
+});
 
 async function textNodeRunner(t: TestContext) {
   const { dir } = await fixture(t, 'dsh', dshScript);
   const { generateLocalAgentText, setLocalAgentBinaryResolverForTests } = await import('../../server/providers/local-agent-text.ts');
   setLocalAgentBinaryResolverForTests(() => path.join(dir, process.platform === 'win32' ? 'dsh.cmd' : 'dsh'));
   t.after(() => setLocalAgentBinaryResolverForTests(null));
-  return (mode: string) => generateLocalAgentText({
-    agentId: 'dsh', messages: [{ role: 'user', content: 'CASE:' + mode }],
+  const run = (mode: string, signal?: AbortSignal, onDelta?: (delta: string) => void) => generateLocalAgentText({
+    agentId: 'dsh', messages: [{ role: 'user', content: 'CASE:' + mode }], signal, onDelta,
   });
+  return Object.assign(run, { dir });
 }
+
+test('DSH text node cancellation waits for the child process to exit', { timeout: 15_000 }, async t => {
+  const run = await textNodeRunner(t);
+  const controller = new AbortController();
+  const pending = run('abort', controller.signal, delta => { if (delta === 'draft') controller.abort(); });
+  const pidsPath = path.join(run.dir, 'abort.pids');
+  await assert.rejects(pending, /conversation stopped|aborted/i);
+  const pids: number[] = JSON.parse(await readFile(pidsPath, 'utf8'));
+  for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
 
 test('DSH text nodes accept plain log examples', async t => {
   const run = await textNodeRunner(t);

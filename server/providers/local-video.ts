@@ -1,13 +1,17 @@
-import { probeH3cWeights, readH3Output } from './h3-cli.ts';
+import { detectLocalVideoEngine, parseLocalVideoNotes, type LocalVideoEngine } from '../../shared/local-video-engine.ts';
+import { h3ReferenceImages, probeH3cWeights, readH3Output, resolveH3cExecutable, writeH3Input } from './h3-cli.ts';
+import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './local-image.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
 import { BRAND } from '../../shared/brand.ts';
+import { comfySystemStats, localModelCount } from './local-probe.ts';
+import { readLocalVideoDownload, readVideoItems } from './local-video-output.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
 import { bundledH3, bundledMediaEnv, computeH3cDimensions, hasBundledH3, verifyBundledH3 } from './h3-runtime.ts';
 import { receiptPath, verifiedWeights } from '../../scripts/local-h3/weights.mjs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import {
   buildH3NcnnArgs,
   computeH3NcnnDimensions,
@@ -26,7 +30,12 @@ import {
   testTelaConnection,
   validateHttpEndpointUrl,
 } from './h3-tela.ts';
-import { matchingComfyMime } from './comfy-output.ts';
+import {
+  type ComfyHistoryOutputItem,
+  extractComfyOutputs,
+  matchingComfyMime,
+  readComfyHistoryEntry,
+} from './comfy-output.ts';
 import { buildLocalVideoModels } from './local-video-models.ts';
 export { buildH3NcnnArgs, computeH3NcnnDimensions, hasH3NcnnWeights, resolveH3NcnnConfig };
 export { DEFAULT_TELA_URL, isTelaEndpointUrl, pickTelaCheckpointId, validateHttpEndpointUrl };
@@ -37,7 +46,6 @@ import type { LocalH3DoctorReport, ModelDescriptor, ProviderConfig, ProviderTest
 import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
 
 export const DEFAULT_LOCAL_H3_URL = 'http://127.0.0.1:8188';
-export type LocalVideoEngine = 'freevideo' | 'comfyui' | 'sglang' | 'tela' | 'h3c' | 'h3-ncnn';
 
 export interface LocalMediaOutput {
   buffer: Buffer;
@@ -64,6 +72,7 @@ export interface LocalVideoGenerationOptions {
 }
 
 export interface LocalImageGenerationOptions {
+  beforeDispatch?: () => Promise<void>;
   baseUrl?: string;
   apiKey?: string;
   notes?: string;
@@ -90,35 +99,14 @@ export function clearLocalH3DoctorCache(): void {
   doctorCache = null;
 }
 
-function parseNotesMap(notes?: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!notes) return out;
-  for (const part of notes.split(/[;\n]+/)) {
-    const trimmed = part.trim();
-    const eq = trimmed.indexOf('=');
-    if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim().toLowerCase();
-    const value = trimmed.slice(eq + 1).trim();
-    if (key && value) {
-      out[key] = value;
-    }
-  }
-  return out;
-}
-
 function cleanHttpBaseUrl(baseUrl?: string): string {
   const trimmed = (baseUrl || DEFAULT_LOCAL_H3_URL).trim().replace(/\/+$/, '');
   return trimmed || DEFAULT_LOCAL_H3_URL;
 }
 
 function buildAuthHeaders(apiKey?: string, extra: Record<string, string> = {}): Record<string, string> {
-  const headers: Record<string, string> = {
-    'User-Agent': 'OpenTV/1.0',
-    ...extra,
-  };
-  if (apiKey?.trim()) {
-    headers.Authorization = `Bearer ${apiKey.trim()}`;
-  }
+  const headers: Record<string, string> = { 'User-Agent': 'OpenTV/1.0', ...extra };
+  if (apiKey?.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
   return headers;
 }
 
@@ -127,51 +115,14 @@ function withTimeout(signal: AbortSignal | undefined, timeoutMs: number): AbortS
   return signal ? AbortSignal.any([signal, t]) : t;
 }
 
-export function detectLocalVideoEngine(
-  provider: Pick<ProviderConfig, 'baseUrl' | 'notes'>,
-): LocalVideoEngine {
-  const notesMap = parseNotesMap(provider.notes);
-  const explicit = notesMap.engine?.toLowerCase();
-  if (
-    explicit === 'freevideo' ||
-    explicit === 'comfyui' ||
-    explicit === 'sglang' ||
-    explicit === 'tela' ||
-    explicit === 'h3c' ||
-    explicit === 'h3-ncnn'
-  ) {
-    return explicit;
-  }
-
-  const rawUrl = (provider.baseUrl || '').trim();
-  const lowerUrl = rawUrl.toLowerCase();
-  if (lowerUrl.startsWith('h3c://')) return 'h3c';
-  if (lowerUrl.startsWith('h3ncnn://')) return 'h3-ncnn';
-  if (isTelaEndpointUrl(rawUrl)) return 'tela';
-  if (
-    lowerUrl.includes(':30000') ||
-    lowerUrl.includes(':8000') ||
-    lowerUrl.endsWith('/v1') ||
-    lowerUrl.includes('/v1/')
-  ) {
-    return 'sglang';
-  }
-
-  const lowerNotes = (provider.notes || '').toLowerCase();
-  if (lowerNotes.includes('h3-ncnn') || lowerNotes.includes('h3ncnnbin=')) return 'h3-ncnn';
-  if (lowerNotes.includes('h3.c') || lowerNotes.includes('h3cbin=')) return 'h3c';
-  if (lowerNotes.includes('tela')) return 'tela';
-  if (lowerNotes.includes('sglang')) return 'sglang';
-  if (lowerNotes.includes('comfyui')) return 'comfyui';
-  return 'freevideo';
-}
+export { detectLocalVideoEngine, type LocalVideoEngine };
 
 export function listLocalVideoModels(provider: ProviderConfig): ModelDescriptor[] {
   return buildLocalVideoModels(provider, detectLocalVideoEngine(provider));
 }
 
 function resolveH3cPaths(baseUrl?: string, notes?: string): { bin: string; modelDir: string } {
-  const notesMap = parseNotesMap(notes);
+  const notesMap = parseLocalVideoNotes(notes);
   const exeName = process.platform === 'win32' ? 'h3.exe' : 'h3';
   const defaultInstallDir = path.join(os.homedir(), '.opentv', 'local-h3');
 
@@ -213,7 +164,7 @@ function resolveH3cPaths(baseUrl?: string, notes?: string): { bin: string; model
     modelDir = path.join(defaultInstallDir, 'models', 'MiniMax-H3');
   }
 
-  return { bin, modelDir };
+  return { bin: resolveH3cExecutable(bin), modelDir };
 }
 
 export async function testLocalVideoConnection(
@@ -248,7 +199,7 @@ export async function testLocalVideoConnection(
       const weightsPresent = bin === bundledH3 || await probeH3cWeights(bin, modelDir);
       return {
         ok: weightsPresent,
-        message: weightsPresent ? 'h3.c ready' : 'h3.c binary connected, but model weights are missing or failed verification.',
+        message: weightsPresent ? 'h3.c ready' : 'h3.c binary connected, but model weights are missing, empty, or failed verification.',
         modelCount: weightsPresent ? modelCount : 0,
         latencyMs: Date.now() - startedAt,
       };
@@ -274,15 +225,11 @@ export async function testLocalVideoConnection(
           latencyMs: Date.now() - startedAt,
         };
       }
-      const json = (await res.json().catch(() => null)) as { data?: unknown[] } | null;
-      const remoteCount = Array.isArray(json?.data) ? json.data.length : undefined;
+      const remoteCount = await localModelCount(res);
       return {
         ok: true,
-        message:
-          remoteCount !== undefined
-            ? `Connected to SGLang local video server (${remoteCount} server models)`
-            : 'Connected to SGLang local video server',
-        modelCount: Math.max(modelCount, remoteCount ?? 0),
+        message: `Connected to SGLang local video server (${remoteCount} server models)`,
+        modelCount: Math.max(modelCount, remoteCount),
         latencyMs: Date.now() - startedAt,
       };
     }
@@ -300,12 +247,7 @@ export async function testLocalVideoConnection(
         latencyMs: Date.now() - startedAt,
       };
     }
-    const stats = (await res.json().catch(() => null)) as {
-      system?: { comfyui_version?: string };
-      devices?: Array<{ name?: string }>;
-    } | null;
-    const device = stats?.devices?.[0]?.name;
-    const ver = stats?.system?.comfyui_version;
+    const { version: ver, device } = await comfySystemStats(res);
     const meta = [ver ? `v${ver}` : null, device || null].filter(Boolean).join(' · ');
     return {
       ok: true,
@@ -325,23 +267,23 @@ export async function testLocalVideoConnection(
 
 function computeDimensions(
   aspectRatio?: string,
-  resolution?: string,
+  resolution?: string, multiple: 16 | 32 = 16,
 ): { width: number; height: number } {
   const shortSide = resolution === '480p' ? 480 : resolution === '1080p' ? 1080 : 720;
-  const round16 = (n: number) => Math.max(256, Math.round(n / 16) * 16);
+  const round = (n: number) => Math.max(256, Math.round(n / multiple) * multiple);
 
   switch (aspectRatio) {
     case '9:16':
-      return { width: round16(shortSide), height: round16((shortSide * 16) / 9) };
+      return { width: round(shortSide), height: round((shortSide * 16) / 9) };
     case '1:1':
-      return { width: round16(shortSide), height: round16(shortSide) };
+      return { width: round(shortSide), height: round(shortSide) };
     case '4:3':
-      return { width: round16((shortSide * 4) / 3), height: round16(shortSide) };
+      return { width: round((shortSide * 4) / 3), height: round(shortSide) };
     case '3:4':
-      return { width: round16(shortSide), height: round16((shortSide * 4) / 3) };
+      return { width: round(shortSide), height: round((shortSide * 4) / 3) };
     case '16:9':
     default:
-      return { width: round16((shortSide * 16) / 9), height: round16(shortSide) };
+      return { width: round((shortSide * 16) / 9), height: round(shortSide) };
   }
 }
 
@@ -588,40 +530,6 @@ async function buildComfyVideoWorkflow(opts: {
   return workflow;
 }
 
-interface ComfyHistoryOutputItem {
-  filename?: string;
-  subfolder?: string;
-  type?: string;
-  format?: string;
-}
-
-function extractComfyOutputs(
-  historyEntry: Record<string, unknown>,
-  preferImages = false,
-): ComfyHistoryOutputItem[] {
-  const outputsObj = historyEntry.outputs as Record<string, Record<string, unknown>> | undefined;
-  if (!outputsObj || typeof outputsObj !== 'object') return [];
-
-  const keys = preferImages
-    ? ['images', 'files', 'gifs', 'videos', 'video']
-    : ['videos', 'video', 'gifs', 'files', 'images'];
-
-  const found: ComfyHistoryOutputItem[] = [];
-  for (const nodeOut of Object.values(outputsObj)) {
-    if (!nodeOut || typeof nodeOut !== 'object') continue;
-    for (const k of keys) {
-      const list = nodeOut[k];
-      if (!Array.isArray(list)) continue;
-      for (const item of list) {
-        if (item && typeof item === 'object' && typeof (item as ComfyHistoryOutputItem).filename === 'string') {
-          found.push(item as ComfyHistoryOutputItem);
-        }
-      }
-    }
-  }
-  return found;
-}
-
 async function runComfyPromptAndDownload(opts: {
   baseUrl: string;
   apiKey?: string;
@@ -633,7 +541,8 @@ async function runComfyPromptAndDownload(opts: {
   const clientId = `opentv-${randomUUID()}`;
   await opts.onProgress?.('Submitting workflow to local server...');
 
-  const promptRes = await fetch(`${opts.baseUrl}/prompt`, {
+  const request = opts.preferImages ? localImageFetch : fetch;
+  const promptRes = await request(`${opts.baseUrl}/prompt`, {
     method: 'POST',
     headers: buildAuthHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ prompt: opts.workflow, client_id: clientId }),
@@ -650,6 +559,7 @@ async function runComfyPromptAndDownload(opts: {
     node_errors?: Record<string, unknown>;
   };
   if (promptJson.error) {
+    if (opts.preferImages) throw new LocalImageError('invalid_request');
     throw new Error(`Local server rejected prompt: ${JSON.stringify(promptJson.error)}`);
   }
   const promptId = promptJson.prompt_id;
@@ -661,35 +571,25 @@ async function runComfyPromptAndDownload(opts: {
 
   const deadline = Date.now() + 15 * 60_000;
   let pollDelayMs = 150;
-  let completedEntry: Record<string, unknown> | null = null;
+  let outputItems: ComfyHistoryOutputItem[] | undefined;
 
   while (Date.now() < deadline) {
     if (opts.signal?.aborted) {
       throw new Error('Local generation cancelled by user');
     }
 
-    const histRes = await fetch(`${opts.baseUrl}/history/${encodeURIComponent(promptId)}`, {
+    const histRes = await request(`${opts.baseUrl}/history/${encodeURIComponent(promptId)}`, {
       method: 'GET',
       headers: buildAuthHeaders(opts.apiKey, { Accept: 'application/json' }),
       signal: withTimeout(opts.signal, 15_000),
     });
 
-    if (histRes.ok) {
-      const histJson = (await histRes.json().catch(() => null)) as Record<string, Record<string, unknown>> | null;
-      const entry = histJson?.[promptId];
-      if (entry && typeof entry === 'object') {
-        const statusObj = entry.status as { status_str?: string; completed?: boolean; messages?: unknown[] } | undefined;
-        const statusStr = statusObj?.status_str?.toLowerCase();
-        if (statusStr === 'error' || statusStr === 'failed') {
-          throw new Error(
-            `Local generation failed (${promptId}): ${JSON.stringify(statusObj?.messages ?? statusObj)}`,
-          );
-        }
-        const items = extractComfyOutputs(entry, opts.preferImages);
-        if (statusObj?.completed === true || statusStr === 'success' || items.length > 0) {
-          completedEntry = entry;
-          break;
-        }
+    const history = await readComfyHistoryEntry(histRes, promptId);
+    if (history) {
+      const items = extractComfyOutputs(history.entry, opts.preferImages);
+      if (history.completed || items.length > 0) {
+        outputItems = items;
+        break;
       }
     }
 
@@ -700,23 +600,32 @@ async function runComfyPromptAndDownload(opts: {
     pollDelayMs = Math.min(1500, Math.round(pollDelayMs * 1.6));
   }
 
-  if (!completedEntry) {
+  if (!outputItems) {
     throw new Error(`Local generation timed out waiting for job ${promptId}`);
   }
 
-  const outputItems = extractComfyOutputs(completedEntry, opts.preferImages);
+  // LoadVideo echoes the source and edit nodes emit intermediate MP4s.
+  // Try saved clips first, keeping the original order within each group.
+  let firstPreview: ComfyHistoryOutputItem | undefined;
+  if (!opts.preferImages) {
+    const clips = outputItems.filter(item => item.type !== 'input');
+    const previews = clips.filter(item => item.type === 'temp');
+    firstPreview = previews[0];
+    outputItems = [...clips.filter(item => item.type !== 'temp'), ...previews];
+  }
+
   const outputs: LocalMediaOutput[] = [];
-  let downloadFailure: Error | undefined;
+  let formalDownloadFailure: Error | undefined, invalidFormalOutput: Error | undefined, tempDownloadFailure: Error | undefined;
   for (const item of outputItems) {
-    const filename = item.filename!;
+    if (item === firstPreview && outputs.length) break;
+    const filename = item.filename, itemType = item.type || 'output', isPreview = itemType !== 'output';
     const qs = new URLSearchParams({
       filename,
       subfolder: item.subfolder || '',
-      type: item.type || 'output',
+      type: itemType,
     });
     const viewUrl = `${opts.baseUrl}/view?${qs.toString()}`;
-    let buffer: Buffer;
-    let header: string | null;
+    let buffer: Buffer, header: string | null;
     try {
       const viewRes = await fetch(viewUrl, {
         method: 'GET',
@@ -733,23 +642,19 @@ async function runComfyPromptAndDownload(opts: {
       // A temporary preview can expire or disconnect independently of the result.
       opts.signal?.throwIfAborted();
       if (!(error instanceof Error)) throw error;
-      downloadFailure ??= error;
+      if (isPreview) tempDownloadFailure ??= error; else formalDownloadFailure ??= error;
       continue;
     }
     const mimeType = matchingComfyMime(buffer, header, filename, opts.preferImages);
-    if (!mimeType) continue;
+    const declaredTarget = matchingComfyMime(Buffer.from([0]), null, filename, opts.preferImages) || matchingComfyMime(Buffer.from([0]), header, '', opts.preferImages);
+    if (!mimeType) { if (!isPreview && (declaredTarget || !matchingComfyMime(buffer, header, filename, !opts.preferImages))) invalidFormalOutput ??= new Error('Invalid local output media'); continue; }
     outputs.push({ buffer, mimeType, sourceUrl: viewUrl });
   }
-
   if (!outputs.length) {
-    if (downloadFailure) throw downloadFailure;
-    const kind = opts.preferImages ? 'image' : 'video';
-    throw Object.assign(new Error(`Local generation completed without usable ${kind} output`), {
-      code: 'LOCAL_OUTPUT_INVALID',
-    });
+    if (formalDownloadFailure) throw formalDownloadFailure; if (invalidFormalOutput) throw Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID', cause: invalidFormalOutput }); if (tempDownloadFailure) throw tempDownloadFailure;
+    const kind = opts.preferImages ? 'image' : 'video'; throw Object.assign(new Error(`Local generation completed without usable ${kind} output`), { code: 'LOCAL_OUTPUT_INVALID' });
   }
-  await opts.onProgress?.('Local generation complete');
-  return { outputs, predictionId: promptId };
+  await opts.onProgress?.('Local generation complete'); return { outputs, predictionId: promptId };
 }
 
 async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
@@ -801,26 +706,23 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
   const extractDirectOutput = async (
     body: typeof job,
   ): Promise<LocalMediaOutput[] | null> => {
-    if (Array.isArray(body.data) && body.data.length > 0) {
+    const videos = readVideoItems(body.data);
+    if (videos.length) {
       const outs: LocalMediaOutput[] = [];
-      for (const item of body.data) {
-        if (item.b64_json) {
-          outs.push({ buffer: Buffer.from(item.b64_json, 'base64'), mimeType: 'video/mp4' });
-        } else if (item.url) {
-          const resolvedUrl = new URL(item.url, `${baseUrl}/`).toString();
+      for (const video of videos) {
+        if (typeof video === 'string') {
+          const resolvedUrl = new URL(video, `${baseUrl}/`).toString();
           const dl = await fetch(resolvedUrl, {
             headers: buildAuthHeaders(opts.apiKey),
             signal: withTimeout(opts.signal, 120_000),
           });
           if (!dl.ok) throw localResponseError(dl.status, `Failed to download SGLang video (${dl.status})`, 'output');
-          outs.push({
-            buffer: Buffer.from(await dl.arrayBuffer()),
-            mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-            sourceUrl: resolvedUrl,
-          });
+          outs.push(await readLocalVideoDownload(dl, resolvedUrl));
+        } else {
+          outs.push(video);
         }
       }
-      if (outs.length > 0) return outs;
+      return outs;
     }
 
     const singleUrl = body.url || body.video_url || body.output_url || body.outputs?.[0];
@@ -831,13 +733,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
         signal: withTimeout(opts.signal, 120_000),
       });
       if (!dl.ok) throw localResponseError(dl.status, `Failed to download SGLang video (${dl.status})`, 'output');
-      return [
-        {
-          buffer: Buffer.from(await dl.arrayBuffer()),
-          mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-          sourceUrl: resolvedUrl,
-        },
-      ];
+      return [await readLocalVideoDownload(dl, resolvedUrl)];
     }
     return null;
   };
@@ -881,13 +777,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
         throw localResponseError(contentRes.status, `SGLang video content download failed (HTTP ${contentRes.status})`, 'output');
       }
       return {
-        outputs: [
-          {
-            buffer: Buffer.from(await contentRes.arrayBuffer()),
-            mimeType: contentRes.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-            sourceUrl: contentUrl,
-          },
-        ],
+        outputs: [await readLocalVideoDownload(contentRes, contentUrl)],
         predictionId: jobId,
       };
     }
@@ -921,11 +811,17 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
     }
   }
   const { width, height } = computeH3cDimensions(opts.aspectRatio, opts.resolution);
-  const fps = 24;
-  const frames = Math.min(362, Math.max(5, Math.round((opts.duration ?? 5) * fps)));
+  const fps = 24, frames = Math.min(362, Math.max(5, Math.round((opts.duration ?? 5) * fps)));
+  const binDir = path.dirname(bin), cwd = binDir && binDir !== '.' && existsSync(binDir) ? binDir : undefined;
+
+  if (bin !== bundledH3) try {
+    if (!(await probeH3cWeights(bin, modelDir, { signal: opts.signal }))) throw localFailure(new Error('h3.c binary connected, but model weights are missing, empty, or failed verification.'), 'weights');
+  } catch (error) {
+    const errorInfo = error as NodeJS.ErrnoException;
+    if (errorInfo.syscall === 'spawn' || String(errorInfo.syscall ?? '').startsWith('spawn ')) throw localFailure(new Error('h3.c binary could not be started.'), 'executable');
+    throw error;
+  }
   await opts.beforeDispatch?.();
-  const binDir = path.dirname(bin);
-  const cwd = binDir && binDir !== '.' && existsSync(binDir) ? binDir : undefined;
 
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-h3c-'));
   try {
@@ -953,24 +849,20 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
     if (opts.seed !== undefined) {
       args.push('--seed', String(opts.seed));
     }
-    if (opts.image) {
+    // --first-frame selects FL2VA, even when the user selected Ref2VA.
+    const useReferences = !opts.lastImage && (!opts.image || opts.model.toLowerCase().includes('ref2va'));
+    if (opts.image && !useReferences) {
       const first = await resolveInputMedia(opts.image, 'first.png', opts.signal);
-      const firstPath = path.join(tmpDir, first.filename);
-      await writeFile(firstPath, first.buffer);
-      args.push('--first-frame', firstPath);
+      args.push('--first-frame', await writeH3Input(tmpDir, 'first', first));
     }
     if (opts.lastImage) {
       const last = await resolveInputMedia(opts.lastImage, 'last.png', opts.signal);
-      const lastPath = path.join(tmpDir, last.filename);
-      await writeFile(lastPath, last.buffer);
-      args.push('--last-frame', lastPath);
+      args.push('--last-frame', await writeH3Input(tmpDir, 'last', last));
     }
-    if (!opts.image && !opts.lastImage && opts.referenceImages?.length) {
-      for (let i = 0; i < opts.referenceImages.length; i++) {
-        const ref = await resolveInputMedia(opts.referenceImages[i], `ref-${i}.png`, opts.signal);
-        const refPath = path.join(tmpDir, ref.filename);
-        await writeFile(refPath, ref.buffer);
-        args.push('--ref-image', refPath);
+    if (useReferences) {
+      for (const [i, image] of h3ReferenceImages(opts.image, opts.referenceImages).entries()) {
+        const ref = await resolveInputMedia(image, `ref-${i}.png`, opts.signal);
+        args.push('--ref-image', await writeH3Input(tmpDir, `ref-${i}`, ref));
       }
     }
 
@@ -1045,7 +937,7 @@ export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Pro
     return generateViaSglangVideo(opts);
   }
   if (engine === 'tela') {
-    const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution);
+    const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution, 32);
     return generateViaTelaVideo({
       ...opts,
       width,
@@ -1105,12 +997,20 @@ export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Pro
   });
 }
 
-export async function generateLocalImage(
-  opts: LocalImageGenerationOptions,
-): Promise<LocalGenerationResult> {
-  const engine = detectLocalVideoEngine({ baseUrl: opts.baseUrl, notes: opts.notes });
-  const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution);
+export function preflightLocalImage(opts: Pick<LocalImageGenerationOptions, 'notes' | 'baseUrl' | 'apiKey'>, edit: boolean, signal?: AbortSignal) {
+  const engine = detectLocalVideoEngine(opts);
+  const baseUrl = cleanHttpBaseUrl(opts.baseUrl?.trim() || (engine === 'tela' ? DEFAULT_TELA_URL : undefined));
+  return checkLocalImageEndpoint(engine, baseUrl, buildAuthHeaders(opts.apiKey), edit, signal);
+}
 
+export async function generateLocalImage(opts: LocalImageGenerationOptions): Promise<LocalGenerationResult> {
+  const engine = detectLocalVideoEngine(opts);
+  const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution, engine === 'tela' ? 32 : 16);
+  if (opts.model === 'local/minimax-h3-image' || engine === 'h3c' || engine === 'h3-ncnn') {
+    await preflightLocalImage(opts, Boolean(opts.referenceImages?.length), opts.signal);
+  }
+  opts.signal?.throwIfAborted();
+  await opts.beforeDispatch?.();
   if (engine === 'tela') {
     return generateViaTelaImage({
       ...opts,
@@ -1123,7 +1023,7 @@ export async function generateLocalImage(
   if (engine === 'sglang') {
     const baseUrl = cleanHttpBaseUrl(opts.baseUrl);
     const imagesUrl = baseUrl.endsWith('/v1') ? `${baseUrl}/images/generations` : `${baseUrl}/v1/images/generations`;
-    const res = await fetch(imagesUrl, {
+    const res = await localImageFetch(imagesUrl, {
       method: 'POST',
       headers: buildAuthHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
@@ -1133,10 +1033,6 @@ export async function generateLocalImage(
       }),
       signal: withTimeout(opts.signal, 120_000),
     });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw localResponseError(res.status, `Local /v1/images/generations failed (HTTP ${res.status}): ${errText.slice(0, 300)}`);
-    }
     const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
     const outputs: LocalMediaOutput[] = [];
     for (const item of json.data ?? []) {
@@ -1158,10 +1054,6 @@ export async function generateLocalImage(
     }
     if (!outputs.length) throw new Error('Local image endpoint returned no images');
     return { outputs };
-  }
-
-  if (engine === 'h3c' || engine === 'h3-ncnn') {
-    throw localFailure(new Error(`${engine} CLI engine only supports video generation. Use FreeVideo/ComfyUI or a cloud image model for still images.`), 'unsupported');
   }
 
   // ComfyUI / FreeVideo image workflow

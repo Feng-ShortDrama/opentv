@@ -13,7 +13,7 @@ import { pipeline } from 'node:stream/promises';
 import type { Context } from 'hono';
 import { AgentImportError } from '../agents/turn-policy.ts';
 import { AgentTurnError } from '../agents/turn-error.ts';
-import { AgentTurnNotSavedError, SessionCanvasMismatchError, SessionProviderMismatchError, StaleAgentSelectionError, TurnInProgressError } from '../agents/runtime.ts';
+import { DirectorShortfallError, AgentTurnNotSavedError, SessionCanvasMismatchError, SessionProviderMismatchError, StaleAgentSelectionError, TurnInProgressError } from '../agents/runtime.ts';
 import { AgentSettingsConflict } from '../agents/turn-decisions.ts';
 import { MissingArchiveAssetsError } from '../projects/archive.ts';
 import { CanvasRevisionConflictError } from '../projects/store.ts';
@@ -22,11 +22,13 @@ import type { WorkflowJob } from '../../shared/types.ts';
 import { MissingArkCredentialsError, MissingProviderCredentialsError, ModelUnavailableError, NoAccountModelError } from '../providers/store.ts';
 import { OpenDesignMediaError, WorkspaceUnavailableError } from '../providers/opendesign.ts';
 import { VideoPendingError, VideoRecoveryAccessError } from '../providers/errors.ts';
+import { LocalImageError } from '../providers/local-image.ts';
 import { LinkError } from '../providers/link.ts';
 import { NodeValidationError, type JobRetention, type WorkflowExecutor } from './executor.ts';
 
 // Keep the public error details identical for ?wait=1 and polled jobs.
 export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 403 | 409 | 429 } & Record<string, unknown>) | undefined {
+  if (error instanceof LocalImageError) return { status: 400, code: error.code };
   if (error instanceof VideoPendingError) {
     return {
       status: 409, code: 'video_pending', taskId: error.taskId, timedOut: error.timedOut,
@@ -34,6 +36,7 @@ export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 4
     };
   }
   if (error instanceof VideoRecoveryAccessError) return { status: error.status, code: 'video_recovery_access' };
+  if (error instanceof DirectorShortfallError) return { status: 409, code: 'director_insufficient_balance' };
   if (error instanceof AgentTurnNotSavedError) return { status: 409, code: 'agent_turn_not_saved' };
   if (error instanceof AgentSettingsConflict) return { status: 409, code: 'agent_settings_conflict' };
   if (error instanceof StaleAgentSelectionError) return { status: 409, code: 'stale_agent_selection' };
@@ -87,6 +90,15 @@ export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 4
     return { status, billing: error.billing };
   }
   if (error instanceof OpenDesignMediaError) {
+    if (error.code) return { status: 400, code: error.code, retryable: false };
+    if (error.phase === 'download' && [401, 402, 429].includes(error.status)) {
+      return {
+        status: error.status as 400 | 401 | 402 | 403 | 409 | 429,
+        ...(error.limitCode ? { code: error.limitCode } : {}),
+        phase: error.phase,
+        ...(error.authExpired ? { authExpired: true } : {}),
+      };
+    }
     if (error.status === 429) return { status: 429, code: error.limitCode };
     if (error.billing) {
       return { status: error.billing.code === 'tier_limit_exceeded' ? 403 : 402, billing: error.billing };
@@ -315,7 +327,7 @@ export class HttpJobs {
       controller.signal.throwIfAborted();
       const job = this.executor.settledJob(id)!;
       const completed: WorkflowJob = {
-        ...job, status: 'completed', progress: 100, message: '已完成', finishedAt: new Date().toISOString(),
+        ...job, status: 'completed', progress: 100, message: 'progress.done', finishedAt: new Date().toISOString(),
       };
       if (value && typeof value === 'object' && 'job' in value) {
         const returned = value.job as WorkflowJob;

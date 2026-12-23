@@ -1,5 +1,6 @@
-import { mutationMessage, publicSnapshot, toolFailure } from './tool-failure.ts';
+import { diagnosticMessage, mutationMessage, publicSnapshot, rejectedInputImage, toolFailure } from './tool-failure.ts';
 import type { McpRetryAction } from '../tracking-inputs.ts';
+import { isOpenDesignVideoTake } from '../../shared/video-take.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
 import { spawn } from 'node:child_process';
@@ -13,7 +14,7 @@ import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import { rankAgentModels } from '../agents/model-catalog.ts';
 import { canvasWrites, type TurnGuard } from '../agents/turn-guard.ts';
 import { healthVersion } from '../diagnostics.ts';
-import { REPO_ROOT } from '../paths.ts';
+import { REPO_ROOT, skillResourcesRoot } from '../paths.ts';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { z } from 'zod';
@@ -90,7 +91,6 @@ import { normalizeTrackingHostId } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { accountHint, accountResult, accountSummary, needsLogin } from './account.ts';
-import { redactSecrets } from './doctor.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
 import { readRuntimeState, resolveOpenTvHome } from './runtime-state.ts';
 
@@ -229,10 +229,10 @@ export function createDefaultMcpDeps(options: {
   tracker?: OpenTvTracker;
   transport?: 'http' | 'stdio';
 } = {}): McpDeps {
-  const projectStore = new ProjectStore(options.projectsRoot);
   const providers = options.configPath
     ? new ProviderService(options.configPath)
     : getProviderService();
+  const projectStore = new ProjectStore(options.projectsRoot, { settingsLocale: async () => (await providers.getUserSettings()).locale });
   const executor = new WorkflowExecutor(
     projectStore,
     createWorkflowProviderAdapter(providers),
@@ -325,27 +325,6 @@ function rememberCurrent(deps: McpDeps, projectId: string, canvasId?: string): v
   if (canvasId) deps.state.currentCanvasId = canvasId;
 }
 
-function defaultLabelForType(type: NodeType): string {
-  switch (type) {
-    case 'text':
-      return '文本提示';
-    case 'script':
-      return '分镜脚本';
-    case 'director':
-      return 'AI 导演';
-    case 'image':
-      return '图片生成';
-    case 'video':
-      return '视频生成';
-    case 'audio':
-      return '音频配音';
-    case 'editor':
-      return '视频剪辑合成';
-    case 'stage3d':
-      return '3D 虚拟片场';
-  }
-}
-
 export function resolveDefaultDimensions(aspectRatio: AspectRatio | undefined): {
   width: number;
   height: number;
@@ -366,7 +345,7 @@ export function resolveDefaultDimensions(aspectRatio: AspectRatio | undefined): 
 }
 
 async function readSkillMarkdown(skillSlug: string): Promise<string> {
-  const skillPath = path.join(REPO_ROOT, 'skills', skillSlug, 'SKILL.md');
+  const skillPath = path.join(skillResourcesRoot(), 'skills', skillSlug, 'SKILL.md');
   if (!existsSync(skillPath)) {
     throw new Error(`Skill file not found: ${skillPath}`);
   }
@@ -414,7 +393,7 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
     mimeType: 'text/markdown',
     read: async () => {
       // MCP clients cannot follow relative filesystem links inside SKILL.md.
-      const sop = loadCreativeSopBundle(path.join(REPO_ROOT, 'skills', 'opentv-drama-adaptation'));
+      const sop = loadCreativeSopBundle();
       const introduction = await readSkillMarkdown('opentv-drama-adaptation');
       return [introduction, sop.breakdownSop, sop.screenwritingSop, sop.directorSop].filter(Boolean).join('\n\n');
     },
@@ -902,7 +881,7 @@ export async function importProjectAssetAndAttach(
 
     input.signal?.throwIfAborted();
     asset = await projectStore.importAssetFile(projectId, validated.realPath, {
-      deferCover: attachToNodeId || createNode ? publish => { publishCover = publish; } : undefined,
+      signal: input.signal, deferCover: attachToNodeId || createNode ? publish => { publishCover = publish; } : undefined,
       filename: targetFilename,
       category: input.category,
       role: input.role,
@@ -1028,7 +1007,7 @@ export async function importProjectAssetAndAttach(
 
 async function buildTrackedScultaAsset(deps: McpDeps, projectId: string, options: BuildScultaOptions) {
   const trace = new GenerationTrace(deps.tracker, {
-    workId: projectId, nodeType: 'stage3d', chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
+    workId: projectId, nodeType: 'stage3d', scultaAction: 'build', chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
     caller: deps.turn ? 'agent' : 'external_mcp', runScope: 'single_node', ctx: deps.trackingContext,
   });
   const model = { model: 'sculta-3d', modelProvider: 'sculta', estimatedCostUsd: 0 };
@@ -1196,12 +1175,12 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     handler: async (args, deps) => {
       const result = args.rootDir
         ? await deps.projectStore.linkFolder(String(args.rootDir), {
-            name: String(args.name),
+            name: String(args.name), locale: deps.locale,
             kind: args.kind,
             aspectRatio: args.aspectRatio,
           })
         : await createMcpProject(deps, () => deps.projectStore.createProject({
-            name: String(args.name),
+            name: String(args.name), locale: deps.locale,
             description: args.description,
             kind: args.kind,
             aspectRatio: args.aspectRatio,
@@ -1332,7 +1311,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const canvas = await deps.projectStore.createCanvas(String(args.projectId), {
-        name: args.name,
+        name: args.name, locale: deps.locale,
         activate: args.activate,
         agentSource: deps.turn?.binding,
       });
@@ -1461,15 +1440,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         ...(args.presets !== undefined ? { presets: args.presets } : {}),
       };
       if ('presets' in dataPatch) dataPatch.presets = normalizeNodeStylePresets(dataPatch.presets);
+      const project = nodeType === 'image' ? await deps.projectStore.getProject(String(args.projectId)) : undefined;
       const routing = await bindNewNodeModel(deps.providers, nodeType, dataPatch, {
         autoSelectVoice: args.autoSelectVoice, signal: deps.signal,
       });
       const { canvas, node } = await deps.projectStore.addNode(
-        String(args.projectId),
-        args.canvasId,
+        String(args.projectId), args.canvasId,
         {
-          id: args.id,
-          type: nodeType,
+          id: args.id, type: nodeType, locale: deps.locale,
           position: args.position,
           data: dataPatch,
         },
@@ -1487,7 +1465,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         canvasId: canvas.id,
         canvasRevision: canvas.revision,
         nodeCount: canvas.nodes.length,
-        ...routing?.report([node]),
+        ...routing?.report([node], canvas, project),
       };
     },
   },
@@ -1686,9 +1664,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             ) {
               takePatch.durationSec = chosen.durationSec;
             }
-            if (chosen.costUsd !== undefined) {
+            if (chosen.costUsd !== undefined || (existing.type === 'video' && isOpenDesignVideoTake(chosen)))
               takePatch.lastCostUsd = chosen.costUsd;
-            }
             if (chosen.durationMs !== undefined) {
               takePatch.lastDurationMs = chosen.durationMs;
             }
@@ -1942,6 +1919,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     handler: async (args, deps) => {
       const projectId = String(args.projectId);
       const rawNodes = args.nodes as Array<Record<string, any>>;
+      const project = rawNodes.some(node => node.type === 'image') ? await deps.projectStore.getProject(projectId) : undefined;
       const routing = await loadGraphModels(deps.providers, rawNodes.map(node => ({ ...node.data, ...node })));
       const edges = (args.edges ?? []) as Array<Partial<CanvasEdge> & { sourceKey?: string; targetKey?: string }>;
       const normalizedEdges = edges.map(edge => ({
@@ -2039,6 +2017,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           });
         }),
       );
+      const names = await deps.projectStore.creationNames(deps.locale);
       const { canvas: updated, meta } = await deps.projectStore.mutateCanvas(
         projectId,
         args.canvasId,
@@ -2072,7 +2051,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               y: 100 + Math.floor(idx / 4) * 260,
             };
             const nodeData: CanvasNodeData = {
-              label: rawNode.label ?? defaultLabelForType(nodeType),
+              label: rawNode.label ?? names.nodes[nodeType],
               nodeType,
               status: 'idle',
               ...(rawNode.data ?? {}),
@@ -2185,7 +2164,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         addedNodeCount: meta.addedNodes.length,
         addedEdgeCount: meta.addedEdges.length,
         addedNodes: meta.addedNodes,
-        ...routing?.report(meta.addedNodes),
+        ...routing?.report(meta.addedNodes, updated, project),
         addedEdges: meta.addedEdges,
         idMap: Object.fromEntries(meta.aliasToNodeId.entries()),
       };
@@ -2232,7 +2211,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           autoCreateWorkflow: args.autoCreateWorkflow,
           overrides: args.overrides,
           canAccessProject: workflowAccess(deps, String(args.projectId)),
-          conversationKey: deps.conversationKey,
+          locale: deps.locale, conversationKey: deps.conversationKey,
           signal: deps.signal,
           externalMcp: !deps.turn,
           tracking: {
@@ -2289,7 +2268,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,
           canAccessProject: workflowAccess(deps, String(args.projectId)),
-          conversationKey: deps.conversationKey,
+          locale: deps.locale, conversationKey: deps.conversationKey,
           signal: deps.signal,
           tracking: {
             ctx: deps.trackingContext,
@@ -2899,7 +2878,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           expectedRevision: args.expectedRevision,
           signal: deps.signal,
           conversationKey: deps.conversationKey,
-          text: sourceText || undefined,
+          locale: deps.locale, text: sourceText || undefined,
           canvasId: args.canvasId,
           createCharacterNodes: args.createCharacterNodes,
           createMaterialPresets: args.createMaterialPresets,
@@ -2951,7 +2930,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           deps.projectStore,
           String(args.projectId),
           templateId,
-          { name: args.name, providers: deps.providers, agentSource: deps.turn?.binding },
+          { name: args.name, locale: deps.locale, providers: deps.providers, agentSource: deps.turn?.binding },
         );
         rememberCurrent(deps, res.canvas.projectId, res.canvas.id);
         emitEvent({
@@ -2965,7 +2944,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const res = await createMcpProject(deps, () => tplStore.instantiateProject(
         deps.projectStore,
         templateId,
-        { name: args.name, providers: deps.providers },
+        { name: args.name, locale: deps.locale, providers: deps.providers },
       ));
       rememberCurrent(deps, res.project.id, res.canvas.id);
       emitEvent({
@@ -3132,7 +3111,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       }
       const trace = new GenerationTrace(deps.tracker, {
         workId: projectId,
-        nodeType: 'stage3d', chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
+        nodeType: 'stage3d', scultaAction: 'render', chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
         caller: deps.turn ? 'agent' : 'external_mcp',
         runScope: 'single_node',
         ctx: deps.trackingContext,
@@ -3356,6 +3335,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         }
       }
 
+      const { stage, nodes } = await deps.projectStore.creationNames(deps.locale);
       const defaultStage = {
         lightingPreset: 'studio' as const,
         showGrid: true,
@@ -3363,14 +3343,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         startCameraId: 'cam-1',
         endCameraId: 'cam-2',
         cameras: [
-          { id: 'cam-1', label: 'Cam 1 全景', position: [3.8, 2.4, 4.2] as [number, number, number], target: [0, 1.0, 0] as [number, number, number], fov: 45 },
-          { id: 'cam-2', label: 'Cam 2 过肩', position: [-1.8, 1.65, 2.2] as [number, number, number], target: [0.6, 1.25, -0.3] as [number, number, number], fov: 40 },
-          { id: 'cam-3', label: 'Cam 3 低仰拍', position: [1.6, 0.55, 2.6] as [number, number, number], target: [0, 1.6, 0] as [number, number, number], fov: 42 },
-          { id: 'cam-4', label: 'Cam 4 俯拍', position: [0.2, 5.2, 1.8] as [number, number, number], target: [0, 0.5, 0] as [number, number, number], fov: 48 },
+          { id: 'cam-1', label: 'Cam 1 ' + stage.wide, position: [3.8, 2.4, 4.2] as [number, number, number], target: [0, 1.0, 0] as [number, number, number], fov: 45 },
+          { id: 'cam-2', label: 'Cam 2 ' + stage.shoulder, position: [-1.8, 1.65, 2.2] as [number, number, number], target: [0.6, 1.25, -0.3] as [number, number, number], fov: 40 },
+          { id: 'cam-3', label: 'Cam 3 ' + stage.low, position: [1.6, 0.55, 2.6] as [number, number, number], target: [0, 1.6, 0] as [number, number, number], fov: 42 },
+          { id: 'cam-4', label: 'Cam 4 ' + stage.high, position: [0.2, 5.2, 1.8] as [number, number, number], target: [0, 0.5, 0] as [number, number, number], fov: 48 },
         ],
         actors: [
-          { id: 'actor-a', label: '主角 A', color: '#22d3ee', position: [-0.8, 0, 0.3] as [number, number, number], rotationY: 0.4, height: 1.72 },
-          { id: 'actor-b', label: '角色 B', color: '#fb7185', position: [0.8, 0, -0.3] as [number, number, number], rotationY: -2.6, height: 1.70 },
+          { id: 'actor-a', label: stage.lead, color: '#22d3ee', position: [-0.8, 0, 0.3] as [number, number, number], rotationY: 0.4, height: 1.72 },
+          { id: 'actor-b', label: stage.actor, color: '#fb7185', position: [0.8, 0, -0.3] as [number, number, number], rotationY: -2.6, height: 1.70 },
         ],
       };
 
@@ -3440,7 +3420,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           type: 'stage3d',
           position: { x: 140, y: 120 },
           data: {
-            label: args.label || '3D 虚拟片场',
+            label: args.label || nodes.stage3d,
             status: 'completed',
             stage3d: nextStage,
           },
@@ -3606,7 +3586,7 @@ export async function readMcpResourceByUri(
     const matched = allSkills.find((s) => s.resourceSlug === slug || s.id === slug);
     if (matched) {
       if (!matched.enabled) return null;
-      const { bytes } = await store.readSkillFileBytes(matched.id, 'SKILL.md');
+      const bytes = await store.readActiveGuide(matched);
       return {
         uri: matched.resourceUri,
         mimeType: 'text/markdown',
@@ -3746,13 +3726,13 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
     // A failed response cannot prove a write or paid submission did not occur.
     const retryAction: McpRetryAction = deps.signal?.aborted || error instanceof CancelledNodeRun ? 'cancelled'
       : error instanceof CanvasRevisionConflictError ? 'refresh_canvas'
-      : error instanceof z.ZodError ? 'fix_input'
+      : error instanceof z.ZodError || rejectedInputImage(error) ? 'fix_input'
       : attempts === 0 && error instanceof Error && 'code' in error && error.code === 'EBUSY' ? 'retry_later'
       : 'check_state';
     const retry = mutation ? { retryable: retryAction === 'retry_later', retryAction } : {};
     const message = needsLogin(error) && retryAction !== 'cancelled' ? accountHint(deps)
       : mutation ? mutationMessage(error, retryAction, name === 'opentv_import_asset')
-      : redactSecrets(error instanceof Error ? error.message : String(error)) +
+      : diagnosticMessage(error, Boolean(deps.turn)) +
         (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
     deps.onFailure?.(error);
     deps.turn?.progress.recordToolFailure(name, message);

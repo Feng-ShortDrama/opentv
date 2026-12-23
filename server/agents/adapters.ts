@@ -2,7 +2,7 @@ import { BRAND } from '../../shared/brand.ts';
 import { codexBearer, turnHeaders } from '../local-auth.ts';
 import { buildExternalAgentEnv } from './environment.ts';
 import type { ChildProcess } from 'node:child_process';
-import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
+import { spawnManaged as spawn, stopChild, stopAndCloseChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -2135,19 +2135,17 @@ export async function runDshHeadlessAdapter(opts: {
     let settled = false;
 
     const onAbort = () => {
-      try {
-        void stopChild(child);
-      } catch {
-        // ignore
-      }
       if (!settled) {
         settled = true;
-        reject(new Error('Agent conversation stopped'));
+        void stopAndCloseChild(child).then(
+          () => reject(new Error('Agent conversation stopped')), reject,
+        );
       }
     };
     opts.signal.addEventListener('abort', onAbort, { once: true });
 
     const handleLine = (line: string) => {
+      if (settled) return;
       const parsed = dsh.line(line);
       if (parsed.kind === 'delta' && parsed.text) {
         if (parsed.snapshot && fullText.trimEnd() === parsed.text.trimEnd()) return;
@@ -2184,6 +2182,7 @@ export async function runDshHeadlessAdapter(opts: {
       const reason = dsh.failure(code, hasText, false);
       if (reason) return reject(dshTextFailure(reason, hasText));
       fullText = dsh.answer(fullText);
+      if (!fullText.trim()) return reject(dshTextFailure('empty_output', false));
       void Promise.resolve(
         fullText.trim() ? opts.callbacks.onMessageComplete(msgId, fullText.trimEnd(), 'final_answer') : undefined,
       ).then(() => resolve(), reject);

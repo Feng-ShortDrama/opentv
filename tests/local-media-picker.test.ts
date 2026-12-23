@@ -76,3 +76,10 @@ test('local aliases use the canonical name exactly once in both languages', () =
     }
   }
 });
+
+test('local alias search accepts prefixes and substrings', () => {
+  const model = buildLocalVideoModels(provider, 'h3c').find(item => item.aliases?.length);
+  assert.ok(model);
+  const alias = model.aliases![0].toLowerCase();
+  assert.ok(matchesDockSearch(model, alias.slice(0, Math.max(1, alias.length - 2))));
+});

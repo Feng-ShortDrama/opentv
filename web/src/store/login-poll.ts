@@ -1,4 +1,62 @@
-import { LOGIN_TIMEOUT_MS } from '../../../shared/account-login.ts';
+import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl } from '../../../shared/account-login.ts';
+import type { AccountStatus } from '../../../shared/types.ts';
+
+declare const __OPENTV_MOUNTED__: boolean;
+const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+
+export const LOGIN_CHANGE_KEY = 'opentv.loginChanged';
+
+export function createLoginFallback(isWeb: () => boolean) {
+  return {
+    id: undefined as string | undefined,
+    open(status: AccountStatus) {
+      // A later poll may already describe another tab's login.
+      if (!this.id || status.loginId !== this.id || !status.loginPending || !status.browserOpenFailed) return;
+      const url = safeAuthorizationUrl(status.authUrl);
+      if (!url || !isWeb()) return;
+      this.id = undefined;
+      try { window.open(url, '_blank', 'noopener,noreferrer'); } catch {
+        // fail-open: the notice still offers the manual link when popups are blocked.
+      }
+    },
+  };
+}
+
+interface LoginState {
+  standalone: boolean;
+  loginPolling: boolean;
+  loginNotice?: string;
+}
+
+export function loginInProgress(state: LoginState) {
+  return !mountedBuild && state.standalone && (state.loginPolling || state.loginNotice === 'starting');
+}
+
+export function shareLogin<T>(get: () => LoginState, start: (options: T) => Promise<boolean>) {
+  if (mountedBuild) return start;
+  let request: Promise<boolean> | undefined;
+  return (options: T) => {
+    const state = get();
+    if (!state.standalone) return start(options);
+    if (state.loginPolling) return Promise.resolve(true);
+    if (state.loginNotice === 'starting') return request ?? Promise.resolve(false);
+    const current = start(options).finally(() => {
+      if (request === current) request = undefined;
+    });
+    request = current;
+    return current;
+  };
+}
+
+export function loginFailure(status: AccountStatus) {
+  if (status.loginCreateFailed) return 'create_failed';
+  return status.loginError ?? (status.connectorInstalled ? 'runtime' : 'vela_binary_missing');
+}
+
+export function loginOutcome(status: AccountStatus) {
+  const failed = !status.signedIn && (status.loginError || status.loginCreateFailed || status.error || !status.connectorInstalled);
+  return { loginNotice: failed ? loginFailure(status) : undefined, loginIncomplete: Boolean(failed) } as const;
+}
 
 // Keep one timer and at most one status request per browser authorization.
 export function pollBrowserLogin(check: (refresh: boolean) => Promise<boolean>, win = window, doc = document, onStop?: (expired: boolean) => void) {
@@ -29,13 +87,14 @@ export function pollBrowserLogin(check: (refresh: boolean) => Promise<boolean>, 
       return;
     }
     win.clearTimeout(timer);
-    if (Date.now() >= deadline) return stop(true);
+    const expired = Date.now() >= deadline;
     checking = true;
     try {
       // The server already verified and cached the account before sending SSE.
       const refresh = !accountUpdated;
       accountUpdated = false;
       if (await check(refresh)) stop();
+      else if (expired && !recheckRequested) stop(true);
     } finally {
       checking = false;
       if (!stopped && recheckRequested) {

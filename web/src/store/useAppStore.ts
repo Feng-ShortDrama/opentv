@@ -1,6 +1,7 @@
+import { initializeUpscale, upscalePatch } from './upscalePatch';
 import { createConfirmationRequest, type ConfirmationState } from './appConfirmation';
 import { BRAND } from '../../../shared/brand.ts';
-import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
+import type { LoginError } from '../../../shared/account-login.ts';
 import { initialRuntimeConfig, type RuntimeConfig } from '@shared/runtime-config';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
 import type { MediaHealthMap } from '@shared/media-refs';
@@ -30,7 +31,8 @@ import {
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
 import type { WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
-import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
+import { accountAccessChanged, accountUpdate } from './account-update';
+import { LOGIN_CHANGE_KEY, createLoginFallback, checkBrowserLoginOnce, loginFailure, loginOutcome, pollBrowserLogin, shareLogin } from './login-poll';
 declare const __OPENTV_MOUNTED__: boolean;
 const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 import { readLastAgentSelection, writeLastAgentSelection, type RememberedAgentSelection } from '../utils/agentSelectionMemory';
@@ -52,7 +54,6 @@ import {
 } from '@shared/canvas-ports';
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
-import { atlasUpscalerId } from '@shared/atlas-upscaler';
 import { formatUserError as standaloneError } from '../utils/errorDisplay';
 import {
   isModelAvailable,
@@ -98,11 +99,12 @@ import type {
   WorkflowJob,
   WorkflowTemplate,
 } from '@shared/types';
-import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
+import type { LinkBilling } from '@shared/link-billing';
 import { pricingPageAreas, type OpenPricingPage } from '../tracking/pricing';
 import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
+import { homeFilePrompt } from '../i18n/home-files';
 import { matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
-import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricing';
+import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricingErrors';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
 import { parseOpenTvHookId, parseTrackingUuid, type OpenTvHookId } from '@shared/tracking-config';
@@ -119,10 +121,10 @@ import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput'
 import { isHostChromeMode } from '../utils/hostChrome';
 import { clearUploadPreviewUrl } from '../utils/uploadPreviewCache';
 import { sanitizeUserErrorMessage } from '@shared/media-limit';
+import { linkBilling, parseLinkBilling } from '../utils/linkBilling';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
-import type { WorkflowErrors } from './runPreflight';
+import type { WorkflowErrors, RunInputFocus } from './runPreflight';
 import type { WorkflowActionContext } from './workflowActions';
-
 export type { ThemeMode };
 export type { HomeTab, ViewMode };
 export type SettingsSection =
@@ -139,7 +141,6 @@ export type SettingsSection =
   | 'privacy'
   | 'help'
   | 'about';
-
 export function normalizeSettingsSection(section?: string): SettingsSection {
   switch (section) {
     case 'account':
@@ -209,7 +210,7 @@ export type ModalState =
   | { kind: 'missing-assets'; items: MissingArchiveAsset[] }
   | { kind: 'sculta-3d'; initialAssetPath?: string }
   | { kind: 'director-3d'; nodeId: string }
-  | { kind: 'video-editor'; nodeId: string }
+  | { kind: 'video-editor'; nodeId: string; initialTimeline?: CanvasNodeData['editorTimeline'] }
   | { kind: 'provider-setup'; pendingAction?: ProviderSetupPendingAction };
 
 export interface RefreshTemplatesResult {
@@ -228,21 +229,7 @@ export interface ToastItem {
   billing?: LinkBilling;
 }
 
-function parseLinkBilling(raw: unknown): LinkBilling | undefined {
-  if (!raw || typeof raw !== 'object') return;
-  const billing = raw as Partial<LinkBilling>;
-  if (billing.code !== 'insufficient_balance' && billing.code !== 'tier_limit_exceeded') return;
-  return {
-    code: billing.code,
-    ...(typeof billing.resetAt === 'string' && billing.resetAt ? { resetAt: billing.resetAt } : {}),
-    rechargeUrl: safeRechargeUrl(billing.rechargeUrl),
-  };
-}
-
-export function linkBilling(error: unknown): LinkBilling | undefined {
-  if (!(error instanceof ApiError)) return;
-  return parseLinkBilling((error.body as { billing?: unknown } | undefined)?.billing);
-}
+export { linkBilling };
 
 export function showsBillingCard(state: AppState, projectId: string, sessionId: string): boolean {
   if (state.route !== 'workspace' || state.activeProjectId !== projectId || !state.activeCanvasId
@@ -299,7 +286,7 @@ const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
   'mode',
   'aspectRatio',
   'resolution',
-  'outscale',
+  'outscale', 'videoUpscaleUrl',
   'durationSec',
   'generateAudio',
   'voiceId',
@@ -307,7 +294,7 @@ const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
   'audioTrackKind',
   'seed',
   'presets',
-  'inputAssets',
+  'inputAssets', 'imageMask', 'referenceLinks',
   'scriptShots',
   'outputAssets',
   'outputText',
@@ -716,7 +703,7 @@ function makeDefaultNodeData(
     if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;
     base.mode = mode;
-    Object.assign(base, reconcileNodeParamsForModel('image', base, picked));
+    Object.assign(base, reconcileNodeParamsForModel('image', base, picked, 'select'));
   } else if (nodeType === 'video') {
     const mode = requestedMode || 'image-to-video';
     base.mode = mode;
@@ -799,9 +786,10 @@ export interface AppState extends ConfirmationState {
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   loginPolling: boolean;
-  loginNotice?: 'starting' | 'pending' | LoginError;
+  loginNotice?: 'starting' | 'pending' | 'create_failed' | LoginError;
   cancelLogin: (restart?: boolean) => Promise<void>;
   dismissLoginNotice: () => void;
+  beginPeerLogin: () => boolean;
   retryLogin: () => Promise<boolean>;
   loginIncomplete: boolean;
   billing: BillingSummary;
@@ -815,10 +803,11 @@ export interface AppState extends ConfirmationState {
   allLocalAgents: LocalAgentInfo[];
   customAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
-  rejectedTurns: Record<string, AgentTurnInput>;
+  rejectedTurns: Record<string, AgentTurnInput & { shortfall?: boolean; movedFrom?: AgentTurnInput }>;
   activeSessionId: Record<string, string>;
   agentTasks: AgentTaskSummary[];
   focusNodeId: string | null;
+  runInputFocus?: RunInputFocus;
   workflowErrors?: WorkflowErrors;
   locateWorkflowError: (next?: boolean) => void;
   dismissWorkflowErrors: () => void;
@@ -920,6 +909,7 @@ export interface AppState extends ConfirmationState {
     opts?: { silentError?: boolean },
   ) => Promise<{ ok: boolean; activeCanvasId: string | null; cancelled?: boolean; error?: string }>;
   getActiveCanvas: () => CanvasDocument | undefined;
+  stillOnCanvas: WorkflowActionContext['stillOnCanvas'];
   getActiveProject: () => ProjectMetadata | undefined;
 
   setNodes: (nodes: CanvasNode[], persist?: boolean, recordHistory?: boolean) => void;
@@ -1002,12 +992,12 @@ export interface AppState extends ConfirmationState {
   addUserPreset: (preset: Omit<MaterialPreset, 'id' | 'source'>) => void;
   deleteUserPreset: (id: string) => void;
 
-  refreshProviders: () => Promise<void>;
+  refreshProviders: (signal?: AbortSignal) => Promise<boolean>;
   saveProvider: (provider: ProviderSaveInput) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: typeof api.testProvider;
   refreshModels: (opts?: { manual?: true | string; modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
-  refreshAccount: (refresh?: boolean, opts?: { skipModels?: boolean }) => Promise<AccountStatus | null>;
+  refreshAccount: (refresh?: boolean, opts?: { skipModels?: boolean; fromOtherTab?: boolean }) => Promise<AccountStatus | null>;
   selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
   loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string; inlineError?: boolean }) => Promise<boolean>;
   logoutOpenDesign: () => Promise<void>;
@@ -1031,17 +1021,7 @@ export interface AppState extends ConfirmationState {
   loadSessions: (projectId: string, canvasId?: string) => Promise<void>;
   createSession: (
     projectId: string,
-    opts?: {
-      textOnlyTarget?: string;
-      returnSessionId?: string;
-      canvasId?: string;
-      title?: string;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: AgentExecutionMode;
-      permissionMode?: AgentPermissionMode;
-    },
+    opts?: Omit<import('@shared/agent-session-utils').CreateSessionInput, 'id'>,
   ) => Promise<AgentSession>;
   setActiveSession: (projectId: string, sessionId: string, canvasId?: string) => void;
   updateAgentSession: (
@@ -1120,7 +1100,7 @@ export interface AppState extends ConfirmationState {
     hookId?: OpenTvHookId,
   ) => void;
   openDirector3D: (nodeId: string) => void;
-  openVideoEditor: (nodeId: string) => void;
+  openVideoEditor: (nodeId: string, initialTimeline?: CanvasNodeData['editorTimeline']) => void;
   closeModal: () => void;
 
   pushToast: (message: string, kind?: ToastItem['kind'], billing?: LinkBilling) => void;
@@ -1162,29 +1142,6 @@ export function homeDraftKey(account: AccountStatus | null) {
   if (!account) return;
   if (!account.signedIn) return 'homeDraft';
   return account.userId || account.email ? 'homeDraft.' + agentDraftScope(account) : undefined;
-}
-
-function accountAccessChanged(prev: AccountStatus | null, next: AccountStatus) {
-  return prev?.accountScope !== next.accountScope || prev?.signedIn !== next.signedIn || prev?.userId !== next.userId ||
-    prev?.email !== next.email || prev?.workspaceId !== next.workspaceId ||
-    prev?.workspaceRole !== next.workspaceRole || prev?.plan !== next.plan ||
-    prev?.billing?.planStatus !== next.billing?.planStatus;
-}
-
-function accountUpdate(state: AppState, accountStatus: AccountStatus) {
-  const changed = accountAccessChanged(state.accountStatus, accountStatus);
-  return {
-    accountStatus,
-    ...(accountStatus.signedIn ? { loginNotice: undefined } : {}),
-    loginIncomplete: false,
-    sessionExpired: accountStatus.signedIn || changed ? false : state.sessionExpired,
-    ...(changed ? {
-      models: state.models.filter((model) => model.providerKind !== 'opendesign-account'),
-      modelWarnings: state.modelWarnings.filter((warning) => warning.providerId !== 'opendesign-account'),
-      modelsLoaded: false,
-      modelsStatus: 'loading' as const,
-    } : {}),
-  };
 }
 
 function productLocale(locale: string): Locale {
@@ -1279,9 +1236,10 @@ function createAppStore(
 
   const { hasUnsavedChanges } = canvasSaves;
   let pendingAccountChange: Promise<unknown> | undefined;
-  function notifyAccountChange() {
+  let changeSequence = 0;
+  function notifyAccountChange(key = ACCOUNT_CHANGE_KEY, phase = 'updated') {
     if (capabilities !== standalone || signal.aborted) return;
-    try { localStorage.setItem(ACCOUNT_CHANGE_KEY, String(Date.now())); } catch { return; }
+    try { localStorage.setItem(key, `${phase}:${clientSaveId}:${++changeSequence}`); } catch { return; }
   }
 
   function changingAccount<T>(request: Promise<T>) {
@@ -1367,10 +1325,8 @@ function createAppStore(
     return false;
   }
 
-  function stillOnCanvas(doc?: CanvasDocument) {
-    if (signal.aborted || !doc) return false;
-    return matchesSavedCanvas(acknowledged, doc, store.getState().getActiveCanvas());
-  }
+  const stillOnCanvas = (doc?: CanvasDocument) =>
+    !!doc && !signal.aborted && matchesSavedCanvas(acknowledged, doc, store.getState().getActiveCanvas());
 
   async function runExpandedWorkflow(nodeId?: string) {
     const canvas = store.getState().getActiveCanvas();
@@ -1430,9 +1386,8 @@ function createAppStore(
           doc.nodes.some(
             (n) =>
               n?.data &&
-              ((n.data.inputAssets?.length ?? 0) > 0 ||
-                (n.data.outputAssets?.length ?? 0) > 0 ||
-                (n.data.stage3d?.cameras?.length ?? 0) > 0),
+              (n.data.imageMask || n.data.inputAssets?.length ||
+                n.data.outputAssets?.length || n.data.stage3d?.cameras?.length),
           )),
     );
   async function probeCanvasMediaHealth(
@@ -1508,7 +1463,7 @@ function createAppStore(
     ++loginAttempt;
     ++accountRequest;
     ++billingVersion;
-    const local = next === standalone;
+    const local = !mountedBuild && next === standalone;
     store.setState({
       standalone: local,
       canLogin: Boolean(next.auth?.login),
@@ -1599,15 +1554,7 @@ function createAppStore(
   let accountRequest = 0;
   let loginAttempt = 0;
   let lastLoginHook: OpenTvHookId = 'settings_account_signin';
-  let fallbackLoginId: string | undefined;
-  function openAuthorization(status: AccountStatus) {
-    // Vela opens the browser first. A later poll may already describe another tab's login.
-    if (!fallbackLoginId || status.loginId !== fallbackLoginId || !status.loginPending || !status.browserOpenFailed) return;
-    const url = safeAuthorizationUrl(status.authUrl);
-    if (!url || getHost().surface !== 'web') return;
-    fallbackLoginId = undefined;
-    try { window.open(url, '_blank', 'noopener,noreferrer'); } catch { /* blocked */ }
-  }
+  const fallback = createLoginFallback(() => getHost().surface === 'web');
   let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
 
   // A reload loses the timer, but the local Vela process can still be authorizing.
@@ -1629,11 +1576,12 @@ function createAppStore(
           return result.ok ? { ...result.data.accountStatus, summary: result.data.billing } : null;
         },
         onPending: ({ summary, ...status }) => {
-          openAuthorization(status);
+          fallback.open(status);
           set({ accountStatus: status, billing: summary, loginNotice: 'pending' });
         },
         onIncomplete: ({ summary, ...status }) => {
-          set(state => ({ ...accountUpdate(state, status), billing: summary, loginIncomplete: true, loginNotice: status.loginError ?? 'runtime' }));
+          notifyAccountChange(LOGIN_CHANGE_KEY);
+          set(state => ({ ...accountUpdate(state, status), billing: summary, ...loginOutcome(status) }));
         },
         onSignedIn: async ({ summary, ...status }) => {
           set(state => ({ ...accountUpdate(state, status), billing: summary }));
@@ -1642,12 +1590,13 @@ function createAppStore(
           await get().refreshModels({ refresh: true });
         },
       }),
-      window, document, expired => set({
-        loginPolling: false,
-        ...(expired && attempt === loginAttempt ? { loginNotice: 'timeout' as const, loginIncomplete: true } : {}),
-      }),
+      window, document, expired => {
+        const timedOut = expired && attempt === loginAttempt;
+        if (timedOut) notifyAccountChange(LOGIN_CHANGE_KEY);
+        set({ loginPolling: false, ...(timedOut ? { loginNotice: 'timeout' as const, loginIncomplete: true } : {}) });
+      },
     );
-    openAuthorization(status);
+    fallback.open(status);
     set({ loginPolling: true, loginIncomplete: false, loginNotice: 'pending' });
   }
 
@@ -1833,7 +1782,7 @@ function createAppStore(
           const nextSettings = settingsR.status === 'fulfilled' ? settingsSnapshot(settingsR.value, settingsVersion) : state.userSettings;
           return {
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
-            modelDefaults: state.standalone ? modelDefaults(state.models, nextSettings.defaultModels) : state.modelDefaults,
+            modelDefaults: !mountedBuild && state.standalone ? modelDefaults(state.models, nextSettings.defaultModels) : state.modelDefaults,
             providers: providersR.status === 'fulfilled' ? providersR.value : state.providers,
             userSettings: nextSettings,
             defaultAspectRatio: nextSettings.defaultAspectRatio ?? state.defaultAspectRatio,
@@ -2120,12 +2069,13 @@ function createAppStore(
   createProject: async (input) => {
     const lifetime = accountLifetime;
     workspaceNavSeq += 1;
+    const filePrompt = !input.initialPrompt ? homeFilePrompt(get().locale, input.initialFiles) : undefined;
     const { project, canvas, draftScope } = await api.createProject({
       name: input.name,
       kind: input.kind ?? 'short-drama',
       aspectRatio: input.aspectRatio ?? get().defaultAspectRatio,
-      description: input.description,
-      initialPrompt: input.initialPrompt, draftId: input.draftId, source: input.source, entryId: input.entryId,
+      description: filePrompt ?? input.description, locale: get().locale,
+      initialPrompt: filePrompt ?? input.initialPrompt, draftId: input.draftId, source: input.source, entryId: input.entryId,
     }, needsDraftScope(get()));
 
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
@@ -2173,12 +2123,9 @@ function createAppStore(
       const effectiveMode = input.mode ?? 'auto';
       const effectivePermissionMode =
         input.permissionMode ?? get().userSettings.permissionMode ?? 'auto';
-      const effectiveContent =
-        input.initialPrompt?.trim() ||
-        `请查看并处理我上传的文件（${uploadedAttachments.map((a) => a.name).join('、')}）。`;
       void get().startAgentTurn(project.id, sessions[0]?.id, {
         canvasId: targetCanvasId,
-        content: effectiveContent,
+        content: input.initialPrompt?.trim() ?? '',
         agentId: input.agentId,
         modelId: input.modelId,
         explicitSettings: input.explicitSettings,
@@ -2226,7 +2173,7 @@ function createAppStore(
 
   linkLocalFolder: async (rootDir, name) => {
     workspaceNavSeq += 1;
-    const { project, canvas } = await api.linkLocalFolder(rootDir, name);
+    const { project, canvas } = await api.linkLocalFolder(rootDir, name, get().locale);
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
     set((state) => ({
       projects: [project, ...state.projects.filter((p) => p.id !== project.id)],
@@ -2247,7 +2194,7 @@ function createAppStore(
   },
 
   importProjectZip: async (file) => {
-    const { project, blockedNodes, missingAssets } = await api.importProjectZip(file);
+    const { project, blockedNodes, missingAssets } = await api.importProjectZip(file, get().locale);
     await get().refreshProjects();
     const opened = await get().openProject(project.id, missingAssets?.[0]?.canvasId);
     const isZh = get().locale === 'zh-CN';
@@ -2335,7 +2282,7 @@ function createAppStore(
     if (hasUnsavedChanges() && !await confirmCanvasLeave()) return undefined;
     workspaceNavSeq += 1;
     try {
-      const canvas = await api.createCanvas(projectId, name);
+      const canvas = await api.createCanvas(projectId, name, get().locale);
       const { project } = await api.getProject(projectId);
       set((state) => ({
         projects: state.projects.map((p) => (p.id === projectId ? project : p)),
@@ -2416,6 +2363,7 @@ function createAppStore(
     }
   },
 
+  stillOnCanvas,
   getActiveCanvas: () => {
     const { activeProjectId, activeCanvasId, canvases } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
@@ -2617,10 +2565,7 @@ function createAppStore(
         nodeType,
       },
     };
-    if (atlasUpscalerId(nodeType, newNode.data) && opts?.data?.resolution === undefined) {
-      newNode.data.resolution = nodeType === 'video' ? '1080p' : undefined;
-      if (nodeType === 'image') newNode.data.outscale ??= 2;
-    }
+    initializeUpscale(newNode, opts?.data?.resolution, get().models);
     if (nodeType === 'audio') {
       const providerId = opts?.data?.model ? opts.data.providerId : newNode.data.providerId;
       const model = selectAudioNodeModel(get(), newNode.data.model, providerId);
@@ -2724,17 +2669,7 @@ function createAppStore(
     const existingNode = current.nodes.find((n) => n.id === nodeId);
     if (!existingNode) return;
 
-    if (dataPatch.model && dataPatch.model !== existingNode.data.model) {
-      const previous = atlasUpscalerId(existingNode.type, existingNode.data);
-      const upscaler = atlasUpscalerId(existingNode.type, { ...existingNode.data, ...dataPatch });
-      if (upscaler && !previous && dataPatch.resolution === undefined) {
-        dataPatch = existingNode.type === 'image'
-          ? { ...dataPatch, resolution: undefined, outscale: dataPatch.outscale ?? 2 }
-          : { ...dataPatch, resolution: '1080p' };
-      } else if (!upscaler && existingNode.data.outscale !== undefined) {
-        dataPatch = { ...dataPatch, outscale: undefined };
-      }
-    }
+    dataPatch = upscalePatch(existingNode, dataPatch, get().models);
 
     if (existingNode.type === 'audio' && ['model', 'providerId', 'mode', 'voiceId', 'speakerVoice'].some(key => Object.hasOwn(dataPatch, key))) {
       const model = selectAudioNodeModel(get(), dataPatch.model ?? existingNode.data.model, dataPatch.providerId ?? existingNode.data.providerId);
@@ -2807,7 +2742,7 @@ function createAppStore(
     set((state) => ({
       canvases: {
         ...state.canvases,
-        [key]: { ...current, nodes: nextNodes, edges: nextEdges, updatedAt: nowIso },
+        [key]: { ...current, nodes: nextNodes, edges: nextEdges, updatedAt: persist ? nowIso : current.updatedAt },
       },
       ...(nextEdges !== current.edges
         ? { selectedEdgeIds: state.selectedEdgeIds.filter((id) => validEdgeIds.has(id)) }
@@ -2821,8 +2756,7 @@ function createAppStore(
         'info',
       );
     }
-    if (
-      dataPatch.inputAssets !== undefined ||
+    if (Object.hasOwn(dataPatch, 'imageMask') || dataPatch.inputAssets !== undefined ||
       dataPatch.outputAssets !== undefined ||
       dataPatch.stage3d !== undefined
     ) {
@@ -3372,7 +3306,7 @@ function createAppStore(
     if (!await flushBeforeMutation(activeProjectId, activeCanvasId)) return undefined;
     const { silentToast, ...stitchOpts } = opts ?? {};
     try {
-      const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts ? stitchOpts : undefined, onSubmitted);
+      const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts ? stitchOpts : undefined, onSubmitted, get().locale);
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
@@ -3461,7 +3395,7 @@ function createAppStore(
     if (activeCanvasId && !await flushBeforeMutation(activeProjectId, activeCanvasId)) return [];
     try {
       const res = await api.extractEntities(activeProjectId, {
-        text: opts.text,
+        text: opts.text, locale: get().locale,
         canvasId: activeCanvasId ?? undefined,
         createCharacterNodes: opts.createCharacterNodes,
       });
@@ -3593,7 +3527,7 @@ function createAppStore(
 
   createProjectFromTemplate: async (templateId, name) => {
     workspaceNavSeq += 1;
-    const { project, canvas } = await api.createProjectFromTemplate({ templateId, name });
+    const { project, canvas } = await api.createProjectFromTemplate({ templateId, name, locale: get().locale });
     const stampedProject = { ...project, sourceTemplateId: project.sourceTemplateId ?? templateId };
     const targetCanvasId = canvas?.id ?? stampedProject.activeCanvasId ?? stampedProject.canvases?.[0]?.id ?? 'canvas-1';
     set((state) => ({
@@ -3628,7 +3562,7 @@ function createAppStore(
     if (!projectId) return undefined;
     workspaceNavSeq += 1;
     try {
-      const canvas = await api.createCanvasFromTemplate(projectId, { templateId, name });
+      const canvas = await api.createCanvasFromTemplate(projectId, { templateId, name, locale: get().locale });
       const { project } = await api.getProject(projectId);
       set((state) => ({
         projects: state.projects.map((p) => (p.id === projectId ? project : p)),
@@ -3738,13 +3672,13 @@ function createAppStore(
     set({ userPresets: next });
   },
 
-  refreshProviders: async () => {
+  refreshProviders: async (signal) => {
     try {
-      const providers = await api.listProviders();
+      const providers = await api.listProviders(signal);
+      if (signal?.aborted) return false;
       set({ providers });
-    } catch {
-      // ignore
-    }
+      return true;
+    } catch { return false; }
   },
 
   saveProvider: async (provider) => {
@@ -3828,15 +3762,19 @@ function createAppStore(
     const summary = billingVersion;
     const result = await accountSnapshot(capabilities, refresh);
     if (version !== accountRequest) return get().accountStatus;
-    if (!result.ok) return null;
+    if (!result.ok) {
+      if (opts?.fromOtherTab && get().loginNotice === 'starting') set({ loginNotice: undefined });
+      return null;
+    }
     const { accountStatus, billing } = result.data;
     const changed = accountAccessChanged(get().accountStatus, accountStatus);
+    if (opts?.fromOtherTab && (!accountStatus.loginPending || get().accountStatus?.loginId !== accountStatus.loginId)) stopLoginPoll?.();
     set(state => ({
       ...accountUpdate(state, accountStatus),
+      ...(opts?.fromOtherTab && !accountStatus.loginPending ? loginOutcome(accountStatus) : {}),
       billing: summary === billingVersion ? billing : state.billing,
     }));
     syncTrackingIdentity(accountStatus);
-    // A focus refresh may have superseded the bootstrap snapshot.
     if (accountStatus.loginPending) startLoginPoll(accountStatus);
     if (changed || !opts?.skipModels) await get().refreshModels({ refresh });
     return version === accountRequest ? accountStatus : get().accountStatus;
@@ -3871,19 +3809,23 @@ function createAppStore(
   syncAccountOnReturn: async (fromOtherTab) => {
     // The shell owns account changes. Only a checkout return needs a host refresh.
     if (!get().standalone && (fromOtherTab || !pendingCheckout)) return;
-    if (fromOtherTab) {
-      ++accountRequest;
-      stopLoginPoll?.();
-    }
+    if (fromOtherTab) ++accountRequest;
     if (pendingAccountChange) await pendingAccountChange.catch(() => null);
     if (signal.aborted) return;
-    if (stopLoginPoll?.isActive() && !get().accountStatus?.signedIn) return;
+    if (!fromOtherTab && stopLoginPoll?.isActive() && !get().accountStatus?.signedIn) return;
     const returning = pendingCheckout;
     pendingCheckout = false;
     if (returning && checkout) await checkout.sync();
-    else await get().refreshAccount(true, { skipModels: !returning });
+    else await get().refreshAccount(true, { skipModels: !returning, fromOtherTab });
   },
 
+  beginPeerLogin: () => {
+    if (mountedBuild || !get().standalone || pendingAccountChange || get().accountStatus?.signedIn) return false;
+    ++accountRequest;
+    set({ loginNotice: 'starting', loginIncomplete: false });
+    stopLoginPoll?.();
+    return true;
+  },
   retryLogin: () => get().loginOpenDesign({ hookId: lastLoginHook }),
   dismissLoginNotice: () => set({ loginNotice: undefined }),
   cancelLogin: async (restart = false) => {
@@ -3892,37 +3834,38 @@ function createAppStore(
     const attempt = ++loginAttempt;
     ++accountRequest;
     stopLoginPoll?.();
-    fallbackLoginId = undefined;
+    fallback.id = undefined;
     set({ loginNotice: 'starting' });
-    try {
-      await api.cancelAccountLogin(id);
-    } catch {
-      if (attempt === loginAttempt) {
-        set({ loginNotice: 'network_error' });
-        void get().refreshAccount(true, { skipModels: true });
-      }
-      return;
-    }
+    if (restart) notifyAccountChange(LOGIN_CHANGE_KEY, 'starting');
+    const cancelled = await api.cancelAccountLogin(id).then(() => true, () => false);
+    if (!restart || !cancelled) notifyAccountChange(LOGIN_CHANGE_KEY);
     if (attempt !== loginAttempt) return;
     const current = get().accountStatus;
-    if (current?.loginId === id) {
-      set({ accountStatus: { ...current, loginPending: false, loginId: undefined, authUrl: undefined },
-        loginNotice: 'cancelled', loginIncomplete: true });
+    if (current?.loginPending && current.loginId && current.loginId !== id) return;
+    // A refresh can restart polling before a second refresh clears the login ID.
+    ++loginAttempt;
+    ++accountRequest;
+    stopLoginPoll?.();
+    if (current?.signedIn) {
+      set({ loginNotice: undefined, loginIncomplete: false });
+    } else if (!cancelled) {
+      set({ loginNotice: 'network_error' });
+      void get().refreshAccount(true, { skipModels: true });
+    } else {
+      const accountStatus = current?.loginId === id
+        ? { ...current, loginPending: false, loginId: undefined, authUrl: undefined } : current;
+      set({ accountStatus, loginNotice: restart ? undefined : 'cancelled', loginIncomplete: !restart });
+      if (restart) await get().loginOpenDesign({ hookId: lastLoginHook });
     }
-    if (restart) await get().loginOpenDesign({ hookId: lastLoginHook });
   },
 
-  loginOpenDesign: async (opts) => {
+  loginOpenDesign: shareLogin<Parameters<AppState['loginOpenDesign']>[0]>(get, async (opts) => {
     if (!capabilities.auth?.login) return false;
     const localLogin = !mountedBuild && get().standalone;
     const hookId: OpenTvHookId = opts?.hookId ?? 'settings_account_signin';
     const entryId = parseTrackingUuid(opts?.entryId) ?? createTrackingEntryId();
     const entryOccurredAt = new Date().toISOString();
-    trackUiClick('account', 'signin_click', {
-      hook_id: hookId,
-      entry_id: entryId,
-      entry_occurred_at: entryOccurredAt,
-    });
+    trackUiClick('account', 'signin_click', { hook_id: hookId, entry_id: entryId, entry_occurred_at: entryOccurredAt });
     cancelCloudBalanceRefresh();
     stopLoginPoll?.();
     cancelCheckout();
@@ -3930,12 +3873,13 @@ function createAppStore(
     const version = ++accountRequest;
     if (localLogin) {
       lastLoginHook = hookId;
+      notifyAccountChange(LOGIN_CHANGE_KEY, 'starting');
       set({ loginNotice: 'starting', loginIncomplete: false });
     }
     const result = await changingAccount(capabilities.auth.login(
       localLogin ? { hookId, entryId, entryOccurredAt } : undefined,
     ));
-    if (result.ok && result.data.account?.state === 'signed-in') notifyAccountChange();
+    if (localLogin) notifyAccountChange(result.ok && result.data.account?.state === 'signed-in' ? ACCOUNT_CHANGE_KEY : LOGIN_CHANGE_KEY);
     if (attempt !== loginAttempt) return false;
     if (!result.ok) {
       if (localLogin) set({ loginNotice: opts?.inlineError ? undefined : 'network_error' });
@@ -3944,7 +3888,7 @@ function createAppStore(
     }
     const { account, started } = result.data;
     const loginId = account?.local?.loginId;
-    if (localLogin && loginId !== get().accountStatus?.loginId) fallbackLoginId = loginId;
+    if (localLogin && loginId !== get().accountStatus?.loginId) fallback.id = loginId;
     if (localLogin && version !== accountRequest) {
       if (get().loginNotice === 'starting') set({ loginNotice: undefined });
       await get().refreshAccount(true, { skipModels: true });
@@ -3952,24 +3896,25 @@ function createAppStore(
     }
     if (!started || !account || version !== accountRequest) return started;
     const snapshot = await snapshotFor(capabilities, account);
-    if (attempt !== loginAttempt || version !== accountRequest) return started;
+    if (attempt !== loginAttempt || version !== accountRequest) {
+      if (localLogin && attempt === loginAttempt && get().loginNotice === 'starting') set({ loginNotice: undefined });
+      return started;
+    }
     const { accountStatus } = snapshot;
     set(state => ({ ...accountUpdate(state, accountStatus), billing: snapshot.billing, sessionExpired: false }));
     syncTrackingIdentity(accountStatus);
     if (accountStatus.signedIn) {
       await get().refreshModels({ refresh: true });
     } else {
-      if (!get().modelsLoaded) {
-        void get().refreshModels();
-      }
+      if (!get().modelsLoaded) void get().refreshModels();
       if (localLogin && (accountStatus.loginError || accountStatus.error || !accountStatus.connectorInstalled)) {
-        set({ loginNotice: accountStatus.loginError ?? (accountStatus.connectorInstalled ? 'runtime' : 'vela_binary_missing'), loginIncomplete: true });
+        set({ loginNotice: loginFailure(accountStatus), loginIncomplete: true });
         return false;
       }
       startLoginPoll(accountStatus, attempt);
     }
     return started;
-  },
+  }),
 
   logoutOpenDesign: async () => {
     if (!capabilities.auth?.logout) return;
@@ -3978,7 +3923,7 @@ function createAppStore(
     ++loginAttempt;
     const version = ++accountRequest;
     cancelCheckout();
-    fallbackLoginId = undefined;
+    fallback.id = undefined;
     set({ sessionExpired: false, loginNotice: undefined, loginIncomplete: false });
     trackUiClick('account', 'signout_click');
     const result = await changingAccount(capabilities.auth.logout());
@@ -4031,7 +3976,7 @@ function createAppStore(
       const userSettings = settingsSnapshot(await api.getSettings(), version);
       set({
         userSettings,
-        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
+        modelDefaults: !mountedBuild && get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
@@ -4055,7 +4000,7 @@ function createAppStore(
       const userSettings = toggling ? saved : settingsSnapshot(saved, version);
       set({
         userSettings,
-        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
+        modelDefaults: !mountedBuild && get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
@@ -4307,7 +4252,7 @@ function createAppStore(
     if (resolvedCanvasId) bumpSessionLoadSeq(canvasKey(projectId, resolvedCanvasId));
     bumpSessionLoadSeq(`project:${projectId}`);
     const session = await api.createAgentSession(projectId, {
-      ...opts,
+      ...opts, locale: opts?.locale ?? get().locale,
       permissionMode: opts?.permissionMode ?? get().userSettings.permissionMode,
       canvasId: resolvedCanvasId,
     }, get().standalone ? get().accountStatus?.accountScope : undefined);
@@ -4456,14 +4401,11 @@ function createAppStore(
     try {
       const expectedRevision = await prepareCanvas(projectId, payload.canvasId);
       if (!expectedRevision) return;
-      const session = await api.enqueueAgentMessage(projectId, sessionId, { ...payload, expectedRevision });
+      const session = await api.enqueueAgentMessage(projectId, sessionId, { ...payload, expectedRevision, locale: get().locale });
       if (newerSession(get(), session)) return;
-      set((state) => ({
-        sessions: {
-          ...state.sessions,
-          [projectId]: (state.sessions[projectId] ?? []).map((s) => (s.id === sessionId ? session : s)),
-        },
-      }));
+      set(state => ({ sessions: { ...state.sessions,
+        [projectId]: (state.sessions[projectId] ?? []).map(s => s.id === sessionId ? session : s),
+      } }));
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : '加入队列失败', 'error');
     }
@@ -4526,7 +4468,7 @@ function createAppStore(
 
   compactAgentSession: async (projectId, sessionId) => {
     try {
-      const session = await api.compactAgentSession(projectId, sessionId);
+      const session = await api.compactAgentSession(projectId, sessionId, get().locale);
       if (newerSession(get(), session)) return;
       set((state) => ({
         sessions: {
@@ -4629,8 +4571,7 @@ function createAppStore(
     navigateApp(buildWorkspacePath(projectId, get().viewMode, targetCanvasId));
   },
 
-  requestFocusNode: (nodeId) => set({ focusNodeId: nodeId }),
-
+  requestFocusNode: (nodeId) => set({ focusNodeId: nodeId, runInputFocus: undefined }),
   locateWorkflowError: (next = false) => {
     const errors = get().workflowErrors;
     if (!errors) return;
@@ -4770,9 +4711,9 @@ function createAppStore(
     trackUiClick('overlay', 'open_modal', { modal_kind: 'director-3d' });
     set({ modal: { kind: 'director-3d', nodeId } });
   },
-  openVideoEditor: (nodeId) => {
+  openVideoEditor: (nodeId, initialTimeline) => {
     trackUiClick('overlay', 'open_modal', { modal_kind: 'video-editor' });
-    set({ modal: { kind: 'video-editor', nodeId } });
+    set({ modal: { kind: 'video-editor', nodeId, initialTimeline } });
   },
   closeModal: () => set({ modal: null }),
 

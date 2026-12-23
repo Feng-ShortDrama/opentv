@@ -1,11 +1,12 @@
+import { ProviderKeyField } from './ProviderKeyField';
+import { byok } from '../../i18n/byok';
+import { cleanEndpoint, endpointHint, matchesCatalogId, probeHint, suggestedModel } from './byok';
 import { BRAND } from '@shared/brand';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiBroadcastLine from 'open-design-ui/icons/broadcast-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
-import RiEyeLine from 'open-design-ui/icons/eye-line';
-import RiEyeOffLine from 'open-design-ui/icons/eye-off-line';
 import RiFilter3Line from 'open-design-ui/icons/filter-3-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { SettingsSearch } from './SettingsSearch';
@@ -13,14 +14,16 @@ import { ConfirmDialog } from '../common/ConfirmDialog';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
-import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
+import { ProviderModelFilters } from './ProviderModelFilters';
 import { isModelAvailable } from '@shared/model-capabilities';
 import { formatLocalApiError, formatProviderTestFailureMessage } from '@shared/provider-errors';
 import type { ModelCatalogWarning, ModelDescriptor, ModelModality, ProviderConfig, ProviderKind, ProviderTestInput } from '@shared/types';
 import { api } from '../../api/client';
-import { modelKey } from '../../platform/models';
+import { canBeDefault, modelKey } from '../../platform/models';
 import { useI18n } from '../../store/useI18n';
 import { planLabel, useAppStore } from '../../store/useAppStore';
+import { isArkProvider, isManualCompatibleModel, isRunwayEndpoint, sameCompatibleGateway } from '@shared/compatible-provider';
+import { CompatibleModelEditor } from './CompatibleModelEditor';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
 import { TextTargetLabel, useTextTarget } from '../agent/TextService';
@@ -50,6 +53,14 @@ export function ModelProvidersSection() {
   const setSettingsSection = useAppStore((s) => s.setSettingsSection);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const copy = byok[locale];
+  const cleanField = (raw: string, key: boolean, apply: (value: string) => void) => {
+    const clean = key ? raw.trim() : cleanEndpoint(raw);
+    if (clean === raw) return;
+    apply(clean);
+    pushToast(key ? copy.keyTrimmed : copy.corrected);
+  };
+
   const providerSearch = useRef<HTMLInputElement>(null);
   const modelSearch = useRef<HTMLInputElement>(null);
   const detailColumn = useRef<HTMLDivElement>(null);
@@ -65,6 +76,7 @@ export function ModelProvidersSection() {
   const creatingSubmittingRef = useRef(false);
 
   // Model list filters
+  const [editingModel, setEditingModel] = useState<string>();
   const [modality, setModality] = useState<ModalityFilter>('all');
   const [modelQuery, setModelQuery] = useState('');
   const [pending, setPending] = useState<'test' | 'sync'>();
@@ -81,7 +93,6 @@ export function ModelProvidersSection() {
 
   // BYOK provider draft edits
   const [drafts, setDrafts] = useState<Record<string, ProviderTestInput>>({});
-  const [revealedId, setRevealedId] = useState<string>();
   const [savingId, setSavingId] = useState<string | null>(null);
   const savingIdRef = useRef<string | null>(null);
   const mutating = savingId !== null || creatingSubmitting;
@@ -91,6 +102,7 @@ export function ModelProvidersSection() {
 
   const editDraft = (provider: ProviderConfig, patch: Pick<ProviderTestInput, 'apiKey' | 'baseUrl'>) => {
     resetFeedback();
+    setEditingModel(undefined);
     setDrafts({ ...drafts, [provider.id]: { ...getDraft(provider), ...patch } });
   };
 
@@ -128,7 +140,7 @@ export function ModelProvidersSection() {
   useLayoutEffect(() => {
     if (activeId) setSelectedId(activeId);
     resetFeedback();
-    setRevealedId(undefined);
+    setEditingModel(undefined);
     setModality('all');
     setModelQuery('');
     if (detailColumn.current) detailColumn.current.scrollTop = 0;
@@ -152,34 +164,34 @@ export function ModelProvidersSection() {
 
   const textTarget = useTextTarget(activeProvider?.id);
 
+  const draft = activeProvider && getDraft(activeProvider);
+  const endpoint = draft?.baseUrl ?? activeProvider?.baseUrl ?? '';
+  const recommendation = activeProvider && ['openai', 'gemini', 'deepseek', 'openrouter'].includes(activeProvider.id)
+    ? suggestedModel(activeProvider.kind, endpoint) : undefined;
+  const hint = activeProvider && activeProvider.kind !== 'opendesign-account' ? endpointHint(activeProvider.kind, endpoint, locale) : undefined;
+  const createHint = endpointHint(newKind, newBaseUrl, locale);
+  const enableOnSave = Boolean(recommendation && !activeProvider?.enabled && !activeProvider?.hasApiKey && draft?.apiKey?.trim());
   const result = feedback?.id === activeProvider?.id ? feedback : undefined;
   const providerModels = useMemo(() => result?.models ??
     models.filter((model) => model.providerId === activeProvider?.id), [models, activeProvider, result]);
 
-  const modalityCounts = useMemo(() => {
-    const counts: Record<ModalityFilter, number> = {
-      all: providerModels.length, text: 0, image: 0, video: 0, audio: 0,
-    };
-    for (const m of providerModels) {
-      if (m.modality in counts) counts[m.modality] += 1;
-    }
-    return counts;
-  }, [providerModels]);
-
   const visibleModels = useMemo(() => {
     const q = modelQuery.trim().toLowerCase();
-    return providerModels
+    const rows = providerModels
       .filter((m) => {
         if (modality !== 'all' && m.modality !== modality) return false;
         if (!q) return true;
         return (
-          m.name.toLowerCase().includes(q) ||
+          (m.name ?? m.id).toLowerCase().includes(q) ||
           m.id.toLowerCase().includes(q) ||
           (m.description ?? '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)));
-  }, [providerModels, modality, modelQuery]);
+    const first = rows.findIndex(row => recommendation && matchesCatalogId(endpoint, row.id, recommendation) && isModelAvailable(row));
+    if (first > 0) rows.unshift(...rows.splice(first, 1));
+    return rows;
+  }, [providerModels, modality, modelQuery, recommendation, endpoint]);
 
   const activeProviderWarnings = useMemo(() => {
     if (!activeProvider || result?.preview) return [];
@@ -213,7 +225,7 @@ export function ModelProvidersSection() {
     return warning.message;
   };
 
-  const handleSaveProvider = async (p: ProviderConfig) => {
+  const handleSaveProvider = async (p: ProviderConfig, customModels?: ModelDescriptor[]) => {
     if (savingIdRef.current !== null || creatingSubmittingRef.current) return;
     resetFeedback();
     const current = requestId.current;
@@ -224,11 +236,17 @@ export function ModelProvidersSection() {
       await saveProvider({
         id: p.id,
         ...expected,
+        ...(enableOnSave ? { enabled: true } : {}),
+        ...(customModels && { customModels }),
         ...(nextKey?.trim() ? { apiKey: nextKey.trim() } : {}),
-        ...(nextUrl !== undefined ? { baseUrl: nextUrl.trim() } : {}),
+        ...(nextUrl !== undefined ? { baseUrl: cleanEndpoint(nextUrl) } : {}),
       });
       clearDraft(p.id);
       if (requestId.current !== current) return;
+      if (customModels) {
+        setEditingModel(undefined);
+        resetModelFilters();
+      }
       setFeedback({
         id: p.id,
         ok: true,
@@ -274,10 +292,10 @@ export function ModelProvidersSection() {
     const { id, kind, name } = provider;
     const fields = getDraft(provider);
     const apiKey = fields.apiKey?.trim() || undefined;
-    const baseUrl = fields.baseUrl?.trim();
+    const baseUrl = fields.baseUrl === undefined ? undefined : cleanEndpoint(fields.baseUrl);
     const draft = Boolean(apiKey || (baseUrl !== undefined && baseUrl !== (provider.baseUrl ?? '')));
     const media = kind === 'fal' || kind === 'wavespeed';
-    const preview = draft || (media && (!provider.enabled || id !== kind));
+    const preview = draft || ((media || kind === 'atlascloud') && (!provider.enabled || id !== kind));
     const current = ++requestId.current;
     setPending(action);
     setFeedback(undefined);
@@ -304,21 +322,15 @@ export function ModelProvidersSection() {
         ? await api.testProvider(id, { ...input, catalogOnly: true })
         : await testProvider(id, input);
       if (requestId.current !== current) return;
-      const connected = kind === 'atlascloud' && apiKey ? (isZh ? '已获取模型目录，未测试生成权限' : 'Catalog reachable. Generation access untested')
-        : isZh ? `${name} 连接成功` : `${name} connected`;
-      const count = response.modelCount === undefined ? '' : isZh ? `（${response.modelCount} 个模型）` : ` (${response.modelCount} models)`;
-      const hint = (preview && response.models ? (isZh ? '。当前仅预览。' : '. Preview only.') : '') +
-        (kind === 'fal' ? (isZh ? ' 仅验证模型目录，未测试生成队列。' : ' Catalog only. Generation queue untested.') : '');
-      const failureMessage = media && isZh && !response.errorCode
-        ? '无法获取模型，请检查 API Key 和网络连接。'
-        : formatProviderTestFailureMessage(response, {
-            providerKind: kind,
-            baseUrl: baseUrl ?? provider.baseUrl,
-            isZh,
-          });
+      const catalog = kind !== 'opendesign-account' && kind !== 'runway' && kind !== 'local-video' && !isRunwayEndpoint(endpoint);
+      const connected = catalog ? copy.catalog : isZh ? `${name} 连接成功` : `${name} connected`;
+      const count = response.modelCount === undefined ? '' : ` (${response.modelCount})`;
+      const previewHint = preview && response.models ? ' ' + copy.preview : '';
+      const failureMessage = (kind === 'local-video' ? undefined : probeHint(response.message, endpoint, kind, locale)) ??
+        formatProviderTestFailureMessage(response, { providerKind: kind, baseUrl: endpoint, isZh });
       setFeedback({
-        id, ok: response.ok, models: response.models, preview,
-        message: response.ok ? (action === 'sync' ? synced : connected) + count + hint : failureMessage,
+        id, ok: response.ok, models: kind === 'atlascloud' && !preview ? undefined : response.models, preview,
+        message: response.ok ? (action === 'sync' ? synced : connected) + count + previewHint : failureMessage,
       });
     } catch (error) {
       if (requestId.current === current) {
@@ -358,7 +370,7 @@ export function ModelProvidersSection() {
         kind: newKind,
         name: trimmedName,
         enabled: true,
-        ...(newBaseUrl.trim() ? { baseUrl: newBaseUrl.trim() } : {}),
+        ...(newBaseUrl.trim() ? { baseUrl: cleanEndpoint(newBaseUrl) } : {}),
         ...(newApiKey.trim() ? { apiKey: newApiKey.trim() } : {}),
       });
       resetFeedback();
@@ -400,14 +412,10 @@ export function ModelProvidersSection() {
     }
   };
 
-  const modalityTabs: Array<{ id: ModalityFilter; label: string }> = [
-    { id: 'all', label: isZh ? '全部' : 'All' },
-    { id: 'text', label: isZh ? '文本' : 'Text' },
-    { id: 'image', label: isZh ? '图片' : 'Image' },
-    { id: 'video', label: isZh ? '视频' : 'Video' },
-    { id: 'audio', label: isZh ? '音频' : 'Audio' },
-  ];
-
+  const compatible = activeProvider?.kind === 'openai-compatible' && !isArkProvider(activeProvider.id, activeProvider.baseUrl ?? '');
+  const changedUrl = draft?.baseUrl !== undefined && draft.baseUrl.trim() !== (activeProvider?.baseUrl ?? '');
+  const canDeclare = compatible && Boolean(activeProvider.baseUrl?.trim()) && !changedUrl &&
+    !draft?.apiKey?.trim() && !result?.preview && !activeProvider.credentialError;
   const signedOut = activeProvider?.kind === 'opendesign-account' && !accountStatus?.signedIn;
   const needsLogin = activeProviderWarnings.some(w => w.code === 'missing_runtime_key');
   const loadingModels = pending === 'sync' || (modelsStatus === 'loading' && !result);
@@ -441,7 +449,7 @@ export function ModelProvidersSection() {
   };
   const emptyMessage = !visibleModels.length && emptyModels();
 
-  const isBuiltinProvider = (id: string) =>
+  const isBuiltinProvider = ({ id, kind }: ProviderConfig) => kind === 'runway' ||
     ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
 
   return (
@@ -588,6 +596,7 @@ export function ModelProvidersSection() {
                       <input
                         className="otv-sc-input"
                         value={newBaseUrl}
+                        onBlur={() => cleanField(newBaseUrl, false, setNewBaseUrl)}
                         disabled={creatingSubmitting}
                         onChange={(e) => setNewBaseUrl(e.target.value)}
                         placeholder="https://api.example.com/v1"
@@ -599,12 +608,14 @@ export function ModelProvidersSection() {
                         type="password"
                         className="otv-sc-input"
                         value={newApiKey}
+                        onBlur={() => cleanField(newApiKey, true, setNewApiKey)}
                         disabled={creatingSubmitting}
                         onChange={(e) => setNewApiKey(e.target.value)}
                         placeholder="sk-..."
                       />
                     </label>
                   </div>
+                  {createHint && <div role="alert" className="otv-sc-connection">{createHint.message}</div>}
                   <div className="otv-sc-row-actions" style={{ justifyContent: 'flex-end' }}>
                     <Button
                       type="button"
@@ -619,7 +630,7 @@ export function ModelProvidersSection() {
                       type="button"
                       variant="primary"
                       size="sm"
-                      disabled={creatingSubmitting}
+                      disabled={creatingSubmitting || createHint?.blocking}
                       loading={creatingSubmitting}
                       data-testid="create-provider-submit-btn"
                       onClick={() => void handleCreateProvider()}
@@ -712,7 +723,7 @@ export function ModelProvidersSection() {
                         type="button"
                         variant="secondary"
                         size="sm"
-                        disabled={!!pending || mutating}
+                        disabled={!!pending || mutating || hint?.blocking}
                         loading={pending === 'test'}
                         icon={pending === 'test' ? undefined : <RiBroadcastLine size={13} aria-hidden="true" />}
                         onClick={() => void handleProviderAction(activeProvider, 'test')}
@@ -731,7 +742,7 @@ export function ModelProvidersSection() {
                         type="button"
                         variant="primary"
                         size="sm"
-                        disabled={mutating || (activeProvider.credentialError === 'API_KEY_UNREADABLE' && !getDraft(activeProvider).apiKey?.trim())}
+                        disabled={mutating || hint?.blocking || (activeProvider.credentialError === 'API_KEY_UNREADABLE' && !getDraft(activeProvider).apiKey?.trim())}
                         loading={savingId === activeProvider.id}
                         onClick={() => void handleSaveProvider(activeProvider)}
                       >
@@ -740,7 +751,7 @@ export function ModelProvidersSection() {
                             ? isZh
                               ? '保存中...'
                               : 'Saving...'
-                            : isZh
+                            : enableOnSave ? copy.enable : isZh
                               ? '保存配置'
                               : 'Save'}
                         </span>
@@ -789,67 +800,34 @@ export function ModelProvidersSection() {
                   </div>
                   <div className="otv-sc-card-pad" style={{ borderTop: '1px solid var(--otv-border-subtle)' }}>
                     <div className="otv-sc-form-grid">
-                      <label className="otv-sc-field">
-                        <span className="otv-sc-field-label">
-                          API Key{' '}
-                          {activeProvider.apiKeyPreview ? (
-                            <span style={{ color: 'var(--otv-success)', marginLeft: 'var(--od-space-4)' }}>
-                              ({activeProvider.apiKeyPreview})
-                            </span>
-                          ) : null}
-                        </span>
-                        <div className="otv-sc-input-wrap">
-                          <input
-                            type={revealedId === activeProvider.id ? 'text' : 'password'}
-                            value={getDraft(activeProvider).apiKey ?? ''}
-                            disabled={savingId === activeProvider.id}
-                            onChange={(event) => editDraft(activeProvider, { apiKey: event.target.value })}
-                            placeholder={
-                              activeProvider.hasApiKey
-                                ? isZh
-                                  ? '输入新 Key 以替换'
-                                  : 'Enter new key to replace'
-                                : 'sk-...'
-                            }
-                          />
-                          <IconButton
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            aria-label={
-                              revealedId === activeProvider.id
-                                ? isZh
-                                  ? '隐藏密钥'
-                                  : 'Hide API key'
-                                : isZh
-                                  ? '显示密钥'
-                                  : 'Show API key'
-                            }
-                            icon={
-                              revealedId === activeProvider.id ? (
-                                <RiEyeOffLine size={13} aria-hidden="true" />
-                              ) : (
-                                <RiEyeLine size={13} aria-hidden="true" />
-                              )
-                            }
-                            onClick={() => setRevealedId(revealedId === activeProvider.id ? undefined : activeProvider.id)}
-                          />
-                        </div>
-                      </label>
-
+                      <ProviderKeyField key={activeProvider.id} provider={activeProvider} value={draft?.apiKey ?? ''}
+                        busy={savingId === activeProvider.id} onEdit={apiKey => editDraft(activeProvider, { apiKey })}
+                        onBlur={() => cleanField(draft?.apiKey ?? '', true, apiKey => editDraft(activeProvider, { apiKey }))} />
                       <label className="otv-sc-field">
                         <span className="otv-sc-field-label">Base URL</span>
                         <input
                           className="otv-sc-input"
-                          value={getDraft(activeProvider).baseUrl ?? activeProvider.baseUrl ?? ''}
+                          readOnly={activeProvider.kind === 'runway'} value={endpoint}
                           disabled={savingId === activeProvider.id}
+                          onBlur={() => cleanField(draft?.baseUrl ?? '', false, baseUrl => editDraft(activeProvider, { baseUrl }))}
                           onChange={(event) => editDraft(activeProvider, { baseUrl: event.target.value })}
                           placeholder="https://api.example.com/v1"
                         />
                       </label>
                     </div>
 
-                    {!isBuiltinProvider(activeProvider.id) && (
+                    {hint && <div role="alert" className="otv-sc-connection">{hint.message}</div>}
+                    {recommendation && (
+                      <div className="otv-sc-connection">
+                        OpenAI-Compatible · {copy.model} <strong>{recommendation}</strong>
+                      </div>
+                    )}
+                    {changedUrl && activeProvider.kind === 'openai-compatible' && activeProvider.customModels?.some(isManualCompatibleModel) && (
+                      <div role="alert" className="otv-sc-connection">
+                        {sameCompatibleGateway(activeProvider.baseUrl, draft.baseUrl) ? t.modelDeclaration.reviewUrl : t.modelDeclaration.changeUrl}
+                      </div>
+                    )}
+                    {!isBuiltinProvider(activeProvider) && (
                       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                         <Button
                           type="button"
@@ -874,11 +852,19 @@ export function ModelProvidersSection() {
               {/* Models Section */}
               <div className="otv-sc-section-bar">
                 <h3 className="otv-sc-section-title">{isZh ? '模型列表' : 'Models'}</h3>
+                {compatible && (
+                  <Button type="button" size="sm" variant="secondary" style={{ marginInlineStart: 'auto' }}
+                    data-testid="declare-model" disabled={!canDeclare || mutating || !!pending}
+                    title={canDeclare ? undefined : t.modelDeclaration.saveFirst}
+                    onClick={() => setEditingModel(recommendation || '')}>
+                    {t.modelDeclaration.title}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="secondary"
                   size="sm"
-                  disabled={!!pending || mutating || signedOut}
+                  disabled={!!pending || mutating || signedOut || hint?.blocking}
                   loading={pending === 'sync'}
                   icon={pending === 'sync' ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
                   onClick={() => void handleProviderAction(activeProvider, 'sync')}
@@ -895,33 +881,13 @@ export function ModelProvidersSection() {
                 </Button>
               </div>
 
-              <div className="otv-sc-filter-bar">
-                <Tabs
-                  variant="pill"
-                  size="sm"
-                  value={modality}
-                  onValueChange={(value) => setModality(value as typeof modality)}
-                  className="otv-od-tabs-scroll"
-                >
-                  <TabsList aria-label={isZh ? '模型模态筛选' : 'Model modality filter'}>
-                    <TabsIndicator />
-                    {modalityTabs.map((tab) => (
-                      <TabsTrigger key={tab.id} value={tab.id}>
-                        <span>{tab.label}</span>
-                        <span className="otv-sc-seg-count">{modalityCounts[tab.id]}</span>
-                      </TabsTrigger>
-                    ))}
-                  </TabsList>
-                </Tabs>
-
-                <SettingsSearch
-                  inputRef={modelSearch}
-                  placeholder={isZh ? '搜索模型...' : 'Search models...'}
-                  value={modelQuery}
-                  onChange={setModelQuery}
-                  testId="settings-model-search"
-                />
-              </div>
+              {canDeclare && editingModel !== undefined && (
+                <CompatibleModelEditor key={JSON.stringify([activeId, activeProvider.baseUrl, editingModel])}
+                  provider={activeProvider} models={providerModels} initialId={editingModel} busy={mutating || !!pending}
+                  onSave={rows => void handleSaveProvider(activeProvider, rows)} onClose={() => setEditingModel(undefined)} />
+              )}
+              <ProviderModelFilters models={providerModels} modality={modality} setModality={setModality}
+                inputRef={modelSearch} query={modelQuery} onChange={setModelQuery} />
 
               {activeProviderWarnings.length > 0 && (
                 <div
@@ -943,7 +909,7 @@ export function ModelProvidersSection() {
                       type="button"
                       variant="secondary"
                       size="xs"
-                      disabled={!!pending || mutating}
+                      disabled={!!pending || mutating || hint?.blocking}
                       onClick={() => void handleProviderAction(activeProvider, 'sync')}
                     >
                       {pending === 'sync' ? (isZh ? '同步中…' : 'Syncing…') : (isZh ? '重试' : 'Retry')}
@@ -952,7 +918,7 @@ export function ModelProvidersSection() {
                 </div>
               )}
 
-              {visibleModels.length > 0 && !result?.preview && (
+              {visibleModels.length > 0 && !result?.preview && activeProvider.kind !== 'runway' && (
                 <div className="otv-sc-default-hint">
                   {isZh ? '默认模型用于新建同类型节点，也可在「默认 Agent 与模型」中修改。'
                     : 'Defaults apply to new nodes of the same type. You can also change them in Default Agent & models.'}
@@ -963,9 +929,10 @@ export function ModelProvidersSection() {
                   {visibleModels.slice(0, modelLimit).map((m) => {
                     const available = isModelAvailable(m);
                     const isDefault = available && defaults[m.modality] === modelKey(m);
-                    const typeLabel = modalityTabs.find(tab => tab.id === m.modality)?.label ?? m.modality;
+                    const typeLabel = t.modelDeclaration.types[m.modality] ?? m.modality;
                     const meta = [
                       m.id,
+                      m.compatible?.source !== 'fallback' && m.compatible?.protocol !== 'unsupported' && m.compatible?.protocol,
                       m.priceLabel === 'TBD' && isZh ? '估价待定' : m.priceLabel,
                       !available && m.disabledReason,
                     ].filter(Boolean).join(' · ');
@@ -987,16 +954,21 @@ export function ModelProvidersSection() {
                         </div>
                         <div className="otv-sc-model-right">
                           {!available && (
-                            <span
-                              className="otv-sc-pill otv-sc-pill--disabled"
-                              title={unavailableTitle}
-                              data-testid="model-unavailable-badge"
-                            >
+                            <span className="otv-sc-pill otv-sc-pill--disabled" title={unavailableTitle} data-testid="model-unavailable-badge">
                               {isZh ? '不可用' : 'Unavailable'}
                             </span>
                           )}
-                          <span className="otv-sc-pill">{typeLabel}</span>
-                          {isDefault ? (
+                          {m.compatible?.source === 'fallback' && (
+                            <span className="otv-sc-pill otv-sc-pill--warning" title={t.settings.modelTypeHint}
+                              data-testid="model-type-unconfirmed">{t.settings.modelTypeUnconfirmed}</span>
+                          )}
+                          {canDeclare ? (
+                            <Button type="button" size="xs" variant="secondary" disabled={mutating || !!pending}
+                              title={t.modelDeclaration.title} onClick={() => setEditingModel(m.id)}>
+                              {typeLabel}
+                            </Button>
+                          ) : <span className="otv-sc-pill">{typeLabel}</span>}
+                          {!canBeDefault(m) ? null : isDefault ? (
                             <span className="otv-sc-default-btn" data-default="true">
                               <RiCheckLine size={12} aria-hidden="true" />
                               {isZh ? '默认' : 'Default'}

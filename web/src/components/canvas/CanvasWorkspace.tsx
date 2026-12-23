@@ -1,3 +1,4 @@
+import { WorkflowFailures } from './WorkflowFailures';
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -21,9 +22,7 @@ import {
   type EdgeTypes,
   type FinalConnectionState,
   type IsValidConnection,
-  type Node,
-  type NodeChange,
-  type NodeTypes,
+  type Node, type NodeChange, type NodeTypes,
   type OnConnectStartParams,
 } from '@xyflow/react';
 import reactFlowCss from '@xyflow/react/dist/style.css?inline';
@@ -92,26 +91,27 @@ import {
   detectClientPlatform,
   normalizeWheelDeltas,
 } from '@/utils/canvasInput';
+import { editRecoveryId } from './editRecovery';
+import { workflowTargets } from '@/store/workflowTargets';
 import {
-  isWorkflowSource,
   validateCanvasNodeMediaHealth,
   validateCanvasWorkflowInputs,
 } from '@shared/node-validation';
 import { CanvasBottomBar } from './CanvasBottomBar';
 import { CanvasContextMenu, type CanvasContextMenuTarget } from './CanvasContextMenu';
 import {
-  CanvasInteractionContext,
-  type ActiveConnectState,
-  type PendingConnectState,
-  type PortQuickAddPayload,
+  CanvasInteractionContext, type ActiveConnectState, type PendingConnectState, type PortQuickAddPayload,
 } from './CanvasInteractionContext';
 import { CanvasScrollbars } from './CanvasScrollbars';
 import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
+import { PortalContainer } from '@/productRoot';
+import { canDeleteCanvasSelection, guardCanvasDeletion } from './canvasDeletion';
 import { RunReviewDialog } from './RunReviewDialog';
 import { resolveUnsupportedMediaFallback, templateReferenceCount } from '@shared/account-models';
 import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 import { useTemplateAutoLayout } from './useTemplateAutoLayout';
+import { DockPriceProvider } from './NodeBalanceCost';
 import { NodeParamDock } from './NodeParamDock';
 import { QuickConnectMenu } from './QuickConnectMenu';
 import { computeSpawnPickerPosition } from './quickConnectPosition';
@@ -229,6 +229,10 @@ function getPointerClientCoords(ev: MouseEvent | TouchEvent): { clientX: number;
   return null;
 }
 
+function isEditableTarget(target: EventTarget | null) {
+  return target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable);
+}
+
 const CanvasInner: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
@@ -243,6 +247,7 @@ const CanvasInner: React.FC = () => {
   const modelWarnings = useAppStore((s) => s.modelWarnings);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const activeEntities = useAppStore((s) => s.getActiveProject()?.entities);
+  const projectTags = useAppStore((s) => s.getActiveProject()?.tags);
   const canvasMediaHealth = useAppStore((s) =>
     activeProjectId && activeCanvasId
       ? s.canvasMediaHealth[`${activeProjectId}:${activeCanvasId}`]
@@ -292,6 +297,9 @@ const CanvasInner: React.FC = () => {
   const nodesInitialized = useNodesInitialized();
   const viewport = useViewport();
   const stageRef = useRef<HTMLDivElement>(null);
+  // Mounted products place the viewport and portal container under one private root.
+  const productRoot = React.use(PortalContainer)?.parentElement;
+  useEffect(() => guardCanvasDeletion(stageRef.current, useAppStore.getState, productRoot), [productRoot]);
   const spawnPickerRef = useRef<HTMLDivElement>(null);
   const spawnSearchInputRef = useRef<HTMLInputElement>(null);
   const spawnUploadInputRef = useRef<HTMLInputElement>(null);
@@ -446,14 +454,12 @@ const CanvasInner: React.FC = () => {
     let changed = false;
     const nodes = canvas.nodes.map(node => {
       if (node.type !== 'image' && node.type !== 'video' && node.type !== 'audio') return node;
-      if (modelWarnings.some(w => (w.code === 'media_catalog_failed' || w.code === 'provider_catalog_failed') &&
-          (!w.modality || w.modality === node.type))) return node;
       const modelId = node.data.model?.trim();
       if (!modelId) return node;
       const key = `${activeProjectId}:${activeCanvasId}:${node.id}:${modelId}:${signedIn ? 'in' : 'out'}`;
       if (autoReboundRef.current.has(key)) return node;
       const patch = resolveUnsupportedMediaFallback(node.type, node.data, {
-        models, providers, signedIn, referenceCount: templateReferenceCount(canvas, node),
+        models, providers, signedIn, warnings: modelWarnings, referenceCount: templateReferenceCount(canvas, node),
       });
       if (!patch) return node;
       autoReboundRef.current.add(key);
@@ -552,10 +558,9 @@ const CanvasInner: React.FC = () => {
   );
   const issue = workflowErrors?.issues[workflowErrors.index];
   const invalidNode = issue && nodesById.get(issue.nodeId);
-
-  React.useLayoutEffect(() => {
-    const notice = noticeRef.current;
-    const stage = stageRef.current;
+  const measureNotice = useCallback((notice: HTMLDivElement | null) => {
+    noticeRef.current = notice;
+    const stage = stageRef.current ?? notice?.parentElement;
     const app = notice?.closest<HTMLElement>('.otv-app');
     if (!notice || !stage || !app) return;
     const update = () => {
@@ -567,38 +572,36 @@ const CanvasInner: React.FC = () => {
     observer?.observe(notice);
     observer?.observe(stage);
     return () => {
+      noticeRef.current = null;
       observer?.disconnect();
       app.style.removeProperty('--otv-workflow-bottom');
     };
-  }, [invalidNode?.id]);
+  }, []);
 
   const staleIds = useMemo(() => getStaleNodeIds(canvasNodes), [canvasNodes]);
 
   const workflowDisabledReasonFor = useCallback(
     (targetIds?: string[]): string | undefined => {
-      const nodes = canvas?.nodes ?? [];
-      const targets = targetIds?.length
-        ? nodes.filter((n) => targetIds.includes(n.id))
-        : nodes;
+      if (!canvas) return undefined;
+      const { targets, plannedNodeIds } = workflowTargets(canvas, targetIds, projectTags);
       for (const target of targets) {
-        if (canvas && isWorkflowSource(canvas, target)) continue;
-        const availability = evaluateNodeAvailability(target);
+        const availability = evaluateNodeAvailability(target, plannedNodeIds);
         if (!availability.ready) return `${target.data.label || target.id} · ${availability.reason}`;
       }
-      if (canvas && canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0 && targets.length > 0) {
+      if (canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0 && targets.length > 0) {
         const wfIssue = validateCanvasWorkflowInputs(
           canvas,
           targetIds,
           locale,
           activeEntities,
-          undefined,
+          models,
           canvasMediaHealth,
         );
         if (wfIssue?.code.startsWith('media_input_')) return wfIssue.message;
       }
       return undefined;
     },
-    [evaluateNodeAvailability, canvas, canvasMediaHealth, locale, activeEntities],
+    [evaluateNodeAvailability, canvas, canvasMediaHealth, locale, activeEntities, models, projectTags],
   );
   const selectedRunDisabledReason = useMemo(
     () => workflowDisabledReasonFor(selectedNodeIds),
@@ -1259,7 +1262,7 @@ const CanvasInner: React.FC = () => {
         } catch {
           // Fall back to asset prompt metadata
         }
-        const textData = buildTextNodeDataFromContent(rawText, asset.name);
+        const textData = buildTextNodeDataFromContent(rawText, asset.name, locale);
         addNode(textData.nodeType, {
           position,
           data: {
@@ -1290,7 +1293,7 @@ const CanvasInner: React.FC = () => {
         },
       });
     },
-    [activeProjectId, activeCanvasId, addNode, updateNode, refreshProjectAssets, pushToast, isZh],
+    [activeProjectId, activeCanvasId, addNode, updateNode, refreshProjectAssets, pushToast, isZh, locale],
   );
 
   const hasSupportedDragPayload = useCallback((dt: DataTransfer | null): boolean => {
@@ -1423,7 +1426,7 @@ const CanvasInner: React.FC = () => {
 
       const plainText = e.dataTransfer.getData('text/plain')?.trim();
       if (plainText) {
-        const textData = buildTextNodeDataFromContent(plainText);
+        const textData = buildTextNodeDataFromContent(plainText, undefined, locale);
         const position = computeDropPositions(flowPos, 1)[0];
         addNode('text', {
           position,
@@ -1440,7 +1443,7 @@ const CanvasInner: React.FC = () => {
       hasSupportedDragPayload,
       reactFlow,
       spawnDroppedInternalAsset,
-      addNode,
+      addNode, locale,
       isZh,
       pushToast,
       spawnDroppedFiles,
@@ -1465,16 +1468,7 @@ const CanvasInner: React.FC = () => {
 
     const onAutoLayoutEv = () => handleAutoLayout();
     const onKeyDown = (ev: KeyboardEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
+      if (isEditableTarget(ev.target)) return;
       if (ev.code === 'Space' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
         ev.preventDefault();
         setSpacePanning(true);
@@ -1572,16 +1566,7 @@ const CanvasInner: React.FC = () => {
     };
 
     const onPaste = (ev: ClipboardEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
+      if (isEditableTarget(ev.target)) return;
       const files = Array.from(ev.clipboardData?.files ?? []);
       if (files.length === 0 || !stageRef.current) return;
       ev.preventDefault();
@@ -2045,8 +2030,7 @@ const CanvasInner: React.FC = () => {
         onDoubleClick={(e) => {
           const el = e.target as HTMLElement;
           if (
-            el.closest('.react-flow__node') ||
-            el.closest('.otv-param-dock-wrap') ||
+            el.closest('.react-flow__node, .react-flow__nodesselection-rect, .otv-param-dock-wrap') ||
             el.closest('.otv-dock-popover') ||
             el.closest('.otv-canvas-bottom-bar') ||
             el.closest('.otv-multiselect-bar') ||
@@ -2058,8 +2042,9 @@ const CanvasInner: React.FC = () => {
           openSpawnPickerAt(e.clientX, e.clientY);
         }}
       >
+        {!workflowErrors && <WorkflowFailures noticeRef={measureNotice} />}
         {workflowErrors && issue && invalidNode && (
-          <div ref={noticeRef} className="otv-toast-stack otv-workflow-errors" onDoubleClick={event => event.stopPropagation()}>
+          <div ref={measureNotice} className="otv-toast-stack otv-workflow-errors" onDoubleClick={event => event.stopPropagation()}>
             <Alert
               className="otv-toast"
               variant="error"
@@ -2110,6 +2095,8 @@ const CanvasInner: React.FC = () => {
           connectOnClick={false}
           connectionDragThreshold={5}
           deleteKeyCode={checkingDraft ? null : ['Backspace', 'Delete']}
+          // Keep listening for keyup when Enter opens the editor so the next canvas shortcut works.
+          onBeforeDelete={async () => canDeleteCanvasSelection(stageRef.current, useAppStore.getState(), productRoot)}
           onPaneClick={(e) => {
             dismissCanvasMenus();
             selectNode(null);
@@ -2151,7 +2138,7 @@ const CanvasInner: React.FC = () => {
               ? validateCanvasNodeMediaHealth(canvas, canvasNode, {
                   locale,
                   entities: activeEntities,
-                  mediaHealth: canvasMediaHealth,
+                  models, mediaHealth: canvasMediaHealth,
                 })
               : null;
             const downstreamIds = findDownstreamNodeIds(canvasEdges, [node.id]);
@@ -2162,10 +2149,8 @@ const CanvasInner: React.FC = () => {
               nodeId: node.id,
               nodeLabel: canvasNode ? displayNodeLabel(canvasNode.data) : node.id,
               isStale: canvasNode?.data.status === 'completed' && canvasNode?.data.stale === true,
-              runDisabledReason:
-                availability && !availability.ready
-                  ? availability.reason
-                  : mediaIssue?.message,
+              runDisabledReason: canvasNode && editRecoveryId(useAppStore.getState(), canvasNode)
+                ? undefined : availability && !availability.ready ? availability.reason : mediaIssue?.message,
               runFromNodeDisabledReason: workflowDisabledReasonFor([node.id, ...downstreamIds]),
             });
           }}
@@ -2594,6 +2579,8 @@ const CanvasInner: React.FC = () => {
 
 export const CanvasWorkspace: React.FC = () => (
   <ReactFlowProvider>
-    <CanvasInner />
+    <DockPriceProvider>
+      <CanvasInner />
+    </DockPriceProvider>
   </ReactFlowProvider>
 );

@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import JSZip from 'jszip';
 import { createServer } from './fixtures/server.ts';
 import { resolveTimelineClipMediaCandidates } from '../web/src/components/workbenches/videoeditor/timelineUtils.ts';
-import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
+import { exportProjectZip, importCanvasFromZip, importProjectZip } from '../server/projects/archive.ts';
 import type { CanvasNode, ImportedBlockedNode, ProjectMetadata } from '../shared/types.ts';
 
 async function serverFixture(t: TestContext, canAccessProject?: (req: Request, id: string) => boolean) {
@@ -290,6 +290,9 @@ test('importProjectZip resets transient running/queued/failed node states and cl
   const { project, canvas } = await store.createProject({
     name: 'Transient Source',
     initialNodes: [
+      { id: 'waiting', type: 'video', position: { x: 0, y: 240 }, data: {
+        label: 'Waiting', nodeType: 'video', status: 'waiting', lastJobId: 'check', videoOrderCheck: { orderId: 'old', jobId: 'check' },
+      } },
       {
         id: 'n-running-empty',
         type: 'image',
@@ -345,6 +348,14 @@ test('importProjectZip resets transient running/queued/failed node states and cl
 
   assert.equal(byId.get('n-queued-text')?.status, 'completed');
   assert.ok(canvas.id);
+  const copied = await importCanvasFromZip(store, project.id, buffer);
+  const template = await server.templateStore.saveTemplate({ name: 'Transient', nodes: canvas.nodes, edges: [] });
+  const cloned = await server.templateStore.instantiateCanvas(store, project.id, template.id);
+  for (const doc of [imported.canvas, copied, cloned.canvas]) {
+    const video = doc.nodes.find(n => n.type === 'video')!;
+    assert.equal(video.data.lastJobId, undefined);
+    assert.equal(video.data.videoOrderCheck, undefined);
+  }
 });
 
 test('POST /api/projects/:id/export honors JSON options and POST /api/projects/import reports blockedNodes', async (t) => {
@@ -650,4 +661,56 @@ test('a full ZIP cannot turn an unreferenced old shared file into an offline cli
   assert.equal(clip.sourceProjectId, undefined);
   await assert.rejects(readFile(path.join(imported.project.rootDir, clip.assetPath)), { code: 'ENOENT' });
   assert.deepEqual(imported.missingAssets?.map(m => m.relativePath), [clip.assetPath]);
+});
+
+async function imageRoutingFixture(t: TestContext) {
+  const { server } = await serverFixture(t);
+  const { providers, store } = server;
+  const model = 'gpt-image-2';
+  const providerId = 'relay';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{ id: model }] }));
+  await providers.upsertProvider({ id: 'opendesign-account', enabled: false });
+  await providers.upsertProvider({
+    id: providerId, kind: 'openai-compatible', enabled: true, baseUrl: 'https://relay.invalid/v1', apiKey: 'fixture',
+    customModels: [{ id: model, providerId, providerKind: 'openai-compatible', name: model, displayName: model,
+      modality: 'image', categories: ['TEXT-TO-IMAGE'], costTier: 'standard', capabilities: {
+        imageProfiles: [{ aspectRatio: '9:16', resolution: '1K' }, { aspectRatio: '16:9', resolution: '2K' }],
+        imageEditProfiles: [{ aspectRatio: '16:9', resolution: '4K' }],
+      } }],
+  });
+  const { project, canvas } = await store.createProject({ name: 'Landscape', aspectRatio: '16:9' });
+  return { server, project, canvas, input: { model, providerId, resolution: '1K' as const } };
+}
+
+test('native image creation reports project framing and locked character edits', async t => {
+  const { server: { agentRuntime, store }, project, canvas, input } = await imageRoutingFixture(t);
+  const session = await agentRuntime.createSession(project.id, { canvasId: canvas.id, mode: 'auto' });
+  const reason = async (tool: string, args: Record<string, unknown>) => {
+    const report = await agentRuntime.executeNativeTool(session, tool, args) as { blockedNodes?: ImportedBlockedNode[] };
+    return report.blockedNodes?.[0]?.reason ?? '';
+  };
+  const node = { type: 'image', ...input };
+  const single = await reason('add_node', node);
+  const batch = await reason('batch_build_workflow', { nodes: [node] });
+  const ref = await store.saveAssetBuffer(project.id, { filename: 'actor.png', buffer: Buffer.from('actor') });
+  await store.updateProject(project.id, { entities: [{
+    id: 'actor', name: 'Actor', kind: 'character', description: '', visualPrompt: '', refAssetPath: ref.relativePath,
+  }] });
+  await store.updateCanvas(project.id, canvas.id, { consistencyLock: { locked: true, characterIds: ['actor'] } });
+  const locked = await reason('create_canvas_node', { ...node, resolution: '2K' });
+  assert.match(single, /16:9 1K/);
+  assert.match(batch, /16:9 1K/);
+  assert.match(locked, /16:9 2K/);
+});
+
+test('zip import reports unsupported image tiers using the imported project framing', async t => {
+  const { server: { store, app }, project, canvas, input } = await imageRoutingFixture(t);
+  await store.addNode(project.id, canvas.id, { type: 'image', data: input });
+  const { buffer } = await exportProjectZip(store, project.id);
+  const form = new FormData();
+  form.set('file', new File([new Uint8Array(buffer)], 'landscape.opentv.zip', { type: 'application/zip' }));
+  const response = await app.request('/api/projects/import?wait=1', { method: 'POST', body: form });
+  assert.equal(response.status, 201);
+  const { blockedNodes } = await response.json() as { blockedNodes?: ImportedBlockedNode[] };
+  assert.match(blockedNodes?.[0]?.reason ?? '', /16:9 1K/);
 });

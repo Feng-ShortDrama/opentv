@@ -22,11 +22,12 @@ export interface AccountLoginFinishRecord {
   readonly error?: unknown;
 }
 
-// Vela 0.1.14 emits these frames alongside human-readable output. Never retain
+// Vela 0.1.15 emits these frames alongside human-readable output. Never retain
 // the original line, user code, or any unknown field in the result.
 export class VelaLoginProgress {
   stage?: AuthStage;
   browserFailed = false;
+  private createFailed = false;
   private browserOpened = false;
   private networkPhase?: LoginDiagnostics['auth_network_phase'];
   private networkReason?: LoginDiagnostics['auth_network_reason'];
@@ -43,6 +44,13 @@ export class VelaLoginProgress {
     };
   }
 
+  terminalError(loginError: LoginError, source: LoginDiagnostics['auth_stop_source']) {
+    return {
+      loginError,
+      ...(source === 'connector' && this.createFailed ? { loginCreateFailed: true } : {}),
+    };
+  }
+
   failure?: LoginError;
   private legacyFailure?: LoginError;
 
@@ -55,6 +63,7 @@ export class VelaLoginProgress {
         if (frame?.schema_version !== 1 || frame.auth_attempt_id !== attemptId ||
             !AUTH_STAGES.includes(frame.stage) || !['started', 'success', 'failed'].includes(frame.result)) return;
         this.stage = frame.stage;
+        this.createFailed = frame.stage === 'device_auth_create_result' && frame.result === 'failed';
         if (frame.stage === 'browser_open_result' && frame.result === 'success') this.browserOpened = true;
         if (frame.result === 'failed' && frame.error_kind === 'network_error') {
           if (frame.stage === 'device_auth_create_result') this.networkPhase = 'create';
@@ -107,6 +116,7 @@ export class VelaLoginProgress {
 }
 
 export interface PendingLoginState {
+  readonly expiresAt: number;
   id: string;
   cleanup: Promise<void>;
   readonly exited: boolean;
@@ -114,8 +124,13 @@ export interface PendingLoginState {
   onVerified?: (tokenHash: string | undefined) => void;
   progress: VelaLoginProgress;
   authUrl?: string;
-  error?: LoginError;
+  error?: ReturnType<VelaLoginProgress['terminalError']>;
   stop: (reason: LoginError, source?: LoginDiagnostics['auth_stop_source']) => void;
+}
+
+// A suspended machine can advance wall time without firing the Node timer.
+export function expireLogin(login: PendingLoginState | null) {
+  if (login && Date.now() >= login.expiresAt) login.stop('timeout', 'login_deadline');
 }
 
 export function loginFields(login: PendingLoginState) {

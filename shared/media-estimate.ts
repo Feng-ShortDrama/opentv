@@ -9,6 +9,7 @@ import {
 import { confirmedWaiver } from './tv-membership.ts';
 import type { AssetRef, CanvasDocument, CanvasNode, ModelDescriptor } from './types.ts';
 
+export const CREDITS_PER_USD = 10_000;
 export const MAX_ESTIMATE_INPUT_IMAGES = 32;
 export const MAX_ESTIMATE_INPUT_VIDEO_SECONDS = 3600;
 
@@ -29,6 +30,7 @@ export type MediaEstimateRequest = z.infer<typeof mediaEstimateRequestSchema>;
 
 const paidQuoteSchema = z.object({
   exact: z.boolean(),
+  waiver_applied: z.boolean().optional(),
   credits: z.number().int().positive().safe(),
   range: z.literal(false).optional(),
   workspace_id: quoteId.optional(),
@@ -43,7 +45,7 @@ export function confirmedPaidQuote(
   now: number,
   creditsPerUsd: number,
   requireExact = false,
-): number | { costUsd: number; expiresAt: string } | undefined {
+): number | { costUsd: number; expiresAt: string; confirmedCredits?: number } | undefined {
   const parsed = paidQuoteSchema.safeParse(raw);
   if (!parsed.success) return;
   const q = parsed.data;
@@ -53,7 +55,9 @@ export function confirmedPaidQuote(
   const costUsd = q.credits / creditsPerUsd;
   if (q.quote_expires_at === undefined) return costUsd;
   if (Date.parse(q.quote_expires_at) <= now) return;
-  return { costUsd, expiresAt: q.quote_expires_at };
+  // Only an identified, exact paid quote can explain a rejection. The dock also accepts estimates.
+  const confirmed = q.exact && q.workspace_id === workspaceId && q.model === model && q.waiver_applied === false;
+  return { costUsd, expiresAt: q.quote_expires_at, ...(confirmed ? { confirmedCredits: q.credits } : {}) };
 }
 
 export function confirmedMediaQuote(
@@ -162,7 +166,8 @@ export function buildMediaEstimateRequest(
   if (node.type !== 'video' || !durationSec || !Number.isSafeInteger(durationSec) || durationSec <= 0) return;
   const incoming = getOrderedIncomingEntries(canvas, node.id);
   const directImageCount = collectDirectImageCount(node, incoming);
-  const videoMode = resolveCanvasVideoMode(canvas, node, directImageCount > 0);
+  const primaryVideo = resolvePrimaryVideoDurationSec(node, incoming, assets);
+  const videoMode = resolveCanvasVideoMode(canvas, node, directImageCount > 0, model, primaryVideo.found);
   if (videoMode === 'lipsync' || videoMode === 'upscale') return;
 
   const base = { ...spec, duration: durationSec, generateAudio: generateAudio ?? false };
@@ -174,7 +179,6 @@ export function buildMediaEstimateRequest(
 
   let inputVideoSeconds: number | undefined;
   if (usesVideoInput) {
-    const primaryVideo = resolvePrimaryVideoDurationSec(node, incoming, assets);
     // Avoid under-quoting video-conditioned modes when the input video or its duration is unknown.
     if (!primaryVideo.found || primaryVideo.durationSec === undefined) return;
     const rounded = Math.ceil(primaryVideo.durationSec);

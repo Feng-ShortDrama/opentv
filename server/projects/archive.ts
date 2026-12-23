@@ -136,6 +136,7 @@ function checkCanvasAssets(
     const checkRef = (ref: AssetRef) => {
       if (!ref.sourceProjectId && !isExternalAssetUrl(ref.url)) check(ref.relativePath);
     };
+    check(data.imageMask?.relativePath);
     data.inputAssets?.forEach(checkRef);
     data.outputAssets?.forEach(checkRef);
     const stage = data.stage3d;
@@ -240,6 +241,7 @@ function collectCanvasReferencedPaths(canvas: CanvasDocument, out: Set<string>):
   };
   for (const node of canvas.nodes) {
     const data = node.data;
+    addIfSafe(data.imageMask?.relativePath);
     for (const ref of [...(data.inputAssets ?? []), ...(data.outputAssets ?? [])]) {
       if (!ref.sourceProjectId) addIfSafe(ref.relativePath);
     }
@@ -395,12 +397,8 @@ async function projectArchive(
       const inline = (ref: AssetRef) => inlineExternalRef(ref, {
         canvasId: normalized.id, canvasName: normalized.name, nodeId: node.id, nodeLabel: data.label,
       });
-      if (data.inputAssets) {
-        data.inputAssets = await Promise.all(data.inputAssets.map(inline));
-      }
-      if (data.outputAssets) {
-        data.outputAssets = await Promise.all(data.outputAssets.map(inline));
-      }
+      if (data.inputAssets) data.inputAssets = await Promise.all(data.inputAssets.map(inline));
+      if (data.outputAssets) data.outputAssets = await Promise.all(data.outputAssets.map(inline));
       if (data.editorTimeline?.clips) {
         const clips = await Promise.all(data.editorTimeline.clips.map(async (clip) => {
           if (!clip.sourceProjectId || !clip.assetPath) return clip;
@@ -435,9 +433,7 @@ async function projectArchive(
       updatedNodes.push({ ...node, data });
     }
     const processedCanvas: CanvasDocument = { ...normalized, nodes: updatedNodes };
-    if (mode === 'lightweight') {
-      collectCanvasReferencedPaths(processedCanvas, referencedPaths);
-    }
+    if (mode === 'lightweight') collectCanvasReferencedPaths(processedCanvas, referencedPaths);
     processedCanvases.push({ rel, canvas: processedCanvas });
     processedCanvasFiles.add(rel);
   }
@@ -501,6 +497,12 @@ async function projectArchive(
 
   const missingAssets: MissingArchiveAsset[] = [];
   for (const { rel, canvas } of processedCanvases) {
+    for (const { data } of canvas.nodes) {
+      const mask = data.imageMask;
+      if (!mask) continue;
+      const local = inlinedAssets.get(`${mask.sourceProjectId}:${mask.source}`);
+      data.imageMask = { ...mask, source: local?.targetRelPath ?? mask.source, sourceProjectId: undefined, route: '' };
+    }
     checkCanvasAssets(canvas, name => !!rootFolder.file(name), missingAssets);
     rootFolder.file(rel, serialize(canvas));
   }
@@ -618,6 +620,7 @@ async function parseArchiveZip(zip: ZipFile) {
         return copy;
       };
       const data = { ...node.data };
+      if (data.imageMask) data.imageMask = { ...data.imageMask, sourceProjectId: undefined, route: '' };
       if (data.inputAssets) data.inputAssets = data.inputAssets.map(clearRef);
       if (data.outputAssets) data.outputAssets = data.outputAssets.map(clearRef);
       if (data.editorTimeline?.clips) {
@@ -632,11 +635,8 @@ async function parseArchiveZip(zip: ZipFile) {
         data.editorTimeline = { ...data.editorTimeline, clips };
       }
       if (data.takeHistory) {
-        data.takeHistory = data.takeHistory.map((take) =>
-          take.outputAssets
-            ? { ...take, outputAssets: take.outputAssets.map(clearRef) }
-            : take,
-        );
+        data.takeHistory = data.takeHistory.map(take =>
+          take.outputAssets ? { ...take, outputAssets: take.outputAssets.map(clearRef) } : take);
       }
       return { ...node, data };
     }),
@@ -650,9 +650,7 @@ function sanitizeImportedCanvasNodes(doc: CanvasDocument): CanvasDocument {
     ...doc,
     nodes: doc.nodes.map((node) => {
       const data = { ...node.data };
-      delete data.lastJobId;
-      delete data.errorMessage;
-      delete data.uploadState;
+      for (const key of ['lastJobId', 'videoOrderCheck', 'errorMessage', 'uploadState']) delete data[key];
       if (data.status === 'running' || data.status === 'queued' || data.status === 'waiting' || data.status === 'error') {
         const hasOutput =
           (data.outputAssets?.length ?? 0) > 0 ||
@@ -665,7 +663,7 @@ function sanitizeImportedCanvasNodes(doc: CanvasDocument): CanvasDocument {
   };
 }
 
-type ProjectImportOptions = { name?: string; fromTemplate?: boolean; onProgress?: (percent: number) => void; signal?: AbortSignal };
+type ProjectImportOptions = { locale?: string; name?: string; fromTemplate?: boolean; onProgress?: (percent: number) => void; signal?: AbortSignal };
 
 export async function importProjectZip(
   store: ProjectStore, zipBuffer: Buffer | string, opts: ProjectImportOptions = {},
@@ -733,10 +731,11 @@ async function importProject(store: ProjectStore, zip: ZipFile, opts: ProjectImp
       await writeJsonAtomic(path.join(destRoot, 'assets-index.json'), assetIndexDocument(rewritten));
     }
 
+    const names = await store.creationNames(opts.locale);
     const importedMeta: ProjectMetadata = {
       ...parsedMeta,
       id: newProjectId,
-      name: opts.name?.trim() || parsedMeta.name || '导入的项目',
+      name: opts.name?.trim() || parsedMeta.name || names.imported,
       rootDir: destRoot,
       linkedExternal: false,
       updatedAt: now,
@@ -747,22 +746,19 @@ async function importProject(store: ProjectStore, zip: ZipFile, opts: ProjectImp
         schemaVersion: PROJECT_SCHEMA_VERSION,
         id: 'canvas-1',
         projectId: newProjectId,
-        name: '画布 1',
+        name: names.canvasName(),
         nodes: [],
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
         createdAt: now,
         updatedAt: now,
       };
-      await writeJsonAtomic(
-        path.join(destRoot, 'canvases/canvas-1.canvas.json'),
-        fallbackCanvas,
-      );
+      await writeJsonAtomic(path.join(destRoot, 'canvases/canvas-1.canvas.json'), fallbackCanvas);
       importedMeta.activeCanvasId = 'canvas-1';
       importedMeta.canvases = [
         {
           id: 'canvas-1',
-          name: '画布 1',
+          name: fallbackCanvas.name,
           file: 'canvases/canvas-1.canvas.json',
           order: 0,
           nodeCount: 0,
@@ -785,7 +781,7 @@ export async function importCanvasFromZip(
   store: ProjectStore,
   projectId: string,
   zipBuffer: Buffer,
-  opts: { name?: string; agentSource?: { canvasId: string; revision: string } } = {},
+  opts: { locale?: string; name?: string; agentSource?: { canvasId: string; revision: string } } = {},
 ): Promise<CanvasDocument> {
   return withArchive(zipBuffer, zip => importCanvas(store, projectId, zip, opts));
 }
@@ -809,7 +805,7 @@ async function publishCanvasAsset(temporary: string, target: string) {
 
 async function importCanvas(
   store: ProjectStore, projectId: string, zip: ZipFile,
-  opts: { name?: string; agentSource?: { canvasId: string; revision: string } },
+  opts: { locale?: string; name?: string; agentSource?: { canvasId: string; revision: string } },
 ) {
   const project = await store.getProject(projectId);
   const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zip);
@@ -860,8 +856,7 @@ async function importCanvas(
     idMap.set(node.id, newId);
     const cloned = structuredClone(node);
     if (!isWorkflowSource(sourceCanvas, node)) cloned.data.status = 'idle';
-    delete cloned.data.lastJobId;
-    delete cloned.data.errorMessage;
+    for (const key of ['lastJobId', 'videoOrderCheck', 'errorMessage']) delete cloned.data[key];
     return { ...cloned, id: newId };
   });
   const remappedEdges = sourceCanvas.edges
@@ -875,7 +870,7 @@ async function importCanvas(
     }));
 
   return store.createCanvas(projectId, {
-    name: opts.name?.trim() || sourceCanvas.name || parsedMeta.name || '模板画布',
+    name: opts.name?.trim() || sourceCanvas.name || parsedMeta.name || (await store.creationNames(opts.locale)).template,
     nodes: remappedNodes,
     edges: remappedEdges,
     agentSource: opts.agentSource,

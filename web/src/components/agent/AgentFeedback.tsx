@@ -1,6 +1,8 @@
 import { useState } from 'react';
+import { agentBalanceExposure } from '@shared/tracking-registry';
 import { safeRechargeUrl } from '@shared/link-billing';
 import { external, getHost } from '@/host';
+import { useI18n } from '@/store/useI18n';
 import { getTranslations } from '@/i18n';
 import { workspaceUnavailable } from '@/i18n/pricing';
 import { Button } from 'open-design-ui/button';
@@ -23,11 +25,27 @@ async function openRecharge(url: string) {
   }
 }
 
-export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
+type PreviewActions = { local: () => void; resume: () => void; disabled: boolean };
+
+export function DirectorFundingNotice({ preview }: { preview: PreviewActions }) {
+  return (
+    <div className="otv-recovery-card is-failed" data-testid="director-funding">
+      <div className="otv-recovery-copy">
+        <AgentErrorNotice error={{ code: 'insufficient_balance' }} preview={preview} />
+      </div>
+    </div>
+  );
+}
+
+export function AgentErrorNotice({ error, partialAnswer, preview }: {
+  error: AgentTurnError;
+  partialAnswer?: boolean;
+  preview?: PreviewActions;
+}) {
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const openSettings = useAppStore((s) => s.openSettings);
-  const copy = getTranslations(locale).agentFeedback;
+  const { agentFeedback: copy, directorFunding } = useI18n();
   const [entryId, setEntryId] = useState<string>(() => createTrackingEntryId());
   const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
   const isBillingError = error.code === 'tier_limit_exceeded' || error.code === 'insufficient_balance';
@@ -49,19 +67,36 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
     hookId
       ? {
           hook_id: hookId,
+          ...(error.code === 'insufficient_balance' ? agentBalanceExposure(Boolean(preview)) : {}),
           entry_id: entryId,
           ...(activeProjectId ? { work_id: activeProjectId } : {}),
         }
       : undefined,
   );
+  const partial = partialAnswer ? copy.dshPartial + ' ' : '';
+  switch (error.code) {
+    case 'dsh_empty_output':
+      return <div role="alert">{copy.dshEmpty}</div>;
+    case 'dsh_missing_credential':
+      return <div role="alert">{partial}{copy.dshCredentials}</div>;
+    case 'dsh_terminal_error':
+    case 'dsh_reported_error':
+    case 'dsh_nonzero_exit':
+      return <div role="alert">{partial}{copy.dshFailed}</div>;
+    case 'dsh_timeout':
+      return <div role="alert">{partial}{copy.dshTimeout}</div>;
+    case 'dsh_cli_unavailable':
+    case 'dsh_launch_error':
+      return <div role="alert">{copy.dshUnavailable}</div>;
+  }
   if (error.code === 'dsh_missing_provider' || error.code === 'dsh_config_error') {
     return (
       <div role="alert">
-        {error.code === 'dsh_missing_provider' ? copy.dshMissingProvider : copy.dshConfigError}
+        {partial}{error.code === 'dsh_missing_provider' ? copy.dshMissingProvider : copy.dshConfigError}
         {error.message && (
           <details>
-            <summary>{locale === 'zh-CN' ? '技术详情' : 'Technical details'}</summary>
-            {error.message}
+            <summary>{copy.dshDetails}</summary>
+            {error.code === 'dsh_missing_provider' ? copy.dshProviderDetail : copy.dshConfigDetail}
           </details>
         )}
       </div>
@@ -106,24 +141,35 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
   const billingHookId = tier ? 'agent_upgrade' : 'agent_topup';
   const reset = resetAt == null ? null : new Date(typeof resetAt === 'number' && resetAt < 1e12 ? resetAt * 1000 : resetAt);
   const action = tier ? copy.upgrade : copy.topUp;
+  const billingLink = (
+    <AttributedOutboundLink
+      targetKind={tier ? 'billing_plan' : 'billing_recharge'}
+      hookId={billingHookId}
+      entryId={entryId}
+      onEntryIdRotated={setEntryId}
+      area="agent_error"
+      element={billingHookId}
+      billingUrl={safeRechargeUrl(rechargeUrl ?? recharge_url)}
+      onOpenExternal={getHost().available(external) ? openRecharge : undefined}
+    >
+      {preview ? directorFunding.topUp : action}
+    </AttributedOutboundLink>
+  );
   return (
     <div role="alert">
-      <div>{tier ? copy.tier : copy.balance}</div>
+      {preview && <strong className="otv-recovery-title">{directorFunding.title}</strong>}
+      <div>{preview ? directorFunding.hint : tier ? copy.tier : copy.balance}</div>
       {reset && Number.isFinite(reset.getTime()) && (
         <div>{copy.reset}{reset.toLocaleString(locale)}</div>
       )}
-      <AttributedOutboundLink
-        targetKind={tier ? 'billing_plan' : 'billing_recharge'}
-        hookId={billingHookId}
-        entryId={entryId}
-        onEntryIdRotated={setEntryId}
-        area="agent_error"
-        element={billingHookId}
-        billingUrl={safeRechargeUrl(rechargeUrl ?? recharge_url)}
-        onOpenExternal={getHost().available(external) ? openRecharge : undefined}
-      >
-        {action}
-      </AttributedOutboundLink>
+      {preview ? (
+        <div className="otv-recovery-actions">
+          {billingLink}
+          <Button size="sm" type="button" variant="secondary" onClick={() => openSettings('providers')}>{directorFunding.key}</Button>
+          <Button size="sm" type="button" variant="secondary" onClick={preview.local}>{directorFunding.local}</Button>
+          <Button size="sm" type="button" disabled={preview.disabled} onClick={preview.resume}>{directorFunding.resume}</Button>
+        </div>
+      ) : billingLink}
     </div>
   );
 }

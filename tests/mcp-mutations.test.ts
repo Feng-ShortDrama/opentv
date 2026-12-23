@@ -1,3 +1,7 @@
+import { toAssetRef } from '../server/projects/asset-paths.ts';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { createOpenDesignTaskFailureError } from '../server/providers/opendesign.ts';
 import { ModelUnavailableError } from '../server/providers/store.ts';
 import { NodeValidationError } from '../shared/node-validation.ts';
 import { generateViaH3NcnnCli } from '../server/providers/h3-ncnn.ts';
@@ -73,6 +77,38 @@ async function fixture(t: TestContext, transport: 'stdio' | 'http', image?: Prov
 }
 
 for (const transport of ['http', 'stdio'] as const) {
+  test(transport + ' rejects unchanged image runs and redacts provider diagnostics', async t => {
+    let submissions = 0;
+    const f = await fixture(t, transport, async input => {
+      await input.beforeDispatch?.();
+      submissions++;
+      throw createOpenDesignTaskFailureError('image', 'failed', {
+        code: 'InputImageSensitiveContentDetected.PrivacyInformation', message: 'private-canary.png',
+      });
+    });
+    const frame = await f.deps.projectStore.saveAssetBuffer(f.base.projectId, {
+      kind: 'image', filename: 'reference.png', buffer: VALID_PNG_BUFFER,
+    });
+    await f.deps.projectStore.addNode(f.base.projectId, f.base.canvasId, {
+      id: 'rejected', type: 'image', data: { prompt: 'blue', inputAssets: [toAssetRef(frame)] },
+    });
+    for (const id of [2, 3]) {
+      const result = await f.call(id, 'opentv_run_node', { nodeId: 'rejected', idempotencyKey: 'attempt-' + id });
+      assert.equal(result.structuredContent.code, 'input_image_rejected');
+      assert.equal(result.structuredContent.retryAction, 'fix_input');
+      assert.equal(result.structuredContent.retryable, false);
+    }
+    const jobs = await f.call(4, 'opentv_list_jobs', {});
+    assert.equal(jobs.structuredContent.jobs[0].errorCode, 'input_image_rejected');
+    assert.equal(submissions, 1);
+    assert.equal(f.generation.length, 1);
+    const props = await f.finished;
+    assert.equal(props.mcp_retry_action, 'fix_input');
+    assert.equal(props.error_category, 'content_policy');
+    assert.equal(f.generation[0].error_category, 'content_policy');
+    assert.doesNotMatch(JSON.stringify([f.generation, props, jobs]), /private-canary|SensitiveContentDetected/);
+  });
+
   test(transport + ' safe local failure replies, snapshots and recovery', async t => {
     let ready = false;
     let submissions = 0;
@@ -80,6 +116,13 @@ for (const transport of ['http', 'stdio'] as const) {
       if (!ready) await generateViaH3NcnnCli({
         baseUrl: 'h3ncnn://' + path.join(f.dir, 'private-canary'), model: 'local/minimax-h3-fl2va', prompt: 'blue',
         resolveMedia: async () => { throw new Error('unexpected media access'); },
+      }).catch((error: unknown) => {
+        // Test the provider boundary, then independently exercise MCP redaction
+        // with a synthetic private diagnostic, as older backends may return.
+        assert.ok(error instanceof Error);
+        assert.doesNotMatch(error.message, /private-canary|setup-h3/);
+        error.message += ' PRIVATE-STDERR';
+        throw error;
       });
       await input.beforeDispatch?.();
       submissions++;
@@ -393,4 +436,29 @@ test('closing the HTTP socket aborts a sessionless run without replay', { timeou
   await assert.rejects(request, { name: 'AbortError' });
   await stopped.promise;
   assert.equal(run.mock.callCount(), 1);
+});
+
+test('HTTP cancellation during standalone import copy leaves no asset', { timeout: 10000 }, async t => {
+  const f = await fixture(t, 'http');
+  const sourcePath = path.join(f.dir, 'test.png');
+  await writeFile(sourcePath, VALID_PNG_BUFFER);
+  const copy = fsPromises.copyFile;
+  const mock = t.mock.method(fsPromises, 'copyFile', async (...args: Parameters<typeof copy>) => {
+    await copy(...args);
+    if (args[0] === sourcePath) await f.cancel(2);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const result = await f.call(2, 'opentv_import_asset', { sourcePath });
+  assert.equal(mock.mock.callCount(), 1);
+  assert.equal(result.structuredContent.retryAction, 'cancelled');
+  const store = f.deps.projectStore;
+  const project = await store.getProject(f.base.projectId);
+  assert.equal(project.coverAssetPath, undefined);
+  assert.deepEqual(await store.listProjectAssets(project.id), []);
+  const files = await readdir(path.join(project.rootDir, 'assets'), { recursive: true });
+  assert.equal(files.some(file => file.endsWith('.png')), false);
 });

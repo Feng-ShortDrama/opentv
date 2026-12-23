@@ -1,8 +1,8 @@
-import { readH3Output } from './h3-cli.ts';
+import { h3ReferenceImages, readH3Output, writeH3Input } from './h3-cli.ts';
 import { localFailure } from './local-diagnostics.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { existsSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type {
@@ -73,7 +73,10 @@ export function resolveH3NcnnConfig(baseUrl?: string, notes?: string): H3NcnnCon
     path.join(os.homedir(), 'h3-ncnn-vulkan', exeName),
   ].filter((v): v is string => Boolean(v));
 
-  const bin = binCandidates.find((p) => existsSync(p)) || notesMap.h3ncnnbin || exeName;
+  // Generation changes cwd to the binary directory after the connection check.
+  // Resolve paths before that switch, but keep bare commands on PATH.
+  const selected = binCandidates.find((p) => existsSync(p)) || notesMap.h3ncnnbin || exeName;
+  const bin = path.basename(selected) === selected ? selected : path.resolve(selected);
 
   let modelDir = notesMap.h3ncnnmodeldir || '';
   if (!modelDir && baseUrl?.toLowerCase().startsWith('h3ncnn://')) {
@@ -100,18 +103,19 @@ export function resolveH3NcnnConfig(baseUrl?: string, notes?: string): H3NcnnCon
   const loras = (notesMap.h3ncnnlora || '')
     .split(',')
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map(file => path.resolve(file));
 
   return {
     bin,
-    modelDir,
+    modelDir: path.resolve(modelDir),
     loras,
     roughMode,
     steps,
     ramBudgetMib: parseIntOpt(notesMap.h3ncnnrambudget),
     vramBudgetMib: parseIntOpt(notesMap.h3ncnnvrambudget),
     gpu: parseIntOpt(notesMap.h3ncnngpu),
-    weightTmpDir: notesMap.h3ncnnweighttmpdir || undefined,
+    weightTmpDir: notesMap.h3ncnnweighttmpdir ? path.resolve(notesMap.h3ncnnweighttmpdir) : undefined,
   };
 }
 
@@ -284,7 +288,7 @@ export async function generateViaH3NcnnCli(
   const cfg = resolveH3NcnnConfig(opts.baseUrl, opts.notes);
   if (!hasH3NcnnWeights(cfg.modelDir)) {
     throw localFailure(Object.assign(new Error(
-      `h3-ncnn-vulkan weights not found in "${cfg.modelDir}". Download nihui-szyl/h3-ncnn or run setup-h3.sh --engine h3-ncnn.`,
+      'h3-ncnn-vulkan weights not found. Open Local H3 settings and select Download Weights.',
     ), { code: 'H3_WEIGHTS_MISSING' }), 'weights');
   }
 
@@ -314,21 +318,17 @@ export async function generateViaH3NcnnCli(
     if (workflow === 'fl2va') {
       if (opts.image) {
         const first = await opts.resolveMedia(opts.image, 'first.png', opts.signal);
-        firstImagePath = path.join(tmpDir, first.filename);
-        await writeFile(firstImagePath, first.buffer);
+        firstImagePath = await writeH3Input(tmpDir, 'first', first);
       }
       if (opts.lastImage) {
         const last = await opts.resolveMedia(opts.lastImage, 'last.png', opts.signal);
-        lastImagePath = path.join(tmpDir, last.filename);
-        await writeFile(lastImagePath, last.buffer);
+        lastImagePath = await writeH3Input(tmpDir, 'last', last);
       }
     } else if (workflow === 'ref2va') {
-      const refs = [...(opts.image ? [opts.image] : []), ...(opts.referenceImages ?? [])];
+      const refs = h3ReferenceImages(opts.image, opts.referenceImages);
       for (let i = 0; i < refs.length; i++) {
         const ref = await opts.resolveMedia(refs[i], `ref-${i}.png`, opts.signal);
-        const refPath = path.join(tmpDir, ref.filename);
-        await writeFile(refPath, ref.buffer);
-        referenceImagePaths.push(refPath);
+        referenceImagePaths.push(await writeH3Input(tmpDir, `ref-${i}`, ref));
       }
     }
 

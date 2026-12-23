@@ -29,5 +29,5 @@ export function dshDiagnostics(error: unknown) {
 export function dshTextFailure(reason: keyof typeof stages, hasText: boolean) {
   if (hasText) return dshFailure(reason, textErrors.interrupted['en-US']);
   if (reason === 'empty_output') return dshFailure(reason, textErrors.empty['en-US']);
-  return dshFailure(reason, 'DSH text generation failed.');
+  return dshFailure(reason, textErrors.failed['en-US']);
 }

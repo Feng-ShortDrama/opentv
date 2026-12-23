@@ -1,3 +1,4 @@
+import { LoginButton } from '../common/LoginButton';
 import { ModalDialog, ModalTitle } from './ModalDialog';
 import { useEffect, useState } from 'react';
 import RiCloseLine from 'open-design-ui/icons/close-line';
@@ -7,6 +8,7 @@ import type {
   AgentExecutionMode,
   AgentPermissionMode,
   AspectRatio,
+  AssetRef,
   MentionItem,
   NodeType,
 } from '@shared/types';
@@ -16,6 +18,7 @@ import { buildWorkspacePath } from '../../router/paths';
 import { resolveAgentSend, setupModelId, setupSession, type SetupDraft, type SetupLocation } from '../../store/agentSend';
 import type { AgentTurnInput } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
+import { homeFilePrompt } from '../../i18n/home-files';
 import { useI18n } from '../../store/useI18n';
 import { isOpenDesignAccountEnabled, needsProviderSetupForAgent } from '../../utils/providerReadiness';
 import { createTrackingEntryId, trackUiClick } from '../../tracking/tracert';
@@ -76,7 +79,6 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
   const accountStatus = useAppStore((s) => s.accountStatus);
-  const waitingOAuth = useAppStore(s => s.loginPolling);
   const canLogin = useAppStore(s => s.canLogin);
   const providers = useAppStore((s) => s.providers);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
@@ -126,7 +128,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const [signingIn, setSigningIn] = useState(false);
   const [resuming, setResuming] = useState(false);
   // Keep a created project/session for an explicit retry after a rejected turn.
-  const [homeRetry, setHomeRetry] = useState<SetupLocation & { submission?: AgentTurnInput }>();
+  const [homeRetry, setHomeRetry] = useState<SetupLocation & { uploaded?: AssetRef[]; submission?: AgentTurnInput }>();
   const replay = pendingAction?.kind === 'agent-message' || pendingAction?.kind === 'home-launch' ? pendingAction : undefined;
   const modelsStatus = useAppStore(s => s.modelsStatus);
   const location = replay?.kind === 'agent-message' ? replay : homeRetry;
@@ -237,16 +239,28 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       const home = pendingAction.kind === 'home-launch';
       let destination = location;
       if (!destination) {
-        const prompt = pendingAction.draft.content;
+        const prompt = pendingAction.draft.content || (home && homeFilePrompt(locale, pendingAction.files)) || '';
         const project = await createProject({
           name: prompt.replace(/\s+/g, ' ').slice(0, 18) || t.app.newProject,
-          kind: 'short-drama', aspectRatio: '9:16', description: prompt, initialPrompt: prompt,
+          kind: 'short-drama', aspectRatio: home ? pendingAction.aspectRatio : '9:16', description: prompt, initialPrompt: prompt,
           draftId: home ? pendingAction.draftId : undefined,
         });
         destination = { projectId: project.id, canvasId: project.activeCanvasId };
         setHomeRetry(destination);
       }
       const { projectId, canvasId } = destination;
+      const uploaded = [...(homeRetry?.uploaded ?? [])];
+      if (home && pendingAction.files) {
+        for (const file of pendingAction.files.slice(uploaded.length)) {
+          const current = useAppStore.getState();
+          if (setupModelId(current, pendingAction, destination) !== modelId) {
+            pushToast(t.agentFeedback.sendFailed, 'warning');
+            return;
+          }
+          uploaded.push(await current.uploadAsset(projectId, file));
+          setHomeRetry({ ...destination, uploaded: [...uploaded] });
+        }
+      }
       const state = useAppStore.getState();
       if (setupModelId(state, pendingAction, destination) !== modelId) {
         pushToast(t.agentFeedback.sendFailed, 'warning');
@@ -254,20 +268,28 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       }
       const expected = setupSession(state, destination);
       const draft = { ...pendingAction.draft, canvasId, modelId, agentId: pendingAction.agentId };
-      const target = await resolveAgentSend(projectId, canvasId, expected, draft, {
-        implicitModelId: modelId, launchAgentId: home ? pendingAction.agentId : undefined,
-        resumeRevision: home ? undefined : pendingAction.revision,
-      });
-      if (!target) {
-        pushToast(t.agentFeedback.sendFailed, 'warning');
-        return;
+      if (home && uploaded.length) draft.attachments = uploaded;
+      if (!home && pendingAction.delivery === 'message') {
+        const target = await resolveAgentSend(projectId, canvasId, expected, draft, {
+          implicitModelId: modelId, resumeRevision: pendingAction.revision,
+        });
+        if (!target) return pushToast(t.agentFeedback.sendFailed, 'warning');
+        pendingAction.rememberSession(target.session.id);
+        if (!await sendAgentMessage(projectId, target.session.id, draft, pendingAction.onAccepted, target.revision)) return;
+      } else {
+        let shortfall = false;
+        const accepted = await startAgentTurn(projectId, expected?.id, draft, {
+          implicitModelId: modelId, launchAgentId: pendingAction.agentId,
+          resumeRevision: home ? undefined : pendingAction.revision, retryOf: homeRetry?.submission,
+          onPrepared: sessionId => {
+            if (home) setHomeRetry({ projectId, canvasId, sessionId, uploaded, submission: draft });
+            else pendingAction.rememberSession(sessionId);
+          },
+          onShortfall: () => { shortfall = true; },
+        });
+        if (!accepted && !shortfall) return;
+        if (shortfall && !home) state.setAgentDock('sidebar');
       }
-      if (home) setHomeRetry({ projectId, canvasId, sessionId: target.session.id, submission: draft });
-      else pendingAction.rememberSession(target.session.id);
-      const accepted = !home && pendingAction.delivery === 'message'
-        ? await sendAgentMessage(projectId, target.session.id, draft, pendingAction.onAccepted, target.revision)
-        : await startAgentTurn(projectId, target.session.id, draft, { resumeRevision: target.revision, retryOf: homeRetry?.submission });
-      if (!accepted) return;
       pendingAction.onAccepted?.();
       closeModal();
       if (home) {
@@ -456,7 +478,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                 data-testid="provider-setup-opendesign-card"
               >
                 <div className="otv-setup-primary-actions">
-                  <Button
+                  <LoginButton
                     type="button"
                     variant="primary"
                     size="md"
@@ -467,16 +489,8 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                     onClick={() => void handleOpenDesignSignIn()}
                     data-testid="provider-setup-signin-btn"
                   >
-                    <span>
-                      {waitingOAuth
-                        ? isZh
-                          ? '等待浏览器完成登录…'
-                          : 'Waiting for browser sign-in…'
-                        : isZh
-                          ? '一键登录 OpenDesign'
-                          : 'Sign in with OpenDesign'}
-                    </span>
-                  </Button>
+                    <span>{isZh ? '一键登录 OpenDesign' : 'Sign in with OpenDesign'}</span>
+                  </LoginButton>
 
                   <p className="otv-setup-primary-hint">
                     {isZh
