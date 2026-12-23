@@ -8,6 +8,8 @@ import { once } from 'node:events';
 import { it, type TestContext } from 'node:test';
 import { generateLocalImage, generateLocalVideo } from '../server/providers/local-video.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
+import { formatUserError } from '../web/src/utils/errorDisplay.ts';
+import { localImageMessage } from '../web/src/i18n/local-image.ts';
 
 const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
@@ -316,18 +318,62 @@ it('keeps polling after a transient history failure without resubmitting the pro
   assert.equal(polls, 4);
 });
 
+for (const [engine, generate] of [['comfyui', generateLocalVideo], ['freevideo', generateLocalImage]] as const) {
+  it(engine + ' reports the failing node without copying inputs or tracebacks into the canvas error', async t => {
+    const calls: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      const path = new URL(url).pathname;
+      calls.push(path);
+      if (path === '/object_info') return Response.json({});
+      if (path === '/prompt') return Response.json({ prompt_id: 'private-job' });
+      assert.equal(path, '/history/private-job');
+      return Response.json({ 'private-job': {
+        status: { status_str: 'error', messages: [
+          ['execution_start', { prompt_id: 'private-job' }],
+          ['execution_error', {
+            node_id: '42', exception_message: 'private-exception', traceback: ['private-trace'],
+            current_inputs: { text: ['private-prompt API key is missing'] },
+          }],
+        ] },
+        outputs: { 2: { images: [{ filename: 'partial.png' }] } },
+      } });
+    });
+    await assert.rejects(generate({ notes: 'engine=' + engine, model: 'local-h3', prompt: 'blue' }), error => {
+      assert.ok(error instanceof Error);
+      assert.doesNotMatch(error.message, /private-|API key/i);
+      assert.match(error.message, /^#42 · Local generation failed/);
+      assert.equal(localDiagnostics(engine, error, true).local_failure_source, 'backend_response');
+      const messages = new Set<string>();
+      for (const locale of ['en-US', 'zh-CN', 'ja-JP', 'ko-KR'] as const) {
+        const displayed = formatUserError(error.message, locale, { context: 'node' });
+        assert.equal(displayed, localImageMessage(error.message, locale));
+        assert.match(displayed, /^#42 · /);
+        messages.add(displayed);
+      }
+      assert.equal(messages.size, 4);
+      return true;
+    });
+    assert.deepEqual(calls.filter(path => path !== '/object_info'), ['/prompt', '/history/private-job']);
+  });
+}
+
 it('reports a failed history entry before downloading any partial outputs', async t => {
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url.endsWith('/prompt')) return Response.json({ prompt_id: 'job' });
     assert.ok(url.endsWith('/history/job'));
     return Response.json({ job: {
-      status: { status_str: 'error', messages: ['node failed'] },
+      status: { status_str: 'failed', messages: ['private detail', ['execution_error', { node_id: 'private-id' }]] },
       outputs: { 2: { images: [{ filename: 'partial.png' }] } },
     } });
   });
   await assert.rejects(
     generateLocalImage({ notes: 'engine=comfyui', model: 'local-h3', prompt: 'blue' }),
-    /Local generation failed .*node failed/,
+    error => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /^Local generation failed/);
+      assert.doesNotMatch(error.message, /private/);
+      return true;
+    },
   );
 });
 

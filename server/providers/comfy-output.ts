@@ -1,5 +1,15 @@
 import path from 'node:path';
-import { localResponseError } from './local-diagnostics.ts';
+import errors from '../../shared/local-image-errors.json' with { type: 'json' };
+import { localFailure, localResponseError } from './local-diagnostics.ts';
+
+function historyFailure(messages: unknown) {
+  // ComfyUI includes current_inputs and tracebacks in execution_error. The canvas saves this message.
+  const event = Array.isArray(messages) && messages.find(item => Array.isArray(item) && item[0] === 'execution_error');
+  const id = event?.[1]?.node_id;
+  const numbered = (typeof id === 'string' || typeof id === 'number') && /^\d{1,9}$/.test(String(id));
+  const hint = errors.backend_response['en-US'];
+  return localFailure(new Error(numbered ? `#${id} · ${hint}` : hint), 'backend_response');
+}
 
 export async function readComfyHistoryEntry(response: Response, promptId: string) {
   if (!response.ok) {
@@ -19,7 +29,7 @@ export async function readComfyHistoryEntry(response: Response, promptId: string
   const status = entry.status as { status_str?: string; completed?: boolean; messages?: unknown[] } | undefined;
   const state = status?.status_str?.toLowerCase();
   if (state === 'error' || state === 'failed') {
-    throw new Error(`Local generation failed (${promptId}): ${JSON.stringify(status?.messages ?? status)}`);
+    throw historyFailure(status?.messages);
   }
   return { entry, completed: status?.completed === true || state === 'success' };
 }

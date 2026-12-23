@@ -1,4 +1,10 @@
 {
+  "backend_response": {
+    "en-US": "Local generation failed. Check the workflow and local engine logs.",
+    "zh-CN": "本地生成失败，请检查工作流和本地引擎日志。",
+    "ja-JP": "ローカル生成に失敗しました。ワークフローとローカルエンジンのログを確認してください。",
+    "ko-KR": "로컬 생성에 실패했습니다. 워크플로와 로컬 엔진 로그를 확인하세요."
+  },
   "engine_not_ready": {
     "en-US": "Local H3 is not ready. Start it in Settings.",
     "zh-CN": "本地 H3 未就绪。请在设置中启用并启动引擎。",
