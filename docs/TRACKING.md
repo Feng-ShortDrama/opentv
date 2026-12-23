@@ -465,6 +465,8 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 | `context.attribution` | Tracert 标准上下文 | 结构化归因对象（含 `utm_*`、`od_utm_source`、`referring_domain`、`first_touch`、`session`） |
 
 ### 5.3 出站转化链接与 `entry_id` 闭环串联
+充值和升级按钮只接受通过当前环境域名校验的服务端地址。地址缺失或校验失败时，分别使用 `/cloud/dashboard?billing=recharge` 和 `/cloud/dashboard?billing=plan`，继续执行工作区校验。
+
 
 所有站内指向 OpenDesign Go / 官网套餐 / 订阅升级 / 积分充值的外链统一由 [`buildOpenDesignOutboundUrl`](../shared/tracking-config.ts) 与 [`AttributedOutboundLink`](../web/src/components/common/AttributedOutboundLink.tsx) 生成（**严禁在 `web/src` 中手写裸 `<a>` 链接**）：
 

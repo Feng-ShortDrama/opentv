@@ -284,7 +284,7 @@ let rejectedCatalog: { tokenHash: string; runtimeHash: string; confirmed: boolea
 let reauth: Reauthorization | undefined;
 
 let loadCatalog = createLinkCatalog();
-
+export { loadCatalog as loadOpenDesignCatalog };
 export function getOpenDesignCacheEpoch(): number {
   return cacheEpoch;
 }
