@@ -34,7 +34,9 @@ export async function pruneOldCaches(directory: string, active?: string) {
 
 // Node keys entries by absolute module URL and runtime. A relocated install
 // must never treat a different installation's files as a warm cache.
-export function cachePlan(profile: string, version: string, dist: string, env = process.env) {
+export function cachePlan(profile: string, version: string, dist: string, env = process.env, packaged = true) {
+  // Development has no bundled graph. Node checks presence, even for an empty value.
+  if (!packaged || env.NODE_DISABLE_COMPILE_CACHE !== undefined) return;
   // Portable Windows packages extract the application to a fresh path on every run.
   if (env.PORTABLE_EXECUTABLE_FILE || env.PORTABLE_EXECUTABLE_DIR) return;
   const directory = cacheDirectory(profile, version, env.APPIMAGE);
@@ -50,8 +52,8 @@ export function cachePlan(profile: string, version: string, dist: string, env = 
 
 export function cacheController(profile: string, version: string, dist: string, root: string, env: NodeJS.ProcessEnv,
   record: (stage: 'compile_cache', started: number) => void,
-  failed: (exit: WriterFailure) => void) {
-  const plan = cachePlan(profile, version, dist, env);
+  failed: (exit: WriterFailure) => void, packaged = true) {
+  const plan = cachePlan(profile, version, dist, env, packaged);
   let stop: (() => Promise<void>) | undefined;
   let stopped = false;
   async function prune() {
@@ -61,8 +63,7 @@ export function cacheController(profile: string, version: string, dist: string, 
   return {
     sidecar: plan?.ready && !env.OPENTV_NODE_BINARY?.trim() ? plan.target : undefined,
     warm() {
-      if (!plan || plan.ready || stopped || stop || env.NODE_DISABLE_COMPILE_CACHE === '1') return;
-      // Development runs the TypeScript sidecar directly and has no bundled graph.
+      if (!plan || plan.ready || stopped || stop) return;
       return access(path.join(root, 'server', 'index.mjs')).then(() => import('./cache-process.ts')).then(({ startWriter }) => {
         if (stopped || stop) return;
         const started = performance.now();
@@ -73,7 +74,7 @@ export function cacheController(profile: string, version: string, dist: string, 
         }, failed);
       }).catch(() => { /* fail-open: a cache miss only costs compilation on the next launch. */ });
     },
-    async stop() { stopped = true; await stop?.(); },
+    stop() { stopped = true; return stop?.(); },
     prune,
   };
 }
