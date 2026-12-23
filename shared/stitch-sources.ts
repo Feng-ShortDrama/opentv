@@ -43,45 +43,85 @@ export function matchStitchAssets(
   });
 }
 
-export function resolveStitchShots(nodes: CanvasNode[], paths: string[]) {
-  const allShots = nodes.flatMap(node => node.data.scriptShots ?? []);
+export function resolveStitchShots(nodes: CanvasNode[], paths: string[], edges: CanvasDocument['edges'] = []) {
+  const groups = nodes.map(node => node.data.scriptShots ?? []).filter(group => group.length);
   const audioNodeIdToClipIndex = new Map<string, number>();
   const omittedAudio = new Set<string>();
-  if (!allShots.length) return { shots: [], audioNodeIdToClipIndex, omittedAudio };
+  if (!groups.length) return { shots: [], audioNodeIdToClipIndex, omittedAudio };
 
   const clips = matchStitchAssets(nodes, paths, 'visual').map(match => match.node?.id);
   const present = new Set(clips);
   const existing = new Set(nodes.map(node => node.id));
   const bound = new Map<string, ScriptShot>();
-  for (const shot of allShots) {
-    if (shot.videoNodeId && present.has(shot.videoNodeId)) bound.set(shot.videoNodeId, shot);
-    else if (shot.imageNodeId) bound.set(shot.imageNodeId, shot);
-    if (shot.audioNodeId) omittedAudio.add(shot.audioNodeId);
+  for (const group of groups) {
+    for (const shot of group) {
+      if (shot.videoNodeId && present.has(shot.videoNodeId)) bound.set(shot.videoNodeId, shot);
+      else if (shot.imageNodeId) bound.set(shot.imageNodeId, shot);
+      if (shot.audioNodeId) omittedAudio.add(shot.audioNodeId);
+    }
+  }
+
+  const direct = clips.map(id => id ? bound.get(id) : undefined);
+  const used = new Set(direct);
+  const selected = groups.filter(group => group.some(shot => used.has(shot)));
+  const candidates = selected.length ? selected : groups;
+  const shots: Partial<ScriptShot>[] = direct.map(shot => shot ?? {});
+  const replacements = candidates.flat().filter(shot => {
+    const visual = shot.videoNodeId || shot.imageNodeId;
+    return !used.has(shot) && !shot.visualBindingDetached && visual && !existing.has(visual);
+  });
+
+  // A surviving panel can identify the replacement even when nodes were appended out of order.
+  // Require a unique match in both directions and never copy the old visual's caption.
+  const links = new Map<number, Set<ScriptShot>>();
+  const linked = new Set<ScriptShot>();
+  const ambiguous = new Set<ScriptShot>();
+  const videos = new Set(nodes.filter(node => node.type === 'video').map(node => node.id));
+  const free: number[] = [];
+  clips.forEach((id, index) => {
+    if (direct[index]) return;
+    const panels = new Set(edges.filter(edge => edge.target === id && existing.has(edge.source)).map(edge => edge.source));
+    const matches = replacements.filter(shot => id && videos.has(id) && shot.imageNodeId && panels.has(shot.imageNodeId));
+    if (!matches.length) {
+      free.push(index);
+      return;
+    }
+    links.set(index, new Set(matches));
+    for (const shot of matches) {
+      if (linked.has(shot)) ambiguous.add(shot);
+      linked.add(shot);
+    }
+  });
+  for (const [index, matches] of links) {
+    const [shot] = matches;
+    if (matches.size === 1 && !ambiguous.has(shot)) shots[index] = { audioNodeId: shot.audioNodeId };
+  }
+
+  if (candidates.length === 1) {
+    const [group] = candidates;
+    const unmatched = free.filter(index => {
+      const slot = group[index];
+      if (!slot || slot.visualBindingDetached || slot.videoNodeId || slot.imageNodeId) return true;
+      shots[index] = slot;
+      return false;
+    });
+    const remaining = replacements.filter(shot => !linked.has(shot));
+    if (unmatched.length === 1 && remaining.length === 1) {
+      shots[unmatched[0]] = { audioNodeId: remaining[0].audioNodeId };
+    }
   }
 
   // Unindexed voices play sequentially, so only admit audio from selected shots.
-  const shots = clips.map((id, index): Partial<ScriptShot> => {
-    const fallback = allShots[index];
-    let shot: Partial<ScriptShot> | undefined = id ? bound.get(id) : undefined;
-    if (!shot && fallback && !fallback.visualBindingDetached) {
-      const visualId = fallback.videoNodeId || fallback.imageNodeId;
-      if (!visualId) {
-        shot = fallback;
-      } else if (fallback.audioNodeId && !existing.has(visualId) && !present.has(fallback.imageNodeId ?? '')) {
-        // A replaced visual keeps its voice slot, but its old caption may no longer apply.
-        shot = { audioNodeId: fallback.audioNodeId };
-      }
-    }
-    if (shot?.audioNodeId && !audioNodeIdToClipIndex.has(shot.audioNodeId)) {
+  shots.forEach((shot, index) => {
+    if (shot.audioNodeId && !audioNodeIdToClipIndex.has(shot.audioNodeId)) {
       audioNodeIdToClipIndex.set(shot.audioNodeId, index);
       omittedAudio.delete(shot.audioNodeId);
     }
-    return shot ?? {};
   });
   return { shots, audioNodeIdToClipIndex, omittedAudio };
 }
 
-export function canvasSources(nodes: CanvasNode[], storyboard = false) {
+export function canvasSources(nodes: CanvasNode[], storyboard = false, edges: CanvasDocument['edges'] = []) {
   const ordered = storyboard ? nodes : [...nodes].sort(compareCanvasPosition);
   const missingNodes: CanvasNode[] = [];
   const videos: AssetRef[] = [];
@@ -104,7 +144,7 @@ export function canvasSources(nodes: CanvasNode[], storyboard = false) {
   }
   const sources = videos.length ? videos : images;
   if (!sources.length) missingNodes.push(...emptyImages);
-  const { omittedAudio } = resolveStitchShots(nodes, sources.map(a => a.relativePath));
+  const { omittedAudio } = resolveStitchShots(nodes, sources.map(a => a.relativePath), edges);
   const audioAssets = audioNodes.filter(n => !omittedAudio.has(n.id))
     .flatMap(n => n.data.outputAssets ?? []).filter(a => a.kind === 'audio' && a.relativePath?.trim());
   return { sources, missingNodes, audioAssets, blocked: !sources.length };
@@ -161,6 +201,6 @@ export function stitchSources(canvas: CanvasDocument, request: StitchRequest) {
   }
   if (request.nodeId) return { scope: 'connected', ...connectedSources(canvas, request.nodeId) } as const;
   if (paths) return { scope: 'explicit', paths, blocked: false } as const;
-  const plan = canvasSources(canvas.nodes);
+  const plan = canvasSources(canvas.nodes, false, canvas.edges);
   return { scope: 'canvas', paths: plan.sources.map(a => a.relativePath), blocked: plan.blocked } as const;
 }

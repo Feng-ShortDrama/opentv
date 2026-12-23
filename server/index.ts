@@ -1837,7 +1837,7 @@ export async function createServer(
         }
       } else {
         const clipRelPaths = plan.paths;
-        const { shots, audioNodeIdToClipIndex, omittedAudio } = resolveStitchShots(canvas.nodes, clipRelPaths);
+        const { shots, audioNodeIdToClipIndex, omittedAudio } = resolveStitchShots(canvas.nodes, clipRelPaths, canvas.edges);
         if (body.generateSrt || body.burnSubtitles) storyboardShots = shots;
 
         const inferAudioRole = (node?: CanvasNode, asset?: AssetRef): 'voiceover' | 'bgm' | 'sfx' => {

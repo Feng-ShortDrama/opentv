@@ -55,8 +55,8 @@ async function fixture(t: TestContext) {
     kind: 'audio', category: 'audio', role: 'voiceover', name: 'tone.wav', durationSec: 0.5, source: 'uploaded',
   })];
 
-  async function stitch(nodes: CanvasNode[], clipPaths = [clip], audioPaths?: string[]) {
-    await store.updateCanvas(project.id, canvas.id, { nodes, edges: [] });
+  async function stitch(nodes: CanvasNode[], clipPaths = [clip], audioPaths?: string[], edges: CanvasDocument['edges'] = []) {
+    await store.updateCanvas(project.id, canvas.id, { nodes, edges });
     const res = await app.request('/api/projects/' + project.id + '/canvases/' + canvas.id + '/stitch?wait=1', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ clipPaths, audioPaths, generateSrt: true, resolution: '720p' }),
@@ -215,5 +215,39 @@ for (const shared of [true, false]) {
     const audible = (start: number) => pcm.subarray(start * 16000, start * 16000 + 1600).some(byte => byte !== 0);
     assert.equal(audible(0.1), false, 'The first clip must stay silent');
     assert.equal(audible(1.1), true, 'The voice must start on the second clip');
+  });
+}
+
+for (const scenario of ['unselected branch', 'linked copy', 'appended replacement']) {
+  test('/stitch replacement voice timing: ' + scenario, async t => {
+    const { script, video, voice, shot, node, stitch } = await fixture(t);
+    const selected = scenario === 'appended replacement' ? script : node('selected', 'director');
+    const opening = { ...video, id: 'opening' };
+    const anchor = { ...shot, id: 'anchor', videoNodeId: opening.id, imageNodeId: undefined,
+      audioNodeId: undefined, dialogue: 'Opening' };
+    const replacement = { ...shot, id: 'replacement', imageNodeId: 'panel', videoNodeId: 'deleted' };
+    const nodes = [script, opening, voice, video];
+    const edges: CanvasDocument['edges'] = [];
+    if (selected !== script) nodes.splice(1, 0, selected);
+    if (scenario === 'unselected branch') {
+      selected.data.scriptShots = [anchor];
+      // The first clip is unrelated to the deleted visual in the other branch.
+      nodes.splice(2, 3, video, opening, voice);
+    } else if (scenario === 'linked copy') {
+      script.data.scriptShots = [{ ...shot, audioNodeId: undefined }];
+      selected.data.scriptShots = [anchor, { ...replacement, index: 2 },
+        { ...replacement, index: 3, id: 'other', imageNodeId: 'other-panel', audioNodeId: undefined }];
+      nodes.push(node('panel', 'image'));
+      edges.push({ id: 'link', source: 'panel', target: video.id });
+    } else {
+      selected.data.scriptShots = [replacement, { ...anchor, index: 2 }];
+    }
+    const path = video.data.outputAssets![0].relativePath;
+    const { pcm, srt } = await inspectExport(await stitch(nodes, [path, path], undefined, edges));
+    assert.match(srt, /Opening/);
+    assert.doesNotMatch(srt, /Original/);
+    const audible = [0.1, 1.1].map(start => pcm.subarray(start * 16000, start * 16000 + 1600)
+      .some(byte => byte !== 0));
+    assert.deepEqual(audible, [false, scenario !== 'unselected branch']);
   });
 }
