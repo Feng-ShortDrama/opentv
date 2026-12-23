@@ -8,7 +8,7 @@ import { amrHeaders } from './amr-request.ts';
 import { contentPolicyCategory, inputImageCode, inputImageMessage, isInputImageRejection } from '../../shared/content-policy.ts';
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginDiagnostics, type LoginError } from '../../shared/account-login.ts';
 import {
-  type AccountLoginAttribution, type AccountLoginFinishRecord, expireLogin, loginFields, type PendingLoginState, readLoginOutput, type Reauthorization,
+  type AccountLoginAttribution, type AccountLoginFinishRecord, expireLogin, loginFields, refreshLoginFields, type PendingLoginState, readLoginOutput, type Reauthorization,
   reauthSatisfied, terminateLoginTree, verifyKeptRuntime, VelaLoginProgress, waitForLoginUrl,
 } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
@@ -1223,14 +1223,14 @@ export async function getAccountStatus(forceRefresh = false, options?: GetAccoun
   }
   if (request < appliedStatusRequest) {
     if (prevStatus && prevStatus.selectionKey === selectionKey && prevStatus.tokenHash === nextTokenHash) {
-      return prevStatus.status;
+      if (!prevStatus.status.signedIn) expireLogin(pendingLogin);
+      return refreshLoginFields(prevStatus.status, pendingLogin, lastLoginError);
     }
     throw new SupersededRefresh('OpenDesign account changed during refresh.');
   }
   appliedStatusRequest = request;
   if (!signedIn) expireLogin(pendingLogin);
-  const activeWorkspace = remoteState.activeWorkspace;
-  const resolvedWorkspaceId = remoteState.workspaceId;
+  const { activeWorkspace, workspaceId: resolvedWorkspaceId } = remoteState;
 
   const status: AccountStatus = {
     mode: signedIn ? 'hybrid' : 'byok',

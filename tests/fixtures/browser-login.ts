@@ -3,7 +3,8 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { LOGIN_TIMEOUT_MS } from '../../shared/account-login.ts';
-import { pollBrowserLogin } from '../../web/src/store/login-poll.ts';
+import { createStandaloneCapabilities } from '../../web/src/platform/capabilities.ts';
+import { loginTimeLeft, pollBrowserLogin } from '../../web/src/store/login-poll.ts';
 import type { Page } from 'puppeteer-core';
 import type { OpenTvServerHandle } from '../../server/index.ts';
 import { getAccountStatus } from '../../server/providers/opendesign.ts';
@@ -19,6 +20,34 @@ type LoginBrowser = (t: TestContext) => Promise<{
 } | undefined>;
 
 export function registerLoginTests(loginBrowser: LoginBrowser) {
+  for (const action of ['status', 'login'] as const) {
+    test(`OPEND-7633: ${action} request includes ${action === 'login' ? 'suspend' : 'response delay'} in link age`, async t => {
+      let mono = 1_000;
+      let wall = Date.now();
+      t.mock.method(performance, 'now', () => mono);
+      t.mock.method(Date, 'now', () => wall);
+      const response = Promise.withResolvers<import('../../shared/types.ts').AccountStatus>();
+      const adapter = createStandaloneCapabilities({
+        getAccountStatus: () => response.promise,
+        startAccountLogin: () => response.promise,
+        logoutAccount: () => response.promise,
+        listModels: async () => [],
+      }, () => {}, () => ({}));
+      const read = action === 'login' ? adapter.auth!.login!() : adapter.session.getAccount();
+      if (action === 'login') wall += 600_000;
+      else mono += 5_000;
+      response.resolve({
+        signedIn: false, connectorInstalled: true, mode: 'byok', checkedAt: new Date().toISOString(),
+        loginPending: true, loginRemainingMs: action === 'login' ? 295_000 : 2_000,
+      });
+      const result = await read;
+      assert.ok(result.ok);
+      const account = 'started' in result.data ? result.data.account : result.data;
+      assert.ok(account?.local);
+      assert.equal(loginTimeLeft(account.local), action === 'login' ? -305_000 : -3_000);
+    });
+  }
+
   test('OPEND-7633: returning at the deadline checks for completed authorization before expiring', async t => {
     let now = performance.now();
     t.mock.method(performance, 'now', () => now);
@@ -155,6 +184,24 @@ export function registerLoginTests(loginBrowser: LoginBrowser) {
       document.querySelector<HTMLButtonElement>('[data-testid="login-manual"]')!.click();
       return [before, Boolean(document.documentElement.dataset.loginOpen)];
     }), [false, true]);
+  });
+
+  test('OPEND-7633: clipboard denial after a poll still offers manual copy for the same login', async t => {
+    const page = await pendingPage(t);
+    if (!page) return;
+    await page.evaluate(() => {
+      const denial = Promise.withResolvers<void>();
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => denial.promise } });
+      Object.assign(window, { denyClipboard: () => denial.reject(new Error('Denied')) });
+    });
+    const poll = page.waitForResponse(r => r.url().includes('/api/account/status'));
+    await page.click('[data-testid="login-copy"]');
+    await (await poll).json();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => {
+      Reflect.get(window, 'denyClipboard')();
+      resolve();
+    })));
+    await page.waitForSelector('[data-testid="login-notice"] input[readonly]', { timeout: 1500 });
   });
 
   test('OPEND-7633: expired manual field cannot select or copy and a fresh snapshot restores copying', async t => {

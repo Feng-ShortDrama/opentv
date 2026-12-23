@@ -41,7 +41,8 @@ function CopyLink({ url }: { url: string }) {
       await navigator.clipboard.writeText(url);
       setResult('copied');
     } catch {
-      if (canUseLink(account)) setResult('copyFailed');
+      const current = useAppStore.getState().accountStatus;
+      if (current?.loginId === account?.loginId && current?.authUrl === account?.authUrl && canUseLink(current)) setResult('copyFailed');
     }
   }
   return (

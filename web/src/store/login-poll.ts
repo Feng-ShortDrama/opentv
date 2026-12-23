@@ -8,10 +8,14 @@ export const LOGIN_CHANGE_KEY = 'opentv.loginChanged';
 
 type LoginSnapshot = AccountStatus & { loginDeadline?: { wall: number; mono: number } };
 
-// Anchor both clocks to this response. Wall time includes suspend and monotonic time survives clock rollback.
-export function withLoginDeadline(status: AccountStatus): LoginSnapshot {
+// Start before the request so transit time and suspend cannot extend the link lifetime.
+export function loginClock() {
+  return { wall: Date.now(), mono: performance.now() };
+}
+
+export function withLoginDeadline(status: AccountStatus, started: ReturnType<typeof loginClock>): LoginSnapshot {
   const ms = status.loginRemainingMs;
-  return ms === undefined ? status : { ...status, loginDeadline: { wall: Date.now() + ms, mono: performance.now() + ms } };
+  return ms === undefined ? status : { ...status, loginDeadline: { wall: started.wall + ms, mono: started.mono + ms } };
 }
 
 export function loginTimeLeft(status: LoginSnapshot) {
