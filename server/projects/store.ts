@@ -459,16 +459,16 @@ export class ProjectStore {
     }
   }
 
+  readonly imageBatches: boolean;
   private readonly settingsLocale?: () => Promise<string | undefined>;
-
   async creationNames(locale?: string) {
     return (await import('./default-names.ts')).creationNames(locale, this.settingsLocale, this.hosted);
   }
-
-  constructor(projectsRoot?: string, options: { hosted?: boolean; settingsLocale?: () => Promise<string | undefined> } = {}) {
+  constructor(projectsRoot?: string, options: { hosted?: boolean; settingsLocale?: () => Promise<string | undefined> } = {}, env: NodeJS.ProcessEnv = process.env) {
+    this.imageBatches = env.OPENTV_MEDIA_BATCHES === '1';
     this.settingsLocale = options.settingsLocale;
     this.hosted = options.hosted ?? false;
-    this.projectsRoot = path.resolve(projectsRoot ?? process.env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'));
+    this.projectsRoot = path.resolve(projectsRoot ?? env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'));
   }
 
   // The server and standalone MCP share files but have independent queues.
