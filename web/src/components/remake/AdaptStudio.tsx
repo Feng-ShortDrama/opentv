@@ -1366,7 +1366,7 @@ export function AdaptStudio() {
       // Every script is a new adaptation, so the one open now is saved first and left as it is.
       await flushPendingSave();
       const result = await remakeApi.draftAdaptScript({
-        analysisId: analysis.id,
+        analysisId: analysis.id, locale,
         videoModel: scriptVideo.id,
         videoModelMode: scriptModelId ? 'fixed' : 'auto',
         suggestionId: selectedSug?.id,
@@ -1565,7 +1565,7 @@ export function AdaptStudio() {
     setBuildError(null);
     try {
       const result = await remakeApi.buildAdaptWorkflow({
-        analysisId: analysis.id,
+        analysisId: analysis.id, locale,
         runId: draft.runId,
         suggestionId: draft.suggestionId,
         customDirection: customDirection.trim() || undefined,

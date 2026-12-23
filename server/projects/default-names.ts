@@ -7,8 +7,10 @@ export function isDefaultSessionTitle(title: string) {
 }
 
 export async function creationNames(request?: string, settings?: () => Promise<string | undefined>) {
-  const chosen = parseUiLocale(request) ?? parseUiLocale(await settings?.());
-  const locale = !chosen || chosen === 'system' ? 'en-US' : chosen;
+  const requested = parseUiLocale(request);
+  const chosen = requested && requested !== 'system' ? requested : parseUiLocale(await settings?.()) ?? requested;
+  // A headless process cannot infer the renderer's system language from its own ICU locale.
+  const locale = chosen === 'system' ? 'zh-CN' : chosen ?? 'en-US';
   return {
     ...names[locale], ...shots[locale], nodes: { ...names[locale].nodes, director: names[locale].director }, locale,
     canvasName(index = 1, existing = new Set<string>()) {

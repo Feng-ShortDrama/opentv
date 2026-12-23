@@ -292,7 +292,7 @@ export interface AnalyzeReferenceInput {
 }
 
 export interface DraftAdaptScriptInput {
-  videoModelMode?: 'auto' | 'fixed';
+  locale?: string; videoModelMode?: 'auto' | 'fixed';
   runId?: string;
   videoModel?: string;
   analysisId: string;
@@ -310,7 +310,7 @@ export interface RegenerateSuggestionsInput {
 }
 
 export interface BuildAdaptWorkflowInput {
-  videoModelMode?: 'auto' | 'fixed';
+  locale?: string; videoModelMode?: 'auto' | 'fixed';
   autoFilmReview?: boolean;
   autoRetake?: boolean;
   directVideo?: boolean;
@@ -1126,7 +1126,7 @@ export class AdaptService {
       result = await this.generate(messages, SCRIPT_MODEL_CANDIDATES, 16384);
     }
     const { data, modelUsed } = result;
-    const names = await this.store.creationNames();
+    const names = await this.store.creationNames(input.locale);
     const adaptedTitle = asString(data.adaptedTitle, chosenSuggestion?.title || `${names.adapt.title} · ${analysis.sourceTitle}`);
     const logline = asString(data.logline, chosenSuggestion?.hookPitch || analysis.logline);
 
@@ -1356,7 +1356,7 @@ export class AdaptService {
       throw new RemakeError(400, 'AUDIO_UNSUPPORTED', '当前视频模型未声明支持原声，请选择独立配音或更换视频模型。');
     }
     const audioSyncMode = input.audioSyncMode ?? (native ? 'native' : 'tts');
-    const names = await this.store.creationNames();
+    const names = await this.store.creationNames(input.locale);
     const adaptedTitle = draft.adaptedTitle || chosenSuggestion?.title || `${names.adapt.title} · ${analysis.sourceTitle}`;
     const logline = draft.logline || chosenSuggestion?.hookPitch || analysis.logline;
     const modelUsed = draft.modelUsed;
@@ -1412,7 +1412,7 @@ export class AdaptService {
       kind: projectKind,
       aspectRatio,
       tags: ['adaptation', '爆款改编', draft.genreTag || chosenSuggestion?.genreTag || '短剧改编'],
-      initialCanvasName: names.adapt.canvas,
+      initialCanvasName: names.adapt.canvas, locale: names.locale,
     });
     this.tracker?.trackWorkCreated({
       workId: project.id,

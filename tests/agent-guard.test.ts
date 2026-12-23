@@ -1324,3 +1324,26 @@ test('all selectable CLI adapters carry structured user data and a scoped MCP en
     } else assert.ok(cli.args.at(-1)?.includes(turn));
   }
 });
+
+test('native fallback creation tools use the active turn locale', async t => {
+  const { server, providers, send, store, projectId, canvasId, session } = await fixture(t);
+  const runtime = server.agentRuntime;
+  t.mock.method(providers, 'generateText', async (request: TextGenerationRequest) => {
+    if (request.responseFormat) return { modelId: 'test', content: JSON.stringify({
+      entities: [{ name: 'Kai', kind: 'character' }], shots: [{ scene: 'Rain' }],
+    }) };
+    await runtime.executeNativeTool(session, 'add_node', { type: 'director', prompt: 'Rain' });
+    await runtime.executeNativeTool(session, 'extract_entities', { text: 'Kai', createCharacterNodes: true });
+    for (const id of ['single', 'batch']) {
+      await store.addNode(projectId, canvasId, { id, type: 'script', data: { prompt: 'Rain' } });
+    }
+    await runtime.executeNativeTool(session, 'run_node', { nodeId: 'single' });
+    await runtime.executeNativeTool(session, 'run_workflow', { nodeIds: ['batch'] });
+    return { modelId: 'test', content: 'ok' };
+  });
+  const response = await send({ content: 'Add a director and character views', locale: 'ja-JP', selectedNodeIds: [] });
+  assert.equal(response.status, 200);
+  const { nodes } = await store.getCanvas(projectId, canvasId);
+  assert.deepEqual(nodes.slice(2, 4).map(n => n.data.label), ['AI監督', 'キャラクター三面図 · Kai']);
+  assert.deepEqual(nodes.slice(4).map(n => n.data.scriptShots?.[0].title), ['カット 1', 'カット 1']);
+});

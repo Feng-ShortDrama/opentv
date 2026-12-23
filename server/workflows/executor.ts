@@ -2541,7 +2541,7 @@ export class WorkflowExecutor {
           usedProviderId = res.providerId ?? usedProviderId;
           costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
           trace.move('save');
-          const parsed = parseShotsFromLlm(res.text, (await this.store.creationNames()).shot);
+          const parsed = parseShotsFromLlm(res.text, (await this.store.creationNames(options.locale)).shot);
           updatePatch.scriptShots = preserveShotNodeBindings(
             effectiveNode.data.scriptShots,
             parsed.shots,
@@ -2596,7 +2596,7 @@ export class WorkflowExecutor {
         usedProviderId = res.providerId ?? usedProviderId;
         costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
         trace.move('save');
-        const names = await this.store.creationNames();
+        const names = await this.store.creationNames(options.locale);
         const parsed = parseShotsFromLlm(res.text, names.shot);
         const shouldAutoWire =
           options.autoCreateWorkflow ?? effectiveNode.data.autoCreateWorkflow ?? true;
@@ -4250,7 +4250,7 @@ export class WorkflowExecutor {
               initialCanvas.id,
               node.id,
               {
-                guarded, editSources,
+                guarded, editSources, locale: options.locale,
                 canAccessProject: options.canAccessProject,
                 referenceReviews: options.referenceReviews,
                 upscales: options.upscales,

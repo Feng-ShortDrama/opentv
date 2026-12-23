@@ -286,7 +286,7 @@ interface NativeToolOutput {
 const APPROVAL_TIMEOUT_MS = 120_000;
 
 interface ActiveRunEntry {
-  copy: PreparedTurn['language']['copy'];
+  language: PreparedTurn['language'];
   sessionId: string;
   projectId: string;
   session: AgentSession;
@@ -1549,11 +1549,11 @@ export class AgentRuntime {
       if (generation !== this.accountGeneration) this.pendingFunding.delete(id);
       else if (blocked) throw new DirectorShortfallError('Insufficient balance.');
     }
+    const title = typeof input.title === 'string' ? input.title.trim().slice(0, 120) : '';
     const session: AgentSession = {
-      id,
-      projectId,
+      id, projectId,
       canvasId: resolvedCanvasId,
-      ...(input.title ? { title: input.title, titleCustomized: true } : { title: (await this.projectStore.creationNames(input.locale)).session }),
+      ...(title ? { title, titleCustomized: true } : { title: (await this.projectStore.creationNames(input.locale)).session }),
       agentId,
       modelId,
       reasoning: input.reasoning,
@@ -2227,9 +2227,9 @@ ${choiceHint}
         updatedAt: now,
         label: approved
           ? alwaysAllow
-            ? active.copy.automatic
-            : active.copy.approved
-          : decision === 'expired' ? active.copy.expired : active.copy.denied,
+            ? active.language.copy.automatic
+            : active.language.copy.approved
+          : decision === 'expired' ? active.language.copy.expired : active.language.copy.denied,
       };
     }
     session.updatedAt = new Date().toISOString();
@@ -2328,7 +2328,7 @@ ${choiceHint}
     guard?: TurnGuard,
     piOverwriteApproved?: boolean,
   ): Promise<NativeToolOutput> {
-    const copy = this.activeRuns.get(runKey(session.projectId, session.id))?.copy ?? (await this.resolveLanguage()).copy;
+    const { copy, locale } = this.activeRuns.get(runKey(session.projectId, session.id))?.language ?? await this.resolveLanguage();
     const options = guard ? { expectedRevision: guard.binding.revision } : undefined;
     const projectId = session.projectId;
     const project = await this.projectStore.getProject(projectId);
@@ -2483,7 +2483,7 @@ ${choiceHint}
           nodeData.model = DEFAULT_MODEL_BY_MODALITY[modality];
         }
         const { node, canvas: updated } = await this.projectStore.addNode(projectId, defaultCanvasId, {
-          type,
+          locale, type,
           position: {
             x: typeof args.x === 'number' ? args.x : 140 + (index % 3) * 340,
             y: typeof args.y === 'number' ? args.y : 120 + Math.floor(index / 3) * 300,
@@ -2628,7 +2628,7 @@ ${choiceHint}
         if (typeof args.nodeId !== 'string' || !args.nodeId.trim()) throw new Error('Invalid nodeId');
         const nodeId = args.nodeId;
         const { node, canvas, job } = await this.executor.runNode(projectId, defaultCanvasId, nodeId, {
-          guarded: true, ...guard?.executionOptions(nodeId),
+          locale, guarded: true, ...guard?.executionOptions(nodeId),
           canAccessProject: singleProjectInputs(projectId),
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
           conversationKey: conversationKey(session),
@@ -2658,7 +2658,7 @@ ${choiceHint}
         }
         const { job, canvas } = await this.executor.runWorkflow(projectId, defaultCanvasId, {
           ...parseWorkflowScope(args),
-          guarded: true, ...guard?.executionOptions(),
+          locale, guarded: true, ...guard?.executionOptions(),
           canAccessProject: singleProjectInputs(projectId),
           concurrency: typeof args.concurrency === 'number' ? args.concurrency : undefined,
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
@@ -2866,7 +2866,7 @@ ${choiceHint}
         }
         if (nodeType === 'audio' && (binding.model || binding.providerId)) routing?.bind(nodeType, nodeData, false);
         const res = await this.projectStore.addNode(projectId, defaultCanvasId, {
-          type: nodeType,
+          locale, type: nodeType,
           position: args.position as { x: number; y: number } | undefined,
           data: nodeData,
         }, options);
@@ -3226,7 +3226,7 @@ ${choiceHint}
           createWorkflowProviderAdapter(this.providers),
           projectId,
           {
-            ...options,
+            ...options, locale,
             conversationKey: conversationKey(session),
             text: sourceText || undefined,
             canvasId: defaultCanvasId,
@@ -3268,7 +3268,7 @@ ${choiceHint}
           this.projectStore,
           projectId,
           templateId,
-          { providers: this.providers, name: typeof args.name === 'string' ? args.name : undefined, agentSource: guard?.binding },
+          { locale, providers: this.providers, name: typeof args.name === 'string' ? args.name : undefined, agentSource: guard?.binding },
         );
         if (!guard) this.templateTargets.set(session, res.canvas.id);
         emitEvent({
@@ -4778,7 +4778,7 @@ ${choiceHint}
     this.emitSessionSnapshot(session, true);
 
     const runEntry: ActiveRunEntry = {
-      copy: language.copy,
+      language,
       sessionId,
       projectId,
       session,
@@ -5395,7 +5395,7 @@ ${choiceHint}
     }
 
     session.state = 'cancelled';
-    session.error = active?.copy.stopped ?? (await this.resolveLanguage()).copy.stopped;
+    session.error = active?.language.copy.stopped ?? (await this.resolveLanguage()).copy.stopped;
     session.errorCode = 'ABORTED';
     session.billing = undefined;
     session.turnActivity = undefined;

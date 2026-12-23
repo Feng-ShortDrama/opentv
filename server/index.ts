@@ -913,7 +913,7 @@ export async function createServer(
   api.post('/projects/:id/extract-entities', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
-      text?: string;
+      text?: string; locale?: string;
       canvasId?: string;
       createCharacterNodes?: boolean;
       createMaterialPresets?: boolean;
@@ -927,7 +927,7 @@ export async function createServer(
         {
           signal,
           onPersist: () => progress(85, 'progress.saveEntities', false),
-          text: body.text,
+          text: body.text, locale: body.locale,
           canvasId: body.canvasId,
           createCharacterNodes: body.createCharacterNodes,
           createMaterialPresets: body.createMaterialPresets,
@@ -1603,7 +1603,7 @@ export async function createServer(
       typeof rawBody.idempotencyKey === 'string' ? rawBody.idempotencyKey.trim() : undefined;
     const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
     const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
-    const { idempotencyKey: _ignoredKey, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId, ...overrides } = rawBody;
+    const { idempotencyKey: _ignoredKey, locale, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId, ...overrides } = rawBody;
     let checked: ReturnType<typeof confirmRun> | undefined;
     if (confirmation !== undefined) {
       if (Object.keys(overrides).length) throw new NodeValidationError('Review overrides separately.');
@@ -1616,7 +1616,7 @@ export async function createServer(
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'node', projectId, canvasId, nodeId, cancellable: true }, async ({ jobId, signal }) => {
       return executor.runNode(projectId, canvasId, nodeId, {
-        canAccessProject: id => canReadProject(c, id),
+        locale: parseUiLocale(locale), canAccessProject: id => canReadProject(c, id),
         checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
         jobId,
         idempotencyKey,
@@ -1667,7 +1667,7 @@ export async function createServer(
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const body = (await c.req.json().catch(() => ({}))) as {
-      idempotencyKey?: string;
+      idempotencyKey?: string; locale?: string;
       confirmation?: RunConfirmation;
       nodeIds?: string[];
       all?: boolean;
@@ -1693,7 +1693,7 @@ export async function createServer(
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'workflow', projectId, canvasId, cancellable: true }, async ({ jobId, signal }) => {
       return executor.runWorkflow(projectId, canvasId, {
-        canAccessProject: id => canReadProject(c, id),
+        locale: body.locale, canAccessProject: id => canReadProject(c, id),
         checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
         jobId,
         idempotencyKey,

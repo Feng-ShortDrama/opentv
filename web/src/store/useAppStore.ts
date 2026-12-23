@@ -3395,7 +3395,7 @@ function createAppStore(
     if (activeCanvasId && !await flushBeforeMutation(activeProjectId, activeCanvasId)) return [];
     try {
       const res = await api.extractEntities(activeProjectId, {
-        text: opts.text,
+        text: opts.text, locale: get().locale,
         canvasId: activeCanvasId ?? undefined,
         createCharacterNodes: opts.createCharacterNodes,
       });
@@ -4252,7 +4252,7 @@ function createAppStore(
     if (resolvedCanvasId) bumpSessionLoadSeq(canvasKey(projectId, resolvedCanvasId));
     bumpSessionLoadSeq(`project:${projectId}`);
     const session = await api.createAgentSession(projectId, {
-      ...opts, locale: get().locale,
+      ...opts, locale: opts?.locale ?? get().locale,
       permissionMode: opts?.permissionMode ?? get().userSettings.permissionMode,
       canvasId: resolvedCanvasId,
     }, get().standalone ? get().accountStatus?.accountScope : undefined);

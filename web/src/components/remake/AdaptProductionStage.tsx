@@ -476,7 +476,7 @@ export function AdaptProductionStage({
     try {
       if (!canvas?.revision) throw new Error('请等待画布加载完成。');
       const accountScope = await resolveScope();
-      const res = await api.runWorkflow(workflow.projectId, workflow.canvasId, { nodeIds }, canvas.revision, accountScope);
+      const res = await api.runWorkflow(workflow.projectId, workflow.canvasId, { nodeIds }, canvas.revision, accountScope, undefined, undefined, locale);
       if (mountedRef.current && res.canvas) setCanvas(res.canvas);
       await refreshCanvas();
     } catch (err) {
@@ -559,7 +559,7 @@ export function AdaptProductionStage({
     try {
       if (!canvas?.revision) throw new Error('请等待画布加载完成。');
       const accountScope = await resolveScope();
-      const res = await api.runNode(workflow.projectId, workflow.canvasId, editorNode.id, undefined, canvas.revision, accountScope);
+      const res = await api.runNode(workflow.projectId, workflow.canvasId, editorNode.id, undefined, canvas.revision, accountScope, undefined, undefined, undefined, locale);
       if (mountedRef.current && res.canvas) setCanvas(res.canvas);
       else await refreshCanvas();
     } catch (err) {
@@ -607,7 +607,7 @@ export function AdaptProductionStage({
         expectedRevision = saved.revision;
         if (mountedRef.current) setCanvas(saved);
       }
-      const res = await api.runNode(workflow.projectId, workflow.canvasId, nodeId, overrides, expectedRevision, accountScope, undefined, undefined, confirmedVideoOrderId);
+      const res = await api.runNode(workflow.projectId, workflow.canvasId, nodeId, overrides, expectedRevision, accountScope, undefined, undefined, confirmedVideoOrderId, locale);
       if (mountedRef.current && res.canvas) setCanvas(res.canvas);
       else await refreshCanvas();
     } catch (err) {

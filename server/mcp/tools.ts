@@ -2211,7 +2211,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           autoCreateWorkflow: args.autoCreateWorkflow,
           overrides: args.overrides,
           canAccessProject: workflowAccess(deps, String(args.projectId)),
-          conversationKey: deps.conversationKey,
+          locale: deps.locale, conversationKey: deps.conversationKey,
           signal: deps.signal,
           externalMcp: !deps.turn,
           tracking: {
@@ -2268,7 +2268,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,
           canAccessProject: workflowAccess(deps, String(args.projectId)),
-          conversationKey: deps.conversationKey,
+          locale: deps.locale, conversationKey: deps.conversationKey,
           signal: deps.signal,
           tracking: {
             ctx: deps.trackingContext,
@@ -2878,7 +2878,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           expectedRevision: args.expectedRevision,
           signal: deps.signal,
           conversationKey: deps.conversationKey,
-          text: sourceText || undefined,
+          locale: deps.locale, text: sourceText || undefined,
           canvasId: args.canvasId,
           createCharacterNodes: args.createCharacterNodes,
           createMaterialPresets: args.createMaterialPresets,
