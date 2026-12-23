@@ -274,6 +274,7 @@ export async function prepareImagineArtInput(
     let catalogError: unknown;
     await listImagineArtModels({
       apiKey: opts.apiKey, baseUrl: opts.baseUrl, signal: opts.signal, fetcher: opts.fetcher,
+      signal: opts.signal,
       onCatalogError: (error) => { catalogError = error; },
     });
     entry = freshSpecs(key);
@@ -375,6 +376,14 @@ export async function prepareImagineArtInput(
   return input;
 }
 
+function retryNote(modality: 'image' | 'video'): string {
+  // Video orders are saved and recoverable; image tasks live only in memory
+  // under a per-run key, so a canvas retry or restart bills a new image.
+  return modality === 'video'
+    ? 'Retrying this node checks the same generation; it does not submit a new one.'
+    : 'The original image may already have been charged. Retrying submits and bills a new image, so check your ImagineArt account first.';
+}
+
 function unknownSubmission(opts: ImagineArtMediaOptions, detail?: string): Error {
   return new Error(
     `ImagineArt submission result is unknown${detail ? `: ${detail}` : ''}. ` +
@@ -449,7 +458,7 @@ async function pollImagineArt(
     if (!once && Date.now() >= deadline) {
       throw new Error(
         `ImagineArt ${opts.modality} generation ${taskId} timed out waiting for completion. ` +
-        'Retrying this node checks the same generation; it does not submit a new one.',
+        retryNote(opts.modality),
       );
     }
     let res: Response;
@@ -478,7 +487,7 @@ async function pollImagineArt(
       const detail = await errorDetail(res, opts.apiKey);
       throw new Error(
         `ImagineArt poll HTTP ${res.status} for generation ${taskId}${detail ? `: ${detail}` : ''}. ` +
-        'Retrying this node checks the same generation; it does not submit a new one.',
+        retryNote(opts.modality),
       );
     }
     let json: any;
@@ -487,7 +496,7 @@ async function pollImagineArt(
     } catch (error) {
       throw new Error(
         `${cleanError(error, opts.apiKey)} (generation ${taskId}). ` +
-        'Retrying this node checks the same generation; it does not submit a new one.',
+        retryNote(opts.modality),
       );
     }
     const data = json?.data ?? json;
@@ -500,7 +509,7 @@ async function pollImagineArt(
       if (!urls.length) {
         throw new Error(
           `ImagineArt generation ${taskId} completed without a usable https output URL. ` +
-          'Retrying this node checks the same generation; it does not submit a new one.',
+          retryNote(opts.modality),
         );
       }
       await update?.('succeeded');
@@ -580,6 +589,20 @@ export async function lookupImagineArtVideo(
 // after a timeout, cancellation, polling error or failed download, and an
 // uncertain submission is never repeated. A definite rejection or a
 // terminal failure releases the key so the node can run again.
+// Mark the node dispatched only at the last moment before the paid POST,
+// the way reference-video.ts does: a cancel before or inside beforeDispatch
+// releases the dispatch instead of blocking later protected runs.
+async function dispatchImagineArt(opts: ImagineArtMediaOptions, rejected: () => void): Promise<void> {
+  try {
+    opts.signal?.throwIfAborted();
+    await opts.beforeDispatch?.();
+    opts.signal?.throwIfAborted();
+  } catch (error) {
+    rejected();
+    throw error;
+  }
+}
+
 type ImagineArtSubmission = {
   fingerprint: string;
   taskId?: string;
@@ -596,6 +619,7 @@ async function submitImagineArtOnce(
   payload: string,
 ): Promise<{ taskId: string; forget: () => void }> {
   if (!opts.idempotencyKey) {
+    await dispatchImagineArt(opts, () => opts.onDispatchRejected?.());
     const taskId = await submitImagineArt(opts, modelId, input, () => opts.onDispatchRejected?.());
     return { taskId, forget: () => {} };
   }
@@ -629,11 +653,15 @@ async function submitImagineArtOnce(
   }
   const entry: ImagineArtSubmission = { fingerprint };
   imagineArtSubmissions.set(key, entry);
-  entry.promise = submitImagineArt(opts, modelId, input, () => {
+  const release = () => {
     entry.rejected = true;
     imagineArtSubmissions.delete(key);
     opts.onDispatchRejected?.();
-  });
+  };
+  entry.promise = (async () => {
+    await dispatchImagineArt(opts, release);
+    return submitImagineArt(opts, modelId, input, release);
+  })();
   try {
     entry.taskId = await entry.promise;
     return { taskId: entry.taskId, forget };
@@ -652,9 +680,17 @@ export async function generateImagineArtMedia(
   outputs?: Array<{ buffer: Buffer; mimeType: string; sourceUrl?: string }>;
 }> {
   const modelId = opts.model.startsWith('imagineart:') ? opts.model.slice('imagineart:'.length) : opts.model;
-  const input = await prepareImagineArtInput(opts);
+  let input: Record<string, unknown>;
+  try {
+    input = await prepareImagineArtInput(opts);
+    opts.signal?.throwIfAborted();
+  } catch (error) {
+    // Nothing was submitted and dispatch was never marked; release it so a
+    // cancel during preparation cannot block later protected runs.
+    opts.onDispatchRejected?.();
+    throw error;
+  }
   const payload = JSON.stringify({ model: modelId, input });
-  opts.signal?.throwIfAborted();
 
   if (opts.modality === 'video' && tasks) {
     // The existing video path: submitVideoOnce retains uncertain and
@@ -662,9 +698,6 @@ export async function generateImagineArtMedia(
     // persists the receipt before polling, so a retry or a recovery checks
     // the ordered video instead of submitting (and billing) another one.
     const baseUrl = imagineArtBaseUrl(opts.baseUrl);
-    // Preparation and the abort check above passed; only now mark the node
-    // dispatched, so a cancel or catalog failure cannot block later runs.
-    await opts.beforeDispatch?.();
     const taskId = await submitVideoOnce(
       tasks,
       {
@@ -677,7 +710,10 @@ export async function generateImagineArtMedia(
       },
       'imagineart-video',
       payload,
-      (rejected) => submitImagineArt(opts, modelId, input, rejected),
+      async (rejected) => {
+        await dispatchImagineArt(opts, rejected);
+        return submitImagineArt(opts, modelId, input, rejected);
+      },
     );
     const signal = opts.signal ?? new AbortController().signal;
     const result = await acceptedVideo(

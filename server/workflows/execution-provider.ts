@@ -214,7 +214,7 @@ export interface GenerationGateway {
     requireImageBatch?: boolean;
     batchItem?: import('./image-batches.ts').ImageBatchItem;
     upscaleReview?: UpscaleReview;
-    beforeDispatch?: () => Promise<void>;
+    beforeDispatch?: () => Promise<void>; onDispatchRejected?: () => void;
     requiredProviderId?: string;
     model?: string;
     providerId?: string;

@@ -2704,7 +2704,7 @@ export class ProviderService {
     // ImagineArt inputs are checked against the model catalog before the
     // dispatch hook, so an unsupported request never consumes a receipt.
     if (provider.kind === 'imagineart') await validateImagineArtImage(provider, model, req);
-    if (provider.kind !== 'opendesign-account' && provider.kind !== 'openai-compatible' && provider.kind !== 'local-video') await req.beforeDispatch?.();
+    if (provider.kind !== 'opendesign-account' && provider.kind !== 'openai-compatible' && provider.kind !== 'local-video' && provider.kind !== 'imagineart') await req.beforeDispatch?.();
 
     if (req.referenceImages?.length && provider.kind !== 'openai-compatible') {
       for (const ref of req.referenceImages) {

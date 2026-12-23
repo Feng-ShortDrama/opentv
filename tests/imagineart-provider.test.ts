@@ -470,7 +470,7 @@ describe('ImagineArt provider', () => {
       apiKey: 'timeout-key', model: 'imagineart-2.0', modality: 'image' as const, prompt: 'x',
       providerId: 'imagineart', idempotencyKey: 'image-timeout-1', pollMs: 1, fetcher,
     };
-    await assert.rejects(generateImagineArtMedia({ ...opts, timeoutMs: 5 }), /generation gen-timeout timed out/);
+    await assert.rejects(generateImagineArtMedia({ ...opts, timeoutMs: 5 }), /generation gen-timeout timed out.*may already have been charged.*check your ImagineArt account first/);
     assert.equal(posts, 1);
     // The retry polls the same generation; an http output is refused, and
     // the next retry still checks that generation instead of billing anew.
@@ -750,6 +750,48 @@ describe('ImagineArt provider', () => {
       assert.match(tested.message, /401/);
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('releases dispatch when cancelled during catalog load or inside beforeDispatch', async () => {
+    for (const modality of ['video', 'image'] as const) {
+      // Abort while GET /models is pending: no POST, dispatch released.
+      let posts = 0; let rejected = 0; let dispatched = 0;
+      const pending = (async (url: any, init: any) => {
+        if (String(url).includes('/generate')) posts += 1;
+        return new Promise<Response>((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+        });
+      }) as typeof fetch;
+      const controller = new AbortController();
+      const cancelled = generateImagineArtMedia({
+        apiKey: `cancel-${modality}-key`, model: modality === 'video' ? 'vid-1' : 'imagineart-2.0',
+        modality, prompt: 'x', signal: controller.signal, fetcher: pending, pollMs: 1,
+        beforeDispatch: async () => { dispatched += 1; },
+        onDispatchRejected: () => { rejected += 1; },
+      }, modality === 'video' ? new Map() : undefined);
+      controller.abort();
+      await assert.rejects(cancelled);
+      assert.equal(posts, 0); assert.equal(dispatched, 0); assert.equal(rejected, 1);
+
+      // Abort inside beforeDispatch: no POST, dispatch released.
+      const catalog = (async (url: any) => {
+        if (String(url).includes('/generate')) posts += 1;
+        return jsonResponse({ data: [
+          { id: 'imagineart-2.0', type: 'image', inputs: [{ name: 'prompt', required: true }] },
+          { id: 'vid-1', type: 'video', inputs: [{ name: 'prompt', required: true }] },
+        ], pagination: { has_more: false } });
+      }) as typeof fetch;
+      await listImagineArtModels({ apiKey: `dispatch-${modality}-key`, fetcher: catalog, forceRefresh: true });
+      const inside = new AbortController();
+      await assert.rejects(generateImagineArtMedia({
+        apiKey: `dispatch-${modality}-key`, model: modality === 'video' ? 'vid-1' : 'imagineart-2.0',
+        modality, prompt: 'x', signal: inside.signal, fetcher: catalog, pollMs: 1,
+        idempotencyKey: `cancel-inside-${modality}`,
+        beforeDispatch: async () => { dispatched += 1; inside.abort(); },
+        onDispatchRejected: () => { rejected += 1; },
+      }, modality === 'video' ? new Map() : undefined));
+      assert.equal(posts, 0); assert.equal(dispatched, 1); assert.equal(rejected, 2);
     }
   });
 

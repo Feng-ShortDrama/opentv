@@ -2605,7 +2605,7 @@ export class WorkflowExecutor {
                   ...(images && !batch && { requireImageBatch: true }),
                   ...(batch && { batchItem: batch.item(batchIdx) }),
                   upscaleReview: upscale && !('kind' in upscale) ? upscale : undefined,
-                  beforeDispatch: batch || batchIdx === 0 || options.externalMcp || validationContext.resolvedMask ? beforeDispatch : undefined,
+                  beforeDispatch: batch || batchIdx === 0 || options.externalMcp || validationContext.resolvedMask ? beforeDispatch : undefined, onDispatchRejected: () => { dispatched = false; },
                   model: requestedModel,
                   ...mediaRoute,
                   prompt: imagePrompt,

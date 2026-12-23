@@ -132,6 +132,7 @@ function imagineArtImageOptions(
     signal: req.signal,
     providerId: provider.id,
     idempotencyKey: req.idempotencyKey,
+    beforeDispatch: req.beforeDispatch,
     onDispatchRejected: req.onDispatchRejected,
     onProgress: req.onProgress,
   };
