@@ -10,7 +10,9 @@ import { resolveH3NcnnConfig } from '../server/providers/h3-ncnn.ts';
 test('ncnn uses the same paths for readiness checks and generation from the binary directory', t => {
   t.mock.method(os, 'homedir', () => path.resolve('fixture-home'));
   const bin = path.join('local tools', 'h3-ncnn-vulkan');
-  const notes = `engine=h3-ncnn;h3ncnnBin=${bin};h3ncnnWeightTmpDir=weight cache`;
+  const lora = path.join('style files', 'a.safetensors');
+  const absolute = path.resolve('b.safetensors');
+  const notes = `engine=h3-ncnn;h3ncnnBin=${bin};h3ncnnWeightTmpDir=weight cache;h3ncnnLora=${lora}, , ${absolute}`;
   for (const config of [
     resolveH3NcnnConfig('h3ncnn://model files', notes),
     resolveH3NcnnConfig(undefined, notes + ';h3ncnnModelDir=model files'),
@@ -18,6 +20,7 @@ test('ncnn uses the same paths for readiness checks and generation from the bina
     assert.equal(config.bin, path.resolve(bin));
     assert.equal(config.modelDir, path.resolve('model files'));
     assert.equal(config.weightTmpDir, path.resolve('weight cache'));
+    assert.deepEqual(config.loras, [path.resolve(lora), absolute]);
   }
   assert.equal(resolveH3NcnnConfig(undefined, 'h3ncnnBin=ncnn-on-path').bin, 'ncnn-on-path');
 });

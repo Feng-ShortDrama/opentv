@@ -103,7 +103,8 @@ export function resolveH3NcnnConfig(baseUrl?: string, notes?: string): H3NcnnCon
   const loras = (notesMap.h3ncnnlora || '')
     .split(',')
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map(file => path.resolve(file));
 
   return {
     bin,
