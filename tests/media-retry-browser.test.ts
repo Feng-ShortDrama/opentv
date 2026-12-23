@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { mediaRetryCopy } from '../web/src/i18n/media-retry.ts';
 import { imageLedger } from '../server/workflows/image-batches.ts';
 import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 import { browserTestConfig, launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
@@ -32,12 +33,10 @@ for (const enabled of [true, false]) {
     try {
       let previews = 0;
       const show = async (status: string) => {
-        for (const [index, locale] of ['zh-CN', 'en-US'].entries()) {
+        for (const [index, locale] of (['zh-CN', 'en-US'] as const).entries()) {
+          await studio.providers.updateUserSettings({ locale });
           const page = await browser.newPage();
-          await page.setViewport({ width: 1360, height: 920 });
-          await page.evaluateOnNewDocument(lang => {
-            Object.defineProperty(navigator, 'languages', { get: () => [lang] });
-          }, locale);
+          await page.setViewport({ width: 1600, height: 1120 });
           await page.setRequestInterception(true);
           page.on('request', request => {
             if (request.url().endsWith('/media-retry')) previews++;
@@ -56,10 +55,16 @@ for (const enabled of [true, false]) {
           if (status === 'partial') {
             await page.waitForFunction(() => document.querySelector('[data-testid="media-fill"]')?.textContent?.includes('$0.04'), { timeout: 5000 });
             assert.match(await page.$eval('[data-testid="media-all"]', el => el.textContent!), /\$0\.06/);
+
+            const label = await page.$eval('[data-testid="media-fill"]', el => el.textContent!);
+            assert.ok(label.includes(mediaRetryCopy[locale].fill(2)), label);
+          } else if (status === 'changed' || status === 'off') {
+            await page.waitForFunction(() => document.querySelector('.otv-param-dock')?.textContent?.includes('$0.06'));
           }
           if (screenshots) {
             await mkdir(screenshots, { recursive: true });
             await page.evaluate(() => document.fonts.ready);
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
             await page.screenshot({ path: path.join(screenshots, locale + '-' + status + '.png') });
           }
           if (!enabled) {
