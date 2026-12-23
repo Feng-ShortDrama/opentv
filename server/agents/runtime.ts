@@ -263,7 +263,7 @@ const MAX_TURN_IMAGES = 8;
 const MAX_CODEX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 interface PreparedTurn {
-  language: ReturnType<typeof import('./turn-language.ts').turnLanguage>;
+  language: ReturnType<typeof import('./turn-language.ts').turnLanguage> & { creationLocale?: string };
   selection?: import('./director-funding.ts').PiSelection;
   authorizeText: (route: TextRoute) => Promise<void>;
   adaptation: boolean;
@@ -286,7 +286,7 @@ interface NativeToolOutput {
 const APPROVAL_TIMEOUT_MS = 120_000;
 
 interface ActiveRunEntry {
-  copy: PreparedTurn['language']['copy'];
+  language: PreparedTurn['language'];
   sessionId: string;
   projectId: string;
   session: AgentSession;
@@ -1549,11 +1549,10 @@ export class AgentRuntime {
       if (generation !== this.accountGeneration) this.pendingFunding.delete(id);
       else if (blocked) throw new DirectorShortfallError('Insufficient balance.');
     }
+    const title = typeof input.title === 'string' ? input.title.trim().slice(0, 120) : '';
     const session: AgentSession = {
-      id,
-      projectId,
-      canvasId: resolvedCanvasId,
-      title: input.title || '新导演对话',
+      id, projectId, canvasId: resolvedCanvasId,
+      ...(title ? { title, titleCustomized: true } : { title: (await this.projectStore.creationNames(input.locale)).session }),
       agentId,
       modelId,
       reasoning: input.reasoning,
@@ -2227,9 +2226,9 @@ ${choiceHint}
         updatedAt: now,
         label: approved
           ? alwaysAllow
-            ? active.copy.automatic
-            : active.copy.approved
-          : decision === 'expired' ? active.copy.expired : active.copy.denied,
+            ? active.language.copy.automatic
+            : active.language.copy.approved
+          : decision === 'expired' ? active.language.copy.expired : active.language.copy.denied,
       };
     }
     session.updatedAt = new Date().toISOString();
@@ -2328,7 +2327,7 @@ ${choiceHint}
     guard?: TurnGuard,
     piOverwriteApproved?: boolean,
   ): Promise<NativeToolOutput> {
-    const copy = this.activeRuns.get(runKey(session.projectId, session.id))?.copy ?? (await this.resolveLanguage()).copy;
+    const { copy, creationLocale: locale } = this.activeRuns.get(runKey(session.projectId, session.id))?.language ?? await this.resolveLanguage();
     const options = guard ? { expectedRevision: guard.binding.revision } : undefined;
     const projectId = session.projectId;
     const project = await this.projectStore.getProject(projectId);
@@ -2438,7 +2437,7 @@ ${choiceHint}
           imageInputCount: 0,
         });
         const nodeData: Partial<CanvasNode['data']> = {
-          label: String(args.title || `${type.toUpperCase()} ${copy.node}`),
+          ...(typeof args.title === 'string' && args.title.trim() ? { label: args.title } : {}),
           prompt: typeof args.prompt === 'string' ? args.prompt : '',
           dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
           ...(type === 'audio' ? voiceFields(args) : {}),
@@ -2483,8 +2482,7 @@ ${choiceHint}
           nodeData.model = DEFAULT_MODEL_BY_MODALITY[modality];
         }
         const { node, canvas: updated } = await this.projectStore.addNode(projectId, defaultCanvasId, {
-          type,
-          position: {
+          locale, type, position: {
             x: typeof args.x === 'number' ? args.x : 140 + (index % 3) * 340,
             y: typeof args.y === 'number' ? args.y : 120 + Math.floor(index / 3) * 300,
           },
@@ -2605,7 +2603,7 @@ ${choiceHint}
       case 'create_story_entity': {
         const entity: StoryEntity = {
           id: `ent-${randomUUID().slice(0, 6)}`,
-          name: String(args.name || copy.untitled),
+          name: String(args.name || (await this.resolveLanguage((await this.projectStore.creationNames(locale)).locale)).copy.untitled),
           kind: (args.kind === 'scene' || args.kind === 'prop' ? args.kind : 'character') as StoryEntity['kind'],
           description: String(args.description || ''),
           visualPrompt: String(args.visualPrompt || args.description || ''),
@@ -2628,7 +2626,7 @@ ${choiceHint}
         if (typeof args.nodeId !== 'string' || !args.nodeId.trim()) throw new Error('Invalid nodeId');
         const nodeId = args.nodeId;
         const { node, canvas, job } = await this.executor.runNode(projectId, defaultCanvasId, nodeId, {
-          guarded: true, ...guard?.executionOptions(nodeId),
+          locale, guarded: true, ...guard?.executionOptions(nodeId),
           canAccessProject: singleProjectInputs(projectId),
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
           conversationKey: conversationKey(session),
@@ -2658,7 +2656,7 @@ ${choiceHint}
         }
         const { job, canvas } = await this.executor.runWorkflow(projectId, defaultCanvasId, {
           ...parseWorkflowScope(args),
-          guarded: true, ...guard?.executionOptions(),
+          locale, guarded: true, ...guard?.executionOptions(),
           canAccessProject: singleProjectInputs(projectId),
           concurrency: typeof args.concurrency === 'number' ? args.concurrency : undefined,
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
@@ -2866,7 +2864,7 @@ ${choiceHint}
         }
         if (nodeType === 'audio' && (binding.model || binding.providerId)) routing?.bind(nodeType, nodeData, false);
         const res = await this.projectStore.addNode(projectId, defaultCanvasId, {
-          type: nodeType,
+          locale, type: nodeType,
           position: args.position as { x: number; y: number } | undefined,
           data: nodeData,
         }, options);
@@ -2997,9 +2995,9 @@ ${choiceHint}
             });
           }),
         );
+        const names = await this.projectStore.creationNames(locale);
         const { canvas: updatedCanvas, meta } = await this.projectStore.mutateCanvas(
-          projectId,
-          defaultCanvasId,
+          projectId, defaultCanvasId,
           (canvas) => {
             const baseNodes: CanvasNode[] = args.replaceExisting === true ? [] : [...canvas.nodes];
             const baseEdges: CanvasEdge[] = args.replaceExisting === true ? [] : [...canvas.edges];
@@ -3024,7 +3022,7 @@ ${choiceHint}
               }
               const idx = baseNodes.length;
               const nodeData: CanvasNode['data'] = {
-                label: item.label || item.type,
+                label: item.label || names.nodes[nodeType],
                 nodeType,
                 status: 'idle',
                 ...(item.prompt ? { prompt: item.prompt } : {}),
@@ -3226,7 +3224,7 @@ ${choiceHint}
           createWorkflowProviderAdapter(this.providers),
           projectId,
           {
-            ...options,
+            ...options, locale,
             conversationKey: conversationKey(session),
             text: sourceText || undefined,
             canvasId: defaultCanvasId,
@@ -3268,7 +3266,7 @@ ${choiceHint}
           this.projectStore,
           projectId,
           templateId,
-          { providers: this.providers, name: typeof args.name === 'string' ? args.name : undefined, agentSource: guard?.binding },
+          { locale, providers: this.providers, name: typeof args.name === 'string' ? args.name : undefined, agentSource: guard?.binding },
         );
         if (!guard) this.templateTargets.set(session, res.canvas.id);
         emitEvent({
@@ -3444,7 +3442,8 @@ ${choiceHint}
 
   private async resolveLanguage(locale?: UiLocale) {
     const { concreteLocale, turnLanguage } = await import('./turn-language.ts');
-    return turnLanguage(concreteLocale(locale) ?? concreteLocale((await this.providers.getUserSettings?.())?.locale) ?? 'en-US');
+    const creationLocale = concreteLocale(locale);
+    return { ...turnLanguage(creationLocale ?? concreteLocale((await this.providers.getUserSettings?.())?.locale) ?? 'en-US'), creationLocale };
   }
 
   private async runNativeTurn(
@@ -4753,7 +4752,7 @@ ${choiceHint}
     session.messages.push(userMsg);
     session.localDraft = undefined;
 
-    if (!session.titleCustomized && (session.title === '新导演对话' || session.title === 'New Session')) {
+    if (allowFirst && !session.titleCustomized && (await import('../projects/default-names.ts')).isDefaultSessionTitle(session.title)) {
       session.title = effectiveContent.replace(/\s+/g, ' ').trim().slice(0, 42) || session.title;
     }
 
@@ -4778,7 +4777,7 @@ ${choiceHint}
     this.emitSessionSnapshot(session, true);
 
     const runEntry: ActiveRunEntry = {
-      copy: language.copy,
+      language,
       sessionId,
       projectId,
       session,
@@ -4832,6 +4831,7 @@ ${choiceHint}
     const sessionId = session.id;
     const projectId = session.projectId;
     context.guard.trackingContext = turnTrackingContext;
+    context.guard.locale = context.language.creationLocale;
     context.guard.chatId = sessionId;
     context.guard.turnId = messageId;
     const blocked = () => native ? context.guard.blockReason : undefined;
@@ -5156,7 +5156,7 @@ ${choiceHint}
           prompt: context.turn, prior: context.prior,
           assistantMsg: { id: messageId, role: 'assistant', content: '', createdAt: new Date().toISOString() },
           deps: {
-            conversationKey: conversationKey(turn), turn: context.guard,
+            conversationKey: conversationKey(turn), turn: context.guard, locale: context.language.creationLocale,
             projectStore: this.projectStore, providers: this.providers, templateStore: this.templateStore, skillStore: this.skillStore,
             tracker: this.tracker,
             trackingContext: turnTrackingContext,
@@ -5395,7 +5395,7 @@ ${choiceHint}
     }
 
     session.state = 'cancelled';
-    session.error = active?.copy.stopped ?? (await this.resolveLanguage()).copy.stopped;
+    session.error = active?.language.copy.stopped ?? (await this.resolveLanguage()).copy.stopped;
     session.errorCode = 'ABORTED';
     session.billing = undefined;
     session.turnActivity = undefined;
