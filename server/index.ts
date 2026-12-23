@@ -1837,20 +1837,13 @@ export async function createServer(
         }
       } else {
         const clipRelPaths = plan.paths;
-        const { shots, audioNodeIdToClipIndex, omittedAudio, unselectedAudio } = resolveStitchShots(canvas.nodes, clipRelPaths, canvas.edges);
+        const { shots, audioTrack, omittedAudio } = resolveStitchShots(canvas.nodes, clipRelPaths, canvas.edges);
         if (body.generateSrt || body.burnSubtitles) storyboardShots = shots;
 
-        const inferAudioRole = (node?: CanvasNode, asset?: AssetRef): 'voiceover' | 'bgm' | 'sfx' => {
-          if (node?.data.audioTrackKind) return node.data.audioTrackKind;
-          if (asset?.role === 'bgm' || node?.data.mode === 'text-to-music') return 'bgm';
-          if (asset?.role === 'sfx' || node?.data.mode === 'text-to-sfx') return 'sfx';
-          return 'voiceover';
-        };
-
         const audioSources = Array.isArray(body.audioPaths)
-          ? matchStitchAssets(canvas.nodes, body.audioPaths, 'audio', unselectedAudio)
+          ? matchStitchAssets(canvas.nodes, body.audioPaths, 'audio', omittedAudio)
           : canvas.nodes
-              .filter(node => node.type === 'audio' && !omittedAudio.has(node.id))
+              .filter(node => node.type === 'audio')
               .sort(compareCanvasPosition)
               .flatMap(node => (node.data.outputAssets ?? []).map(asset => ({ path: asset.relativePath, node, asset })));
 
@@ -1865,8 +1858,8 @@ export async function createServer(
 
         const rawAudios: StitchAudioInput[] = [];
         for (const entry of audioSources) {
-          const role = inferAudioRole(entry.node, entry.asset);
-          const clipIndex = entry.node ? audioNodeIdToClipIndex.get(entry.node.id) : undefined;
+          const { role, clipIndex, omitted } = audioTrack(entry.node, entry.asset);
+          if (omitted && !Array.isArray(body.audioPaths)) continue;
           const abs = !options.canAccessProject && path.isAbsolute(entry.path)
             ? entry.path
             : await resolveStitchAsset(() => store.resolveAssetAbsolutePath(projectId, entry.path));

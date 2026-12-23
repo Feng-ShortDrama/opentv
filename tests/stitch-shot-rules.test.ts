@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { matchStitchAssets, resolveStitchShots, stitchSources } from '../shared/stitch-sources.ts';
+import { canvasSources, matchStitchAssets, resolveStitchShots, stitchSources } from '../shared/stitch-sources.ts';
 import type { AssetRef, CanvasDocument } from '../shared/types.ts';
 import { ffmpegMedia, type StitchAudioInput } from '../server/media/ffmpeg.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
@@ -65,11 +65,13 @@ test('shot assignments across canvas, storyboard, export dialog and connected ed
       const result = resolveStitchShots(doc.nodes, plan.paths, doc.edges);
       captions = body.generateSrt ? result.shots.map(s => s.dialogue) : [];
       const sources = body.audioPaths
-        ? matchStitchAssets(doc.nodes, body.audioPaths, 'audio', result.unselectedAudio)
-        : doc.nodes.filter(n => n.type === 'audio' && !result.omittedAudio.has(n.id))
-          .flatMap(node => (node.data.outputAssets ?? []).map(asset => ({ node, path: asset.relativePath })));
-      tracks = sources.map(entry => ({ path: entry.path,
-        clipIndex: entry.node && result.audioNodeIdToClipIndex.get(entry.node.id) }));
+        ? matchStitchAssets(doc.nodes, body.audioPaths, 'audio', result.omittedAudio)
+        : doc.nodes.filter(n => n.type === 'audio')
+          .flatMap(node => (node.data.outputAssets ?? []).map(asset => ({ node, asset, path: asset.relativePath })));
+      tracks = sources.flatMap(entry => {
+        const { omitted, clipIndex } = result.audioTrack(entry.node, entry.asset);
+        return omitted && !body.audioPaths ? [] : [{ path: entry.path, clipIndex }];
+      });
     }
     assert.equal([...row.clips].map((_, i) => captions[i] || '-').join('/'), row.sub, row.id + ' captions');
     // A1 means file A at cut 1, A alone means an unindexed track. Sequential overflow,
@@ -79,6 +81,18 @@ test('shot assignments across canvas, storyboard, export dialog and connected ed
       (track.clipIndex === undefined ? '' : String(track.clipIndex + 1)));
     assert.deepEqual(actual.sort(), expected.sort(), row.id + ' audio');
   }
+});
+
+test('unselected narration does not suppress music and effects on the same node', async t => {
+  const { canvas, media } = await fixture(t);
+  const row = stitchCases.find(r => r.id === 'G1')!;
+  const { doc } = stitchCase(row, canvas, media);
+  const source = doc.nodes.find(n => n.id === 'aA')!;
+  const music = { ...media.X, role: 'bgm' } as const;
+  const effect = { ...media.Y, role: 'sfx' } as const;
+  source.data.outputAssets = [media.A, music, effect];
+  const plan = canvasSources(doc.nodes, true, doc.edges);
+  assert.deepEqual(plan.audioAssets, [music, effect, media.B]);
 });
 
 async function renderCase(server: Awaited<ReturnType<typeof createServer>>, doc: CanvasDocument,
@@ -149,7 +163,6 @@ test('comic template keeps positional captions and independent narration after o
   const generated = doc.nodes.find(n => n.type === 'script')!.data.scriptShots!;
   assert.equal(generated.length, 3);
   assert.ok(generated.every(s => !s.videoNodeId && !s.imageNodeId && !s.audioNodeId));
-  const { canvasSources } = await import('../shared/stitch-sources.ts');
   const plan = canvasSources(doc.nodes, true, doc.edges);
   const body = { generateSrt: true, clipPaths: plan.sources.map(a => a.relativePath),
     audioPaths: plan.audioAssets.map(a => a.relativePath) };
