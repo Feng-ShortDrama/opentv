@@ -1553,7 +1553,7 @@ export class AgentRuntime {
       id,
       projectId,
       canvasId: resolvedCanvasId,
-      title: input.title || '新导演对话',
+      ...(input.title ? { title: input.title, titleCustomized: true } : { title: (await this.projectStore.creationNames(input.locale)).session }),
       agentId,
       modelId,
       reasoning: input.reasoning,
@@ -4753,7 +4753,7 @@ ${choiceHint}
     session.messages.push(userMsg);
     session.localDraft = undefined;
 
-    if (!session.titleCustomized && (session.title === '新导演对话' || session.title === 'New Session')) {
+    if (allowFirst && !session.titleCustomized && (await import('../projects/default-names.ts')).isDefaultSessionTitle(session.title)) {
       session.title = effectiveContent.replace(/\s+/g, ' ').trim().slice(0, 42) || session.title;
     }
 
@@ -5156,7 +5156,7 @@ ${choiceHint}
           prompt: context.turn, prior: context.prior,
           assistantMsg: { id: messageId, role: 'assistant', content: '', createdAt: new Date().toISOString() },
           deps: {
-            conversationKey: conversationKey(turn), turn: context.guard,
+            conversationKey: conversationKey(turn), turn: context.guard, locale: context.language.locale,
             projectStore: this.projectStore, providers: this.providers, templateStore: this.templateStore, skillStore: this.skillStore,
             tracker: this.tracker,
             trackingContext: turnTrackingContext,

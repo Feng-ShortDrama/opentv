@@ -673,6 +673,7 @@ test('first stage messages and setup replay persist the actual session destinati
           await page.waitForSelector('.otv-session-drawer', { hidden: true });
           const after = await sessions();
           assert.equal(after.length, 2);
+          assert.equal(after.find(s => s.id !== saved[0].id)?.title, 'New Session');
           assert.equal(after.find(s => s.id !== saved[0].id)?.permissionMode, expected);
         }
         if (panel || scenario === 'setup-retry') {

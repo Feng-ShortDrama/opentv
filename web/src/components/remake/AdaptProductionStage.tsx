@@ -1,3 +1,4 @@
+import shotNames from '@shared/shot-names.json';
 import { formatProgress, progressKey } from '@/i18n/job-progress';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { InlineVideo } from '@/components/common/InlineVideo';
@@ -111,12 +112,11 @@ export function AdaptProductionStage({
   analysisId, workflow, liveCast = false,
   onSettings,
   copiedBrief,
-  onOpenCanvas,
-  onOpenStoryboard,
-  onOpenDraft,
+  onOpenCanvas, onOpenStoryboard, onOpenDraft,
   onCopyBrief,
   onAdaptAgain,
 }: AdaptProductionStageProps) {
+  const locale = useAppStore(s => s.locale);
   const catalog = useProductionModels();
   const t = useI18n().remake.studio;
   const pushToast = useAppStore((s) => s.pushToast);
@@ -332,7 +332,7 @@ export function AdaptProductionStage({
     setSavingSettings(true);
     try {
       const latest = await api.getCanvas(workflow.projectId, workflow.canvasId);
-      configureProduction(latest, workflow, next, catalog.videoModel.find(m => m.id === next.videoModel));
+      configureProduction(latest, workflow, next, catalog.videoModel.find(m => m.id === next.videoModel), shotNames[locale].voiceover);
       const saved = await api.saveCanvas(workflow.projectId, latest);
       if (mountedRef.current) {
         setStageError(null);
@@ -1124,22 +1124,22 @@ export function AdaptProductionStage({
             const waiting = held || redrawn;
             const editKey = num + '/' + review?.frameId + '/' + review?.key;
             const correction = frameEdits[editKey] ?? review?.correction ?? '';
+            const status = (key: string) => formatProgress('progress.' + key, locale);
             const statusText = original || checkingOrder
-              ? (original?.pending || checkingOrder ? '订单待确认' : '待取回') + (vidUrl ? ' · 显示上次视频' : '')
-              : queued ? (queued.choice === 'redraw' ? '已排队重画' : '已排队拍摄')
-              : policyHold ? '需要调整' : held ? '首帧待确认' : redrawn ? '已重画 · 待复核'
+              ? (original?.pending || checkingOrder ? status('orderCheck') : status('retrieve')) + (vidUrl ? ' · ' + status('previous') : '')
+              : queued ? (queued.choice === 'redraw' ? status('redrawQueue') : status('shootQueue'))
+              : policyHold ? status('adjust') : held ? status('frameCheck') : redrawn ? status('redrawn')
               : vidRunning
-                ? '生成视频中…'
+                ? status('shotVideo')
                 : imgRunning
-                  ? '绘制首帧中…'
+                  ? status('shotFrame')
                   : ttsRunning
-                    ? '配音中…'
-                    : errNode?.data.errorMessage?.includes('上游节点未完成') ? '等待素材' : errNode
-                      ? vidUrl ? '重拍失败 · 显示上次视频' : '生成失败'
-                      : vidUrl ? '视频已完成' : imgUrl
-                        ? '首帧已出 · 待拍视频'
-                        : '待生成';
-
+                    ? status('shotVoice')
+                    : errNode?.data.errorMessage?.includes('上游节点未完成') ? status('waitingAssets') : errNode
+                      ? vidUrl ? status('retakeError') : status('generationError')
+                      : vidUrl ? status('videoReady') : imgUrl
+                        ? status('frameReady')
+                        : status('pendingShot');
             const currentVideoModel = vidNode?.data.model ?? '';
             const clipSec = vidNode?.data.outputAssets?.[0]?.durationSec;
             const displaySec = clipSec ? Math.round(clipSec * 10) / 10 : vidNode?.data.durationSec ?? shot.durationSec;

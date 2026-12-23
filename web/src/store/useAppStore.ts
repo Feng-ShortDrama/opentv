@@ -4252,7 +4252,7 @@ function createAppStore(
     if (resolvedCanvasId) bumpSessionLoadSeq(canvasKey(projectId, resolvedCanvasId));
     bumpSessionLoadSeq(`project:${projectId}`);
     const session = await api.createAgentSession(projectId, {
-      ...opts,
+      ...opts, locale: get().locale,
       permissionMode: opts?.permissionMode ?? get().userSettings.permissionMode,
       canvasId: resolvedCanvasId,
     }, get().standalone ? get().accountStatus?.accountScope : undefined);

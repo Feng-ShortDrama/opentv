@@ -140,7 +140,8 @@ test('capture the saved revision before session creation and preserve rejected t
     refreshProjectAssets: async () => {}, pushToast: () => {},
   });
   api.saveCanvas = async () => saved;
-  api.createAgentSession = async (_: string, opts: { canvasId: string }) => {
+  api.createAgentSession = async (_: string, opts: { canvasId: string; locale: string }) => {
+    assert.equal(opts.locale, store.getState().locale);
     assert.equal(opts.canvasId, 'a');
     store.setState({ activeCanvasId: 'b', canvases: { 'p:a': { ...saved, revision: 'r2' } } });
     created.resolve();

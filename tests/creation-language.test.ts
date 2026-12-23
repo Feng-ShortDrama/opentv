@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createServer } from './fixtures/server.ts';
-import { createDefaultMcpDeps } from '../server/mcp/tools.ts';
+import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import JSZip from 'jszip';
 import { importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -58,14 +58,24 @@ test('HTTP uses the active UI language and headless callers read the current set
   };
   assert.equal((await post('en-US')).nodes[0].data.label, 'AI Director');
   assert.equal((await post()).nodes[0].data.label, 'AI監督');
-  const { projectStore } = createDefaultMcpDeps({ configPath, templatesPath, projectsRoot: projectsDir, transport: 'stdio' });
+  const deps = createDefaultMcpDeps({ configPath, templatesPath, projectsRoot: projectsDir, transport: 'stdio' });
+  const { projectStore } = deps;
   const { project, canvas } = await projectStore.createProject({ name: 'Example' });
+  const args = { projectId: project.id, canvasId: canvas.id };
+  await callOpenTvMcpTool('opentv_add_node', { ...args, type: 'director' }, deps);
+  await callOpenTvMcpTool('opentv_batch_build_workflow', {
+    ...args, nodes: [{ type: 'director' }, { type: 'text', label: '用户原文' }], edges: [],
+  }, { ...deps, locale: 'en-US' });
+  await callOpenTvMcpTool('opentv_stage_update', args, { ...deps, locale: 'en-US' });
+  const { nodes } = await projectStore.getCanvas(project.id, canvas.id);
+  assert.deepEqual(nodes.map(node => node.data.label), ['AI監督', 'AI Director', '用户原文', '3D Director Stage']);
+  assert.equal(nodes[3].data.stage3d?.cameras[0].label, 'Cam 1 Wide');
   assert.equal(canvas.name, 'キャンバス 1');
   await writeFile(configPath, JSON.stringify({ settings: { locale: 'ko-KR' } }));
   assert.equal((await projectStore.createCanvas(project.id)).name, '캔버스 2');
 });
 
-test('HTTP defaults for unnamed projects and standalone canvas copies use the request locale', async t => {
+test('HTTP defaults for projects, sessions and standalone canvas copies use the request locale', async t => {
   const root = await mkdtemp(join(tmpdir(), 'http-language-'));
   const configPath = join(root, 'config.json');
   await writeFile(configPath, JSON.stringify({ settings: { locale: 'ja-JP' } }));
@@ -84,14 +94,17 @@ test('HTTP defaults for unnamed projects and standalone canvas copies use the re
     assert.equal(response.status, 201);
     return response.json();
   };
-  for (const [locale, name, title, suffix] of [
-    ['en-US', '', 'Untitled Project', 'Copy'],
-    ['zh-CN', undefined, '未命名创作项目', '副本'],
-    ['ko-KR', '   ', '제목 없는 프로젝트', '복사본'],
-    [undefined, undefined, '無題のプロジェクト', 'コピー'],
+  for (const [locale, name, title, suffix, sessionTitle] of [
+    ['en-US', '', 'Untitled Project', 'Copy', 'New Session'],
+    ['zh-CN', undefined, '未命名创作项目', '副本', '新导演对话'],
+    ['ko-KR', '   ', '제목 없는 프로젝트', '복사본', '새 세션'],
+    [undefined, undefined, '無題のプロジェクト', 'コピー', '新しいセッション'],
   ]) {
     const { project, canvas } = await post('/api/projects', { locale, name });
     assert.equal(project.name, title);
+    const { session } = await post(`/api/projects/${project.id}/agent/sessions`, { locale });
+    assert.equal(session.title, sessionTitle);
+    assert.equal((await server.agentRuntime.listSessions(project.id))[0].title, sessionTitle);
     const duplicate = `/api/projects/${project.id}/canvases/${canvas.id}/duplicate`;
     assert.equal((await post(duplicate, { locale })).canvas.name, canvas.name + ' ' + suffix);
     assert.equal((await post(duplicate, { locale, name: 'Custom' })).canvas.name, 'Custom');

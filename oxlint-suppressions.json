@@ -804,7 +804,7 @@
       "count": 2
     },
     "od/no-cjk-literal": {
-      "count": 77
+      "count": 47
     },
     "od/no-error-message-match": {
       "count": 3
@@ -1018,7 +1018,7 @@
   },
   "server/mcp/tools.ts": {
     "od/no-cjk-literal": {
-      "count": 17
+      "count": 2
     },
     "od/no-process-env": {
       "count": 7
@@ -1102,7 +1102,7 @@
   },
   "server/projects/entities.ts": {
     "od/no-cjk-literal": {
-      "count": 13
+      "count": 12
     },
     "od/no-swallowed-catch": {
       "count": 4
@@ -1126,7 +1126,7 @@
   },
   "server/projects/store.ts": {
     "od/no-cjk-literal": {
-      "count": 9
+      "count": 1
     },
     "od/no-process-env": {
       "count": 1
@@ -1368,7 +1368,7 @@
       "count": 2
     },
     "od/no-cjk-literal": {
-      "count": 108
+      "count": 90
     },
     "od/no-error-message-match": {
       "count": 1
@@ -1578,7 +1578,7 @@
   },
   "server/workflows/executor.ts": {
     "od/no-cjk-literal": {
-      "count": 45
+      "count": 40
     },
     "od/no-error-message-match": {
       "count": 2
@@ -1613,7 +1613,7 @@
   },
   "shared/adapt-production.ts": {
     "od/no-cjk-literal": {
-      "count": 28
+      "count": 27
     }
   },
   "shared/adapt-timing.ts": {
@@ -1660,7 +1660,7 @@
   },
   "shared/asset-drop.ts": {
     "od/no-cjk-literal": {
-      "count": 5
+      "count": 3
     },
     "od/no-locale-branch": {
       "count": 2
@@ -3380,7 +3380,7 @@
   },
   "web/src/components/remake/AdaptProductionStage.tsx": {
     "od/no-cjk-literal": {
-      "count": 226
+      "count": 209
     },
     "od/no-error-message-match": {
       "count": 20
@@ -3391,7 +3391,7 @@
   },
   "web/src/components/remake/AdaptStudio.tsx": {
     "od/no-cjk-literal": {
-      "count": 192
+      "count": 190
     },
     "od/no-raw-storage": {
       "count": 3
@@ -3605,7 +3605,7 @@
       "count": 11
     },
     "od/no-cjk-literal": {
-      "count": 181
+      "count": 175
     },
     "od/no-locale-branch": {
       "count": 67

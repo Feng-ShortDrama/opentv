@@ -318,6 +318,19 @@ test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, asyn
     }
   });
 
+  await t.test('first messages rename only untouched default session titles across languages', async () => {
+    const runtime = handle.agentRuntime;
+    for (const locale of ['en-US', 'zh-CN', 'ja-JP', 'ko-KR']) {
+      const chat = await runtime.createSession(project.id, { locale });
+      const result = await runtime.sendMessage(project.id, chat.id, { content: 'Night   train', locale: 'en-US' });
+      assert.equal(result.title, 'Night train');
+    }
+    const custom = await runtime.createSession(project.id, { title: 'New Session' });
+    assert.equal((await runtime.sendMessage(project.id, custom.id, { content: 'First' })).title, 'New Session');
+    await runtime.updateSession(project.id, custom.id, { title: '新导演对话' });
+    assert.equal((await runtime.sendMessage(project.id, custom.id, { content: 'Second' })).title, '新导演对话');
+  });
+
   await t.test('ignore existing pi settings, instructions and extensions', async () => {
     const pi = path.join(home, '.pi', 'agent');
     await mkdir(path.join(pi, 'extensions'), { recursive: true });

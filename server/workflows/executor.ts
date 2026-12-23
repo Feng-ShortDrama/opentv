@@ -377,7 +377,7 @@ function extractJsonObject(raw: string): unknown {
   }
 }
 
-function parseShotsFromLlm(raw: string): {
+function parseShotsFromLlm(raw: string, shot: string): {
   title?: string;
   shots: ScriptShot[];
 } {
@@ -394,7 +394,7 @@ function parseShotsFromLlm(raw: string): {
   const shots: ScriptShot[] = rawShots.map((item, idx) => ({
     id: String(item.id || `shot-${idx + 1}`),
     index: Number(item.index ?? idx + 1),
-    title: String(item.title || `镜头 ${idx + 1}`),
+    title: String(item.title || `${shot} ${idx + 1}`),
     scene: String(item.scene || item.description || item.visualPrompt || ''),
     camera: item.camera ? String(item.camera) : undefined,
     lighting: item.lighting ? String(item.lighting) : undefined,
@@ -2541,7 +2541,7 @@ export class WorkflowExecutor {
           usedProviderId = res.providerId ?? usedProviderId;
           costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
           trace.move('save');
-          const parsed = parseShotsFromLlm(res.text);
+          const parsed = parseShotsFromLlm(res.text, (await this.store.creationNames()).shot);
           updatePatch.scriptShots = preserveShotNodeBindings(
             effectiveNode.data.scriptShots,
             parsed.shots,
@@ -2596,7 +2596,8 @@ export class WorkflowExecutor {
         usedProviderId = res.providerId ?? usedProviderId;
         costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
         trace.move('save');
-        const parsed = parseShotsFromLlm(res.text);
+        const names = await this.store.creationNames();
+        const parsed = parseShotsFromLlm(res.text, names.shot);
         const shouldAutoWire =
           options.autoCreateWorkflow ?? effectiveNode.data.autoCreateWorkflow ?? true;
         updatePatch.scriptShots =
@@ -2616,7 +2617,7 @@ export class WorkflowExecutor {
             project.id,
             canvas.id,
             effectiveNode,
-            parsed.shots,
+            parsed.shots, names,
             upstreamRefImageNodeIds,
             revision,
           );
@@ -3540,10 +3541,9 @@ export class WorkflowExecutor {
   }
 
   private async autoWireDirectorShots(
-    projectId: string,
-    canvasId: string,
+    projectId: string, canvasId: string,
     directorNode: CanvasNode,
-    shots: ScriptShot[],
+    shots: ScriptShot[], names: Awaited<ReturnType<ProjectStore['creationNames']>>,
     upstreamRefImageNodeIds: string[],
     revision: ExecutionRevision,
   ): Promise<CanvasDocument> {
@@ -3628,7 +3628,7 @@ export class WorkflowExecutor {
         type: 'image',
         position: { x: baseX, y },
         data: {
-          label: `分镜 ${shot.index} 画面 · ${shot.title}`,
+          label: `${names.board} ${shot.index} ${names.image} · ${shot.title}`,
           nodeType: 'image',
           status: 'idle',
           prompt: shot.visualPrompt,
@@ -3661,7 +3661,7 @@ export class WorkflowExecutor {
         type: 'video',
         position: { x: videoX, y },
         data: {
-          label: `分镜 ${shot.index} 视频`,
+          label: `${names.board} ${shot.index} ${names.video}`,
           nodeType: 'video',
           status: 'idle',
           prompt: shot.motionPrompt || shot.visualPrompt,
@@ -3690,7 +3690,7 @@ export class WorkflowExecutor {
           type: 'audio',
           position: { x: audioX, y },
           data: {
-            label: `分镜 ${shot.index} 配音`,
+            label: `${names.board} ${shot.index} ${names.voiceover}`,
             nodeType: 'audio',
             status: 'idle',
             dialogueText: shot.dialogue,
@@ -3719,7 +3719,7 @@ export class WorkflowExecutor {
         y: baseY + ((shots.length - 1) * rowStep) / 2,
       },
       data: {
-        label: '成片剪辑合成',
+        label: names.edit,
         nodeType: 'editor',
         status: 'idle',
         aspectRatio,
