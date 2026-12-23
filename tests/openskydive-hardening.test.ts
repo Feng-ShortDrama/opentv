@@ -285,6 +285,13 @@ test('cold voice and inventory status never read model contents and explicit ver
   }
 });
 
+async function corruptVerifiedFile(file: string) {
+  await writeFile(file, 'evil');
+  // Same-size writes can share a filesystem tick. Give the corrupt file a distinct mtime.
+  const past = new Date('2000-01-01T00:00:00Z');
+  await utimes(file, past, past);
+}
+
 test('AmphionLive verifies the complete pinned legacy cache and repairs only corrupt files', async t => {
   const { default: pin } = await import('../server/amphion-live-files.json', { with: { type: 'json' } });
   const { AMPHION_LIVE_MODEL_SPEC: spec, hasCachedAmphionLiveWeights } = await import('../server/amphion-live.ts');
@@ -319,10 +326,7 @@ test('AmphionLive verifies the complete pinned legacy cache and repairs only cor
   });
   await repair();
   assert.deepEqual(calls, []);
-  await writeFile(config, 'evil');
-  // Same-size writes can share a filesystem tick. Give the corrupt file a distinct mtime.
-  const past = new Date('2000-01-01T00:00:00Z');
-  await utimes(config, past, past);
+  await corruptVerifiedFile(config);
   assert.equal(await hasCachedAmphionLiveWeights(), false);
   assert.equal(await verifiedModel(spec), false);
   await repair();
@@ -405,7 +409,7 @@ test('legacy files are rehashed, resumed with Range and promoted only on SHA-256
   assert.equal((await status()).downloadPercent, 100);
   await assert.rejects(readFile(marker), { code: 'ENOENT' });
   assert.equal(await readFile(file, 'utf8'), 'good');
-  await writeFile(file, 'evil');
+  await corruptVerifiedFile(file);
   assert.equal((await status()).installed, false);
 });
 
