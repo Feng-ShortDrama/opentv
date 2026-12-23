@@ -334,6 +334,33 @@ test('chained video replacements retire every ancestor and close the original gu
   assert.equal(state.requests.length, 3);
 });
 
+test('overlapping recovery of the current video keeps the first committed asset selected', async t => {
+  const { args, state, store, run, orders, executor, studio, file } = await fixture(t, 1, false);
+  const [projectId, canvasId] = args;
+  state.pollFailure = { status: 401, body: {} };
+  await assert.rejects(run);
+  state.pollFailure = undefined;
+  const [order] = await orders();
+  const other = new WorkflowExecutor(new ProjectStore(path.dirname(path.dirname(file)), {}, {}),
+    createWorkflowProviderAdapter(studio.providers));
+  const save = store.saveAssetBuffer.bind(store);
+  let first: string | undefined;
+  t.mock.method(store, 'saveAssetBuffer', async (...input: Parameters<typeof save>) => {
+    const file = await save(...input);
+    await other.recoverVideoOrder(projectId, order.id);
+    first = (await store.getCanvas(projectId, canvasId)).nodes[0].data.outputAssets?.[0].id;
+    assert.ok(first && first !== file.id);
+    return file;
+  }, { times: 1 });
+  await executor.recoverVideoOrder(projectId, order.id);
+  const data = (await store.getCanvas(projectId, canvasId)).nodes[0].data;
+  assert.ok(first);
+  assert.equal(data.takeHistory?.length, 1);
+  assert.equal(data.takeHistory?.[data.activeTakeIndex!].outputAssets?.[0].id, first);
+  assert.equal(data.outputAssets?.[0].id, first);
+  assert.equal(state.requests.length, 1);
+});
+
 test('explicit replacement follows a cyclic video chain once', async t => {
   const { state, store, args, run, orders } = await fixture(t);
   state.faultHandler = () => ({ status: 409, body: { code: 'request_state_unknown' } });

@@ -93,7 +93,8 @@ export function restoredVideoPatch(data: CanvasNodeData, order: VideoOrder,
   return {
     ...(!order.compatible?.protocol.endsWith('-upscale') && durationSec !== undefined ? { durationSec } : {}),
     ...(resolution !== undefined ? { resolution } : {}),
-    outputAssets, takeHistory, activeTakeIndex: index < 0 ? history.length : index, lastCostUsd: order.take.costUsd,
+    outputAssets: history[index]?.outputAssets ?? outputAssets,
+    takeHistory, activeTakeIndex: index < 0 ? history.length : index, lastCostUsd: order.take.costUsd,
     videoOrderCheck: undefined, errorMessage: undefined, stale: false, staleReason: undefined, staleSince: undefined,
   };
 }
