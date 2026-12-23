@@ -25,7 +25,7 @@ import { createDesktopTracker } from './desktopTracking.ts';
 import { createSessionHealth } from './sessionHealth.ts';
 import { splashUrl, startupPaths } from './startup.ts';
 import { startMemorySampler } from './memory-sampler.ts';
-import { cacheDirectory, pruneOldCaches } from './compile-cache.ts';
+import { cacheController } from './compile-cache.ts';
 import type { createUpdateTracking } from './updateTracking.ts';
 import type { UpdateBanner } from './updateBanner.ts';
 import { draftHandler } from './canvasDraftFrame.ts';
@@ -108,7 +108,6 @@ let relaunchRoute: string | undefined;
 let relaunch: typeof import('./updateRelaunch.ts') | undefined;
 let pendingOpenTarget: DesktopOpenTarget | null = parseOpenTargetArgs(initialArgs);
 
-const cacheDir = cacheDirectory(profile, app.getVersion());
 const warmProfile = existsSync(path.join(profile, 'Preferences')), hadStorage = warmProfile || existsSync(path.join(profile, 'Local Storage'));
 const isCandidate = Boolean(candidate) || updateChannel !== 'stable';
 const isolatedHome = resolveIsolatedDesktopHome(desktopEnvironment);
@@ -124,12 +123,14 @@ const diagnostics = startDiagnostics({
 });
 const boot = startupLog(diagnostics.logger);
 app.on('quit', boot.close);
+const cache = cacheController(profile, app.getVersion(), srcDir, appRoot, env, boot.record);
+app.on('will-quit', cache.stop);
 let refreshTaskProgress: (() => void) | undefined;
 const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
   extraCa,
   diagnostics: { ...diagnostics.sidecar, startup: boot.message },
   storage: safeStorage,
-  cacheDir,
+  cacheDir: cache.sidecar,
   onSpawn: child => {
     boot.mark('sidecar_spawn');
     const pending: unknown[] = [];
@@ -278,7 +279,7 @@ const recovery = desktopRecovery({
   },
 });
 shutdown = createShutdown(
-  () => stopThenRelaunch(() => recovery.stop(), () => relaunchAfterStop,
+  () => stopThenRelaunch(() => { cache.stop(); return recovery.stop(); }, () => relaunchAfterStop,
     () => diagnostics.logger.log('main', 'warn', 'relaunch_after_failed_sidecar_stop')),
   (automatic, rejected) => automatic !== undefined && relaunch && (startupProbe || reopenRequested || pending.length)
     ? relaunch.afterCommit(profile, app, automatic, pending, rejected)
@@ -797,7 +798,7 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
         return;
       }
       boot.loaded(win, initialActivations.promise, health, tracker, performanceTracker, warmProfile,
-        () => !shutdown.active && !startupFailed);
+        () => !shutdown.active && !startupFailed, cache.warm);
     },
     launch: initial ? {
       sidecarReady: () => health?.sidecarReady(),
@@ -1065,10 +1066,7 @@ void app.whenReady().then(async () => {
   const pendingUpdate = ['pending-update.json', 'pending-update-results.json'].some(file => existsSync(path.join(profile, file)));
   await Promise.all([openMainWindow(startupPreferences, true), pendingUpdate && initializeUpdates()]);
   if (startupFailed || shutdown.active) return;
-  if (cacheDir) {
-    boot.flushCache();
-    void pruneOldCaches(cacheDir).catch(() => { /* fail-open: retry cleanup at the next launch */ });
-  }
+  cache.prune();
   const refresh = () => {
     sidecar.refreshProxy();
     sidecar.refreshProjects();

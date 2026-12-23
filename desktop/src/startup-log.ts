@@ -1,4 +1,3 @@
-import { flushCompileCache } from 'node:module';
 import { startupTiming, type DesktopTracker } from './startup.ts';
 import { sidecarStages, startupSpans, type StartupSpan } from '../../shared/startup-spans.ts';
 import { classifyTrackingError } from '../../shared/tracking-config.ts';
@@ -44,16 +43,11 @@ export function startupLog(logger: Pick<DesktopLogger, 'log'>) {
   }
   return {
     mark, message, record: trace.record,
-    flushCache() {
-      const end = trace.begin('compile_cache');
-      flushCompileCache();
-      end();
-    },
     navigating() { navigation = trace.begin('navigation'); },
     loaded(win: Parameters<typeof import('./firstFrame.ts').observeHome>[0], activation: Promise<void>,
       health: { loaded: (observe?: () => Promise<number | undefined>) => void } | undefined,
       tracker: DesktopTracker | undefined, performanceTracker: DesktopTracker | undefined, warm: boolean,
-      live: () => boolean) {
+      live: () => boolean, afterFrame?: () => void) {
       navigation?.();
       const started = performance.now();
       const observe = async (track: boolean) => {
@@ -61,7 +55,10 @@ export function startupLog(logger: Pick<DesktopLogger, 'log'>) {
           const { reportFirstFrame } = await import('./firstFrame.ts');
           return await reportFirstFrame(win, started, activation, timing, performanceTracker, warm,
             () => track && live() && !!tracker?.isActive(),
-            visible => trace.record(visible ? 'first_frame' : 'frame_unavailable', started));
+            visible => {
+              trace.record(visible ? 'first_frame' : 'frame_unavailable', started);
+              if (visible && live()) afterFrame?.();
+            });
         } catch {
           trace.record('frame_unavailable', started);
           return undefined;
