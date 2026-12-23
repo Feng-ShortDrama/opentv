@@ -7,16 +7,26 @@ $env:LOCALAPPDATA = $env:USERPROFILE = $Work
 $env:OPENTV_REQUIRE_NSIS_LOG = '1'
 $staged = Join-Path $Work 'pending/setup.exe'
 function Test-Path([Alias('LiteralPath')]$Path) {
+  if ($enumerateRegistry -and $Path -like 'HKCU:*\Uninstall') { return $true }
   if ($Path -like 'HK*:*') { return $Path -in $protocolKeys }
   Microsoft.PowerShell.Management\Test-Path -LiteralPath $Path
 }
-function Get-ItemProperty { throw 'Queried a missing registry key' }
+function Get-ItemProperty {
+  if (!$enumerateRegistry) { throw 'Queried a missing registry key' }
+  if ($fault.unexpected) { throw 'Unexpected registry failure' }
+  if ($fault.remaining-- -gt 0) { throw [UnauthorizedAccessException]::new('Registry denied') }
+}
 function Get-Process {
   if ($simulateProcess) { [pscustomobject]@{ Id = 4321 } }
 }
 function Get-ChildItem($LiteralPath, $Filter, [switch]$Recurse, [switch]$Force, $ErrorAction) {
-  if ($Filter -eq '*.lnk') { return }
-  Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $LiteralPath -Filter $Filter
+  if ($Filter -eq '*.lnk') {
+    if ($fault -and !$enumerateRegistry -and $fault.remaining-- -gt 0) {
+      throw [IO.DirectoryNotFoundException]::new('Shortcut directory disappeared')
+    }
+    return
+  }
+  Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $LiteralPath -Filter $Filter -Recurse:$Recurse -Force:$Force
 }
 function Start-Process($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) {
   if (!$Wait -or !$PassThru -or $ArgumentList -cne "/S /currentuser _?=$target" -or
@@ -26,8 +36,8 @@ function Start-Process($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThr
   if ($code -eq 0) {
     Remove-Item -LiteralPath $target -Recurse
     if ($residue) {
-      New-Item -ItemType Directory -Path $target | Out-Null
-      Set-Content -LiteralPath (Join-Path $target 'held.dll') 'stub'
+      New-Item -ItemType Directory -Path (Join-Path $target 'nested') -Force | Out-Null
+      Set-Content -LiteralPath (Join-Path $target 'nested/held.dll') 'stub'
     }
     if ($marker) { Set-Content -NoNewline -LiteralPath (Join-Path $env:TEMP 'done.opentv-stage') -Value 'uninstalled' }
   }
@@ -41,10 +51,11 @@ function Assert-Failure($Run, $Pattern) {
   throw "Expected $Pattern"
 }
 & $driver Preflight -Root $target
+$testTimeout = 300
 function Invoke-TestUninstall([int]$code, [bool]$marker) {
   New-Item -ItemType Directory -Force $target | Out-Null
   Set-Content (Join-Path $target 'Uninstall OpenTV.exe') 'stub'
-  & $driver Uninstall -Root $target -Report $Work
+  & $driver Uninstall -Root $target -Report $Work -CleanupTimeoutMs $testTimeout
 }
 Assert-Failure { Invoke-TestUninstall 7 $false } 'exit 7'
 Assert-Failure { Invoke-TestUninstall 0 $false } 'did not log uninstalled'
@@ -70,13 +81,42 @@ if ($rows.Count -ne 3 -or $rows[0].exit -ne 7 -or 'uninstalled' -notin $rows[-1]
   $simulateProcess = $true
   $protocolKeys = @('HKLM:\Software\Classes\opentv-update', 'HKLM:\Software\Classes\opentv-update-candidate')
   Assert-Failure { Invoke-TestUninstall 0 $true } 'HKLM.*opentv-update.*install-directory.*OpenTV.*4321.*held.dll'
-  $raw = Get-Content (Join-Path $Work 'nsis.jsonl') -Tail 1
-  $row = $raw | ConvertFrom-Json
-  if ($row.cleanupWaitMs -lt 15000 -or $row.residue -notcontains 'install-directory' -or
-      $row.residue -notcontains 'install-directory/held.dll' -or $raw.Contains($Work) -or $raw.Contains('安装')) {
+  $row = Get-Content (Join-Path $Work 'nsis.jsonl') -Tail 1 | ConvertFrom-Json
+  $details = ($row.initialResidue + $row.residue) -join ','
+  if ($row.cleanupWaitMs -lt $testTimeout -or $row.residue -notcontains 'install-directory' -or
+      $row.residue -notcontains 'install-directory/nested/held.dll' -or
+      $details.Contains($Work) -or $details.Contains('安装')) {
     throw 'Expected timed out cleanup with relative residue details'
   }
   Remove-Item -LiteralPath $target -Recurse
+}
+
+& {
+  $enumerateRegistry = $true
+  $fault = @{ unexpected = $true }
+  function Start-Sleep($Milliseconds) {
+    if ($fault.unexpected) { throw 'Unexpected failure was retried' }
+    Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+  }
+  Assert-Failure { Invoke-TestUninstall 0 $true } 'Unexpected registry failure'
+  foreach ($enumerateRegistry in $true, $false) {
+    $fault = @{ remaining = 1 }
+    $message = if ($enumerateRegistry) { 'Registry denied' } else { 'Shortcut directory disappeared' }
+    Assert-Failure { & $driver Preflight -Root $target } $message
+    $fault.remaining = 1
+    Invoke-TestUninstall 0 $true
+    $row = Get-Content (Join-Path $Work 'nsis.jsonl') -Tail 1 | ConvertFrom-Json
+    if (!($row.initialResidue -match 'enumeration-failed') -or $row.residue.Count -or $row.cleanupWaitMs -lt 90) {
+      throw 'Expected recovery after an enumeration race'
+    }
+    $fault.remaining = 100
+    $simulateProcess = $true
+    Assert-Failure { Invoke-TestUninstall 0 $true } $message
+    $row = Get-Content (Join-Path $Work 'nsis.jsonl') -Tail 1 | ConvertFrom-Json
+    if ($row.cleanupWaitMs -lt $testTimeout -or 'OpenTV PID 4321' -notin $row.residue -or
+        !($row.residue -match 'enumeration-failed')) { throw 'Missing residue on enumeration failure' }
+    $simulateProcess = $false
+  }
 }
 
 function Get-CimInstance { [pscustomobject]@{ ExecutablePath = $running } }

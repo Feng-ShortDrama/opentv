@@ -2,7 +2,8 @@ param(
   [ValidateSet('Preflight','VerifyProtocol','Rollback','Migrate','Install','Overwrite','Verify','VerifyUpdate','Uninstall','Window','Close')]
   [string]$Action, [string]$Root, [string]$Installer, [string]$Report, [int]$Sidecar,
   [ValidateSet('HKCU','HKLM')][string]$Scope = 'HKCU',
-  [ValidateSet('Clean','DeepLink','Update','MissingOwner')][string]$Fixture = 'Clean'
+  [ValidateSet('Clean','DeepLink','Update','MissingOwner')][string]$Fixture = 'Clean',
+  [ValidateRange(0, 15000)][int]$CleanupTimeoutMs = 15000
 )
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $Root 'OpenTV.exe'
@@ -57,39 +58,57 @@ function Assert-Protocols($Executable, $Hive, $Preserved = @{}) {
   }
 }
 if ($Action -eq 'VerifyProtocol') { Assert-Protocols $exe $Scope; return }
-function Get-Residue {
+function Get-Residue([switch]$RetryEnumeration) {
   foreach ($hive in 'HKCU', 'HKLM') {
     foreach ($scheme in $schemes) {
       if (Test-Path "${hive}:\Software\Classes\$scheme") { "$hive/protocol/$scheme" }
     }
     if (Test-Path "${hive}:\$key") { "$hive/$key" }
   }
-  foreach ($entry in Get-Installs) { "$($entry.PSDrive.Name)/uninstall-entry" }
-  foreach ($folder in 'DesktopDirectory', 'Programs') {
-    foreach ($link in Get-Links $folder) { "$folder/$($link.Name)" }
-  }
   if (Test-Path -LiteralPath $Root) { 'install-directory' }
   foreach ($app in Get-Process OpenTV -ErrorAction SilentlyContinue) { "OpenTV PID $($app.Id)" }
+  $location = 'uninstall-entries'
+  try {
+    Get-Installs | ForEach-Object { "$($_.PSDrive.Name)/uninstall-entry" }
+    foreach ($location in 'DesktopDirectory', 'Programs') {
+      Get-Links $location | ForEach-Object { "$location/$($_.Name)" }
+    }
+  } catch {
+    "$location/enumeration-failed"
+    if (!$RetryEnumeration -or ($_.CategoryInfo.Category -notin 'ObjectNotFound','PermissionDenied' -and
+        $_.Exception -isnot [System.Management.Automation.ItemNotFoundException] -and
+        $_.Exception -isnot [IO.FileNotFoundException] -and $_.Exception -isnot [IO.DirectoryNotFoundException] -and
+        $_.Exception -isnot [UnauthorizedAccessException])) { throw }
+  }
 }
 function Assert-Clean([switch]$AfterUninstall) {
   $timer = [Diagnostics.Stopwatch]::StartNew()
-  $remaining = @(Get-Residue)
-  if ($AfterUninstall) {
-    $record.initialResidue = $remaining
-    while ($remaining.Count -and $timer.ElapsedMilliseconds -lt 15000) {
-      $delay = [Math]::Min(100L, 15000 - $timer.ElapsedMilliseconds)
+  $remaining = [Collections.Generic.List[string]]::new()
+  try {
+    do {
+      $retry = $AfterUninstall -and $timer.ElapsedMilliseconds -lt $CleanupTimeoutMs
+      $remaining.Clear()
+      Get-Residue -RetryEnumeration:$retry | ForEach-Object { $remaining.Add($_) }
+      if ($AfterUninstall -and !$record.Contains('initialResidue')) { $record.initialResidue = $remaining.ToArray() }
+      if (!$remaining.Count -or !$retry) { break }
+      $delay = [Math]::Min(100L, $CleanupTimeoutMs - $timer.ElapsedMilliseconds)
       if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
-      $remaining = @(Get-Residue)
+    } while ($true)
+    if ('install-directory' -in $remaining) {
+      # Bound the log even if the entire installation survived.
+      Get-ChildItem -LiteralPath $Root -Force -Recurse -ErrorAction SilentlyContinue |
+        Select-Object -First 25 | ForEach-Object {
+          $relative = [IO.Path]::GetRelativePath($Root, $_.FullName).Replace('\', '/')
+          $remaining.Add("install-directory/$relative")
+        }
     }
-    $record.cleanupWaitMs = $timer.ElapsedMilliseconds
+    if ($remaining.Count) { throw "Expected a clean disposable Windows user, found $($remaining -join ', ')" }
+  } finally {
+    if ($AfterUninstall) {
+      $record.cleanupWaitMs = $timer.ElapsedMilliseconds
+      $record.residue = $remaining.ToArray()
+    }
   }
-  if ('install-directory' -in $remaining) {
-    # Bound the log even if the entire installation survived.
-    $remaining += @(Get-ChildItem -LiteralPath $Root -Force -Recurse -ErrorAction SilentlyContinue |
-      Select-Object -First 25 | ForEach-Object { 'install-directory/' + [IO.Path]::GetRelativePath($Root, $_.FullName) })
-  }
-  if ($AfterUninstall) { $record.residue = $remaining }
-  if ($remaining.Count) { throw "Expected a clean disposable Windows user, found $($remaining -join ', ')" }
 }
 function Assert-Installed {
   $entries = @(Get-Installs)
