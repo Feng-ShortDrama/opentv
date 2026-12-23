@@ -362,7 +362,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - `client_app` 取 HTTP 会话或 stdio 连接初始化的 `clientInfo.name`。仅允许 `claude-code | claude-desktop | claude | codex | cursor | opencode | antigravity | workbuddy | windsurf | vscode | trae | kiro | dsh | hermes`，含 `codex-mcp-client`、`claude-ai`、`Visual Studio Code` 别名。未知名称记 `other`，缺省记 `none`。无效工具名记 `unknown`。
   - `tool_name`: `opentv_*` MCP 工具名；`transport`: `'http' | 'stdio'`；`duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure'`；`error_category`: 仅失败时上报。
   - 外部 HTTP / stdio 的 `opentv_run_node` 和 `opentv_import_asset` 在公共工具层每次调用结束时记录一次，排除 Studio 轮次及协议层提前拒绝。`mcp_attempts` 为 0（未进入处理函数）或 1（已进入），不统计供应商尝试。`mcp_keyed` 仅表示是否有非空幂等键，导入固定为 false，不记录键值。
-  - `mcp_retry_action` 取 `none`（成功）、`fix_input`（参数校验失败或输入图片被拒）、`refresh_canvas`（版本冲突）、`cancelled`（取消后失败）、`retry_later`（派发前 EBUSY）或 `check_state`（其他失败）。只有 retry_later 允许调用方稍后重试。取消与断线均不能证明上游未扣费，重新操作前请核对任务与素材。外部 run_node 的执行器终态为取消时（包括停服、客户端断开），generation_finished 保留 cancelled，tool_call_finished 保留 failure，两者 error_category 统一为 cancelled，工具动作也为 cancelled。单纯提供方超时、结果未明仍为 check_state。
+  - `mcp_retry_action` 取 `none`（成功）、`fix_input`（参数校验失败或输入图片被拒）、`refresh_canvas`（版本冲突）、`cancelled`（取消后失败）、`retry_later`（派发前 EBUSY 或视频节点已被占用）或 `check_state`（其他失败）。只有 retry_later 允许调用方稍后重试。取消与断线均不能证明上游未扣费，重新操作前请核对任务与素材。外部 run_node 的执行器终态为取消时（包括停服、客户端断开），generation_finished 保留 cancelled，tool_call_finished 保留 failure，两者 error_category 统一为 cancelled，工具动作也为 cancelled。单纯提供方超时、结果未明仍为 check_state。
   - Studio 托管 CLI Agent 通过 `POST /mcp?turn=...` 调用时复用发起轮次 `surface`；进程内 Pi Agent 调用通过 `skipToolCallTracking` 跳过，不与 `turn_finished` 混计。
 
 #### Agent 与 MCP 连接结果

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import { FailedVideoOrderReplayError } from '../providers/errors.ts';
+import { settleVideoOrder } from './video-order.ts';
 import { FileCache } from '../file-cache.ts';
 import { pipeline } from 'node:stream/promises';
 import { commitImportedAsset } from './import-cancellation.ts';
@@ -390,18 +390,7 @@ async function writeNewCanvas(file: string, canvas: CanvasDocument) {
   await writeJsonAtomic(file, canvas);
 }
 
-// Recovery identity and guarded execution state stay on the server.
-export function clientProject(project: ProjectMetadata) {
-  if (!project.videoOrders) return project;
-  return {
-    ...project,
-    videoOrders: project.videoOrders.map(({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy, take, compatible }) => ({
-      id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy,
-      take: { modelId: take?.modelId, ...(compatible?.protocol === 'openai-videos' && take?.mode === 'video-to-video' && { mode: take.mode }) },
-      compatible: compatible && { providerId: compatible.providerId, protocol: compatible.protocol },
-    })),
-  };
-}
+export { clientProject } from './video-order.ts';
 
 export interface UserDataScope {
   accountId: string;
@@ -464,8 +453,12 @@ export class ProjectStore {
   async creationNames(locale?: string) {
     return (await import('./default-names.ts')).creationNames(locale, this.settingsLocale, this.hosted);
   }
+
+  readonly mediaBatches: boolean;
+
   constructor(projectsRoot?: string, options: { hosted?: boolean; settingsLocale?: () => Promise<string | undefined> } = {}, env: NodeJS.ProcessEnv = process.env) {
-    this.imageBatches = env.OPENTV_MEDIA_BATCHES === '1';
+    this.mediaBatches = env.OPENTV_MEDIA_BATCHES === '1';
+    this.imageBatches = this.mediaBatches;
     this.settingsLocale = options.settingsLocale;
     this.hosted = options.hosted ?? false;
     this.projectsRoot = path.resolve(projectsRoot ?? env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'));
@@ -771,18 +764,9 @@ export class ProjectStore {
     return this.withProjectLock(projectId, async () => {
       const project = await this.getProject(projectId);
       if (order) {
-        const orders = (project.videoOrders ??= []);
-        const index = orders.findIndex(o => o.taskId === order.taskId && o.accountHash === order.accountHash
-          && o.workspaceId === order.workspaceId);
-        const previous = orders[index];
-        if (previous && previous.id !== order.id) {
-          const Conflict = previous.compatible && previous.status === 'failed' ? FailedVideoOrderReplayError : Error;
-          throw new Conflict('Video order already recorded / 视频订单已记录');
-        }
-        if (previous?.status === 'saved' || previous?.status === 'failed' || (previous?.status === 'succeeded' && order.status === 'pending')) return project;
-        if (previous?.status === 'succeeded' || order.status !== 'succeeded') deltaUsd = 0;
-        if (previous) orders[index] = { ...order, supersededBy: order.supersededBy ?? previous.supersededBy };
-        else orders.push(order);
+        const cost = settleVideoOrder(project, order, deltaUsd, 'Video order already recorded / 视频订单已记录');
+        if (cost === undefined) return project;
+        deltaUsd = cost;
       }
       project.totalCostUsd = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(6));
       project.updatedAt = new Date().toISOString();
@@ -792,12 +776,20 @@ export class ProjectStore {
     });
   }
 
+  // Hold the project lock only while opening guards, never during a provider wait.
+  async claimVideoNodes(projectId: string, claim: (project: ProjectMetadata) => void) {
+    await this.withProjectLock(projectId, async () => claim(await this.getProject(projectId)));
+  }
+
   async deleteProject(
     projectId: string,
     opts: { deleteFiles?: boolean } = {},
   ): Promise<void> {
     await this.withProjectLock(projectId, async () => {
       const project = await this.getProject(projectId);
+      if ((!project.linkedExternal || opts.deleteFiles) && existsSync(path.join(project.rootDir, '.opentv', 'video-locks'))) {
+        (await import('../workflows/video-reservation.ts')).removeIdleVideoGuards(project.rootDir);
+      }
       await this.updateLinkedRecords(project.id);
       if (!project.linkedExternal || opts.deleteFiles) {
         // Make the project unresolvable before recursive removal reaches the

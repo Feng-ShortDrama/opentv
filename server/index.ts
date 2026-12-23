@@ -504,7 +504,7 @@ export async function createServer(
     const failure = operationFailure(err);
     if (failure) {
       const { status, ...details } = failure;
-      recordServerError(status, (details as { code?: unknown }).code);
+      if (details.code !== 'media_node_busy') recordServerError(status, details.code);
       return c.json({ error: err.message, ...details }, status);
     }
     if (err instanceof ProjectSchemaError) {
@@ -947,8 +947,8 @@ export async function createServer(
   api.delete('/projects/:id', async (c) => {
     const projectId = c.req.param('id');
     const deleteFiles = c.req.query('deleteFiles') === 'true';
-    watcher.unwatchProject(projectId);
-    await store.deleteProject(projectId, { deleteFiles });
+    const resume = watcher.unwatchProject(projectId);
+    await store.deleteProject(projectId, { deleteFiles }).catch(error => { resume?.(); throw error; });
     emitEvent({
       type: 'project:updated',
       projectId,
@@ -1757,7 +1757,7 @@ export async function createServer(
       let subtitleCues: SubtitleCue[] | undefined = body.subtitles;
       let storyboardShots: Parameters<typeof buildEditorSrt>[0] = [];
 
-      const { stitchSources } = await import('../shared/stitch-sources.ts');
+      const { compareCanvasPosition, matchStitchAssets, resolveStitchShots, stitchSources } = await import('../shared/stitch-sources.ts');
       const plan = stitchSources(canvas, body);
       if (plan.blocked) {
         const names = plan.scope === 'connected' ? plan.missingNodes.map(n => n.data.label || n.id) : [];
@@ -1837,89 +1837,15 @@ export async function createServer(
         }
       } else {
         const clipRelPaths = plan.paths;
-        const audioNodeByPath = new Map<string, { node: CanvasNode; asset: AssetRef }>();
-        for (const n of canvas.nodes) {
-          if (n.type !== 'audio') continue;
-          for (const a of [...(n.data.outputAssets ?? []), ...(n.data.inputAssets ?? [])]) {
-            if (a.kind === 'audio' && a.relativePath && !audioNodeByPath.has(a.relativePath)) {
-              audioNodeByPath.set(a.relativePath, { node: n, asset: a });
-            }
-          }
-        }
-        const videoNodeByPath = new Map<string, string>();
-        for (const n of canvas.nodes) {
-          if (n.type !== 'video' && n.type !== 'editor') continue;
-          for (const a of [...(n.data.outputAssets ?? []), ...(n.data.inputAssets ?? [])]) {
-            if (a.kind === 'video' && a.relativePath && !videoNodeByPath.has(a.relativePath)) {
-              videoNodeByPath.set(a.relativePath, n.id);
-            }
-          }
-        }
-        const videoNodeIdToClipIndex = new Map<string, number>();
-        clipRelPaths.forEach((rel, idx) => {
-          const vid = videoNodeByPath.get(rel);
-          if (vid && !videoNodeIdToClipIndex.has(vid)) {
-            videoNodeIdToClipIndex.set(vid, idx);
-          }
-        });
-        const allCanvasShots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
-        if (!body.nodeId && (body.generateSrt || body.burnSubtitles) && allCanvasShots.length) {
-          // Match bound shots in export order. Keep silent slots so later cues start on their clip.
-          const bound = new Map(allCanvasShots.filter(shot => shot.videoNodeId).map(shot => [shot.videoNodeId, shot]));
-          storyboardShots = clipRelPaths.map((rel, index) => {
-            const shot = bound.get(videoNodeByPath.get(rel));
-            const positional = allCanvasShots[index];
-            return shot ?? (positional && !positional.videoNodeId ? positional : {});
-          });
-        }
-        const audioNodeIdToClipIndex = new Map<string, number>();
-        for (let sIdx = 0; sIdx < allCanvasShots.length; sIdx++) {
-          const shot = allCanvasShots[sIdx];
-          if (!shot.audioNodeId) continue;
-          if (shot.videoNodeId && videoNodeIdToClipIndex.has(shot.videoNodeId)) {
-            audioNodeIdToClipIndex.set(shot.audioNodeId, videoNodeIdToClipIndex.get(shot.videoNodeId)!);
-          } else if (sIdx < clipRelPaths.length) {
-            audioNodeIdToClipIndex.set(shot.audioNodeId, sIdx);
-          }
-        }
+        const { shots, audioTrack, omittedAudio } = resolveStitchShots(canvas.nodes, clipRelPaths, canvas.edges);
+        if (body.generateSrt || body.burnSubtitles) storyboardShots = shots;
 
-        const inferAudioRole = (node?: CanvasNode, asset?: AssetRef): 'voiceover' | 'bgm' | 'sfx' => {
-          if (node?.data.audioTrackKind) return node.data.audioTrackKind;
-          if (asset?.role === 'bgm' || node?.data.mode === 'text-to-music') return 'bgm';
-          if (asset?.role === 'sfx' || node?.data.mode === 'text-to-sfx') return 'sfx';
-          return 'voiceover';
-        };
-
-        const hasExplicitAudios = Array.isArray(body.audioPaths);
-        const audioRelPaths: Array<{
-          path: string;
-          role: 'voiceover' | 'bgm' | 'sfx';
-          clipIndex?: number;
-        }> = hasExplicitAudios
-          ? body.audioPaths!.map((p) => {
-              const matched = audioNodeByPath.get(p);
-              const role = inferAudioRole(matched?.node, matched?.asset);
-              const clipIndex = matched ? audioNodeIdToClipIndex.get(matched.node.id) : undefined;
-              return { path: p, role, ...(clipIndex !== undefined ? { clipIndex } : {}) };
-            })
-          : [...canvas.nodes]
-              .filter((n) => n.type === 'audio' && n.data.outputAssets?.length)
-              .sort((a, b) =>
-                Math.abs(a.position.y - b.position.y) > 20
-                  ? a.position.y - b.position.y
-                  : a.position.x - b.position.x,
-              )
-              .flatMap((n) =>
-                n.data.outputAssets!.map((a) => {
-                  const role = inferAudioRole(n, a);
-                  const clipIndex = audioNodeIdToClipIndex.get(n.id);
-                  return {
-                    path: a.relativePath,
-                    role,
-                    ...(clipIndex !== undefined ? { clipIndex } : {}),
-                  };
-                }),
-              );
+        const audioSources = Array.isArray(body.audioPaths)
+          ? matchStitchAssets(canvas.nodes, body.audioPaths, 'audio', omittedAudio)
+          : canvas.nodes
+              .filter(node => node.type === 'audio')
+              .sort(compareCanvasPosition)
+              .flatMap(node => (node.data.outputAssets ?? []).map(asset => ({ path: asset.relativePath, node, asset })));
 
         // The legacy path-list API has no source ID. Only standalone callers
         // can supply absolute paths outside the current project's assets.
@@ -1930,27 +1856,28 @@ export async function createServer(
           absClips.push({ path: abs });
         }
 
-        const rawAudios: Array<{
-          path: string;
-          role?: 'voiceover' | 'bgm' | 'sfx';
-          clipIndex?: number;
-          volume?: number;
-        }> = [];
-        for (const entry of audioRelPaths) {
+        const rawAudios: StitchAudioInput[] = [];
+        for (const entry of audioSources) {
+          const { role, clipIndex, omitted } = audioTrack(entry.node, entry.asset);
+          if (omitted && !Array.isArray(body.audioPaths)) continue;
           const abs = !options.canAccessProject && path.isAbsolute(entry.path)
             ? entry.path
             : await resolveStitchAsset(() => store.resolveAssetAbsolutePath(projectId, entry.path));
           rawAudios.push({
-            path: abs,
-            role: entry.role,
-            ...(entry.clipIndex !== undefined ? { clipIndex: entry.clipIndex } : {}),
-            volume: entry.role === 'bgm' ? 0.25 : 1.0,
+            path: abs, role,
+            ...(clipIndex !== undefined ? { clipIndex } : {}),
+            volume: role === 'bgm' ? 0.25 : 1.0,
           });
         }
         signal?.throwIfAborted();
+        // Sequential alignment advances a shared voice cursor. Sort only indexed voice slots,
+        // leaving explicit standalone files, music and sound effects in their original places.
+        const indexedVoice = (track: StitchAudioInput) => track.role === 'voiceover' && track.clipIndex !== undefined;
+        const voices = rawAudios.filter(indexedVoice).sort((a, b) => a.clipIndex! - b.clipIndex!);
+        let nextVoice = 0;
         absAudios = await ffmpegMedia.alignSequentialAudioTracks(
           absClips,
-          rawAudios,
+          rawAudios.map(track => indexedVoice(track) ? voices[nextVoice++] : track),
           signal,
         );
       }
