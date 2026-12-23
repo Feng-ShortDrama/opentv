@@ -1077,10 +1077,10 @@ export class ProjectStore {
     for (const node of before) {
       if (node.type === 'editor') continue;
       for (const take of node.data.takeHistory ?? []) {
-        const key = takeKey(take);
-        if (retained.has(key)) continue;
-        retained.add(key);
-        removed.push(takeUsage(node, take));
+        const usage = takeUsage(node, take);
+        if (!usage || retained.has(takeKey(take))) continue;
+        retained.add(takeKey(take));
+        removed.push(usage);
       }
     }
     if (!removed.length) return;

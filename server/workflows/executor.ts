@@ -2360,6 +2360,7 @@ export class WorkflowExecutor {
         job = this.upsertJob({ ...job, totalCostUsd: total });
       };
       const modeLower = (effectiveNode.data.mode || '').toLowerCase();
+      const manualScript = effectiveNode.type === 'script' && modeLower === 'manual' && Boolean(effectiveNode.data.scriptShots?.length);
       const executionIdempotencyKey = supersededOrder && isVideoEditOrder(supersededOrder)
         ? `replace-edit:${project.id}:${supersededOrder.id}` : options.idempotencyKey?.trim() || `${jobId}:${effectiveNode.id}`;
       // Effective generation params resolved for the provider call, persisted on the take.
@@ -2393,10 +2394,7 @@ export class WorkflowExecutor {
           updatePatch.outputText = combinedPrompt;
         }
       } else if (effectiveNode.type === 'script') {
-        if (
-          effectiveNode.data.scriptShots?.length &&
-          modeLower === 'manual'
-        ) {
+        if (manualScript) {
           updatePatch.outputText =
             effectiveNode.data.outputText || combinedPrompt;
         } else {
@@ -3117,6 +3115,7 @@ export class WorkflowExecutor {
         createdAt: new Date().toISOString(),
         modelId: usedModel,
         providerId: usedProviderId,
+        ...(manualScript ? { mode: 'manual' } : {}),
         ...(effectiveNode.type === 'audio' && updatePatch.outputAssets?.[0]?.role === 'voiceover'
           ? { voiceId: updatePatch.voiceId || effectiveNode.data.speakerVoice || effectiveNode.data.voiceId }
           : {}),
