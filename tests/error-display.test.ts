@@ -495,3 +495,24 @@ it('does not treat a quoted ImagineArt error in another provider response as its
   assert.equal(classifyNodeError(raw), 'insufficient_balance');
   for (const locale of ['zh-CN', 'en-US'] as const) assert.match(formatUserError(raw, locale), /WaveSpeed/);
 });
+
+it('stops at another provider rejection even without an HTTP status', () => {
+  for (const prefix of ['OpenAI: payment required', 'Gemini request rejected', 'OtherProvider: access denied', 'Acme: bad input']) {
+    const raw = workflowFailure(`S01 视频 · ImagineArt 场景 · ${prefix} · ImagineArt submit error (402)`);
+    for (const [locale, zh] of [['zh-CN', true], ['en-US', false]] as const) {
+      assert.doesNotMatch(formatUserError(raw, locale), /充值|Top up/);
+      assert.doesNotMatch(formatAgentToolSummary({ tool: 'run_workflow', summary: raw }, zh) ?? '', /充值|Top up/);
+    }
+  }
+});
+
+it('does not mistake a provider name in a node label for a previous rejection', () => {
+  const official = workflowFailure('S01 视频 · ImagineArt submit error (402) · OpenDesign video submit HTTP 402');
+  assert.equal(classifyNodeError(official), 'insufficient_balance');
+  assert.match(formatUserError(official, 'en-US'), /OpenDesign/);
+  assert.match(formatUserError(official, 'zh-CN'), /OpenDesign/);
+  const raw = workflowFailure('S01 视频 · OpenDesign · ImagineArt 场景 · ImagineArt poll HTTP 402 for generation abc');
+  assert.equal(classifyNodeError(raw), undefined);
+  assert.match(formatUserError(raw, 'en-US'), /original order/);
+  assert.match(formatUserError(raw, 'zh-CN'), /原订单/);
+});

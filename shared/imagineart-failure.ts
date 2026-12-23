@@ -7,24 +7,28 @@ export function byokBalanceMessage(provider: string, zh: boolean) {
 const workflow = /^\d+ 个节点失败，跳过 \d+ 个依赖节点。请重试 .*? · /s;
 const insufficient = /\binsufficient[_\s]*(?:balance|credits?|quota)\b/i;
 
-// Labels may contain several separators. Stop at the first error, before any
-// provider quoted in its detail. A provider name alone can be part of a title.
-function workflowReason(message: string) {
-  const prefix = workflow.exec(message);
-  if (!prefix) return message;
-  let offset = prefix[0].length;
-  for (const part of message.slice(offset).split(' · ')) {
-    if (/^ImagineArt (?:submit error \(\d{3}\)|catalog (?:HTTP|could not)|submission (?:result|outcome)|poll (?:HTTP|failed)|output download failed|generation (?:failed|cancelled|canceled|error|expired)|(?:image|video) generation )/.test(part)) {
-      return message.slice(offset);
-    }
-    if (/^(?:OpenDesign|WaveSpeed|AtlasCloud|fal\.ai)\b|\b(?:HTTP\s*\d{3}|error\b|failed\b|failure\b|insufficient[_\s]|timeout\b)|失败[:：]|错误[:：]/i.test(part)) break;
-    offset += part.length + ' · '.length;
-  }
-  return '';
-}
+// A node label can contain several separators and provider names. Read fields
+// in order so quoted errors cannot override an earlier provider failure.
+const providerDetail = /^(?:OpenDesign|WaveSpeed|AtlasCloud|fal\.ai|OpenAI|Gemini|Anthropic|Compatible)\b[:：\s]/i;
+const errorDetail = /^[\w.-]+[:：]|\b(?:HTTP\s*\d{3}|error|failed|failure|rejected|denied|timeout|payment required)\b|insufficient[_\s]|失败[:：]|错误[:：]/i;
 
 export function imagineArtFailure(message: string) {
-  const raw = workflowReason(message.trim());
+  const raw = message.trim();
+  const prefix = workflow.exec(raw);
+  if (!prefix) return directFailure(raw);
+  const fields = raw.slice(prefix[0].length).split(' · ');
+  for (const [index, field] of fields.entries()) {
+    const failure = directFailure(field);
+    if (failure) {
+      // A status-only rejection cannot have a following detail without a colon.
+      if (failure === 'balance' && !field.includes(':') && index + 1 < fields.length) continue;
+      return failure;
+    }
+    if (providerDetail.test(field) || errorDetail.test(field)) return;
+  }
+}
+
+function directFailure(raw: string) {
   if (!raw.startsWith('ImagineArt ')) return;
   if (/^ImagineArt catalog HTTP 402\b/.test(raw) ||
       /^ImagineArt catalog could not be loaded, .*; nothing was submitted\. \(ImagineArt catalog HTTP 402\b/.test(raw)) {
