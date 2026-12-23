@@ -7,7 +7,7 @@ import { toAssetRef } from '../server/projects/asset-paths.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { VideoPendingError } from '../server/providers/errors.ts';
 import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
-import { unchangedRejectedImage } from '../shared/rejected-image.ts';
+import { imageInputSnapshot, unchangedRejectedImage } from '../shared/rejected-image.ts';
 import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
 
 async function pendingShot(t: TestContext, crossProject = false, template?: 'webp' | 'png', pair = false) {
@@ -307,3 +307,17 @@ for (const stop of ['cancel', 'sibling failure']) for (const route of ['recover'
     assert.equal(shot.requests(), 1);
   });
 }
+
+test('a key-only receipt cannot resolve a remote template from another project', async t => {
+  const shot = await pendingShot(t, true);
+  const asset = { ...shot.first, relativePath: 'remote/still.png', url: 'https://libtv-res.liblib.art/still.png' };
+  await shot.store.addNode(...shot.ids, { id: 'source', type: 'image', data: { status: 'completed', outputAssets: [asset] } });
+  await shot.store.updateNode(...shot.ids, 'shot', { data: { inputAssets: [] } });
+  await shot.store.updateCanvas(...shot.ids, { edges: [{ id: 'e', source: 'source', target: 'shot' }] });
+  const imageInputs = imageInputSnapshot(await shot.store.getCanvas(...shot.ids), await shot.read());
+  assert.ok(imageInputs);
+  await shot.store.addProjectCost(shot.ids[0], 0, { ...shot.order, imageInputs });
+  shot.reject();
+  await shot.recover();
+  assert.equal((await shot.read()).data.rejectedImage, undefined);
+});

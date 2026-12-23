@@ -32,7 +32,6 @@ export async function matchesOrderImages(store: ProjectStore, project: ProjectMe
   node: CanvasNode, order: VideoOrder, canAccessProject?: ProjectAccess) {
   const snapshot = order.imageInputs;
   if (!snapshot || imageInputKey(canvas, node, project.entities) !== snapshot.key) return false;
-  if (!snapshot.digest) return true;
   // Resolve each URL before collecting references, which deduplicates by path.
   const sources = new Set(canvas.edges.filter(edge => edge.target === node.id).map(edge => edge.source));
   canvas = { ...canvas, nodes: canvas.nodes.map(source => {
@@ -48,6 +47,7 @@ export async function matchesOrderImages(store: ProjectStore, project: ProjectMe
     const source = ref.sourceProjectId || project.id;
     const path = ref.relativePath;
     if (path.startsWith('remote/')) return false;
+    if (!snapshot.digest) continue;
     try {
       images.add(await fileDigest(store, source, path, canAccessProject));
     } catch (error) {
@@ -56,7 +56,7 @@ export async function matchesOrderImages(store: ProjectStore, project: ProjectMe
       throw error;
     }
   }
-  return digest([...images].sort()) === snapshot.digest;
+  return !snapshot.digest || digest([...images].sort()) === snapshot.digest;
 }
 
 // Exclude execution state and the available versions. Editing the request, its incoming
