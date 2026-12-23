@@ -2,7 +2,7 @@ import type { WriterFailure } from './cache-process.ts';
 import { createHash } from 'node:crypto';
 import { cachedDataVersionTag } from 'node:v8';
 import { existsSync, readFileSync } from 'node:fs';
-import { readdir, rm } from 'node:fs/promises';
+import { access, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 export function cacheDirectory(profile: string, version: string, appImage = process.env.APPIMAGE, execPath = process.execPath) {
@@ -11,19 +11,23 @@ export function cacheDirectory(profile: string, version: string, appImage = proc
   return path.join(profile, 'compile-cache', version);
 }
 
+function removeCache(directory: string) {
+  return rm(directory, { recursive: true, force: true, maxRetries: 2 })
+    .catch(() => { /* fail-open: a locked cache must not prevent other cleanup. */ });
+}
+
 export async function pruneOldCaches(directory: string, active?: string) {
   if (active) {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name === path.basename(active) ||
           !/^[a-f0-9]{20}(?:\.building-[a-zA-Z0-9]{6})?$/.test(entry.name)) continue;
-      await rm(path.join(directory, entry.name), { recursive: true, force: true, maxRetries: 2 })
-        .catch(() => { /* fail-open: a locked generation must not prevent other cleanup. */ });
+      await removeCache(path.join(directory, entry.name));
     }
   }
   const root = path.dirname(directory);
   for (const entry of await readdir(root, { withFileTypes: true })) {
     if (entry.isDirectory() && entry.name !== path.basename(directory) && /^\d+\.\d+\.\d+[\w.+-]*$/.test(entry.name)) {
-      await rm(path.join(root, entry.name), { recursive: true, force: true });
+      await removeCache(path.join(root, entry.name));
     }
   }
 }
@@ -58,7 +62,8 @@ export function cacheController(profile: string, version: string, dist: string, 
     sidecar: plan?.ready && !env.OPENTV_NODE_BINARY?.trim() ? plan.target : undefined,
     warm() {
       if (!plan || plan.ready || stopped || stop || env.NODE_DISABLE_COMPILE_CACHE === '1') return;
-      void import('./cache-process.ts').then(({ startWriter }) => {
+      // Development runs the TypeScript sidecar directly and has no bundled graph.
+      return access(path.join(root, 'server', 'index.mjs')).then(() => import('./cache-process.ts')).then(({ startWriter }) => {
         if (stopped || stop) return;
         const started = performance.now();
         stop = startWriter(dist, root, plan.target, env, () => {

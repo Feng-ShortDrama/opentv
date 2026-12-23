@@ -65,7 +65,7 @@ export function startupLog(logger: Pick<DesktopLogger, 'log'>) {
         }
       };
       // The local observer never delays or enables usage reporting after opt-out.
-      if (tracker?.isActive()) health?.loaded(() => observe(true));
+      if (health && tracker?.isActive()) health.loaded(() => observe(true));
       else {
         health?.loaded();
         void observe(false);

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { ChildProcess, execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import fs, { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { cacheController, cachePlan } from '../src/compile-cache.ts';
+import { cacheController, cachePlan, pruneOldCaches } from '../src/compile-cache.ts';
 
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), 'compile cache-'));
@@ -69,6 +70,42 @@ test('portable launchers never read or populate path-dependent caches', async t 
     const env = { [name]: 'portable' };
     assert.equal(cachePlan(root, version, dist, env), undefined);
     assert.equal(cacheController(root, version, dist, root, env, assert.fail, assert.fail).sidecar, undefined);
+  }
+});
+
+test('development launches without a bundled server never spawn the cache writer', async t => {
+  const { root, dist, version } = await setup(t);
+  await rm(join(root, 'server/index.mjs'));
+  await writeFile(join(root, 'server/index.ts'), '');
+  const spawn = t.mock.method(ChildProcess.prototype, 'spawn', () => assert.fail('unexpected writer'));
+  const cache = cacheController(root, version, dist, root, {}, assert.fail, assert.fail);
+  await cache.warm();
+  await import('../src/cache-process.ts');
+  await cache.stop();
+  assert.equal(spawn.mock.callCount(), 0);
+});
+
+test('a locked old version is retried and does not stop cleanup of other versions', async t => {
+  const { plan, root } = await setup(t);
+  const { directory } = plan();
+  const old = ['1.0.0', '1.1.0'].map(name => join(root, 'compile-cache', name));
+  for (const dir of [directory, ...old]) await mkdir(dir, { recursive: true });
+  const original = fs.rm;
+  let locked;
+  const remove = t.mock.method(fs, 'rm', async (dir, options) => {
+    locked ??= dir;
+    if (dir === locked) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+    await original(dir, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    await pruneOldCaches(directory);
+    assert.ok(remove.mock.calls.every(call => call.arguments[1].maxRetries > 0));
+    assert.deepEqual(old.filter(existsSync), [locked]);
+    assert.ok(existsSync(directory));
+  } finally {
+    remove.mock.restore();
+    syncBuiltinESMExports();
   }
 });
 

@@ -54,6 +54,8 @@ export function testSlowCache() {
     const response = await page.request.get(origin + standaloneApiPrefix + '/health?media=0', { timeout: 2000 });
     expect((await response.json()).ok).toBe(true);
     const writer = Number(await readFile(marker, 'utf8'));
+    expect(Number.isSafeInteger(writer)).toBe(true);
+    expect(writer).toBeGreaterThan(1);
     expect(alive(writer)).toBe(true);
     const start = performance.now();
     await stop();

@@ -80,6 +80,20 @@ test('without usage consent first-frame timing stays local and does not hold lau
   assert.match(records.join(''), /"stage":"navigation"/);
 });
 
+test('first-frame observation and cache warming still run without session health', async () => {
+  const records: string[] = [];
+  const boot = startupLog({ log: (_, __, event, fields) => records.push(event + JSON.stringify(fields)) });
+  const tracker = { isActive: () => true, capture: assert.fail };
+  let warmed = 0;
+  boot.loaded({ webContents: { executeJavaScript: async () => true } }, Promise.resolve(),
+    undefined, tracker, tracker, false, () => true, () => { warmed++; });
+  await import('../desktop/src/firstFrame.ts');
+  await new Promise(resolve => setImmediate(resolve));
+  boot.close();
+  assert.equal(warmed, 1);
+  assert.match(records.join(''), /"stage":"first_frame"/);
+});
+
 test('only desktop IPC emits coarse local request phases, and observation ends on close', () => {
   const sent: StartupSpan[] = [];
   const parent = { env: { OPENTV_DESKTOP_APP: '1' }, connected: true, send: (value: StartupSpan) => sent.push(value) };
