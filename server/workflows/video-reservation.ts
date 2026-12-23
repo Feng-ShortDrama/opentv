@@ -3,10 +3,6 @@ import { MediaNodeBusyError } from '../providers/errors.ts';
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { applyNodeOverrides } from '../../shared/node-validation.ts';
-import type { RunChoice } from '../../shared/run-review.ts';
-import type { ExecutionOptions } from './execution-guard.ts';
-import { deliveryOrder } from './video-orders.ts';
 import type { CanvasDocument, CanvasNode, ProjectMetadata } from '../../shared/types.ts';
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -15,19 +11,6 @@ function location(root: string, canvasId: string, nodeId: string) {
 }
 
 export { MediaNodeBusyError };
-
-function needsReservation(node: CanvasNode, required?: string, replacement?: string) {
-  if (node.type !== 'video') return false;
-  const provider = (required ?? node.data.providerId)?.trim();
-  return !provider || provider === 'opendesign' || provider === 'opendesign-account' ||
-    (!required && provider === 'atlascloud') || node.data.model?.trim().startsWith('opendesign:') || Boolean(replacement);
-}
-
-export function reserveVideoNode(project: ProjectMetadata, canvasId: string, node: CanvasNode, required?: string, replacement?: string) {
-  if (needsReservation(node, required, replacement) || deliveryOrder(project, canvasId, node.id, true)) {
-    return reserveMediaNode(project.rootDir, canvasId, node.id);
-  }
-}
 
 // A separate SQLite reservation holds the node through provider waits and local saves.
 // It cannot time out under a suspended desktop, and the OS releases it on process exit.
@@ -81,14 +64,10 @@ export function checkMediaSnapshot(previous: CanvasNode, current?: CanvasNode) {
 export class WorkflowReservations {
   private readonly held = new Map<string, { node: CanvasNode; release: () => void }>();
 
-  claim(project: ProjectMetadata, canvasId: string, nodes: CanvasNode[], options: ExecutionOptions & { reviewedOverrides?: ReadonlyMap<string, RunChoice> }) {
-    for (const original of nodes) {
-      const override = options.reviewedOverrides?.get(original.id);
-      const node = applyNodeOverrides(original, { ...override });
+  claim(project: ProjectMetadata, canvasId: string, nodes: CanvasNode[]) {
+    for (const node of nodes) {
       if (node.type !== 'video') continue;
-      const required = options.requiredProviderIds?.video ?? options.requiredProviderId;
-      const release = reserveVideoNode(project, canvasId, node, required);
-      if (release) this.held.set(node.id, { node, release });
+      this.held.set(node.id, { node, release: reserveMediaNode(project.rootDir, canvasId, node.id) });
     }
   }
 

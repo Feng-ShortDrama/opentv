@@ -318,9 +318,17 @@ test('chained video replacements retire every ancestor and close the original gu
   assert.deepEqual(project.videoOrders?.map(o => o.supersededBy), [job.id, job.id, undefined]);
   assert.equal(await receipt.pendingJob(), undefined);
   await assert.rejects(receipt.check(), /already completed/);
+  const save = store.saveAssetBuffer.bind(store);
+  t.mock.method(store, 'saveAssetBuffer', async (...input: Parameters<typeof save>) => {
+    const file = await save(...input);
+    const history = node.data.takeHistory!;
+    await store.updateNode(...args, { data: { takeHistory: [...history, { ...history[0], id: 'concurrent' }] } });
+    return file;
+  }, { times: 1 });
   await executor.recoverVideoOrder(projectId, original.id);
   const data = (await store.getCanvas(projectId, canvasId)).nodes[0].data;
   assert.equal(data.outputAssets?.[0].relativePath, node.data.outputAssets?.[0].relativePath);
+  assert.deepEqual(data.takeHistory?.slice(-2).map(take => take.id), ['concurrent', original.take.id]);
   assert.equal(data.durationSec, 10);
   assert.equal(data.takeHistory?.[data.activeTakeIndex!].id, project.videoOrders![2].take.id);
   assert.equal(state.requests.length, 3);
@@ -339,26 +347,38 @@ test('explicit replacement follows a cyclic video chain once', async t => {
   assert.deepEqual((await orders()).map(o => o.supersededBy), Array(3).fill('other-channel'));
 });
 
-for (const route of ['draft', 'required']) {
+for (const route of ['draft', 'required', 'before-order']) {
   test('two stores protect an in-flight video when the ' + route + ' provider changes', async t => {
     const { state, args, store, studio, read, orders, run } = await fixture(t);
     const [projectId, canvasId] = args;
     const second = new ProjectStore(path.dirname((await read()).rootDir), {}, { OPENTV_MEDIA_BATCHES: '1' });
-    const other = new WorkflowExecutor(second, createWorkflowProviderAdapter(studio.providers));
+    const adapter = createWorkflowProviderAdapter(studio.providers);
+    const other = new WorkflowExecutor(second, route === 'before-order' ? {
+      ...adapter, validateMediaBindings: undefined, resolveNodeModelBinding: undefined,
+      generateVideo: async () => assert.fail('Unexpected custom-provider dispatch'),
+    } : adapter);
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    state.faultHandler = async () => { entered.resolve(); await release.promise; return undefined; };
+    const gate = async () => { entered.resolve(); await release.promise; return undefined; };
+    if (route === 'before-order') {
+      const record = store.addProjectCost.bind(store);
+      t.mock.method(store, 'addProjectCost', async (...input: Parameters<typeof record>) => {
+        await gate();
+        return record(...input);
+      }, { times: 1 });
+    } else state.faultHandler = gate;
     const owner = run();
     try {
       await Promise.race([entered.promise, owner.then(() => assert.fail('Missing POST'))]);
-      await second.updateNode(...args, { data: { model: 'other-model', providerId: route === 'draft' ? 'fal' : 'opendesign-account' } });
+      await second.updateNode(...args, { data: { model: 'other-model', providerId: route === 'required' ? 'opendesign-account' : 'fal' } });
       const before = (await second.getCanvas(projectId, canvasId)).nodes[0].data;
-      assert.equal(before.lastJobId, (await orders())[0].jobId);
+      if (route === 'before-order') assert.deepEqual(await orders(), []);
+      else assert.equal(before.lastJobId, (await orders())[0].jobId);
       const conflict = await other.runWorkflow(projectId, canvasId, {
         all: true, requiredProviderId: route === 'required' ? 'fal' : undefined,
       }).catch(error => error);
       assert.deepEqual((await second.getCanvas(projectId, canvasId)).nodes[0].data, before);
-      assert.ok(conflict instanceof MediaNodeBusyError);
+      assert.ok(conflict instanceof MediaNodeBusyError, String(conflict));
     } finally {
       release.resolve();
       await owner;
