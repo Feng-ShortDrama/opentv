@@ -57,15 +57,39 @@ function Assert-Protocols($Executable, $Hive, $Preserved = @{}) {
   }
 }
 if ($Action -eq 'VerifyProtocol') { Assert-Protocols $exe $Scope; return }
-function Assert-Clean {
-  foreach ($scheme in $schemes) {
-    if ((Test-Path "HKCU:\Software\Classes\$scheme") -or (Test-Path "HKLM:\Software\Classes\$scheme")) {
-      throw "Expected a clean disposable Windows user, found $scheme"
+function Get-Residue {
+  foreach ($hive in 'HKCU', 'HKLM') {
+    foreach ($scheme in $schemes) {
+      if (Test-Path "${hive}:\Software\Classes\$scheme") { "$hive/protocol/$scheme" }
     }
+    if (Test-Path "${hive}:\$key") { "$hive/$key" }
   }
-  if ((Get-Installs) -or (Test-Path "HKCU:\$key") -or (Test-Path "HKLM:\$key") -or
-      (Get-Links DesktopDirectory) -or (Get-Links Programs) -or (Test-Path $Root) -or
-      (Get-Process OpenTV -ErrorAction SilentlyContinue)) { throw 'Expected a clean disposable Windows user' }
+  foreach ($entry in Get-Installs) { "$($entry.PSDrive.Name)/uninstall-entry" }
+  foreach ($folder in 'DesktopDirectory', 'Programs') {
+    foreach ($link in Get-Links $folder) { "$folder/$($link.Name)" }
+  }
+  if (Test-Path -LiteralPath $Root) { 'install-directory' }
+  foreach ($app in Get-Process OpenTV -ErrorAction SilentlyContinue) { "OpenTV PID $($app.Id)" }
+}
+function Assert-Clean([switch]$AfterUninstall) {
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  $remaining = @(Get-Residue)
+  if ($AfterUninstall) {
+    $record.initialResidue = $remaining
+    while ($remaining.Count -and $timer.ElapsedMilliseconds -lt 15000) {
+      $delay = [Math]::Min(100L, 15000 - $timer.ElapsedMilliseconds)
+      if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
+      $remaining = @(Get-Residue)
+    }
+    $record.cleanupWaitMs = $timer.ElapsedMilliseconds
+  }
+  if ('install-directory' -in $remaining) {
+    # Bound the log even if the entire installation survived.
+    $remaining += @(Get-ChildItem -LiteralPath $Root -Force -Recurse -ErrorAction SilentlyContinue |
+      Select-Object -First 25 | ForEach-Object { 'install-directory/' + [IO.Path]::GetRelativePath($Root, $_.FullName) })
+  }
+  if ($AfterUninstall) { $record.residue = $remaining }
+  if ($remaining.Count) { throw "Expected a clean disposable Windows user, found $($remaining -join ', ')" }
 }
 function Assert-Installed {
   $entries = @(Get-Installs)
@@ -197,7 +221,7 @@ try {
     $record.launcher = Test-Path (Join-Path $env:USERPROFILE '.opentv\run-mcp.mjs')
     $codex = Join-Path $env:USERPROFILE '.codex\config.toml'
     $record.codexReference = (Test-Path $codex) -and [bool](Select-String -LiteralPath $codex -Pattern 'mcp_servers\.opentv' -Quiet -ErrorAction SilentlyContinue)
-    Assert-Clean
+    Assert-Clean -AfterUninstall
   } else { Assert-Installed }
 } finally {
   $record.stages = @(Get-ChildItem -LiteralPath $dir -Filter '*.opentv-stage' -ErrorAction SilentlyContinue |

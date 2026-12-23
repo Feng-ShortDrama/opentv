@@ -11,8 +11,10 @@ function Test-Path([Alias('LiteralPath')]$Path) {
   Microsoft.PowerShell.Management\Test-Path -LiteralPath $Path
 }
 function Get-ItemProperty { throw 'Queried a missing registry key' }
-function Get-Process {}
-function Get-ChildItem($LiteralPath, $Filter, [switch]$Recurse, $ErrorAction) {
+function Get-Process {
+  if ($simulateProcess) { [pscustomobject]@{ Id = 4321 } }
+}
+function Get-ChildItem($LiteralPath, $Filter, [switch]$Recurse, [switch]$Force, $ErrorAction) {
   if ($Filter -eq '*.lnk') { return }
   Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $LiteralPath -Filter $Filter
 }
@@ -23,6 +25,10 @@ function Start-Process($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThr
   }
   if ($code -eq 0) {
     Remove-Item -LiteralPath $target -Recurse
+    if ($residue) {
+      New-Item -ItemType Directory -Path $target | Out-Null
+      Set-Content -LiteralPath (Join-Path $target 'held.dll') 'stub'
+    }
     if ($marker) { Set-Content -NoNewline -LiteralPath (Join-Path $env:TEMP 'done.opentv-stage') -Value 'uninstalled' }
   }
   [pscustomobject]@{ ExitCode = $code }
@@ -46,6 +52,32 @@ Invoke-TestUninstall 0 $true
 $rows = @(Get-Content (Join-Path $Work 'nsis.jsonl') | ConvertFrom-Json)
 if ($rows.Count -ne 3 -or $rows[0].exit -ne 7 -or 'uninstalled' -notin $rows[-1].stages -or
     (Test-Path $target) -or (Test-Path $env:TEMP)) { throw 'Unexpected log or leftover install files' }
+
+& {
+  $residue = 'transient'
+  function Start-Sleep($Milliseconds) {
+    if ($residue -eq 'transient') { Remove-Item -LiteralPath $target -Recurse }
+    Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+  }
+  New-Item -ItemType Directory -Path $target | Out-Null
+  Assert-Failure { & $driver Preflight -Root $target } 'clean disposable Windows user'
+  Invoke-TestUninstall 0 $true
+  $row = Get-Content (Join-Path $Work 'nsis.jsonl') -Tail 1 | ConvertFrom-Json
+  if ($row.cleanupWaitMs -lt 90 -or $row.residue.Count -or 'install-directory' -notin $row.initialResidue) {
+    throw 'Expected a recorded wait for transient residue'
+  }
+  $residue = 'persistent'
+  $simulateProcess = $true
+  $protocolKeys = @('HKLM:\Software\Classes\opentv-update', 'HKLM:\Software\Classes\opentv-update-candidate')
+  Assert-Failure { Invoke-TestUninstall 0 $true } 'HKLM.*opentv-update.*install-directory.*OpenTV.*4321.*held.dll'
+  $raw = Get-Content (Join-Path $Work 'nsis.jsonl') -Tail 1
+  $row = $raw | ConvertFrom-Json
+  if ($row.cleanupWaitMs -lt 15000 -or $row.residue -notcontains 'install-directory' -or
+      $row.residue -notcontains 'install-directory/held.dll' -or $raw.Contains($Work) -or $raw.Contains('安装')) {
+    throw 'Expected timed out cleanup with relative residue details'
+  }
+  Remove-Item -LiteralPath $target -Recurse
+}
 
 function Get-CimInstance { [pscustomobject]@{ ExecutablePath = $running } }
 $running = $staged
