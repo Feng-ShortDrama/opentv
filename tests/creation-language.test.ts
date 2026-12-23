@@ -31,7 +31,7 @@ for (const [locale, canvas, director] of [
     assert.equal(next.name, canvas + ' 3');
     assert.equal((await store.getProject(project.id)).canvases[0].name, '画布 2');
     assert.equal((await store.createCanvas(project.id)).name, '캔버스 4');
-    assert.equal((await new ProjectStore(root).creationNames()).canvasName(), 'Canvas 1');
+    assert.equal((await new ProjectStore(root, { hosted: true }).creationNames()).canvasName(), 'Canvas 1');
   });
 }
 

@@ -72,7 +72,7 @@ for (const mode of ['system', 'unset', 'host']) {
   });
 }
 
-test('invalid titles stay eligible for automatic naming and system preserves the legacy fallback', async t => {
+test('invalid titles stay eligible for automatic naming', async t => {
   const { server, post } = await fixture(t, 'system');
   const { project } = await server.store.createProject({ name: 'Test' });
   for (const title of ['   ', 42, true, {}]) {
@@ -80,8 +80,6 @@ test('invalid titles stay eligible for automatic naming and system preserves the
     assert.equal(session.title, '新しいセッション');
     assert.ok(!session.titleCustomized);
   }
-  assert.equal((await server.agentRuntime.createSession(project.id)).title, '新导演对话');
-  assert.equal((await server.store.creationNames()).views, '角色三视图');
 });
 
 test('explicit session locale wins over a mounted renderer locale', async t => {

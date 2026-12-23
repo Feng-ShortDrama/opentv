@@ -2437,7 +2437,7 @@ ${choiceHint}
           imageInputCount: 0,
         });
         const nodeData: Partial<CanvasNode['data']> = {
-          label: String(args.title || `${type.toUpperCase()} ${copy.node}`),
+          ...(typeof args.title === 'string' && args.title.trim() ? { label: args.title } : {}),
           prompt: typeof args.prompt === 'string' ? args.prompt : '',
           dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
           ...(type === 'audio' ? voiceFields(args) : {}),
@@ -2482,8 +2482,7 @@ ${choiceHint}
           nodeData.model = DEFAULT_MODEL_BY_MODALITY[modality];
         }
         const { node, canvas: updated } = await this.projectStore.addNode(projectId, defaultCanvasId, {
-          locale, type,
-          position: {
+          locale, type, position: {
             x: typeof args.x === 'number' ? args.x : 140 + (index % 3) * 340,
             y: typeof args.y === 'number' ? args.y : 120 + Math.floor(index / 3) * 300,
           },
@@ -2604,7 +2603,7 @@ ${choiceHint}
       case 'create_story_entity': {
         const entity: StoryEntity = {
           id: `ent-${randomUUID().slice(0, 6)}`,
-          name: String(args.name || copy.untitled),
+          name: String(args.name || (await this.resolveLanguage((await this.projectStore.creationNames(locale)).locale)).copy.untitled),
           kind: (args.kind === 'scene' || args.kind === 'prop' ? args.kind : 'character') as StoryEntity['kind'],
           description: String(args.description || ''),
           visualPrompt: String(args.visualPrompt || args.description || ''),
@@ -2996,9 +2995,9 @@ ${choiceHint}
             });
           }),
         );
+        const names = await this.projectStore.creationNames(locale);
         const { canvas: updatedCanvas, meta } = await this.projectStore.mutateCanvas(
-          projectId,
-          defaultCanvasId,
+          projectId, defaultCanvasId,
           (canvas) => {
             const baseNodes: CanvasNode[] = args.replaceExisting === true ? [] : [...canvas.nodes];
             const baseEdges: CanvasEdge[] = args.replaceExisting === true ? [] : [...canvas.edges];
@@ -3023,7 +3022,7 @@ ${choiceHint}
               }
               const idx = baseNodes.length;
               const nodeData: CanvasNode['data'] = {
-                label: item.label || item.type,
+                label: item.label || names.nodes[nodeType],
                 nodeType,
                 status: 'idle',
                 ...(item.prompt ? { prompt: item.prompt } : {}),
@@ -3443,8 +3442,8 @@ ${choiceHint}
 
   private async resolveLanguage(locale?: UiLocale) {
     const { concreteLocale, turnLanguage } = await import('./turn-language.ts');
-    const creationLocale = concreteLocale(locale) ?? (await this.providers.getUserSettings?.())?.locale ?? locale;
-    return { ...turnLanguage(concreteLocale(creationLocale) ?? 'en-US'), creationLocale };
+    const creationLocale = concreteLocale(locale);
+    return { ...turnLanguage(creationLocale ?? concreteLocale((await this.providers.getUserSettings?.())?.locale) ?? 'en-US'), creationLocale };
   }
 
   private async runNativeTurn(
@@ -4832,6 +4831,7 @@ ${choiceHint}
     const sessionId = session.id;
     const projectId = session.projectId;
     context.guard.trackingContext = turnTrackingContext;
+    context.guard.locale = context.language.creationLocale;
     context.guard.chatId = sessionId;
     context.guard.turnId = messageId;
     const blocked = () => native ? context.guard.blockReason : undefined;

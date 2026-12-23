@@ -462,7 +462,7 @@ export class ProjectStore {
   private readonly settingsLocale?: () => Promise<string | undefined>;
 
   async creationNames(locale?: string) {
-    return (await import('./default-names.ts')).creationNames(locale, this.settingsLocale);
+    return (await import('./default-names.ts')).creationNames(locale, this.settingsLocale, this.hosted);
   }
 
   constructor(projectsRoot?: string, options: { hosted?: boolean; settingsLocale?: () => Promise<string | undefined> } = {}) {
