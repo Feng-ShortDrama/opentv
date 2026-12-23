@@ -6,8 +6,8 @@ export function checkFailure(error: unknown, category: UpdateErrorCategory, load
   // Updater errors can embed the entire response, including unrelated network and disk keywords.
   if (code === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' || statusCode === 404) return 'manifest_404';
   if (code === 'ERR_UPDATER_INVALID_UPDATE_INFO' || code === 'ERR_UPDATER_INVALID_VERSION' || error instanceof SyntaxError) return 'manifest_invalid';
-  if (message === 'Invalid desktop update metadata') return 'invalid_files';
-  if (message === 'Missing update signing publisher' || code === 'ERR_UPDATER_INVALID_SIGNATURE') return 'publisher';
+  if (code === 'ERR_UPDATER_INVALID_FILES') return 'invalid_files';
+  if (code === 'ERR_UPDATER_INVALID_PUBLISHER' || code === 'ERR_UPDATER_INVALID_SIGNATURE') return 'publisher';
   if (loading && (code === 'ENOENT' || code === 'ENOTDIR')) return 'config_missing';
   if (loading && name === 'YAMLException') return 'config_invalid';
   if (statusCode === 407) return 'proxy';

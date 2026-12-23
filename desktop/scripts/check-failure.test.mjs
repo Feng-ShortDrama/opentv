@@ -32,6 +32,7 @@ test('feed failures preserve the original category even when untrusted text cont
     ['[checksum signature ENOSPC net::ERR_PROXY_CONNECTION_FAILED /Users/alice', 'checksum', 'manifest_invalid'],
     ['version: private', 'other', 'manifest_invalid'],
     ['version: 9.0.0\nfiles: []', 'other', 'invalid_files'],
+    ['version: 9.0.0\nfiles: [null]', 'other', 'invalid_files'],
     [null, 'other', 'manifest_invalid'],
   ];
   for (const [data, category, reason] of responses) {
@@ -65,6 +66,7 @@ test('update checks distinguish local setup, transport and missing results witho
   const local = await check(async () => { throw Object.assign(new Error('/Users/alice'), { code: 'ENOENT' }); });
   assert.equal(local.check_failure, 'config_missing');
   assert.equal((await check(async () => verifyUpdatePublisher('publisherName: "*"'))).check_failure, 'publisher');
+  assert.equal((await check(async () => verifyUpdatePublisher('publisherName: ['))).check_failure, 'config_invalid');
   for (const [message, reason] of [
     ['ERR_CERT_AUTHORITY_INVALID', 'certificate'], ['net::ERR_SSL_PROTOCOL_ERROR', 'certificate'],
     ['ERR_PROXY_CONNECTION_FAILED', 'proxy'], ['net::ERR_TUNNEL_CONNECTION_FAILED', 'proxy'],
