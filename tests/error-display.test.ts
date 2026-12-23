@@ -397,14 +397,16 @@ it('localizes Sculta setup failures without showing internal diagnostics', () =>
 
 it('keeps ImagineArt balance failures separate from OpenDesign credits', () => {
   const raw = 'ImagineArt submit error (402): insufficient balance secret-upstream';
-  for (const [locale, expected] of [
-    ['zh-CN', 'ImagineArt 账户余额不足，请前往对应平台充值或切换其他模型'],
-    ['en-US', 'Insufficient balance on ImagineArt. Top up there or switch models.'],
+  for (const [locale, expected, officialMessage] of [
+    ['zh-CN', 'ImagineArt 账户余额不足，请前往对应平台充值或切换其他模型', 'OpenDesign 额度不足，本次未扣费'],
+    ['en-US', 'Insufficient balance on ImagineArt. Top up there or switch models.', 'OpenDesign credits exhausted (not charged)'],
   ] as const) {
     assert.equal(classifyNodeError(raw), undefined);
     assert.equal(formatUserError(raw, locale, { context: 'node' }), expected);
     assert.equal(formatUserError('ImagineArt submit error (402)', locale), expected);
-    assert.notEqual(classifyNodeError('OpenDesign image submit HTTP 402: insufficient balance'), undefined);
-    assert.match(formatUserError('OpenDesign image submit HTTP 402: insufficient balance', locale), /OpenDesign/);
+    assert.equal(formatUserError('ImagineArt generation failed: insufficient_quota', locale), expected);
+    const official = 'OpenDesign image submit HTTP 402: insufficient balance';
+    assert.equal(classifyNodeError(official), 'insufficient_balance');
+    assert.equal(formatUserError(official, locale), officialMessage);
   }
 });
