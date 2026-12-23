@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 import { Hono, type Context } from 'hono';
 import { loopbackPort } from '../request-guard.ts';
 import { bodyLimit } from 'hono/body-limit';
-import { z } from 'zod';
+import * as z from 'zod';
 import { LinkPreviews } from './link-preview.ts';
 import { checkSize, MAX_UPLOAD_BYTES, RemakeError } from './url-ingest.ts';
 import type { ProjectStore } from '../projects/store.ts';

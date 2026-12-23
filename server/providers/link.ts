@@ -1,7 +1,7 @@
 import { amrHeaders } from './amr-request.ts';
 import { contentPolicyCategory } from '../../shared/content-policy.ts';
 import { createHash } from 'node:crypto';
-import { z } from 'zod';
+import * as z from 'zod';
 import { safeRechargeUrl, type LinkBilling } from '../../shared/link-billing.ts';
 import { readErrorBody } from './error-body.ts';
 
