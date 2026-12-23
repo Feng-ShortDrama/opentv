@@ -79,31 +79,130 @@ export function registerLoginTests(loginBrowser: LoginBrowser) {
     assert.ok((await getAccountStatus(true)).signedIn);
   });
 
-  test('OPEND-7633: renderer clock changes in either direction preserve a live login', async t => {
+  async function pendingPage(t: TestContext, offset = 0, fallback = false) {
     const fixture = await loginBrowser(t);
     if (!fixture) return;
-    const { page, url } = fixture;
+    const { page, url, home } = fixture;
+    if (offset) {
+      const start = Date.now();
+      t.mock.method(Date, 'now', () => start + offset);
+      await page.evaluateOnNewDocument((delta: number) => {
+        const clock = Date.now;
+        Date.now = () => clock() + delta;
+      }, offset);
+    }
+    if (fallback) {
+      const bin = path.join(home, 'vela');
+      const script = await readFile(bin, 'utf8');
+      await writeFile(bin, script.replace('echo \'Open this', "echo 'Could not open browser automatically'\necho 'Open this"));
+    }
     await page.goto(url);
     await page.locator('[data-testid="sidebar-quick-signin-btn"]').click();
     await page.waitForSelector('[data-testid="login-manual"]');
-    const first = (await getAccountStatus(true)).loginId;
+    return page;
+  }
+
+  test('OPEND-7633: rollback before login preserves immediate manual and automatic fallback opens', async t => {
+    const page = await pendingPage(t, -420_000, true);
+    if (!page) return;
+    const result = await page.evaluate(() => {
+      const automatic = Boolean(document.documentElement.dataset.loginOpen);
+      let manual = false;
+      window.open = () => { manual = true; return null; };
+      document.querySelector<HTMLButtonElement>('[data-testid="login-manual"]')!.click();
+      return { automatic, manual };
+    });
+    assert.deepEqual(result, { automatic: true, manual: true });
+  });
+
+  test('OPEND-7633: sleep before login and rollback during login cannot extend monotonic lifetime', async t => {
+    const page = await pendingPage(t, 600_000);
+    if (!page) return;
+    const opens = await page.evaluate(() => {
+      let count = 0;
+      window.open = () => { count++; return null; };
+      const clock = Date.now;
+      Date.now = () => clock() - 420_000;
+      const button = document.querySelector<HTMLButtonElement>('[data-testid="login-manual"]')!;
+      button.click();
+      const mono = performance.now.bind(performance);
+      performance.now = () => mono() + 300_000;
+      button.click();
+      return count;
+    });
+    assert.equal(opens, 1);
+  });
+
+  test('OPEND-7633: forward jump and double click refresh once without replaying a gesture', async t => {
+    const page = await pendingPage(t);
+    if (!page) return;
+    let requests = 0;
+    page.on('request', request => { if (request.url().includes('/api/account/status')) requests++; });
+    const response = page.waitForResponse(r => r.url().includes('/api/account/status'));
     await page.evaluate(() => {
       const clock = Date.now;
       Date.now = () => clock() + 420_000;
-      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {
-        document.body.dataset.copied = 'yes';
-      } } });
+      const button = document.querySelector<HTMLButtonElement>('[data-testid="login-manual"]')!;
+      button.click();
+      button.click();
+      document.querySelector<HTMLButtonElement>('[data-testid="login-copy"]')!.click();
     });
-    await page.click('[data-testid="login-copy"]');
-    await page.waitForSelector('body[data-copied]');
+    await (await response).json();
+    await page.waitForSelector('[data-testid="login-manual"]:enabled');
+    assert.equal(requests, 1);
+    assert.deepEqual(await page.evaluate(() => {
+      const before = Boolean(document.documentElement.dataset.loginOpen);
+      document.querySelector<HTMLButtonElement>('[data-testid="login-manual"]')!.click();
+      return [before, Boolean(document.documentElement.dataset.loginOpen)];
+    }), [false, true]);
+  });
+
+  test('OPEND-7633: expired manual field cannot select or copy and a fresh snapshot restores copying', async t => {
+    const page = await pendingPage(t);
+    if (!page) return;
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('Denied'); } } });
+    });
+    const copy = '[data-testid="login-copy"]';
+    const field = '[data-testid="login-notice"] input[readonly]';
+    await page.click(copy);
+    await page.waitForSelector(field);
+    const response = page.waitForResponse(r => r.url().includes('/api/account/status'));
+    const blocked = await page.$eval(field, el => {
+      const input = el as HTMLInputElement;
+      const clock = Date.now;
+      Date.now = () => clock() + 420_000;
+      input.focus();
+      input.click();
+      const allowed = input.dispatchEvent(new Event('copy', { bubbles: true, cancelable: true }));
+      return !input.isConnected || (!allowed && !input.value && input.selectionStart === input.selectionEnd);
+    });
+    assert.ok(blocked);
+    await (await response).json();
+    await page.waitForSelector(copy + ':enabled');
+    await page.click(copy);
+    await page.waitForSelector(field);
+    assert.ok(await page.$eval(field, el => {
+      const input = el as HTMLInputElement;
+      input.focus();
+      return input.value.length > 0 && input.selectionEnd === input.value.length &&
+        input.dispatchEvent(new Event('copy', { bubbles: true, cancelable: true }));
+    }));
+  });
+
+  test('OPEND-7633: failed expiry refresh shows the existing network error', async t => {
+    const page = await pendingPage(t);
+    if (!page) return;
+    await page.setRequestInterception(true);
+    page.on('request', request => request.url().includes('/api/account/status')
+      ? request.respond({ status: 503 }) : request.continue());
     await page.evaluate(() => {
       const clock = Date.now;
-      Date.now = () => clock() - 840_000;
+      Date.now = () => clock() + 420_000;
+      document.querySelector<HTMLButtonElement>('[data-testid="login-manual"]')!.click();
     });
-    await page.click('[data-testid="login-manual"]');
-    await page.waitForSelector('html[data-login-open]');
-    assert.ok(first && (await getAccountStatus(true)).loginId === first);
-    await page.click('[data-testid="login-cancel"]');
+    await page.waitForSelector('[data-state="network_error"]', { timeout: 3000 });
+    assert.equal(await page.$('[data-testid="login-manual"]'), null);
   });
 
   test('OPEND-7633: a slow login start keeps peers busy without inventing a network error', async t => {

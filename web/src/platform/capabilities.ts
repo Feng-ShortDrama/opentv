@@ -2,6 +2,7 @@ import type {
   BillingSummary, BillingV1, HostInvokeResult, ModelCatalog, ModelInfo, ModelsV1, SessionAccount, SessionV1,
 } from '@opendesignai/contracts';
 import type { AccountStatus, ModelDescriptor, ModelModality, UserSettingsConfig } from '../../../shared/types.ts';
+import { withLoginDeadline } from '../store/login-poll.ts';
 import { modelDefaults, modelKey } from './models.ts';
 
 type Result<T> = Promise<HostInvokeResult<T>>;
@@ -63,7 +64,7 @@ function toAccount(local: AccountStatus): Account {
   const user = local.signedIn && local.userId
     ? { id: local.userId, name: local.displayName, email: local.email }
     : undefined;
-  return { state, user, local };
+  return { state, user, local: withLoginDeadline(local) };
 }
 
 function localSummary(local: AccountStatus): BillingSummary {

@@ -129,6 +129,18 @@ async function setup(t: TestContext, initial: 'runtime' | 'control' | 'none' = '
   };
 }
 
+test('OPEND-7633: a status read crossing the deadline returns timeout immediately', { skip }, async t => {
+  await setup(t, 'none');
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  assert.ok((await startLogin()).authUrl);
+  const reading = getAccountStatus(true);
+  now += LOGIN_TIMEOUT_MS;
+  const status = await reading;
+  assert.equal(status.loginError, 'timeout');
+  assert.ok(!status.loginPending && !status.authUrl && !isLoginPending());
+});
+
 for (const firstRead of ['status', 'login']) {
   test(`OPEND-7633: wall-clock expiry before the timer fires, first read via ${firstRead}`, { skip }, async t => {
     await setup(t, 'none');

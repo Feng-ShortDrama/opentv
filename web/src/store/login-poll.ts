@@ -6,11 +6,17 @@ const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNT
 
 export const LOGIN_CHANGE_KEY = 'opentv.loginChanged';
 
-// Wall time includes suspend. The monotonic projection also catches a renderer clock rollback.
-// A suspect deadline requires a server check, never a client-only timeout.
-export function loginNeedsCheck(status: AccountStatus) {
-  const deadline = status.loginExpiresAt;
-  return deadline !== undefined && (Date.now() >= deadline || performance.timeOrigin + performance.now() >= deadline);
+type LoginSnapshot = AccountStatus & { loginDeadline?: { wall: number; mono: number } };
+
+// Anchor both clocks to this response. Wall time includes suspend and monotonic time survives clock rollback.
+export function withLoginDeadline(status: AccountStatus): LoginSnapshot {
+  const ms = status.loginRemainingMs;
+  return ms === undefined ? status : { ...status, loginDeadline: { wall: Date.now() + ms, mono: performance.now() + ms } };
+}
+
+export function loginTimeLeft(status: LoginSnapshot) {
+  const deadline = status.loginDeadline;
+  return deadline ? Math.min(deadline.wall - Date.now(), deadline.mono - performance.now()) : Infinity;
 }
 
 export function createLoginFallback(isWeb: () => boolean) {
@@ -20,7 +26,7 @@ export function createLoginFallback(isWeb: () => boolean) {
       // A later poll may already describe another tab's login.
       if (!this.id || status.loginId !== this.id || !status.loginPending || !status.browserOpenFailed) return;
       const url = safeAuthorizationUrl(status.authUrl);
-      if (!url || !isWeb() || loginNeedsCheck(status)) return;
+      if (!url || !isWeb() || loginTimeLeft(status) <= 0) return;
       this.id = undefined;
       try { window.open(url, '_blank', 'noopener,noreferrer'); } catch {
         // fail-open: the notice still offers the manual link when popups are blocked.
@@ -118,6 +124,7 @@ export function pollBrowserLogin(check: (refresh: boolean) => Promise<boolean>, 
   timer = win.setTimeout(poll, 2500);
   return Object.assign(stop, {
     isActive: () => !stopped,
+    recheck() { if (!checking) void poll(); },
     onAccountUpdated() {
       accountUpdated = true;
       void poll();
@@ -132,6 +139,7 @@ export interface BrowserLoginPollCheck<TStatus extends { signedIn?: boolean; log
   getAccountRequest: () => number;
   isSignedIn: () => boolean;
   fetchStatus: () => Promise<TStatus | null>;
+  onUnavailable?: () => boolean;
   onPending?: (status: TStatus) => void;
   onIncomplete?: (status: TStatus) => void;
   onSignedIn: (status: TStatus) => Promise<void> | void;
@@ -148,7 +156,7 @@ export async function checkBrowserLoginOnce<TStatus extends { signedIn?: boolean
   // A concurrent account refresh bumped accountRequest. Ignore only this stale response and
   // keep polling so browser authorization can still complete.
   if (pollReq !== params.getAccountRequest()) return false;
-  if (!status) return false;
+  if (!status) return params.onUnavailable?.() ?? false;
   if (!status.signedIn) {
     if (status.loginPending && !status.error) {
       params.onPending?.(status);

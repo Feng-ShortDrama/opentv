@@ -1216,9 +1216,21 @@ export async function getAccountStatus(forceRefresh = false, options?: GetAccoun
         ? { workspaceId: preferredWorkspaceId, billingSyncWarning: 'Failed to sync selected workspace balance from OpenDesign.' }
         : {};
 
+  const current = await resolveActiveCredentials();
+  const prevStatus = cachedStatus;
+  if (token !== (current.profile?.pendingLogin ? undefined : nonEmptyString(current.profile?.controlKey))) {
+    throw new SupersededRefresh('OpenDesign account changed during refresh.');
+  }
+  if (request < appliedStatusRequest) {
+    if (prevStatus && prevStatus.selectionKey === selectionKey && prevStatus.tokenHash === nextTokenHash) {
+      return prevStatus.status;
+    }
+    throw new SupersededRefresh('OpenDesign account changed during refresh.');
+  }
+  appliedStatusRequest = request;
+  if (!signedIn) expireLogin(pendingLogin);
   const activeWorkspace = remoteState.activeWorkspace;
   const resolvedWorkspaceId = remoteState.workspaceId;
-  const resolvedPlan = remoteState.billing?.planTier;
 
   const status: AccountStatus = {
     mode: signedIn ? 'hybrid' : 'byok',
@@ -1226,7 +1238,7 @@ export async function getAccountStatus(forceRefresh = false, options?: GetAccoun
     ...(email ? { email } : {}),
     ...(userId ? { userId } : {}),
     ...(displayName ? { displayName } : {}),
-    ...(resolvedPlan ? { plan: resolvedPlan } : {}),
+    ...(remoteState.billing?.planTier ? { plan: remoteState.billing.planTier } : {}),
     ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
     ...(activeWorkspace?.workspaceName ? { workspaceName: activeWorkspace.workspaceName } : {}),
     ...(activeWorkspace?.workspaceType ? { workspaceType: activeWorkspace.workspaceType } : {}),
@@ -1247,18 +1259,6 @@ export async function getAccountStatus(forceRefresh = false, options?: GetAccoun
     checkedAt,
   };
 
-  const current = await resolveActiveCredentials();
-  const prevStatus = cachedStatus;
-  if (token !== (current.profile?.pendingLogin ? undefined : nonEmptyString(current.profile?.controlKey))) {
-    throw new SupersededRefresh('OpenDesign account changed during refresh.');
-  }
-  if (request < appliedStatusRequest) {
-    if (prevStatus && prevStatus.selectionKey === selectionKey && prevStatus.tokenHash === nextTokenHash) {
-      return prevStatus.status;
-    }
-    throw new SupersededRefresh('OpenDesign account changed during refresh.');
-  }
-  appliedStatusRequest = request;
   if (reauthPending && reauthPending === reauth && !reauthRequired) reauth = undefined;
   if (rejection && rejection === rejectedCatalog) {
     if (catalogRejected) rejection.confirmed = true;
