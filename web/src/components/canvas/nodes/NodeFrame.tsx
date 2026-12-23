@@ -128,6 +128,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isBusy = isActive || isQueued;
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
+  const mediaBatches = useAppStore(s => s.health?.mediaBatches);
   const batchWarning = isError && data.batchWarning && warningCount(data.batchCount);
   const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
   const isVideoDownloadFailure = isOpenDesignVideoDownloadError(data.errorMessage);
@@ -502,7 +503,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
               <span className="otv-node-error-summary" data-wrap={data.errorCode === 'input_image_rejected' || undefined}>{displayError}</span>
             </div>
-            {!!batchWarning && <span className="otv-batch-warning">{failureGuide[locale].batch(batchWarning)}</span>}
+            {!!batchWarning && <span className="otv-batch-warning">{mediaBatches ? t.mediaRetry.hint : failureGuide[locale].batch(batchWarning)}</span>}
             {errorHookId === 'node_402_topup' && <NodeBalanceCost node={nodeSnapshot} />}
             {rejectedInput && !hasOpenOrder && (
               <Button

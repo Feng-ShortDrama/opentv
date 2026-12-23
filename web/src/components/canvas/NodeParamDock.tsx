@@ -156,9 +156,10 @@ import {
 import { ImageSpecPopoverContent, VideoSpecPopoverContent } from './DockSpecControls';
 import { DockPortraitHint } from './DockPortraitHint';
 import { RatioGlyph } from './RatioGlyph';
+import { MediaRetryActions, useMediaRetry } from './MediaRetryActions';
 import { useDockCostLabel } from './useDockCostLabel';
 import {
-  computeDockPopoverLayout,
+  computeDockPopoverLayout, getCanvasElements,
   type DockPopoverAlign,
   type DockPopoverLayoutResult,
 } from './dockPopoverPosition';
@@ -194,15 +195,6 @@ const POPOVER_ALIGN: Record<DockPopoverKind, DockPopoverAlign> = {
 };
 
 const TOP_ROW_POPOVERS = new Set<DockPopoverKind>(['add-ref', 'presets', 'top-more', 'at-ref', 'more']);
-
-function getCanvasElements(dock: HTMLElement | null) {
-  const stage = dock?.closest('.otv-flow-wrap');
-  const bottomBar = stage?.querySelector('.otv-canvas-bottom-bar');
-  const actions = dock?.dataset.nodeId
-    ? stage?.querySelector(`.otv-node-actions[data-id="${CSS.escape(dock.dataset.nodeId)}"]`)
-    : null;
-  return { stage, bottomBar, actions };
-}
 
 interface DockPopoverPortalProps {
   kind: DockPopoverKind;
@@ -1550,7 +1542,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const editorTimeline = node.type === 'editor' ? node.data.editorTimeline : undefined;
   const editorPlan = node.type !== 'editor' ? undefined
     : editorTimeline ? timelineSources(editorTimeline) : connectedSources(canvas, node.id);
-  const handleRun = () => {
+  const media = useMediaRetry(node, canvas, isRunning || embedded);
+  const handleRun = () => { if (!media.retry) runChoice(); };
+  const runChoice = (choice?: import('@shared/media-retry').MediaChoice) => {
     setOpenPop(null);
     if (isRunning || runInFlightRef.current || editorPlan?.blocked) return;
     if (!recoverEdit && mediaIssue && !editorTimeline) return pushToast(mediaIssue.message, 'warning');
@@ -1575,9 +1569,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     runInFlightRef.current = true;
     if (node.type === 'editor') setStitching(true);
     const task = recoverEdit ? useAppStore.getState().recoverVideoOrder(recoverEdit)
-      : node.type === 'editor' ? stitchCanvas(timelineStitchOptions(node.id, editorTimeline)) : runNode(node.id);
+      : node.type === 'editor' ? stitchCanvas(timelineStitchOptions(node.id, editorTimeline)) : runNode(node.id, undefined, undefined, choice);
     void Promise.resolve(task).finally(() => {
       runInFlightRef.current = false;
+      if (choice) media.refresh();
       if (node.type === 'editor') setStitching(false);
     });
   };
@@ -2072,10 +2067,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [isAudioNode, node, canvas, promptLength],
   );
   const costId = React.useId();
-  const costLabel = useDockCostLabel({
+  const estimate = useDockCostLabel({
     node, canvas, models, modelId, model: effectiveModel, promptLength: billableLength, atlasHasApiKey,
     blocked: isRunBlocked || !!recoverEdit, catalogReady: nodeModelCheck.catalogState === 'ready',
   });
+  const costLabel = estimate();
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
   const isVisualNode = node.type === 'image' || node.type === 'video';
@@ -3455,6 +3451,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         )}
 
         </div>
+        <MediaRetryActions {...media} run={runChoice} cost={estimate} blocked={isRunBlocked} />
         <div className="otv-dock-footer-bar">
           <div className="otv-dock-footer-controls">
             {/* Model Picker */}
@@ -4052,7 +4049,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               )}
             </div></>}
 
-            <span
+            {!media.retry && <span
               className={cn(
                 'otv-dock-run-wrap',
                 isActive && 'is-running',
@@ -4154,7 +4151,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   </span>
                 </Button>
               )}
-            </span>
+            </span>}
           </div>
         </div>
       </div>

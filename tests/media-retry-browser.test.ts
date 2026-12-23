@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { imageLedger } from '../server/workflows/image-batches.ts';
+import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
+import { browserTestConfig, launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
+
+const executablePath = resolveChromeBinary();
+const screenshots = browserTestConfig.screenshots;
+
+for (const enabled of [true, false]) {
+  test('image retry controls and submission count with media batches ' + enabled, async t => {
+    if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
+    const { studio, state } = await createQuotaFixture(t, { mediaBatches: enabled });
+    const { store, executor } = studio;
+    const { project, canvas } = await store.createProject({ name: 'Lighthouse' });
+    const args = [project.id, canvas.id, 'shot'] as const;
+    await store.updateCanvas(project.id, canvas.id, { nodes: [{
+      type: 'image', id: 'shot', position: { x: 100, y: 100 },
+      data: { nodeType: 'image', label: 'Lighthouse', status: 'idle', providerId: 'opendesign-account',
+        model: 'opendesign:nano-banana-3', mode: 'text-to-image', batchCount: 3,
+        aspectRatio: '16:9', resolution: '2K', prompt: 'A lighthouse at sunrise' },
+    }] });
+    state.onImageSubmitted = () => { state.imageFault = { status: 429, body: { code: 'rate_limited' } }; };
+    await assert.rejects(executor.runNode(...args));
+    state.onImageSubmitted = state.imageFault = undefined;
+    const { url } = await studio.listen(0, '127.0.0.1');
+    const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+    try {
+      let previews = 0;
+      const show = async (status: string) => {
+        for (const [index, locale] of ['zh-CN', 'en-US'].entries()) {
+          const page = await browser.newPage();
+          await page.setViewport({ width: 1360, height: 920 });
+          await page.evaluateOnNewDocument(lang => {
+            Object.defineProperty(navigator, 'languages', { get: () => [lang] });
+          }, locale);
+          await page.setRequestInterception(true);
+          page.on('request', request => {
+            if (request.url().endsWith('/media-retry')) previews++;
+            if (request.url().endsWith('/api/models/estimate')) {
+              void request.respond({ contentType: 'application/json', body: JSON.stringify({
+                costUsd: 0.02, confirmedCredits: 200, expiresAt: new Date(Date.now() + 60_000).toISOString(),
+              }) });
+            } else void request.continue();
+          });
+          await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
+          const selector = '.react-flow__node[data-id="shot"]';
+          await page.waitForSelector(selector);
+          await page.$eval(selector, element => (element as HTMLElement).click());
+          await page.waitForSelector('.otv-param-dock');
+          if (enabled) await page.waitForSelector('[data-testid="media-retry"][data-state="' + status + '"]', { timeout: 7000 });
+          if (status === 'partial') {
+            await page.waitForFunction(() => document.querySelector('[data-testid="media-fill"]')?.textContent?.includes('$0.04'), { timeout: 5000 });
+            assert.match(await page.$eval('[data-testid="media-all"]', el => el.textContent!), /\$0\.06/);
+          }
+          if (screenshots) {
+            await mkdir(screenshots, { recursive: true });
+            await page.evaluate(() => document.fonts.ready);
+            await page.screenshot({ path: path.join(screenshots, locale + '-' + status + '.png') });
+          }
+          if (!enabled) {
+            assert.equal(await page.$('[data-testid="media-retry"]'), null);
+            assert.equal(previews, 0);
+          }
+          if (status === 'partial' && index === 1) {
+            const completed = page.waitForFunction(() => !document.querySelector('[data-testid="media-retry"]') &&
+              !!document.querySelector('[data-testid="dock-run-btn"]:not([disabled])'));
+            await page.click('[data-testid="media-fill"]');
+            await completed;
+          }
+          await page.close();
+        }
+      };
+      if (!enabled) return await show('off');
+      if (screenshots) {
+        await store.updateNode(...args, { data: { prompt: 'A lighthouse at sunset' } });
+        await show('changed');
+        await store.updateNode(...args, { data: { prompt: 'A lighthouse at sunrise' } });
+        const db = new DatabaseSync(imageLedger(project.rootDir, canvas.id, 'shot'));
+        try {
+          const update = (status: string, time: number) => db.prepare(
+            "UPDATE batches SET data=json_set(data,'$.items[1].status',?,'$.items[1].firstSubmittedAt',?)",
+          ).run(status, time);
+          update('unknown', Date.now());
+          await show('retry');
+          update('unknown', Date.now() - 86_400_000);
+          await show('expired');
+          update('failed', Date.now());
+        } finally { db.close(); }
+      }
+      await show('partial');
+      const id = state.requests[0].key!.split('-b0-')[0];
+      assert.deepEqual(state.requests.map(r => r.key), ['-b0-r0', '-b1-r0', '-b1-r1', '-b2-r0'].map(k => id + k));
+    } finally { await browser.close(); }
+  });
+}

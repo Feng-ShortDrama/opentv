@@ -97,6 +97,7 @@ export interface AgentModel {
 }
 
 export interface HealthResponse {
+  mediaBatches?: boolean;
   ok: boolean;
   version?: string;
   projectsDir?: string;
@@ -579,27 +580,26 @@ export const api = {
     });
   },
 
+  mediaRetry(projectId: string, canvasId: string, nodeId: string, signal: AbortSignal) {
+    return request<{ retry: import('@shared/media-retry').MediaRetry | null }>(
+      `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/media-retry`, { signal });
+  },
+
   async runNode(
     projectId: string, canvasId: string, nodeId: string, overrides: Record<string, unknown> | undefined,
     expectedRevision: string, accountScope = 'local', expectedVideoSpecs?: ExpectedVideoSpecs, confirmation?: RunConfirmation,
-    confirmedVideoOrderId?: string, locale?: Locale,
-  ): Promise<{
-    job?: WorkflowJob;
-    canvas?: CanvasDocument;
-  }> {
+    confirmedVideoOrderId?: string, locale?: Locale, mediaChoice?: import('@shared/media-retry').MediaChoice,
+  ): Promise<{ job?: WorkflowJob; canvas?: CanvasDocument }> {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
       method: 'POST',
       headers: { 'X-OpenTV-Account-Scope': accountScope },
-      body: JSON.stringify({ ...overrides, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId, locale }),
+      body: JSON.stringify({ ...overrides, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId, locale, mediaChoice }),
     });
   },
 
   async runWorkflow(
     projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string, accountScope = 'local', expectedVideoSpecs?: ExpectedVideoSpecs, confirmation?: RunConfirmation, locale?: Locale,
-  ): Promise<{
-    job?: WorkflowJob;
-    canvas?: CanvasDocument;
-  }> {
+  ): Promise<{ job?: WorkflowJob; canvas?: CanvasDocument }> {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run`, {
       method: 'POST',
       headers: { 'X-OpenTV-Account-Scope': accountScope },

@@ -107,26 +107,28 @@ export function useDockCostLabel({
   const { usage } = useI18n();
   usePublishDockPrice(node.id, online);
   const text = tvMembership[useAppStore(s => s.locale)];
-  if (blocked || node.type === 'editor') return '';
-  if (isLocalCodingAgentModel(modelId, model?.providerId)) return '';
-  const audio = node.type === 'audio';
-  if (audio && (!promptLength || !model || !canQuoteAudioModel(node.data, model, models))) return '';
-  if (media && !atlasHasApiKey && (!model || model.providerKind === 'atlascloud')) return '';
-  if ((cloud && (!catalogReady || !model)) || (lite && model && !isLiteModelId(model.id))) return '';
-  const { durationSec, resolution, batchCount } = node.data;
-  const count = Math.max(1, Math.min(4, Math.round(batchCount ?? 1)));
-  if (online?.waived) {
-    const prefix = count > 1 ? text.costEach : text.cost;
-    return online.concurrency ? prefix + ' $0 · ' + text.concurrent(online.concurrency) : prefix + ' $0';
-  }
-  if (cloud && node.type === 'video' && model?.priceUnit === '1m-tokens' && !online) return usage.unknownCost;
-  // Never fall back to catalog per-output-second rates when a cloud video-conditioned node has no live estimate.
-  if (cloud && !lite && !online && isVideoConditionedEstimate(node, canvas)) return '';
-  if (online?.credits) return formatQuoteCredits(online.credits * count, '~');
-  const unitCost = model
-    ? online?.costUsd ?? quoteModelGenerationCostUsd(model, { durationSec, resolution, charCount: promptLength })
-    : modelId && computeEstimatedCostUsd(modelId, { durationSec });
-  const cost = unitCost ? unitCost * count : 0;
-  if (cost) return `~$${cost < 0.001 ? Number(cost.toPrecision(3)) : cost.toFixed(3)}`;
-  return '';
+  return (quantity?: number) => {
+    if (blocked || node.type === 'editor') return '';
+    if (isLocalCodingAgentModel(modelId, model?.providerId)) return '';
+    const audio = node.type === 'audio';
+    if (audio && (!promptLength || !model || !canQuoteAudioModel(node.data, model, models))) return '';
+    if (media && !atlasHasApiKey && (!model || model.providerKind === 'atlascloud')) return '';
+    if ((cloud && (!catalogReady || !model)) || (lite && model && !isLiteModelId(model.id))) return '';
+    const { durationSec, resolution, batchCount } = node.data;
+    const count = quantity ?? Math.max(1, Math.min(4, Math.round(batchCount ?? 1)));
+    if (online?.waived) {
+      const prefix = count > 1 ? text.costEach : text.cost;
+      return online.concurrency ? prefix + ' $0 · ' + text.concurrent(online.concurrency) : prefix + ' $0';
+    }
+    if (cloud && node.type === 'video' && model?.priceUnit === '1m-tokens' && !online) return usage.unknownCost;
+    // Never fall back to catalog per-output-second rates when a cloud video-conditioned node has no live estimate.
+    if (cloud && !lite && !online && isVideoConditionedEstimate(node, canvas)) return '';
+    if (online?.credits) return formatQuoteCredits(online.credits * count, '~');
+    const unitCost = model
+      ? online?.costUsd ?? quoteModelGenerationCostUsd(model, { durationSec, resolution, charCount: promptLength })
+      : modelId && computeEstimatedCostUsd(modelId, { durationSec });
+    const cost = unitCost ? unitCost * count : 0;
+    if (cost) return `~$${cost < 0.001 ? Number(cost.toPrecision(3)) : cost.toFixed(3)}`;
+    return '';
+  };
 }

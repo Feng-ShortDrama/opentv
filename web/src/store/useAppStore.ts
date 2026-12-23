@@ -952,7 +952,7 @@ export interface AppState extends ConfirmationState {
   undo: () => void;
   redo: () => void;
 
-  runNode: (nodeId: string, overrides?: Record<string, unknown>, supersedeOrderId?: string) => Promise<void>;
+  runNode: (nodeId: string, overrides?: Record<string, unknown>, supersedeOrderId?: string, mediaChoice?: import('@shared/media-retry').MediaChoice) => Promise<void>;
   runWorkflow: (scope: WorkflowScope) => Promise<void>;
   runStaleNodes: () => Promise<void>;
   runFromNode: (nodeId: string) => Promise<void>;
@@ -3281,12 +3281,12 @@ function createAppStore(
 
   ...canvasPersistence({ get, set, signal, canvasSaves, clientSaveId, deletingCanvases, acknowledged, hosted: Boolean(host), canvasKey }),
 
-  runNode: async (nodeId, overrides, supersedeOrderId) => {
+  runNode: async (nodeId, overrides, supersedeOrderId, mediaChoice) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const { runNode } = await import('./workflowActions');
     if (get().activeProjectId !== activeProjectId || get().activeCanvasId !== activeCanvasId) return;
-    return runNode(workflowContext, nodeId, overrides, supersedeOrderId);
+    return runNode(workflowContext, nodeId, overrides, supersedeOrderId, mediaChoice);
   },
 
   runWorkflow: async (target) => {

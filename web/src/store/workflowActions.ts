@@ -35,6 +35,7 @@ export async function runNode(
   overrides?: Record<string, unknown>,
   /** The user chose one new order while this unconfirmed order still exists. */
   supersedeOrderId?: string,
+  mediaChoice?: import('@shared/media-retry').MediaChoice,
 ): Promise<void> {
   const {
     store,
@@ -189,7 +190,7 @@ export async function runNode(
   if (!stillOnCanvas(currentCanvas)) return;
   // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
   const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-  if (!revision || (!needsReview && !supersede && !checkOnly && targetNode && !await confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
+  if (!revision || (!mediaChoice && !needsReview && !supersede && !checkOnly && targetNode && !await confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
   const confirmation = needsReview && currentCanvas
     ? await reviewBeforeRun(
         { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
@@ -209,7 +210,7 @@ export async function runNode(
       return;
     }
     confirmations[1] = lastOrder!.id;
-  } else if (lastOrder?.waitTimedOut && !(changed && lastOrder.status !== 'saved')) {
+  } else if (!mediaChoice && lastOrder?.waitTimedOut && !(changed && lastOrder.status !== 'saved')) {
     // With changed settings the server first checks an open order and places
     // none while it is unconfirmed. A failed order is final and needs no reorder
     // confirmation.
@@ -254,7 +255,7 @@ export async function runNode(
     false,
   );
   try {
-    const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, expectedVideoSpecs, confirmations[0], confirmations[1], locale);
+    const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, expectedVideoSpecs, confirmations[0], confirmations[1], locale, mediaChoice);
     if (res.canvas) {
       applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       const result = res.canvas.nodes.find(node => node.id === nodeId);
@@ -268,6 +269,13 @@ export async function runNode(
     void get().refreshProjects();
   } catch (err) {
     if (handlePendingVideo(err, activeProjectId, activeCanvasId)) return;
+    if (get().health?.mediaBatches && err instanceof ApiError && err.status === 409 &&
+        (mediaChoice || (err.body as { code?: string } | undefined)?.code === 'media_node_busy')) {
+      refreshRemoteCanvas(activeProjectId, activeCanvasId);
+      void get().refreshProjects();
+      get().pushToast(getTranslations(locale).mediaRetry.stale, 'warning');
+      return;
+    }
     const errorCode = classifyNodeError(err);
     const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
     const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
