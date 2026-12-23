@@ -46,7 +46,7 @@ export async function matchesOrderImages(store: ProjectStore, project: ProjectMe
     if (ref.kind !== 'image') continue;
     const source = ref.sourceProjectId || project.id;
     const path = ref.relativePath;
-    if (path.startsWith('remote/')) return false;
+    if (path.trim().replaceAll('\\', '/').replace(/^\/+/, '').startsWith('remote/')) return false;
     if (!snapshot.digest) continue;
     try {
       images.add(await fileDigest(store, source, path, canAccessProject));

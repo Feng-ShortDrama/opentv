@@ -1,4 +1,4 @@
-import { restoreOrderFailure } from './restore-order-failure.ts';
+import { refreshVideoRetry, restoreOrderFailure } from './restore-order-failure.ts';
 import { recoveryWarning, nodeFailure, VideoOrderConfirmationError } from './failure-summary.ts';
 import { classifyNodeStatusPatch, retainOrderState, settledIdleStatus, staleErrorUpdates } from './node-status.ts';
 import { inputImageMessage, inputImageCode } from '../../shared/content-policy.ts';
@@ -1957,7 +1957,7 @@ export class WorkflowExecutor {
   }
 
   private async restoreVideoOrder(project: ProjectMetadata, order: VideoOrder, revision: ExecutionRevision,
-    canAccessProject?: ProjectAccess, signal?: AbortSignal, workflow?: { jobId: string; continueAfterFailure: boolean }) {
+    canAccessProject?: ProjectAccess, signal?: AbortSignal, workflow?: { jobId?: string; continueAfterFailure: boolean }) {
     if (!this.providers.recoverVideo) throw new NodeValidationError('Video recovery unavailable / 暂时无法查询视频订单');
     const { canvasId, nodeId, take: { durationSec, resolution } } = order;
     const projectId = project.id;
@@ -2026,7 +2026,7 @@ export class WorkflowExecutor {
     options: RunNodeOptions = {},
     workflowRevision?: ExecutionRevision,
   ): Promise<{ node: CanvasNode; canvas: CanvasDocument; job: WorkflowJob }> {
-    const project = await this.store.getProject(projectId);
+    let project = await this.store.getProject(projectId);
     let canvas = await this.store.getCanvas(projectId, canvasId);
     const guarded = isGuarded(options);
     const runId = options.workflowJobId ?? options.jobId ?? `node-${randomUUID()}`;
@@ -2073,7 +2073,7 @@ export class WorkflowExecutor {
 
     // Validate required inputs by nodeType + mode BEFORE creating any job,
     // transitioning node status to running, resolving models, or calling providers.
-    const requestedNode = applyNodeOverrides(targetNode, options.overrides as Record<string, unknown> | undefined);
+    let requestedNode = applyNodeOverrides(targetNode, options.overrides as Record<string, unknown> | undefined);
     const images = this.store.imageBatches && targetNode.type === 'image' ? await import('./image-batches.ts') : undefined;
     const pending = images?.imageState(project.rootDir, canvas.id, targetNode)?.lookup;
     const upscale = options.upscales?.get(nodeId);
@@ -2082,7 +2082,7 @@ export class WorkflowExecutor {
     const switched = Boolean(outstanding && videoOrderInputsChanged(outstanding, project, canvas, requestedNode));
     const replace = outstanding?.status === 'pending' && !guarded && options.confirmedVideoOrderId === outstanding.id;
     const accepted = switched && (!isVideoEditOrder(outstanding) || replace) ? undefined : outstanding;
-    const { node: effectiveNode, requiredProviderId } = !guarded && isVideoEditOrder(accepted)
+    let { node: effectiveNode, requiredProviderId } = !guarded && isVideoEditOrder(accepted)
       ? { node: requestedNode, requiredProviderId: undefined } : bindExecutionProvider(requestedNode, options);
     if (!accepted && !pending) requireUpscaleReview(effectiveNode, options);
     const requestedCount = !(replace && switched) && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
@@ -2113,7 +2113,7 @@ export class WorkflowExecutor {
       throw terminalError;
     };
     let invalidInputs: unknown;
-    const inputs = accepted || pending ? undefined : await this.prepareAndValidateNodeInputs(
+    let inputs = accepted || pending ? undefined : await this.prepareAndValidateNodeInputs(
       project, canvas, effectiveNode, undefined, options.signal, options.canAccessProject, options.referenceReviews?.get(nodeId), trace,
     ).catch(error => { // Changed settings still check the original order. Only a new order needs valid inputs.
       if (!switched) return preflightFailure(error);
@@ -2125,8 +2125,8 @@ export class WorkflowExecutor {
     const state = reader && (effectiveNode.type === 'video' || effectiveNode.type === 'image')
       ? priorState(canvas, nodeId) : undefined;
     const plannedPrompt = inputs?.combinedPrompt ?? accepted?.take.prompt ?? '';
-    const combinedPrompt = state ? plannedPrompt + '\n' + state.prompt : plannedPrompt;
-    const validationContext: NodeModelValidationContext = inputs?.context ?? {};
+    let combinedPrompt = state ? plannedPrompt + '\n' + state.prompt : plannedPrompt;
+    let validationContext: NodeModelValidationContext = inputs?.context ?? {};
     if (requiredProviderId) validationContext.requireProvider = true;
     let editModel: ModelDescriptor | undefined;
     try {
@@ -2157,14 +2157,14 @@ export class WorkflowExecutor {
       return { node: targetNode, canvas, job: previous.job };
     }
 
-    const reviewInputs = !accepted && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
+    let reviewInputs = !accepted && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
       ? await captureRunInputs(this.store, project, canvas, effectiveNode, options.canAccessProject, undefined, editModel).catch(() => undefined)
       : undefined;
     const account = images && (!!pending || await images.accountImage(this.providers, effectiveNode,
       requiredProviderId, options.signal, validationContext).catch(preflightFailure));
     const imageFingerprint = account && reviewInputs ? reviewFingerprint(reviewInputs) : '';
     const changedImage = !!pending && pending.inputFingerprint !== imageFingerprint;
-    const imageInputs = !pending && !accepted && (effectiveNode.type === 'video' || effectiveNode.type === 'image')
+    let imageInputs = !pending && !accepted && (effectiveNode.type === 'video' || effectiveNode.type === 'image')
       ? imageInputSnapshot(canvas, effectiveNode, project.entities, reviewInputs?.imageDigest) : undefined;
     let rejectedImage = targetNode.data.rejectedImage;
     const jobId = options.jobId ?? `job-${randomUUID()}`;
@@ -2268,15 +2268,13 @@ export class WorkflowExecutor {
       dispatched = true;
       if (submission) job = this.upsertJob({ ...job, videoDispatch: { status: 'submitting', ...submission } });
     };
+    const checkCancellation = () => {
+      if (controller.signal.aborted || this.cancelledJobs.has(jobId)) throw new Error('Job cancelled');
+      if (options.queueAbortSignal?.aborted) throw options.queueAbortSignal.reason ?? new Error('Job cancelled');
+    };
     try {
-      if (controller.signal.aborted || this.cancelledJobs.has(jobId)) {
-        throw new Error('Job cancelled');
-      }
-      if (options.queueAbortSignal?.aborted) {
-        throw options.queueAbortSignal.reason ?? new Error('Job cancelled');
-      }
-      // Re-read under the node lock. A retry is a status read only, even if
-      // the user changed the prompt, model or batch size after the timeout.
+      checkCancellation();
+      // A pending order can change during preflight, before we hold the node lock.
       if (targetNode.type === 'video') {
         const latest = await this.store.getProject(project.id);
         const order = outstandingVideoOrder(latest, canvas.id, nodeId);
@@ -2295,21 +2293,25 @@ export class WorkflowExecutor {
           job = this.upsertJob({ ...job, videoTask: { taskId, workspaceId, status, actualCostUsd } });
           const continueAfterFailure = switched && !guarded && !order.compatible;
           const result = await this.restoreVideoOrder(latest, order, revision, options.canAccessProject,
-            controller.signal, preRegisteredOwned ? { jobId, continueAfterFailure } : undefined);
+            controller.signal, { jobId: preRegisteredOwned ? jobId : undefined, continueAfterFailure });
           if (result.status === 'failed') job = { ...job, videoTask: { taskId, workspaceId, status: 'failed', actualCostUsd: order.actualCostUsd } };
-          if (!continueAfterFailure && 'detached' in result && result.detached) started = false;
-          if ('code' in result && result.code === inputImageCode) {
-            if (!continueAfterFailure) {
-              throw new OpenDesignMediaError('video', 200, inputImageMessage, undefined, undefined, 'poll');
-            }
-            rejectedImage = order.imageInputs;
-          }
-          if (result.status === 'failed' && continueAfterFailure) { // Final: submit the changed settings once.
+          if ('retry' in result && result.retry) {
+            if (result.detached) {
+              ({ project, canvas, requestedNode, effectiveNode, requiredProviderId, inputs, validationContext,
+                editModel, combinedPrompt, reviewInputs, imageInputs, rejectedImage } = await refreshVideoRetry(
+                this.store, this.providers, options, result.retry, order, controller.signal, state?.prompt,
+                (p, c, n) => this.prepareAndValidateNodeInputs(p, c, n, undefined, controller.signal, options.canAccessProject,
+                  options.referenceReviews?.get(nodeId), trace)));
+            } else if (result.code === inputImageCode) rejectedImage = order.imageInputs;
             job = this.upsertJob({ ...job, videoTask: undefined });
             recovering = undefined;
             break recheck;
           }
           if (result.status === 'failed') {
+            if ('detached' in result && result.detached) started = false;
+            if ('code' in result && result.code === inputImageCode && !continueAfterFailure) {
+              throw new OpenDesignMediaError('video', 200, inputImageMessage, undefined, undefined, 'poll');
+            }
             throw new NodeValidationError(`Cloud task ${taskId} failed. No new order placed. / 云端任务（${taskId}）未成功，未重复下单。`);
           }
           if (!result.canvas) throw new VideoPendingError(taskId, order.waitTimedOut ?? false, switched ? { orderId: order.id, nodeId } : undefined);
@@ -2369,12 +2371,7 @@ export class WorkflowExecutor {
       }
       started = true;
       startGeneration();
-      if (controller.signal.aborted || this.cancelledJobs.has(jobId)) {
-        throw new Error('Job cancelled');
-      }
-      if (options.queueAbortSignal?.aborted) {
-        throw options.queueAbortSignal.reason ?? new Error('Job cancelled');
-      }
+      checkCancellation();
 
       const currentNode = canvas.nodes.find((n) => n.id === nodeId)!;
 
@@ -3726,7 +3723,7 @@ export class WorkflowExecutor {
     options: RunWorkflowOptions = {},
   ): Promise<{ canvas: CanvasDocument; job: WorkflowJob }> {
     const wfStartMs = Date.now();
-    const project = await this.store.getProject(projectId);
+    let project = await this.store.getProject(projectId);
     const workflowTracking = {
       workId: project.id, chatId: options.tracking?.chatId, turnId: options.tracking?.turnId,
       caller: options.tracking?.caller ?? 'ui', ctx: options.tracking?.ctx,
@@ -3997,6 +3994,7 @@ export class WorkflowExecutor {
       }
 
       for (const level of levels) {
+        if (level.some(node => node.type === 'video')) project = await this.store.getProject(projectId);
         if (this.cancelledJobs.has(jobId) || signal.aborted) {
           throw new Error('工作流已取消');
         }

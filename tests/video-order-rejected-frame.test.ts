@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { matchesOrderImages } from '../server/workflows/run-review.ts';
+import { eventBus } from '../server/events.ts';
+import type { CanvasNode } from '../shared/types.ts';
 import { toAssetRef } from '../server/projects/asset-paths.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { VideoPendingError } from '../server/providers/errors.ts';
@@ -374,5 +377,100 @@ for (const failure of ['generic', 'legacy', 'image']) for (const route of ['reco
       assert.equal(data.rejectedImage, undefined);
     }
     assert.equal(shot.requests(), 1);
+  });
+}
+
+async function changedDuration(t: TestContext) {
+  const shot = await pendingShot(t);
+  await shot.store.updateNode(...shot.ids, 'shot', { data: { durationSec: 10 } });
+  return shot;
+}
+
+for (const route of ['single', 'workflow'] as const) {
+  for (const failure of ['image', 'generic']) {
+    test(route + ' duration retry stops after superseded ' + failure + ' failure', async t => {
+      const shot = await changedDuration(t);
+      shot.providers.recoverVideo = async (order, update) => {
+        await shot.store.addProjectCost(shot.ids[0], 0, { ...order, supersededBy: 'replacement' });
+        await update('failed', 0, undefined, failure === 'image' ? 'input_image_rejected' : 'Failed');
+        return undefined;
+      };
+      const result = await Promise.allSettled([shot[route]()]);
+      assert.equal(shot.requests(), 1);
+      const { data } = await shot.read();
+      assert.equal(data.rejectedImage, undefined);
+      assert.equal(data.errorCode, undefined);
+      if (route === 'workflow') assert.equal(data.status, 'idle');
+      assert.equal(result[0].status, 'rejected');
+    });
+  }
+
+  for (const change of ['frame', 'bytes']) {
+    test(route + ' duration retry submits fresh ' + change + ' after rejection during polling', async t => {
+      const shot = await changedDuration(t);
+      shot.reject(async () => change === 'frame' ? shot.change() : writeFile(shot.submittedFrame!, makeValidPng(2)));
+      const generate = shot.providers.generateVideo;
+      shot.providers.generateVideo = async input => {
+        assert.deepEqual(await readFile(input.firstFramePath!), makeValidPng(2));
+        return generate(input);
+      };
+      assert.equal((await shot[route]()).job.status, 'completed');
+      const { data } = await shot.read();
+      assert.equal(data.rejectedImage, undefined);
+      assert.equal(data.errorCode, undefined);
+      assert.equal(shot.requests(), 2);
+    });
+  }
+}
+
+test('duration retry never emits an intermediate workflow error', async t => {
+  const shot = await changedDuration(t);
+  const statuses: string[] = [];
+  t.after(eventBus.subscribe(event => {
+    if (event.canvasId === shot.ids[1] && event.type === 'node:updated' && event.nodeId === 'shot' && event.payload?.node) {
+      statuses.push((event.payload.node as CanvasNode).data.status!);
+    }
+  }));
+  shot.providers.recoverVideo = async (_order, update) => {
+    await update('failed', 0, undefined, 'Failed');
+    return undefined;
+  };
+  await shot.workflow();
+  assert.ok(statuses.includes('completed'));
+  assert.ok(!statuses.includes('error'), statuses.join(', '));
+  assert.equal(shot.requests(), 2);
+});
+
+test('later level binds a video order created during the previous level', async t => {
+  const shot = await pendingShot(t);
+  await shot.store.addNode(...shot.ids, { id: 'text', type: 'text', data: { model: 'mock', prompt: 'Draft' } });
+  await shot.store.addNode(...shot.ids, { id: 'sibling', type: 'image', data: { prompt: 'Draw' } });
+  const canvas = await shot.store.getCanvas(...shot.ids);
+  await shot.store.updateCanvas(...shot.ids, { nodes: canvas.nodes.reverse(),
+    edges: ['sibling', 'shot'].map(target => ({ id: target, source: 'text', target })) });
+  shot.providers.generateText = async () => {
+    await shot.store.addProjectCost(shot.ids[0], 0, { ...shot.order, supersededBy: 'later' });
+    await shot.store.addProjectCost(shot.ids[0], 0, { ...shot.order, id: 'later', jobId: 'later', taskId: 'new-task' });
+    return { model: 'mock', text: 'Pan' };
+  };
+  shot.providers.generateImage = async () => { throw new Error('Sibling failed'); };
+  await assert.rejects(shot.executor.runWorkflow(...shot.ids, { all: true, concurrency: 1 }), /Sibling failed/);
+  const { data } = await shot.read();
+  assert.deepEqual(data.videoOrderCheck, { orderId: 'later', jobId: data.lastJobId });
+  shot.reject();
+  await shot.executor.recoverVideoOrder(shot.ids[0], 'later');
+  assert.deepEqual((await shot.read()).data.rejectedImage, shot.order.imageInputs);
+});
+
+for (const relativePath of ['remote\\still.png', '/remote/still.png']) {
+  test('key-only lookup rejects normalized placeholder ' + relativePath, async t => {
+    const shot = await pendingShot(t);
+    const canvas = await shot.store.getCanvas(...shot.ids);
+    const project = await shot.store.getProject(shot.ids[0]);
+    const node = canvas.nodes[0];
+    node.data.inputAssets = [{ ...shot.first, relativePath }];
+    const imageInputs = imageInputSnapshot(canvas, node);
+    assert.ok(imageInputs?.key.includes('remote/still.png'));
+    assert.equal(await matchesOrderImages(shot.store, project, canvas, node, { ...shot.order, imageInputs }), false);
   });
 }
