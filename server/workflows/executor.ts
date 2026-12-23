@@ -1897,17 +1897,17 @@ export class WorkflowExecutor {
   }
 
   private async restoreVideoOrder(project: ProjectMetadata, order: VideoOrder, revision: ExecutionRevision,
-    canAccessProject?: ProjectAccess, signal?: AbortSignal, workflow?: { jobId?: string; continueAfterFailure: boolean }, manual = false) {
+    canAccessProject?: ProjectAccess, signal?: AbortSignal, workflow?: { jobId?: string; continueAfterFailure: boolean; manual: boolean; locale?: string }) {
     if (!this.providers.recoverVideo) throw new NodeValidationError('Video recovery unavailable / 暂时无法查询视频订单');
     const { canvasId, nodeId, take: { durationSec, resolution } } = order;
     const projectId = project.id;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
     const currentOrder = outstandingVideoOrder(project, canvasId, nodeId)?.id === order.id;
     const { buffer, attached, failureMessage } = await loadVideoResult(this.store, projectId, order,
-      this.providers.recoverVideo.bind(this.providers), this.jobs.get(order.jobId ?? order.id)?.videoTask, manual, signal);
-    if (!buffer && order.status === 'failed' && currentOrder) return restoreOrderFailure(this.store, project, order,
+      this.providers.recoverVideo.bind(this.providers), this.jobs.get(order.jobId ?? order.id)?.videoTask, !!workflow?.manual, signal, workflow?.locale);
+    if (!buffer && order.status === 'failed' && currentOrder) return { ...await restoreOrderFailure(this.store, project, order,
       failureMessage ?? `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
-      revision, this.setNodeStatus.bind(this), canAccessProject, workflow);
+      revision, this.setNodeStatus.bind(this), canAccessProject, workflow), failureMessage };
     if (!buffer && !attached) return { status: order.status, waitTimedOut: order.waitTimedOut };
     signal?.throwIfAborted();
     const current = await this.store.getCanvas(projectId, canvasId);
@@ -2242,7 +2242,8 @@ export class WorkflowExecutor {
           job = this.upsertJob({ ...job, videoTask: { taskId: order.taskId, workspaceId, status, actualCostUsd } });
           const continueAfterFailure = !!order.taskId && switched && !guarded && !order.compatible;
           const result = await this.restoreVideoOrder(latest, order, revision, options.canAccessProject,
-            controller.signal, { jobId: preRegisteredOwned ? jobId : undefined, continueAfterFailure }, !guarded && !workflowRevision && !options.externalMcp);
+            controller.signal, { jobId: preRegisteredOwned ? jobId : undefined, continueAfterFailure,
+              manual: !guarded && !workflowRevision && !options.externalMcp, locale: options.locale });
           const { taskId } = order;
           if (result.status === 'failed') job = { ...job, videoTask: { taskId, workspaceId, status: 'failed', actualCostUsd: order.actualCostUsd } };
           if ('retry' in result && result.retry) {
@@ -2263,7 +2264,7 @@ export class WorkflowExecutor {
             if ('code' in result && result.code === inputImageCode && (!continueAfterFailure || !result.detached)) {
               throw new OpenDesignMediaError('video', 200, inputImageMessage, undefined, undefined, 'poll');
             }
-            throw new NodeValidationError(`Cloud task ${taskId} failed. No new order placed. / 云端任务（${taskId}）未成功，未重复下单。`);
+            throw new NodeValidationError((!taskId && 'failureMessage' in result && result.failureMessage) || `Cloud task ${taskId} failed. No new order placed. / 云端任务（${taskId}）未成功，未重复下单。`);
           }
           if (!result.canvas) throw new VideoPendingError(taskId, order.waitTimedOut ?? false, switched ? { orderId: order.id, nodeId } : undefined);
           if (guarded && (!order.batch || order.completionDigest !== receipt.completionDigest)) await receipt.rememberRecovery(jobId);

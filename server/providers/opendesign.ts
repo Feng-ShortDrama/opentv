@@ -2513,7 +2513,7 @@ async function uploadOpenDesignReference(
   });
 }
 
-export function parseUnknownRequestState(errText: string): { isUnknownState: boolean; taskId?: string } {
+export function parseUnknownRequestState(errText: string, modality: 'video' | 'image' | 'audio' = 'video'): { isUnknownState: boolean; taskId?: string } {
   let parsed: Record<string, any> | undefined;
   try {
     const json = JSON.parse(errText);
@@ -2530,9 +2530,9 @@ export function parseUnknownRequestState(errText: string): { isUnknownState: boo
     parsed?.data?.taskId ??
     parsed?.error?.task_id ??
     parsed?.error?.taskId ??
-    errText.match(/\b(?:vwt|iwt|awt)_[A-Za-z0-9_-]+\b/)?.[0];
+    errText.match(modality === 'video' ? /\bvwt_[A-Za-z0-9_-]+\b/ : /\b(?:vwt|iwt|awt)_[A-Za-z0-9_-]+\b/)?.[0];
   const taskId = typeof rawTaskId === 'string' && rawTaskId.trim() ? rawTaskId.trim() : undefined;
-  return { isUnknownState, taskId };
+  return { isUnknownState, taskId: modality === 'video' && taskId && /^(?:iwt|awt)_/i.test(taskId) ? undefined : taskId };
 }
 
 export class VideoSubmissionUnknownError extends Error {
@@ -2565,7 +2565,7 @@ export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'po
     const code = phase === 'download' ? undefined : status === 402 ? 'insufficient_balance' : status === 403 && !blocked ? 'tier_limit_exceeded' : limit;
     const requiredCredits = code === 'insufficient_balance' ? extractRequiredCredits(errText) : undefined;
     const baseMessage = mediaLimitMessage(code, false);
-    const unknownState = status === 409 ? parseUnknownRequestState(errText) : undefined;
+    const unknownState = status === 409 ? parseUnknownRequestState(errText, modality) : undefined;
     const message = blocked
       ? '内容未通过审核，请调整后再试。'
       : baseMessage
@@ -2884,7 +2884,7 @@ export async function generateOpenDesignImage(opts: import('./image-request.ts')
   let imageTaskId: string | undefined;
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    const parsed409 = submitRes.status === 409 ? parseUnknownRequestState(errText) : undefined;
+    const parsed409 = submitRes.status === 409 ? parseUnknownRequestState(errText, 'image') : undefined;
     if (parsed409?.isUnknownState && parsed409.taskId) {
       imageTaskId = parsed409.taskId;
     } else {
@@ -3105,10 +3105,10 @@ export async function recoverOpenDesignVideo(
   }
   const taskUrl = `${videoTasksUrl(auth)}/${encodeURIComponent(order.taskId)}`;
   if (order.status === 'pending') {
-    const { confirmedPollRejection, markPendingVideoOrder, mediaTaskError } = await import('./media-recovery.ts');
+    const { combinedSignal, confirmedPollRejection, markPendingVideoOrder, mediaTaskError } = await import('./media-recovery.ts');
     const res = await amrFetch(taskUrl, {
       headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
-      signal: AbortSignal.timeout(30_000),
+      signal: combinedSignal(30_000, signal),
     });
     if (!res.ok) {
       const bodyText = await res.text().catch(() => '');
@@ -3130,7 +3130,7 @@ export async function recoverOpenDesignVideo(
     invalidateOpenDesignStatusCache();
     await update('succeeded', videoCost(task));
   }
-  return downloadVideo(taskUrl, auth);
+  return downloadVideo(taskUrl, auth, signal);
 }
 
 export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Promise<{ buffers: Buffer[]; taskId: string; actualCostUsd?: number; resolution?: string; duration?: number }> {

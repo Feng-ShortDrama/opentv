@@ -3,10 +3,11 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { videoOrderInputsChanged } from '../shared/video-order-inputs.ts';
+import { eventBus } from '../server/events.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { clientProject } from '../server/projects/store.ts';
 import { VideoPendingError, VideoRecoveryAccessError } from '../server/providers/errors.ts';
-import { VideoSubmissionUnknownError } from '../server/providers/opendesign.ts';
+import { parseUnknownRequestState, VideoSubmissionUnknownError } from '../server/providers/opendesign.ts';
 import { createWorkflowProviderAdapter } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import type { OpenTvTracker } from '../server/tracking.ts';
@@ -324,3 +325,86 @@ test('a second video with unknown status keeps its receipt until replay confirms
   await assert.rejects(executor.runNode(...args, options), /already completed/);
   assert.equal(state.requests.length, 3);
 });
+
+test('a busy delete keeps project file events working after HTTP 409', async t => {
+  const { studio, project, args, read } = await setup(t);
+  studio.watcher.watchProject(project);
+  const release = reserveMediaNode(project.rootDir, args[1], args[2]);
+  const remove = () => studio.app.request('/api/projects/' + project.id, { method: 'DELETE' });
+  try {
+    assert.equal((await remove()).status, 409);
+    const events: string[] = [];
+    t.after(eventBus.subscribe(event => {
+      if (event.type === 'project:updated' && event.projectId === project.id && event.payload?.source === 'fs-watch') {
+        events.push(String(event.payload.file));
+      }
+    }));
+    studio.watcher.markInternalWrite(project.id, 0);
+    await writeFile(path.join(project.rootDir, 'project.json'), JSON.stringify(await read()));
+    await t.waitFor(() => assert.ok(events.includes('project.json')), { timeout: 3000 });
+  } finally { release(); }
+  assert.equal((await remove()).status, 200);
+  await assert.rejects(read);
+});
+
+for (const [locale, expected] of Object.entries({
+  'en-US': 'The video request was rejected. No new order was placed.',
+  'zh-CN': '视频请求已被拒绝，未重新下单。',
+  'ja-JP': '動画のリクエストが拒否されました。新たな注文は行われていません。',
+  'ko-KR': '동영상 요청이 거부되었습니다. 새 주문은 접수되지 않았습니다.',
+})) {
+  test('replay refusal without a task ID uses the same localized job and node message in ' + locale, async t => {
+    const { args, executor, state, store, unknown } = await setup(t);
+    await unknown();
+    state.faultHandler = () => ({ status: 422, body: { error: 'rejected' } });
+    await assert.rejects(executor.runNode(...args, { locale }), { message: expected });
+    assert.equal((await store.getCanvas(args[0], args[1])).nodes[0].data.errorMessage, expected);
+    assert.deepEqual(state.requests, [state.requests[0], state.requests[0]]);
+  });
+}
+
+for (const phase of ['poll', 'download']) {
+  test('cancelling a recovered video aborts the in-flight ' + phase + ' and preserves the original task', async t => {
+    const { args, executor, state, orders, unknown, run } = await setup(t);
+    await unknown();
+    state.faultHandler = undefined;
+    const controller = new AbortController();
+    const original = globalThis.fetch;
+    let aborted = false;
+    const fetch = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      const suffix = '/videos/tasks/vwt_1' + (phase === 'download' ? '/content' : '');
+      if (String(url).endsWith(suffix)) {
+        controller.abort(new Error('Stop video recovery'));
+        aborted = init.signal?.aborted === true;
+        init.signal?.throwIfAborted();
+      }
+      return original(url, init);
+    });
+    await assert.rejects(executor.runNode(...args, { signal: controller.signal }), /Stop video recovery/);
+    fetch.mock.restore();
+    assert.equal(aborted, true);
+    const [order] = await orders();
+    assert.equal(order.taskId, 'vwt_1');
+    assert.equal(order.status, phase === 'download' ? 'succeeded' : 'pending');
+    await run();
+    assert.equal((await orders())[0].status, 'saved');
+    assert.equal(state.requests.length, 2);
+    assert.deepEqual(state.requests[0], state.requests[1]);
+  });
+}
+
+for (const id of ['iwt_image', 'awt_sound']) {
+  test('video submission ignores ' + id + ' in gateway errors and still accepts video IDs', async t => {
+    const { state, run, orders } = await setup(t);
+    state.faultHandler = () => ({ status: 422, body: { error: 'Invalid input from ' + id } });
+    await assert.rejects(run);
+    const [refused] = await orders();
+    assert.equal(refused.taskId, '');
+    assert.equal(refused.status, 'failed');
+    assert.equal(parseUnknownRequestState(JSON.stringify({ task_id: id })).taskId, undefined);
+    assert.equal(parseUnknownRequestState('request_state_unknown ' + id, id.startsWith('iwt') ? 'image' : 'audio').taskId, id);
+    assert.equal(parseUnknownRequestState('request_state_unknown ' + id + ' vwt_keep').taskId, 'vwt_keep');
+    assert.equal(parseUnknownRequestState('{"data":{"taskId":"opaque-123"}}').taskId, 'opaque-123');
+    assert.equal(state.requests.length, 1);
+  });
+}

@@ -122,7 +122,7 @@ export function mediaTaskError(task: Record<string, unknown>) {
   return task.error;
 }
 
-function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+export function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }

@@ -1,3 +1,4 @@
+import videoErrorCopy from '../../shared/video-error-copy.json' with { type: 'json' };
 import { inputImageCode } from '../../shared/content-policy.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import { expiredVideoSubmission } from '../../shared/video-order-inputs.ts';
@@ -102,7 +103,7 @@ export async function recordVideoOrder(store: ProjectStore, projectId: string, o
 // An attached take and a newly downloaded take share the same delivery path.
 // Only a manual single-node run may replay a submission without a task ID.
 export async function loadVideoResult(store: ProjectStore, projectId: string, order: VideoOrder,
-  recover: NonNullable<ProviderGatewayLike['recoverVideo']>, task: WorkflowJob['videoTask'], manual: boolean, signal?: AbortSignal,
+  recover: NonNullable<ProviderGatewayLike['recoverVideo']>, task: WorkflowJob['videoTask'], manual: boolean, signal?: AbortSignal, locale?: string,
 ): Promise<{ attached?: NodeTake; buffer?: Buffer; failureMessage?: string }> {
   const { canvasId, nodeId } = order;
   if (order.batch && !order.taskId) {
@@ -129,7 +130,10 @@ export async function loadVideoResult(store: ProjectStore, projectId: string, or
     order.actualCostUsd = cost;
     order.take.costUsd = cost ?? order.take.costUsd;
     await recordVideoOrder(store, projectId, order);
-    if (status === 'failed' && order.batch && !order.taskId) await clearFailedVideoReceipt(await store.getProject(projectId), order);
+    if (status === 'failed' && order.batch && !order.taskId) {
+      await clearFailedVideoReceipt(await store.getProject(projectId), order);
+      failureMessage = videoErrorCopy.videoSubmissionRefused[(await store.creationNames(locale)).locale];
+    }
   }, signal);
   return { buffer, failureMessage };
 }
