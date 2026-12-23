@@ -33,18 +33,21 @@ export async function matchesOrderImages(store: ProjectStore, project: ProjectMe
   const snapshot = order.imageInputs;
   if (!snapshot || imageInputKey(canvas, node, project.entities) !== snapshot.key) return false;
   if (!snapshot.digest) return true;
+  // Resolve each URL before collecting references, which deduplicates by path.
+  const sources = new Set(canvas.edges.filter(edge => edge.target === node.id).map(edge => edge.source));
+  canvas = { ...canvas, nodes: canvas.nodes.map(source => {
+    if (!sources.has(source.id) || !source.data.outputAssets) return source;
+    const outputAssets = source.data.outputAssets.map(ref => ref.kind === 'image' && isTemplateMedia(ref)
+      ? { ...ref, relativePath: templateImageCachePath(ref) } : ref);
+    return { ...source, data: { ...source.data, outputAssets } };
+  }) };
   const images = new Set<string>();
   const entities = isVideoEditOrder(order) ? undefined : project.entities;
   for (const ref of collectConsumedNodeMediaRefs(canvas, node, { entities })) {
     if (ref.kind !== 'image') continue;
     const source = ref.sourceProjectId || project.id;
-    let path = ref.relativePath;
-    if (path.startsWith('remote/')) {
-      const asset = getOrderedIncomingEntries(canvas, node.id).flatMap(entry => entry.source.data.outputAssets ?? [])
-        .find(item => item.kind === 'image' && item.relativePath === path);
-      if (!asset || !isTemplateMedia(asset)) return false;
-      path = templateImageCachePath(asset);
-    }
+    const path = ref.relativePath;
+    if (path.startsWith('remote/')) return false;
     try {
       images.add(await fileDigest(store, source, path, canAccessProject));
     } catch (error) {

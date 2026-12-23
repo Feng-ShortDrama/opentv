@@ -3360,7 +3360,7 @@ export class WorkflowExecutor {
             errorCode: isCancelled ? undefined : imageRejection ? inputImageCode : rejectionCode,
             ...(refreshImage && { rejectedImage: imageInputs }),
             batchWarning: warningCount > 1 && !isCancelled ? warning : undefined,
-            videoOrderCheck: recovering && task && started && !isCancelled ? { orderId: recovering.order.id, jobId } : undefined,
+            videoOrderCheck: recovering && started ? { orderId: recovering.order.id, jobId } : undefined,
             lastDurationMs: Date.now() - startMs,
             stale: false, staleReason: undefined, staleSince: undefined,
           },
@@ -4200,16 +4200,16 @@ export class WorkflowExecutor {
           };
           childController.signal.addEventListener('abort', entry.onPreCancel, { once: true });
           preRegistered.set(node.id, entry);
+          const order = recovering(node);
           queuePatch.set(node.id, {
             status: 'queued',
             extra: {
-              lastJobId: childJobId, videoOrderCheck: undefined,
-              batchWarning: recovering(node) ? node.data.batchWarning : undefined,
+              lastJobId: childJobId,
+              videoOrderCheck: order ? { orderId: order.id, jobId: childJobId } : undefined,
+              batchWarning: order ? node.data.batchWarning : undefined,
               errorMessage: undefined,
               errorCode: undefined,
-              stale: false,
-              staleReason: undefined,
-              staleSince: undefined,
+              stale: false, staleReason: undefined, staleSince: undefined,
             },
           });
         }

@@ -32,7 +32,8 @@ export async function restoreOrderFailure(store: ProjectStore, original: Project
     if (!project.canvases.some(c => c.id === canvasId)) return { status, code, detached: true };
     const canvas = await store.getCanvas(projectId, canvasId);
     const node = canvas.nodes.find(n => n.id === nodeId);
-    if (order.supersededBy || node?.type !== 'video' || node.data.lastJobId !== (workflow?.jobId ?? videoOrderOwner(order, node.data))) {
+    const current = project.videoOrders?.find(item => item.id === order.id);
+    if (!current || current.supersededBy || node?.type !== 'video' || node.data.lastJobId !== (workflow?.jobId ?? videoOrderOwner(order, node.data))) {
       return { status, canvas, code, detached: true };
     }
     const detached = !await matchesOrderImages(store, project, canvas, node, order, canAccessProject);
