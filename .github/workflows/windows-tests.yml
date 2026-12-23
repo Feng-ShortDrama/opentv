@@ -173,39 +173,3 @@ jobs:
           path: ${{ runner.temp }}/test-results/
           retention-days: 7
           if-no-files-found: ignore
-
-  update-soak:
-    name: Repeat Windows desktop update tests
-    if: github.event_name == 'pull_request'
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            desktop/package-lock.json
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm --prefix desktop ci --ignore-scripts --no-audit --no-fund
-      - name: Run 20 consecutive suites
-        shell: pwsh
-        run: |
-          $total = [Diagnostics.Stopwatch]::StartNew()
-          foreach ($i in 1..20) {
-            Write-Host "Starting suite $i"
-            $watch = [Diagnostics.Stopwatch]::StartNew()
-            $log = "$env:RUNNER_TEMP/updates-$i.log"
-            npm --prefix desktop run test:updates *> $log
-            if ($LASTEXITCODE) {
-              Get-Content $log
-              throw "Suite $i failed"
-            }
-            Get-Content $log -Tail 8
-            Write-Host "Passed suite $i in $($watch.ElapsedMilliseconds) ms"
-          }
-          Write-Host "20 suites passed in $($total.ElapsedMilliseconds) ms"
