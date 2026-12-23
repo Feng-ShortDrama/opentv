@@ -212,3 +212,70 @@ for (const kind of ['image', 'video'] as const) {
     assert.deepEqual(await f.rows(), f.orders);
   });
 }
+
+for (const interruption of ['canvas crash', 'receipt write failure', 'task ID write failure'] as const) {
+  test('image retirement after ' + interruption + ' uses the untouched ledger row', async t => {
+    const f = await setup(t, 'image', 2);
+    const { project, args, store } = f;
+    const root = path.dirname(project.rootDir);
+    const file = imageLedger(project.rootDir, args[1], args[2]);
+    const run = async (script: string, phase: string, code: number) => {
+      const child = fork(new URL('./fixtures/' + script + '.ts', import.meta.url), [root, ...args, phase],
+        { execArgv: ['--experimental-strip-types'], signal: t.signal });
+      assert.deepEqual(await once(child, 'exit'), [code, null]);
+    };
+    if (interruption === 'canvas crash') {
+      await run('image-process', 'canvas-first', 42);
+    } else {
+      f.state.onImageSubmitted = () => {
+        const db = new DatabaseSync(file);
+        try {
+          const when = interruption === 'receipt write failure' ? "WHEN json_extract(NEW.data,'$.items[0].status')='saved'" : '';
+          db.exec(`CREATE TRIGGER full BEFORE UPDATE ON batches ${when} BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+        } finally { db.close(); }
+      };
+      assert.ok(!(await f.submit()).ok);
+    }
+    const raw = legacy(file);
+    const [original] = readImageBatches(file);
+    const key = original.id + '-b0-r0';
+    const status = interruption === 'task ID write failure' ? 'unknown' : 'submitted';
+    assert.deepEqual(original.items.map(i => i.status), [status, 'unsubmitted']);
+    const canvas = await f.reopen().reconcileCanvasExecutionState(await store.getCanvas(args[0], args[1]));
+    assert.equal(canvas.nodes[0].data.takeHistory?.[0].id, 'take-' + key);
+    await store.updateNode(...args, { data: { providerId: 'atlascloud', model: 'google/nano-banana-3/text-to-image' } });
+    assert.equal((await f.view())?.state, 'changed');
+    const calls = [key];
+    for (const phase of ['replace', 'restart']) {
+      await run('retirement-process', phase, 0);
+      const data = (await store.getCanvas(args[0], args[1])).nodes[0].data;
+      const posts = readFileSync(path.join(root, phase), 'utf8').trim().split('\n');
+      assert.deepEqual(posts, otherKeys(data.lastJobId!, 2));
+      calls.push(...posts);
+      assert.equal(data.outputAssets?.length, 2);
+      assert.equal(legacy(file), raw);
+      assert.equal(await f.view(), null);
+    }
+    const initial = interruption === 'canvas crash' ? readFileSync(path.join(root, 'posts'), 'utf8').trim().split('\n') : [];
+    assert.deepEqual([...initial, ...f.keys()], [key]);
+    assert.equal(new Set(calls).size, 5);
+    assert.deepEqual(f.state.imageLookups, interruption === 'canvas crash' ? [] : ['img-1']);
+  });
+}
+
+test('a ledger change during replacement cannot retire the reviewed image row', async t => {
+  const f = await switched(t, 'image', 2, 'refused');
+  f.behavior.send = async () => {
+    if (f.calls.length !== 2) return;
+    const db = new DatabaseSync(f.file);
+    try { db.exec("UPDATE batches SET data=json_set(data,'$.items[1].status','unknown')"); }
+    finally { db.close(); }
+  };
+  await f.submit(await f.choose('all'));
+  assert.deepEqual(f.calls, otherKeys((await f.data()).lastJobId!, 2));
+  assert.deepEqual(f.keys(), f.before);
+  assert.equal((await f.view())?.state, 'check');
+  const db = new DatabaseSync(f.file, { readOnly: true });
+  try { assert.equal(db.prepare('SELECT 1 FROM retired').get(), undefined); }
+  finally { db.close(); }
+});
