@@ -6,7 +6,7 @@ export class LocalVideoError extends Error {
   readonly status?: number;
 
   constructor(reason: keyof typeof copy, status?: number, label?: string) {
-    super((label ? label + ' · ' : '') + copy[reason]['en-US']);
+    super([label, status && 'HTTP ' + status, copy[reason]['en-US']].filter(Boolean).join(' · '));
     const missing = reason === 'node' || reason === 'model' || reason === 'endpoint' ? reason : undefined;
     const source = reason === 'node' || reason === 'endpoint' ? 'endpoint_unsupported'
       : reason === 'model' ? 'engine_not_ready' : reason === 'response' ? 'backend_response' : reason;
@@ -66,9 +66,13 @@ function modelVariant(id: string) {
   return /(?:^|[/\\_-])(?:minimax[-_])?h3[-_](fl2va|ref2va|image)(?:[._-]|$)/i.exec(id)?.[1]?.toLowerCase();
 }
 
+export function builtInVideoVariant(model: string) {
+  return /^local\/minimax-h3-(fl2va|ref2va)$/i.exec(model)?.[1]?.toLowerCase();
+}
+
 export function resolveVideoModel(ids: string[], requested: string, combo = false) {
   if (ids.includes(requested)) return requested;
-  const variant = /^local\/minimax-h3-(fl2va|ref2va)$/i.exec(requested)?.[1]?.toLowerCase();
+  const variant = builtInVideoVariant(requested);
   if (!variant) return;
   const matches = ids.filter(id => modelVariant(id) === variant);
   if (matches.length === 1) return matches[0];

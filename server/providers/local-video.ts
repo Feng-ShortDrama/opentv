@@ -1,4 +1,4 @@
-import { comfyVideoPlan, LocalVideoError, resolveVideoModel, submitLocalVideo, videoModelIds } from './local-video-preflight.ts';
+import { builtInVideoVariant, comfyVideoPlan, LocalVideoError, resolveVideoModel, submitLocalVideo, videoModelIds } from './local-video-preflight.ts';
 import { detectLocalVideoEngine, parseLocalVideoNotes, type LocalVideoEngine } from '../../shared/local-video-engine.ts';
 import { h3ReferenceImages, probeH3cWeights, readH3Output, resolveH3cExecutable, writeH3Input } from './h3-cli.ts';
 import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './local-image.ts';
@@ -638,7 +638,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
   const videosUrl = v1 + '/videos';
   const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution);
 
-  const ids = await videoModelIds(v1, buildAuthHeaders(opts.apiKey), opts.signal);
+  const ids = builtInVideoVariant(opts.model) ? await videoModelIds(v1, buildAuthHeaders(opts.apiKey), opts.signal) : [];
   const checkpoint = resolveVideoModel(ids, opts.model);
   const payload: Record<string, unknown> = {
     model: checkpoint ?? opts.model,

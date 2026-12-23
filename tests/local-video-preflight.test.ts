@@ -140,3 +140,19 @@ test('saved HTTP refusals never become a disconnected service warning', () => {
     assert.doesNotMatch(formatUserError(message, 'zh-CN'), /无法连接/);
   }
 });
+
+test('an explicit SGLang model keeps its ID and actual rejection status without discovery', async t => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(new URL(url).pathname);
+    assert.equal(JSON.parse(String(init.body)).model, 'custom-video');
+    return new Response('private', { status: 400 });
+  });
+  await assert.rejects(generateLocalVideo({ ...opts, model: 'custom-video', notes: 'engine=sglang' }), error => {
+    assert.match(String(error), /HTTP 400/);
+    assert.match(formatUserError(error, 'zh-CN'), /拒绝/);
+    assert.doesNotMatch(String(error), /private/);
+    return true;
+  });
+  assert.deepEqual(calls, ['/v1/videos']);
+});
