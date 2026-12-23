@@ -43,6 +43,42 @@ for (const [engine, generate] of [['comfyui', generateLocalVideo], ['freevideo',
   });
 }
 
+test('aborting a history body read stops progress before the next poll', async t => {
+  const controller = new AbortController();
+  const progress: string[] = [];
+  const calls = backend(t, path => {
+    if (path === '/prompt') return Response.json({ prompt_id: 'reading' });
+    if (path !== '/history/reading') return new Response(null);
+    return new Response(new ReadableStream({
+      pull(stream) {
+        controller.abort();
+        stream.error(controller.signal.reason);
+      },
+    }));
+  });
+  await assert.rejects(generateLocalImage({ ...options, signal: controller.signal,
+    onProgress: message => { progress.push(message); },
+  }), error => error === controller.signal.reason);
+  assert.equal(progress.some(message => message.startsWith('Generating locally')), false);
+  assert.deepEqual(calls, ['/prompt', '/history/reading', '/api/jobs/reading/cancel']);
+});
+
+test('cancelling between history polls preserves the abort reason even if cleanup fails', async t => {
+  const controller = new AbortController();
+  const reason = new Error('workflow stopped');
+  const calls = backend(t, path => {
+    if (path === '/prompt') return Response.json({ prompt_id: 'waiting' });
+    if (path === '/history/waiting') return Response.json({});
+    throw new Error('cleanup unavailable');
+  });
+  await assert.rejects(generateLocalVideo({ ...options, signal: controller.signal,
+    onProgress: message => {
+      if (message.startsWith('Generating locally')) setImmediate(() => controller.abort(reason));
+    },
+  }), error => error === reason);
+  assert.deepEqual(calls, ['/prompt', '/history/waiting', '/api/jobs/waiting/cancel']);
+});
+
 for (const status of [404, 405, 403, 500]) {
   test('ComfyUI cancellation handles HTTP ' + status + ' without interrupting another job', async t => {
     const controller = new AbortController();

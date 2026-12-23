@@ -591,9 +591,12 @@ async function runComfyPromptAndDownload(opts: {
         if (history.completed || items.length > 0) return items;
       }
 
+      // An interrupted history body also looks like an incomplete response.
+      opts.signal?.throwIfAborted();
       await opts.onProgress?.(`Generating locally (${promptId})...`);
-      await delay(pollDelayMs, undefined, { signal: opts.signal }).catch(() => {
-        throw new Error('Local generation cancelled');
+      await delay(pollDelayMs, undefined, { signal: opts.signal }).catch(error => {
+        opts.signal?.throwIfAborted();
+        throw error;
       });
       pollDelayMs = Math.min(1500, Math.round(pollDelayMs * 1.6));
     }
