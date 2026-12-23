@@ -642,3 +642,61 @@ for (const providerId of ['atlascloud', 'opendesign']) {
     assert.equal(result.node.data.stale, providerId === 'atlascloud');
   });
 }
+
+for (const [count, recover, saved] of [[1, false, 1], [1, true, 1], [3, false, 3], [3, true, 1]] as const) {
+  test('guarded late image cancellation ' + (recover ? 'recovering ' : 'saving ') + saved + '/' + count, async t => {
+    const { state, studio, args, project, batches, reopen } = await fixture(t, count);
+    const options = { guarded: true, idempotencyKey: 'original' };
+    const receipt = new ExecutionReceipt(project.rootDir, args[1], args[2], options.idempotencyKey);
+    if (recover) {
+      state.imagePollUnauthorized = true;
+      await assert.rejects(reopen().runNode(...args, options));
+      assert.equal(await receipt.pendingJob(), batches()[0].jobId);
+      state.imagePollUnauthorized = false;
+    }
+    const controller = new AbortController();
+    let files = 0;
+    t.after(eventBus.subscribe(event => {
+      if (event.projectId === project.id && event.type === 'assets:updated' && ++files === saved) controller.abort();
+    }));
+    const key = recover ? 'recovery' : options.idempotencyKey;
+    await assert.rejects(reopen().runNode(...args, { ...options, idempotencyKey: key, signal: controller.signal }));
+    assert.ok(controller.signal.aborted);
+    const [batch] = batches();
+    const data = (await studio.store.getCanvas(args[0], args[1])).nodes[0].data;
+    assert.equal(data.status, 'completed');
+    assert.equal(data.outputAssets?.length, saved);
+    assert.equal(batch.items.filter(item => item.status === 'saved').length, saved);
+    assert.equal(state.requests.length, saved);
+    assert.equal(await receipt.pendingJob(), undefined);
+    const current = new ExecutionReceipt(project.rootDir, args[1], args[2], key);
+    if (saved < count) {
+      await receipt.check();
+      await current.check();
+      assert.equal(data.stale, true);
+      await reopen().runNode(...args, options);
+      assert.deepEqual(state.requests.map(r => r.key), batch.items.map(i => i.key));
+      await assert.rejects(receipt.check(), /already completed/);
+      return;
+    }
+    assert.equal(data.stale, false);
+    await assert.rejects(reopen().runNode(...args, options), /already (recorded|completed)/);
+    assert.equal(state.requests.length, saved);
+    await studio.store.updateNode(...args, { data: { providerId: 'custom', model: 'fixture' } });
+    let customPosts = 0;
+    const custom = new WorkflowExecutor(studio.store, {
+      ...createWorkflowProviderAdapter(studio.providers),
+      validateMediaBindings: async () => new Map(),
+      async generateImage() {
+        customPosts++;
+        return { model: 'fixture', outputs: [{ buffer: makeValidPng(1), mimeType: 'image/png' }] };
+      },
+    });
+    const retry = await custom.runNode(...args, options).catch(error => error);
+    assert.equal(customPosts, 0);
+    assert.match(String(retry), /already completed/);
+    await assert.rejects(receipt.check(), /already completed/);
+    await assert.rejects(current.check(), /already completed/);
+    assert.equal(state.requests.length, saved);
+  });
+}

@@ -2202,6 +2202,14 @@ export class WorkflowExecutor {
     };
     let releaseImage: (() => void) | undefined;
     let batch: import('./image-batches.ts').ImageBatch | undefined;
+    const finishReceipt = async () => {
+      if (pending) {
+        const complete = batch?.completesRecovery;
+        await receipt.finishRecovered(pending.jobId, complete ? pending.operation : undefined);
+        if (guarded && complete && !changedImage) await receipt.rememberRecovery(jobId);
+      } else if (guarded) await receipt.finish();
+      else if (priorPending) await receipt.clearIfPending(priorPending);
+    };
     let releaseStitchCommit: (() => void) | undefined;
     const onParentAbort = () => controller.abort(options.signal?.reason);
     if (options.signal) {
@@ -3194,11 +3202,8 @@ export class WorkflowExecutor {
           staleReason: undefined,
           staleSince: undefined,
         }),
-        jobId,
-        revision,
-        runId,
+        jobId, revision, runId,
       );
-
       batch?.committed(canvas);
       succeededCount++;
       canvas = await markOutputChanged(canvas);
@@ -3210,12 +3215,7 @@ export class WorkflowExecutor {
         await recordCost(costUsd);
       }
 
-      if (pending) {
-        const complete = batch?.completesRecovery;
-        await receipt.finishRecovered(pending.jobId, complete ? pending.operation : undefined);
-        if (guarded && complete && !changedImage) await receipt.rememberRecovery(jobId);
-      } else if (guarded) await receipt.finish();
-      else if (priorPending) await receipt.clearIfPending(priorPending);
+      await finishReceipt();
       job = this.upsertJob({
         ...job,
         status: 'completed',
@@ -3268,8 +3268,9 @@ export class WorkflowExecutor {
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
         : undefined;
-      if (pending && batch?.canRelease) await receipt.clearIfPending(pending.jobId);
-      if (claimed && (batch ? batch.canRelease : !priorDispatch && !priorVideoTake &&
+      if (batch?.saved && (claimed || pending)) await finishReceipt();
+      else if (pending && batch?.canRelease) await receipt.clearIfPending(pending.jobId);
+      else if (claimed && (batch ? batch.canRelease : !priorDispatch && !priorVideoTake &&
           ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected))) {
         await receipt.release();
       }
@@ -3296,12 +3297,11 @@ export class WorkflowExecutor {
             batchWarning: warningCount > 1 && !isCancelled ? warning : undefined,
             videoOrderCheck: recovering && started ? { orderId: recovering.order.id, jobId } : undefined,
             lastDurationMs: Date.now() - startMs,
-            stale: Boolean(batch && (changedImage || (targetNode.data.stale && !batch.saved))),
+            stale: Boolean(batch && (changedImage || (targetNode.data.stale && !batch.saved) ||
+              (pending && savedBatchTake && !batch.completesRecovery))),
             staleReason: undefined, staleSince: undefined,
           },
-          started ? jobId : targetNode.data.lastJobId,
-          revision,
-          runId,
+          started ? jobId : targetNode.data.lastJobId, revision, runId,
         ).catch(() => undefined);
         const settled = pendingStale && failed
           ? await markOutputChanged(failed).catch(() => {
