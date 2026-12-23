@@ -2218,7 +2218,7 @@ export class WorkflowExecutor {
         if (this.store.mediaBatches && !options.videoReservations?.has(nodeId)) {
           const guard = await import('./video-reservation.ts');
           await this.store.claimVideoNodes(project.id, current => {
-            releaseVideo = guard.reserveVideoNode(current, canvas.id, effectiveNode, requiredProviderId, options.confirmedVideoOrderId);
+            releaseVideo = guard.reserveMediaNode(current.rootDir, canvas.id, nodeId);
           });
           if (releaseVideo) guard.checkMediaSnapshot(targetNode, (await readCanvas()).nodes.find(n => n.id === nodeId));
         }
@@ -3964,7 +3964,7 @@ export class WorkflowExecutor {
     try {
       if (this.store.mediaBatches && levels.flat().some(n => n.type === 'video')) {
         videoReservations = new (await import('./video-reservation.ts')).WorkflowReservations();
-        await this.store.claimVideoNodes(project.id, current => videoReservations!.claim(current, initialCanvas.id, levels.flat(), options));
+        await this.store.claimVideoNodes(project.id, current => videoReservations!.claim(current, initialCanvas.id, levels.flat()));
       }
       if (imageReservations) await imageReservations.claim(project.rootDir, initialCanvas, levels.flat(), options, this.providers, validationContexts);
       // Upfront stale-error clearing across all target levels so waiting downstream
