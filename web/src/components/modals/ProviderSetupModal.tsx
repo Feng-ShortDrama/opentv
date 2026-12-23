@@ -242,7 +242,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         const prompt = pendingAction.draft.content || (home && homeFilePrompt(locale, pendingAction.files)) || '';
         const project = await createProject({
           name: prompt.replace(/\s+/g, ' ').slice(0, 18) || t.app.newProject,
-          kind: 'short-drama', aspectRatio: '9:16', description: prompt, initialPrompt: prompt,
+          kind: 'short-drama', aspectRatio: home ? pendingAction.aspectRatio : '9:16', description: prompt, initialPrompt: prompt,
           draftId: home ? pendingAction.draftId : undefined,
         });
         destination = { projectId: project.id, canvasId: project.activeCanvasId };
@@ -269,20 +269,27 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       const expected = setupSession(state, destination);
       const draft = { ...pendingAction.draft, canvasId, modelId, agentId: pendingAction.agentId };
       if (home && uploaded.length) draft.attachments = uploaded;
-      const target = await resolveAgentSend(projectId, canvasId, expected, draft, {
-        implicitModelId: modelId, launchAgentId: home ? pendingAction.agentId : undefined,
-        resumeRevision: home ? undefined : pendingAction.revision,
-      });
-      if (!target) {
-        pushToast(t.agentFeedback.sendFailed, 'warning');
-        return;
+      if (!home && pendingAction.delivery === 'message') {
+        const target = await resolveAgentSend(projectId, canvasId, expected, draft, {
+          implicitModelId: modelId, resumeRevision: pendingAction.revision,
+        });
+        if (!target) return pushToast(t.agentFeedback.sendFailed, 'warning');
+        pendingAction.rememberSession(target.session.id);
+        if (!await sendAgentMessage(projectId, target.session.id, draft, pendingAction.onAccepted, target.revision)) return;
+      } else {
+        let shortfall = false;
+        const accepted = await startAgentTurn(projectId, expected?.id, draft, {
+          implicitModelId: modelId, launchAgentId: pendingAction.agentId,
+          resumeRevision: home ? undefined : pendingAction.revision, retryOf: homeRetry?.submission,
+          onPrepared: sessionId => {
+            if (home) setHomeRetry({ projectId, canvasId, sessionId, uploaded, submission: draft });
+            else pendingAction.rememberSession(sessionId);
+          },
+          onShortfall: () => { shortfall = true; },
+        });
+        if (!accepted && !shortfall) return;
+        if (shortfall && !home) state.setAgentDock('sidebar');
       }
-      if (home) setHomeRetry({ projectId, canvasId, sessionId: target.session.id, uploaded, submission: draft });
-      else pendingAction.rememberSession(target.session.id);
-      const accepted = !home && pendingAction.delivery === 'message'
-        ? await sendAgentMessage(projectId, target.session.id, draft, pendingAction.onAccepted, target.revision)
-        : await startAgentTurn(projectId, target.session.id, draft, { resumeRevision: target.revision, retryOf: homeRetry?.submission });
-      if (!accepted) return;
       pendingAction.onAccepted?.();
       closeModal();
       if (home) {

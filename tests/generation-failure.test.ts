@@ -121,6 +121,25 @@ for (const scenario of ['first', 'both', 'reference', 'style', 'none', 'read', '
   });
 }
 
+test('platform image reference validation reports read before dispatch', async t => {
+  const { studio } = await createQuotaFixture(t);
+  const resolved = await studio.providers.resolveModel('opendesign:nano-banana-3', 'image');
+  t.mock.method(studio.providers, 'resolveModel', async () => ({
+    ...resolved, model: { ...resolved.model, supportsReferenceImages: true },
+  }));
+  const { tracker, events } = recording(t);
+  const trace = new GenerationTrace(tracker, { nodeType: 'image' });
+  await assert.rejects(trace.run(() => studio.providers.generateImage({
+    model: 'opendesign:nano-banana-3', prompt: 'rain', referenceImages: [path.join(tmpdir(), 'private-missing.png')],
+  })), error => {
+    assert.equal((error as { code?: string }).code, 'media_input_missing');
+    trace.finish({ outcome: 'failure', error });
+    return true;
+  });
+  assert.equal(events().at(-1)![1]!.failure_stage, 'read');
+  assert.doesNotMatch(JSON.stringify(events()), /private-missing/);
+});
+
 for (const nodeType of ['image', 'audio'] as const) {
   test('platform ' + nodeType + ' reports download when the generated asset returns 404', async t => {
     const { studio } = await createQuotaFixture(t, { unpricedDownloadFailure: true });

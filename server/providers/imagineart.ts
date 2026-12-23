@@ -133,7 +133,8 @@ export async function listImagineArtModels(options: {
         throw new Error(`ImagineArt catalog HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
       }
       const json = (await readJson(res, options.apiKey)) as { data?: ImagineArtModelRow[]; pagination?: { has_more?: boolean; next_cursor?: string | null } };
-      for (const row of Array.isArray(json?.data) ? json.data : []) {
+      if (!Array.isArray(json?.data)) throw new Error('ImagineArt catalog returned an invalid model list.');
+      for (const row of json.data) {
         if (!row?.id || (row.type !== 'image' && row.type !== 'video')) continue;
         // Record every listed model, even with no inputs, so "loaded with
         // no inputs" stays distinct from "catalog not loaded".
@@ -221,6 +222,7 @@ export interface ImagineArtMediaOptions {
   fetcher?: ImagineArtFetcher;
   providerId?: string;
   idempotencyKey?: string;
+  beforeDispatch?: () => Promise<void>;
   onDispatchRejected?: () => void;
   onTerminalError?: (error: unknown) => void;
   onProgress?: (status: string) => void | Promise<void>;
@@ -467,7 +469,7 @@ async function pollImagineArt(
       continue;
     }
     if (res.status === 408 || res.status === 429 || res.status >= 500) {
-      await res.body?.cancel();
+      await res.body?.cancel().catch(() => {});
       if (once) throw new Error(`ImagineArt poll HTTP ${res.status} for generation ${taskId}.`);
       await delay(opts.pollMs ?? (opts.modality === 'video' ? 5_000 : 3_000), undefined, { signal: opts.signal });
       continue;
@@ -531,15 +533,22 @@ export async function downloadImagineArtOutput(
     throw new Error('ImagineArt returned a non-https output URL, so it was not downloaded.');
   }
   const fetcher = opts.fetcher ?? compatibleFetch;
-  const res = await fetcher(parsed.href, {
-    redirect: 'error',
-    signal: requestSignal(opts.signal, 120_000),
-  });
+  let res: Response;
+  try {
+    res = await fetcher(parsed.href, {
+      redirect: 'error',
+      signal: requestSignal(opts.signal, 120_000),
+    });
+  } catch (error) {
+    if (opts.signal?.aborted) throw error;
+    throw new Error(`ImagineArt output download failed: ${cleanError(error, opts.apiKey)}`);
+  }
   if (!res.ok) {
     const detail = await errorDetail(res, opts.apiKey ?? '');
     throw new Error(`ImagineArt output download failed (HTTP ${res.status})${detail ? `: ${detail}` : ''}`);
   }
-  const buffer = await readBoundedResponse(res, opts.modality === 'video' ? 256 * 1024 * 1024 : 64 * 1024 * 1024);
+  const buffer = await readBoundedResponse(res, opts.modality === 'video' ? 256 * 1024 * 1024 : 64 * 1024 * 1024)
+    .catch((error) => { throw new Error(`ImagineArt output download failed: ${cleanError(error, opts.apiKey)}`); });
   if (!buffer.length) throw new Error('ImagineArt output download was empty.');
   const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
     || (opts.modality === 'video' ? 'video/mp4' : 'image/png');
@@ -653,6 +662,9 @@ export async function generateImagineArtMedia(
     // persists the receipt before polling, so a retry or a recovery checks
     // the ordered video instead of submitting (and billing) another one.
     const baseUrl = imagineArtBaseUrl(opts.baseUrl);
+    // Preparation and the abort check above passed; only now mark the node
+    // dispatched, so a cancel or catalog failure cannot block later runs.
+    await opts.beforeDispatch?.();
     const taskId = await submitVideoOnce(
       tasks,
       {

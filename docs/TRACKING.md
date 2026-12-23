@@ -101,7 +101,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `desktop_stall` | 稳定性 | Electron 主进程 | 每进程角色每 5 分钟至多一次 | [卡顿采样](../desktop/src/stability.ts) | 卡顿分布 |
 | `desktop_sidecar_health` | 稳定性 | Electron 主进程 | 本地服务首次异常及恢复 | [服务健康](../desktop/src/stability.ts) | 重启震荡 |
 | `desktop_startup` | 性能 | Electron 主进程 | 首页或画布首次可见 | [首帧采集](../desktop/src/firstFrame.ts) | 各阶段 P50 / P95 |
-| `desktop_recovery_event` | 稳定性 | Electron 主进程 | 空白窗口请求重载，每进程抽样 5%，每分钟最多一次 | [白屏探针](../desktop/src/blank-window.ts) | 自动恢复尝试 |
+| `desktop_recovery_event` | 稳定性 | Electron 主进程 | 空白窗口或停留在静态启动画面的窗口请求重载，每进程抽样 5%，每分钟最多一次 | [白屏探针](../desktop/src/blank-window.ts) | 自动恢复尝试 |
 | `daemon-health` | 性能 | Desktop sidecar | 每进程抽样 5%，每分钟最多一次 | [看门狗](../server/desktop-watchdog.ts) | V8 堆压力 |
 | `desktop_fps_sample` | 性能 | Desktop 前端 | 每页抽样 5%，前台每分钟最多一次 | [帧采样](../web/src/tracking/fps.ts) | 前台帧率 |
 | `desktop_memory_sample` | 性能 | Electron 主进程 | 按主进程抽样 5%，每分钟最多一条 | [内存采样](../desktop/src/memory-sampler.ts) | 分进程 RSS |
@@ -186,7 +186,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `model_picker` | `upgrade_cta` | `core` | `hook_id: 'model_picker_upgrade'`、`entry_id`、`option_value`（模态）、`work_id` | 模型选择面板内多模态升级引导可见 |
 | `agent_panel` | `panel` / `empty_state` / `session_drawer` / `agent_picker` / `settings_popover` | `core` / `navigation` | `option_value`（`sidebar \| floating`）、`work_id` | 右侧导演助手面板、空态示例卡、历史会话抽屉、模型选择器或设置浮层曝光 |
 | `agent_card` | `choice_card` / `approval_card` | `core` | `work_id`、`chat_id`、`turn_id`（选择卡）或 `option_value`（审批类型） | Agent 返回结构化选择卡或危险操作审批卡 |
-| `agent_error` | `paywall_cta` / `signin_cta` | `core` | `hook_id`（`agent_topup \| agent_upgrade \| agent_auth_signin`）、`entry_id`、`work_id` | Agent 面板出现余额不足 / 套餐受限 / 未登录引导卡 |
+| `agent_error` | `paywall_cta` / `signin_cta` | `core` | `hook_id`（`agent_topup \| agent_upgrade \| agent_auth_signin`）、`entry_id`、`work_id` | Agent 面板出现余额不足 / 套餐受限 / 未登录引导卡。余额不足曝光用 option_value 区分发送前拦截（preflight）和执行时余额错误（server_402），前者不产生 turn_finished |
 | `billing_toast` | `paywall_cta` | `core` | `hook_id`（`toast_billing_topup \| toast_billing_upgrade`）、`entry_id`、`work_id` | 全局计费告警 Toast 出现升级/充值 CTA |
 | `session_expired_bar` | `banner` | `core` | `hook_id: 'session_expired_401'`、`entry_id`、`work_id` | 顶部全局会话过期恢复横幅可见 |
 
@@ -310,8 +310,10 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - `work_id`: 项目 ID；`chat_id` / `turn_id`: 仅 Agent 触发时附带
   - `node_type`: `'text' | 'script' | 'director' | 'image' | 'video' | 'audio' | 'editor' | 'stage3d'`
   - 以下字段仅终态上报。`task_id` 为最后一次接受的 OpenDesign 媒体任务 ID（1–120 位英数字、下划线、连字符），`task_id_source=platform`。无合法上游 ID 时用本次 `generation_id`，`task_id_source=local`。不上传自定义接口返回的预测 ID。
+  - `requested_count` 是本次请求的生成条数（1–4），`succeeded_count` 是本次成功写入节点历史的条数，`failed_count` 等于前两者之差，包含失败、取消和未执行的条数。单条也记录三个字段。每条按一次生成计数，末条版本聚合的资产和旧版本不重复计数。无画布节点的单条任务按既有终态判断成功。
+  - `node_id` 仅用于关联同一节点的多次执行。对项目、画布、节点编号构成的 JSON 数组做 SHA-256，记录 64 位小写十六进制摘要。节点编号可由外部指定，禁止上报原值、节点名或提示词。无节点的任务省略该字段。
   - 视频终态的 `has_first_frame` 和 `has_last_frame` 分别表示是否发送首帧和尾帧。平台视频按提交载荷中的 `first_frame` 和 `last_frame` 角色计，风格参考图不算首帧。尚未提交时使用已解析的输入。无法判断时两项均省略，分析时要区分缺失和 `false`。
-  - 节点失败沿用 `failure_stage`。按准备输入和模型解析 `prepare`、读取或校验素材 `read`、上传 `upload`、询价 `quote`、排队 `queue`、提交 `submit`、轮询 `poll`、直接生成 `generate`、下载 `download` 和保存 `save` 区分。只标记导致终止的操作。可回退的询价失败不单独计失败。阶段细分不改变五段计时、工作流阶段或 `error_category`。未选模式时模型不可用，单节点记一次准备失败，整图预检记一次 `workflow_run_finished`（`preflight`，执行节点数为零）。
+  - 节点失败沿用 `failure_stage`。按准备输入和模型解析 `prepare`、读取或校验素材 `read`、上传 `upload`、询价 `quote`、排队 `queue`、提交 `submit`、轮询 `poll`、直接生成 `generate`、下载 `download` 和保存 `save` 区分。只标记导致终止的操作。生图前参考图读取或校验失败由原先的 `prepare` 改记 `read`。可回退的询价失败不单独计失败。阶段细分不改变五段计时、工作流阶段或 `error_category`。未选模式时模型不可用，单节点记一次准备失败，整图预检记一次 `workflow_run_finished`（`preflight`，执行节点数为零）。
   - 仅平台媒体任务接单后，轮询返回明确失败终态时记录 `upstream_error_code`。从任务的 `error.code` 或字符串 `error` 取值，去除首尾空白，统一小写。允许值为 `insufficient_balance`、`insufficient_credits`、`tier_limit_exceeded`、`plan_required`、`forbidden`、`not_entitled`、`unauthorized`、`auth_expired`、`invalid_token`、`token_expired`、`rate_limited`、`rate_limit_exceeded`、`too_many_requests`、`video_concurrency_limit_exceeded`、`request_state_unknown`、`content_policy_violation`、`input_image_rejected`、`inputimagesensitivecontentdetected`。未知或缺失记 `other`。不提取 HTTP 错误正文、下载错误或异常消息，不上传上游原文。
   - 仅 `billing_route=local` 且已识别引擎时记录 `local_engine`（`h3c`、`h3-ncnn`、`comfyui`、`freevideo`、`sglang`、`tela`）。预检也能识别引擎，该字段不代表已启动进程。仅本地 `outcome=failure` 记录 `local_failure_source`，按失败操作区分 `weights`、`executable`、`input`、`output`、`backend_route`（后端接口返回 404/405，不能据此断定缺路由）、`backend_response`、`unsupported`、`unknown`。沿用原 `error_category`。本地 HTTP 失败记录已知状态，输入和输出下载优先按资源标记。结构化错误码 `LOCAL_OUTPUT_INVALID` 归入 `output`，不匹配消息文本。新字段均不含路径、响应正文、模型名、设备标识或凭据。
   - 本地 H3 生图额外区分四个 `local_failure_source`。引擎未启用、仍在加载或返回 503 记 `engine_not_ready`，仅支持视频、缺少生图节点、接口明确不允许 POST 或提交返回 404/405 记 `endpoint_unsupported`，提交返回 400/422 或 ComfyUI 明确拒绝工作流记 `invalid_request`，连接失败记 `connection_failed`。这四类分别使用 `local_image_` 加来源作为错误码。连接失败归为 `network`，503 归为 `server_error`，其余归为 `validation`。仅提交和探测失败保留实际 HTTP 错误状态，未观测到错误状态记 0。旧服务不提供可选探测接口时，仍以实际提交结果为准。取消与超时沿用原分类。
@@ -336,6 +338,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - `export_id` 为每次执行独立生成的 UUID，用于关联同一导出的开始与结束。排队未执行不计。仅终态包含耗时、结果、片段、字幕和错误字段。
   - `work_id`: 项目 ID；`export_kind`: `'video_stitch' | 'project_zip'`；`format`: `'mp4' | 'zip'`；`caller`: `'ui' | 'agent' | 'external_mcp'`
   - 界面拦下的空画面不提交导出。服务端复查时间线、已连接上游、指定路径或整画布时，缺少可合成画面的请求以 `clip_count=0` 和 `error_category=validation` 结束。
+  - HTTP 成片导出时，素材路径解析失败或文件缺失、不可读记 `error_category=asset_read`。旧数据中路径解析失败可能落在 `runtime`、`not_found` 等类别，文件校验失败多记 `validation`，不能仅凭旧值回填。解析中断时省略 `clip_count`，避免把部分计数当成总数。解析完成后仍报实际片段数。不上报文件名、路径或异常原文。Agent 和 MCP 在素材校验通过后才开始记录导出。
   - 覆盖完整 `POST .../stitch`（含 pre-stitch 校验失败）、`POST .../export`、Remake 成片拼接与自动补拍重拼，以及 MCP 导出/合成。
   - `duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure' | 'cancelled'`；`clip_count` / `has_subtitles`（仅 `video_stitch`）；`error_category`: 仅非 `success` 时上报
 - **`turn_finished`**
@@ -411,7 +414,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - `incident_id` 为上次启动生成的随机诊断编号，与该次 Sentry 事件的同名标签一致。旧记录缺少编号或格式不合法时省略，不补用本次启动的编号。
 - 用户数据目录 `desktop-session.json` 只保留一条记录（随机会话 UUID、启动时间、版本、渠道、架构、状态、诊断编号、已知时长、启动类型和等待首帧期间的启动耗时）。复用现有匿名安装身份，不新增设备标识。写入、发送和退出时复核授权。检测到撤回、渠道不符或记录损坏时丢弃，不在恢复授权后补发。没有再次启动、创建记录前退出、离线或磁盘故障均可能缺样。
 
-- `desktop_recovery_event` 在主窗口加载完成或重新显示 15 秒后检查 React 根节点，间隔 5 秒在同一路由复核。仅在前台、服务正常、根节点无可见子元素和可见文字（忽略隐藏的工具提示）且未挂载画布保存钩子时，走已有的保存保护请求重载，每个窗口最多一次。事件只表示尝试，`reason=blank_screen`、`action=reload`，不采集页面内容。撤销使用统计不关闭自愈。
+- `desktop_recovery_event` 在主窗口加载完成或重新显示 15 秒后检查 React 根节点，间隔 5 秒在同一路由复核。仅在前台、服务正常、文档加载完成且未挂载画布保存钩子时检查。如果根节点没有可见子元素和文字（忽略隐藏的工具提示），或只剩初始样式和静态启动画面，走已有的保存保护请求重载，每个窗口最多一次。事件只表示尝试，`reason=blank_screen`、`action=reload`，不采集页面内容。撤销使用统计不关闭自愈。
 
 ### 4.8 渲染长帧、桌面启动、内存与稳定性
 
@@ -496,6 +499,8 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 - `README.zh-CN.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_zh`
 - `README.ja.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ja`
 - `README.ko.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ko`
+- `README.id.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_id`
+- `README.th.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_th`
 - `install.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=install_md`
 
 ---

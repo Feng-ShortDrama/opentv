@@ -1,6 +1,6 @@
 import type { CanvasNode, ModelDescriptor, ModelModality, ProviderConfig, ProviderKind, VideoOrder } from '../../shared/types.ts';
 import type { NodeModelValidationContext } from '../workflows/execution-provider.ts';
-import { buildProviderConnectionFailure, classifyProviderConnectionError } from '../../shared/provider-errors.ts';
+import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
 import { checkSavedKey } from './desktop-secrets.ts';
 import { MissingProviderCredentialsError, ModelUnavailableError, VideoRecoveryAccessError } from './errors.ts';
 import {
@@ -37,7 +37,7 @@ export async function testImagineArtConnection(apiKey: string | undefined, baseU
     preview: true,
     onCatalogError: (error) => { catalogError = error; },
   });
-  const failure = !models.length && catalogError !== undefined && classifyProviderConnectionError(catalogError)
+  const failure = catalogError !== undefined
     ? buildProviderConnectionFailure(catalogError, {
         providerKind: 'imagineart',
         baseUrl,
@@ -81,6 +81,7 @@ interface ImagineArtMediaRequest {
   saveToPath?: string;
   signal?: AbortSignal;
   idempotencyKey?: string;
+  beforeDispatch?: () => Promise<void>;
   onDispatchRejected?: () => void;
   onTerminalError?: (error: unknown) => void;
   onProgress?: (status: string) => void | Promise<void>;
@@ -170,10 +171,13 @@ function imagineArtVideoOptions(
   image: string | Buffer | undefined,
 ): ImagineArtMediaOptions {
   if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('ImagineArt API key is missing.');
-  // In reference-to-video mode the store passes the first reference as
-  // `image`; keep the remaining references instead of dropping them.
+  // The workflow passes the first/last frames in `referenceImages` as well
+  // as `image`/`lastImage`; drop those copies so a frame is never counted
+  // again as an extra reference, and keep any remaining references.
   const references = req.referenceImages ?? [];
-  const extraReferences = image && references[0] === image ? references.slice(1) : references;
+  const withoutFirst = image && references[0] === image ? references.slice(1) : references;
+  const lastAt = req.lastImage ? withoutFirst.indexOf(req.lastImage) : -1;
+  const extraReferences = lastAt >= 0 ? withoutFirst.filter((_, i) => i !== lastAt) : withoutFirst;
   return {
     apiKey: provider.apiKey,
     model: model.id,
@@ -193,6 +197,7 @@ function imagineArtVideoOptions(
     signal: req.signal,
     providerId: provider.id,
     idempotencyKey: req.idempotencyKey,
+    beforeDispatch: req.beforeDispatch,
     onDispatchRejected: req.onDispatchRejected,
     onTerminalError: req.onTerminalError,
     onProgress: req.onProgress,

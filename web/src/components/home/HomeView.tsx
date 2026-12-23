@@ -538,10 +538,6 @@ export function HomeView() {
     const effectivePermissionMode =
       localPermissionMode ?? userSettings.permissionMode ?? 'auto';
     const effectiveReasoning = selectedReasoning ?? userSettings.defaultAgent?.reasoning;
-    const options = {
-      permissionMode: effectivePermissionMode,
-      reasoning: effectiveReasoning,
-    };
     if (needsProviderSetupForAgent(selectedAgentId, accountStatus, providers, bootstrapped)) {
       useAppStore.setState({
         modal: {
@@ -568,6 +564,8 @@ export function HomeView() {
             onAccepted: () => {
               setPrompt('');
               draftTracking.reset(scope);
+              setMentions([]);
+              clearStagedFiles();
             },
           },
         },

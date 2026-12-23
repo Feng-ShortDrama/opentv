@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { evaluateCanvasNodeAvailability } from '../web/src/components/canvas/nodeModelAvailability.ts';
-import { generateImagineArtMedia, listImagineArtModels, prepareImagineArtInput } from '../server/providers/imagineart.ts';
+import { downloadImagineArtOutput, generateImagineArtMedia, listImagineArtModels, prepareImagineArtInput } from '../server/providers/imagineart.ts';
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -690,5 +690,84 @@ describe('ImagineArt provider', () => {
       });
       assert.equal(result.ready, false);
     }
+  });
+
+  it('does not recount first/last frames as references, and surfaces a 401 on test', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'opentv-imagineart-'));
+    try {
+      const configPath = join(root, 'config.json');
+      await writeFile(configPath, JSON.stringify({ providers: [
+        { id: 'imagineart', kind: 'imagineart', name: 'ImagineArt', enabled: true,
+          baseUrl: 'https://api.imagine.art/v1', apiKey: 'frame-key' },
+      ] }));
+      const posts: Array<{ url: string; body: any }> = [];
+      globalThis.fetch = (async (url: any, init: any) => {
+        const href = String(url);
+        if (href.endsWith('/models?limit=100')) {
+          return jsonResponse({ data: [{ id: 'vid-frame', type: 'video', inputs: [
+            { name: 'prompt', required: true }, { name: 'image_url', kind: 'url' },
+            { name: 'end_image_url', kind: 'url' }] }], pagination: { has_more: false } });
+        }
+        if (href.includes('/generate')) {
+          posts.push({ url: href, body: JSON.parse(init.body) });
+          return jsonResponse({ data: { id: 'gen-frame', status: 'pending' } }, 202);
+        }
+        if (href.includes('/generations/')) {
+          return jsonResponse({ data: { id: 'gen-frame', status: 'completed',
+            videos: [{ url: 'https://cdn.example/out.mp4' }] } });
+        }
+        return new Response(new Uint8Array([0, 1, 2]), {
+          status: 200, headers: { 'Content-Type': 'video/mp4' },
+        });
+      }) as typeof fetch;
+      const service = new ProviderService(configPath, null as any);
+      const first = 'https://cdn.example/first.png';
+      const last = 'https://cdn.example/last.png';
+      let dispatched = 0;
+      await service.generateVideo({
+        model: 'imagineart:vid-frame', providerId: 'imagineart', prompt: 'move',
+        image: first, lastImage: last, referenceImages: [first, last],
+        beforeDispatch: async () => { dispatched += 1; },
+      });
+      assert.deepEqual(posts[0].body.input, { prompt: 'move', image_url: first, end_image_url: last });
+      assert.equal(dispatched, 1);
+
+      // A cancelled run submits nothing and is not marked dispatched.
+      const cancelled = new AbortController();
+      cancelled.abort();
+      await assert.rejects(service.generateVideo({
+        model: 'imagineart:vid-frame', providerId: 'imagineart', prompt: 'move',
+        image: first, lastImage: last, referenceImages: [first, last], signal: cancelled.signal,
+        beforeDispatch: async () => { dispatched += 1; },
+      }));
+      assert.equal(dispatched, 1);
+      assert.equal(posts.length, 1);
+
+      // A wrong key is a failed test with the HTTP error, not "0 models".
+      globalThis.fetch = (async () => jsonResponse({ message: 'invalid api key' }, 401)) as typeof fetch;
+      const tested = await service.testProvider('imagineart');
+      assert.equal(tested.ok, false);
+      assert.match(tested.message, /401/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not cache a non-array catalog and cleans signed URLs from download errors', async () => {
+    let catalogError: unknown;
+    const models = await listImagineArtModels({
+      apiKey: 'shape-key', forceRefresh: true,
+      fetcher: (async () => jsonResponse({ data: { id: 'x' }, pagination: { has_more: false } })) as any,
+      onCatalogError: (error) => { catalogError = error; },
+    });
+    assert.deepEqual(models, []);
+    assert.match(String(catalogError), /invalid model list/);
+    await assert.rejects(
+      downloadImagineArtOutput('https://cdn.example/out.mp4?signature=secret-sig', {
+        modality: 'video',
+        fetcher: (async () => { throw new Error('fetch https://cdn.example/out.mp4?signature=secret-sig failed'); }) as any,
+      }),
+      (error: Error) => !error.message.includes('secret-sig'),
+    );
   });
 });

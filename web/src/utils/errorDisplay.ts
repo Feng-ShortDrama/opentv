@@ -1,7 +1,9 @@
+import { localVideoJobMessage } from '../i18n/local-video-job.ts';
 import { byok } from '../i18n/byok.ts';
-import { localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
+import { failureGuide, localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
 import { localImageMessage } from '../i18n/local-image.ts';
 import { extractRequiredCredits, localH3WeightMessage, requiredCreditsLabel } from '../../../shared/media-limit.ts';
+import { scultaSetup } from '../i18n/sculta-setup.ts';
 import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
 import { contentPolicyCategory, isInputImageRejection } from '../../../shared/content-policy.ts';
@@ -39,6 +41,7 @@ export type UserErrorCode =
   | 'video_concurrency_limit_exceeded';
 
 export interface FormatUserErrorOptions {
+  batchWarning?: boolean;
   errorCode?: UserErrorCode;
   context?: 'node' | 'agent' | 'toast' | 'general';
 }
@@ -192,7 +195,14 @@ export function isContentSafetyError(raw: string): boolean {
   return displayPolicy(raw) !== undefined;
 }
 
-export function scultaOutputError(input: unknown, t: Pick<TranslationDict, 'invalidScultaOutput' | 'emptyScultaOutput'>) {
+export function scultaSetupIssue(input: unknown) {
+  return /Sculta setup \[(files|blocked|version|runtime|storage)\]/.exec(extractRawMessage(input))?.[1] as
+    Exclude<keyof TranslationDict['scultaSetup'], 'ready'> | undefined;
+}
+
+export function scultaOutputError(input: unknown, t: Pick<TranslationDict, 'invalidScultaOutput' | 'emptyScultaOutput' | 'scultaSetup'>) {
+  const issue = scultaSetupIssue(input);
+  if (issue) return t.scultaSetup[issue];
   const match = /Sculta produced an (invalid|empty) (PNG|GLB|SVG) file/.exec(extractRawMessage(input));
   if (!match) return undefined;
   return match[1] === 'empty' ? t.emptyScultaOutput(match[2]) : t.invalidScultaOutput(match[2]);
@@ -206,6 +216,8 @@ export function formatUserError(
   const isZh = locale === 'zh-CN';
   const raw = localizeWorkflowSummary(extractRawMessage(input), locale);
   if (opts?.errorCode === 'input_image_rejected' || isInputImageRejection(raw)) return inputImageNotice[locale];
+  const issue = scultaSetupIssue(raw);
+  if (issue) return scultaSetup[locale][issue];
   const weights = localImageMessage(raw, locale) ?? localH3WeightMessage(raw, isZh);
   if (weights) return weights;
   const context = opts?.context ?? 'general';
@@ -318,6 +330,8 @@ export function formatUserError(
       ? '本地视频模型运行异常，请检查本机环境或切换云端模型'
       : 'Local video model failed to run. Check your local setup or switch to a cloud model.';
   }
+  const jobMessage = localVideoJobMessage(raw, locale);
+  if (jobMessage) return jobMessage;
   if (/comfyui|sglang|local\s+server|system_stats|ECONNREFUSED/i.test(raw)) {
     return isZh
       ? '无法连接本地模型服务，请确认服务已启动后重试'
@@ -340,6 +354,7 @@ export function formatUserError(
 
   // 8. Timeout
   if (/timed\s*out|timeout\b|AbortError/i.test(raw)) {
+    if (opts?.batchWarning) return failureGuide[locale].timeout;
     return isZh
       ? '生成超时，请点击重试（未生成结果不会扣费）'
       : 'Generation timed out. Please try again (incomplete runs are not charged).';

@@ -803,7 +803,7 @@ export interface AppState extends ConfirmationState {
   allLocalAgents: LocalAgentInfo[];
   customAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
-  rejectedTurns: Record<string, AgentTurnInput>;
+  rejectedTurns: Record<string, AgentTurnInput & { shortfall?: boolean; movedFrom?: AgentTurnInput }>;
   activeSessionId: Record<string, string>;
   agentTasks: AgentTaskSummary[];
   focusNodeId: string | null;
@@ -1021,17 +1021,7 @@ export interface AppState extends ConfirmationState {
   loadSessions: (projectId: string, canvasId?: string) => Promise<void>;
   createSession: (
     projectId: string,
-    opts?: {
-      textOnlyTarget?: string;
-      returnSessionId?: string;
-      canvasId?: string;
-      title?: string;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: AgentExecutionMode;
-      permissionMode?: AgentPermissionMode;
-    },
+    opts?: Omit<import('@shared/agent-session-utils').CreateSessionInput, 'id'>,
   ) => Promise<AgentSession>;
   setActiveSession: (projectId: string, sessionId: string, canvasId?: string) => void;
   updateAgentSession: (
@@ -3405,7 +3395,7 @@ function createAppStore(
     if (activeCanvasId && !await flushBeforeMutation(activeProjectId, activeCanvasId)) return [];
     try {
       const res = await api.extractEntities(activeProjectId, {
-        text: opts.text,
+        text: opts.text, locale: get().locale,
         canvasId: activeCanvasId ?? undefined,
         createCharacterNodes: opts.createCharacterNodes,
       });
@@ -4262,7 +4252,7 @@ function createAppStore(
     if (resolvedCanvasId) bumpSessionLoadSeq(canvasKey(projectId, resolvedCanvasId));
     bumpSessionLoadSeq(`project:${projectId}`);
     const session = await api.createAgentSession(projectId, {
-      ...opts,
+      ...opts, locale: opts?.locale ?? get().locale,
       permissionMode: opts?.permissionMode ?? get().userSettings.permissionMode,
       canvasId: resolvedCanvasId,
     }, get().standalone ? get().accountStatus?.accountScope : undefined);

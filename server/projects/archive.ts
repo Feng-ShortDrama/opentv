@@ -650,9 +650,7 @@ function sanitizeImportedCanvasNodes(doc: CanvasDocument): CanvasDocument {
     ...doc,
     nodes: doc.nodes.map((node) => {
       const data = { ...node.data };
-      delete data.lastJobId;
-      delete data.errorMessage;
-      delete data.uploadState;
+      for (const key of ['lastJobId', 'videoOrderCheck', 'errorMessage', 'uploadState']) delete data[key];
       if (data.status === 'running' || data.status === 'queued' || data.status === 'waiting' || data.status === 'error') {
         const hasOutput =
           (data.outputAssets?.length ?? 0) > 0 ||
@@ -858,8 +856,7 @@ async function importCanvas(
     idMap.set(node.id, newId);
     const cloned = structuredClone(node);
     if (!isWorkflowSource(sourceCanvas, node)) cloned.data.status = 'idle';
-    delete cloned.data.lastJobId;
-    delete cloned.data.errorMessage;
+    for (const key of ['lastJobId', 'videoOrderCheck', 'errorMessage']) delete cloned.data[key];
     return { ...cloned, id: newId };
   });
   const remappedEdges = sourceCanvas.edges

@@ -263,27 +263,6 @@ export function sanitizeFilename(raw: string): string {
   return base || `asset-${Date.now()}`;
 }
 
-function defaultNodeLabel(nodeType: NodeType): string {
-  switch (nodeType) {
-    case 'text':
-      return '文本节点';
-    case 'script':
-      return '剧本节点';
-    case 'image':
-      return '图片节点';
-    case 'video':
-      return '视频节点';
-    case 'director':
-      return '导演台';
-    case 'editor':
-      return '剪辑器';
-    case 'audio':
-      return '音频节点';
-    case 'stage3d':
-      return '3D 虚拟片场';
-  }
-}
-
 interface LinkedProjectRecord {
   id: string;
   rootDir: string;
@@ -390,6 +369,7 @@ function attachCanvasRevision(doc: CanvasDocument): CanvasDocument {
 }
 
 export interface AddNodeInput {
+  locale?: string;
   id?: string;
   type: NodeType;
   position?: { x: number; y: number };
@@ -479,16 +459,16 @@ export class ProjectStore {
     }
   }
 
+  readonly imageBatches: boolean;
   private readonly settingsLocale?: () => Promise<string | undefined>;
-
   async creationNames(locale?: string) {
-    return (await import('./default-names.ts')).creationNames(locale, this.settingsLocale);
+    return (await import('./default-names.ts')).creationNames(locale, this.settingsLocale, this.hosted);
   }
-
-  constructor(projectsRoot?: string, options: { hosted?: boolean; settingsLocale?: () => Promise<string | undefined> } = {}) {
+  constructor(projectsRoot?: string, options: { hosted?: boolean; settingsLocale?: () => Promise<string | undefined> } = {}, env: NodeJS.ProcessEnv = process.env) {
+    this.imageBatches = env.OPENTV_MEDIA_BATCHES === '1';
     this.settingsLocale = options.settingsLocale;
     this.hosted = options.hosted ?? false;
-    this.projectsRoot = path.resolve(projectsRoot ?? process.env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'));
+    this.projectsRoot = path.resolve(projectsRoot ?? env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'));
   }
 
   // The server and standalone MCP share files but have independent queues.
@@ -1296,7 +1276,7 @@ export class ProjectStore {
         ...(input.width ? { width: input.width } : {}),
         ...(input.height ? { height: input.height } : {}),
         data: {
-          label: input.data?.label ?? defaultNodeLabel(input.type),
+          label: input.data?.label ?? (await this.creationNames(input.locale)).nodes[input.type],
           nodeType: input.type,
           status: 'idle',
           ...input.data,
