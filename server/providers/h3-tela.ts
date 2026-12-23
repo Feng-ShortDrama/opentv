@@ -22,7 +22,6 @@ export interface TelaMediaOutput {
 }
 
 export interface TelaVideoGenerationOptions {
-  beforeDispatch?: () => Promise<void>;
   baseUrl?: string;
   apiKey?: string;
   model: string;
@@ -294,7 +293,6 @@ export async function generateViaTelaVideo(
   const availableModels = await videoModelIds(v1Url, buildHeaders(opts.apiKey), opts.signal);
   const resolvedModel = resolveVideoModel(availableModels, opts.model)
     ?? pickTelaCheckpointId(availableModels, opts.model, 'video');
-  await opts.beforeDispatch?.();
   const duration = opts.duration ?? 5;
   const frames = Math.min(362, Math.max(5, Math.round(duration * 24)));
 

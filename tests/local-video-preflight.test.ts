@@ -19,14 +19,15 @@ for (const [engine, info, name, kind] of [
 ] as const) {
   test(engine + ' stops before POST for missing ' + name, async t => {
     const posts: string[] = [];
-    let dispatched = false;
+    const sequence: string[] = [];
     t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      sequence.push(init.method ?? 'GET');
       if (init.method === 'POST') posts.push(url);
       return Response.json(info);
     });
-    await assert.rejects(generateLocalVideo({ ...opts, notes: 'engine=' + engine, beforeDispatch: async () => { dispatched = true; } }), error => {
+    await assert.rejects(generateLocalVideo({ ...opts, notes: 'engine=' + engine, beforeDispatch: async () => { sequence.push('guard'); } }), error => {
       assert.deepEqual(posts, []);
-      assert.equal(dispatched, false);
+      assert.deepEqual(sequence, ['guard', 'GET']);
       assert.deepEqual(localDiagnostics(engine, error, true), {
         local_engine: engine, local_failure_source: kind === 'node' ? 'endpoint_unsupported' : 'engine_not_ready', local_missing_resource: kind,
       });

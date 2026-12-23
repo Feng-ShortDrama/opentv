@@ -1277,10 +1277,10 @@
       "count": 3
     },
     "od/no-raw-fetch": {
-      "count": 12
+      "count": 10
     },
     "od/no-swallowed-catch": {
-      "count": 10
+      "count": 2
     }
   },
   "server/providers/media-model.ts": {

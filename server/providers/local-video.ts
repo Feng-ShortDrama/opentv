@@ -640,7 +640,6 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
 
   const ids = await videoModelIds(v1, buildAuthHeaders(opts.apiKey), opts.signal);
   const checkpoint = resolveVideoModel(ids, opts.model);
-  await opts.beforeDispatch?.();
   const payload: Record<string, unknown> = {
     model: checkpoint ?? opts.model,
     prompt: opts.prompt,
@@ -906,6 +905,7 @@ export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Pro
     const release = await reserveH3('use');
     return generateViaH3NcnnCli({ ...opts, resolveMedia: resolveInputMedia }).finally(release);
   }
+  await opts.beforeDispatch?.();
   if (engine === 'sglang') {
     return generateViaSglangVideo(opts);
   }
@@ -929,7 +929,6 @@ export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Pro
   const spec = process.env.OPENTV_LOCAL_H3_WORKFLOW?.trim();
   const plan = spec ? undefined : await comfyVideoPlan(baseUrl, buildAuthHeaders(opts.apiKey), opts.model,
     Boolean(opts.image || opts.lastImage || opts.referenceImages?.length), opts.signal);
-  await opts.beforeDispatch?.();
   let firstFrameName: string | undefined;
   let lastFrameName: string | undefined;
   const refImageNames: string[] = [];
