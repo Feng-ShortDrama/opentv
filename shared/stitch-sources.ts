@@ -51,7 +51,7 @@ export function resolveStitchShots(nodes: CanvasNode[], paths: string[], edges: 
 
   const clips = matchStitchAssets(nodes, paths, 'visual').map(match => match.node?.id);
   const present = new Set(clips);
-  const existing = new Set(nodes.map(node => node.id));
+  const existing = new Map(nodes.map(node => [node.id, node.type]));
   const bound = new Map<string, ScriptShot>();
   for (const group of groups) {
     for (const shot of group) {
@@ -73,20 +73,27 @@ export function resolveStitchShots(nodes: CanvasNode[], paths: string[], edges: 
 
   // A surviving panel can identify the replacement even when nodes were appended out of order.
   // Require a unique match in both directions and never copy the old visual's caption.
-  const links = new Map<number, Set<ScriptShot>>();
+  const panelsByVideo = new Map<string, Set<string>>();
+  for (const { source, target } of edges) {
+    if (existing.get(source) !== 'image' || existing.get(target) !== 'video') continue;
+    const panels = panelsByVideo.get(target) ?? new Set<string>();
+    panels.add(source);
+    panelsByVideo.set(target, panels);
+  }
+  const links = new Map<number, ScriptShot[]>();
   const linked = new Set<ScriptShot>();
   const ambiguous = new Set<ScriptShot>();
-  const videos = new Set(nodes.filter(node => node.type === 'video').map(node => node.id));
   const free: number[] = [];
   clips.forEach((id, index) => {
     if (direct[index]) return;
-    const panels = new Set(edges.filter(edge => edge.target === id && existing.has(edge.source)).map(edge => edge.source));
-    const matches = replacements.filter(shot => id && videos.has(id) && shot.imageNodeId && panels.has(shot.imageNodeId));
-    if (!matches.length) {
+    const panels = id ? panelsByVideo.get(id) : undefined;
+    if (!panels) {
       free.push(index);
       return;
     }
-    links.set(index, new Set(matches));
+    // A link to a different panel rules out positional fallback for this video.
+    const matches = replacements.filter(shot => shot.imageNodeId && panels.has(shot.imageNodeId));
+    links.set(index, matches);
     for (const shot of matches) {
       if (linked.has(shot)) ambiguous.add(shot);
       linked.add(shot);
@@ -94,7 +101,7 @@ export function resolveStitchShots(nodes: CanvasNode[], paths: string[], edges: 
   });
   for (const [index, matches] of links) {
     const [shot] = matches;
-    if (matches.size === 1 && !ambiguous.has(shot)) shots[index] = { audioNodeId: shot.audioNodeId };
+    if (matches.length === 1 && !ambiguous.has(shot)) shots[index] = { audioNodeId: shot.audioNodeId };
   }
 
   if (candidates.length === 1) {

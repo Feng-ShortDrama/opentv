@@ -226,13 +226,13 @@ for (const scenario of ['unselected branch', 'linked copy', 'appended replacemen
     const anchor = { ...shot, id: 'anchor', videoNodeId: opening.id, imageNodeId: undefined,
       audioNodeId: undefined, dialogue: 'Opening' };
     const replacement = { ...shot, id: 'replacement', imageNodeId: 'panel', videoNodeId: 'deleted' };
-    const nodes = [script, opening, voice, video];
+    const scripts = selected === script ? [script] : [script, selected];
+    const clips = scenario === 'unselected branch' ? [video, opening] : [opening, video];
+    const nodes = [...scripts, voice, ...clips];
     const edges: CanvasDocument['edges'] = [];
-    if (selected !== script) nodes.splice(1, 0, selected);
     if (scenario === 'unselected branch') {
-      selected.data.scriptShots = [anchor];
       // The first clip is unrelated to the deleted visual in the other branch.
-      nodes.splice(2, 3, video, opening, voice);
+      selected.data.scriptShots = [anchor];
     } else if (scenario === 'linked copy') {
       script.data.scriptShots = [{ ...shot, audioNodeId: undefined }];
       selected.data.scriptShots = [anchor, { ...replacement, index: 2 },
@@ -251,3 +251,22 @@ for (const scenario of ['unselected branch', 'linked copy', 'appended replacemen
     assert.deepEqual(audible, [false, scenario !== 'unselected branch']);
   });
 }
+
+test('storyboard omits ambiguous replacements and videos linked to another branch', async t => {
+  const { script, video, voice, shot, node } = await fixture(t);
+  const opening = { ...video, id: 'opening' };
+  const copy = node('copy', 'director');
+  copy.data.scriptShots = [
+    { ...shot, videoNodeId: opening.id, imageNodeId: undefined, audioNodeId: undefined },
+    { ...shot, id: 'missing', imageNodeId: 'panel', videoNodeId: 'deleted' },
+  ];
+  script.data.scriptShots = [{ ...shot, audioNodeId: undefined }];
+  const nodes = [script, copy, opening, video, voice, node('old-panel', 'image'), node('panel', 'image')];
+  const link = { id: 'link', source: 'old-panel', target: video.id };
+  assert.deepEqual(canvasSources(nodes, true, [link]).audioAssets, []);
+  link.source = 'panel';
+  assert.deepEqual(canvasSources(nodes, true, [link]).audioAssets, voice.data.outputAssets);
+  const extra = { ...video, id: 'extra' };
+  assert.deepEqual(canvasSources([...nodes, extra], true, [link, { ...link, id: 'second', target: extra.id }]).audioAssets, []);
+  assert.deepEqual(canvasSources([...nodes, extra], true).audioAssets, []);
+});
