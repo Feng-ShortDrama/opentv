@@ -60,8 +60,23 @@ export function readImageBatches(file: string, latest = false): Batch[] {
   if (!statSync(file, { throwIfNoEntry: false })?.size) return [];
   return withLedger(file, db => {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='batches'").get()) return [];
-    return db.prepare('SELECT data FROM batches ORDER BY rowid DESC' + (latest ? ' LIMIT 1' : ''))
-      .all().map(row => JSON.parse(String(row.data)));
+    const rows = db.prepare('SELECT data FROM batches ORDER BY rowid DESC' + (latest ? ' LIMIT 1' : '')).all();
+    // Never fall back to an earlier batch. A legacy writer changing the row invalidates the marker.
+    if (latest && rows.length && db.prepare("SELECT 1 FROM sqlite_master WHERE name='retired'").get() &&
+        db.prepare('SELECT 1 FROM retired WHERE digest=?').get(hash(String(rows[0].data)))) return [];
+    return rows.map(row => JSON.parse(String(row.data)));
+  });
+}
+
+// Only a confirmed full replacement can retire an exact, settled snapshot. Keep the
+// original rows byte-for-byte readable by clients that only know the batches table.
+export function imageReplacement(file: string, batch: Batch) {
+  if (batch.items.some(unresolved)) throw unknownImageOrder();
+  const digest = hash(JSON.stringify(batch));
+  return (jobId: string) => withLedger(file, db => {
+    db.exec('PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS retired (digest TEXT PRIMARY KEY, job TEXT)');
+    db.prepare('INSERT OR IGNORE INTO retired VALUES (?, ?)').run(digest, jobId);
+    for (const item of batch.items) charged.delete(item.key);
   });
 }
 

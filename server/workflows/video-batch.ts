@@ -9,6 +9,7 @@ const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const sameScope = (a: Scope, b: Scope) => a.accountHash === b.accountHash && a.workspaceId === b.workspaceId;
 
 export function videoBatchRun(last: VideoOrder | undefined, total: number, inputFingerprint: string, replaces?: string, resume?: VideoOrder) {
+  if (last?.supersededBy) last = undefined;
   const prior = resume ?? last;
   if (prior?.batch && prior.status === 'failed' && prior.actualCostUsd) throw new Error('Check the charge on the node.');
   let id = resume?.batch?.id ?? String(randomUUID());

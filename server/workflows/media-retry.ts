@@ -3,11 +3,11 @@ import { createHash } from 'node:crypto';
 import { MediaNodeBusyError } from '../providers/errors.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import type { MediaChoice, MediaRetry } from '../../shared/media-retry.ts';
-import type { AssetRef, CanvasNode, ProjectMetadata, VideoOrder } from '../../shared/types.ts';
+import type { AssetRef, CanvasDocument, CanvasNode, ProjectMetadata, VideoOrder } from '../../shared/types.ts';
 import { VIDEO_REPLAY_WINDOW_MS } from '../../shared/video-order-inputs.ts';
 import type { ProjectAccess } from '../projects/source-access.ts';
 import type { ProjectStore } from '../projects/store.ts';
-import { chargedImage, imageLedger, reconcile } from './image-batches.ts';
+import { chargedImage, imageLedger, imageReplacement, reconcile } from './image-batches.ts';
 import { captureRunInputs, fingerprint } from './run-review.ts';
 import { deliveryOrder } from './video-orders.ts';
 
@@ -27,6 +27,7 @@ type Snapshot = Owner & {
   charged?: boolean;
   pending?: { taskId?: string; firstSubmittedAt?: number };
   video?: VideoOrder;
+  image?: ReturnType<typeof reconcile>;
 };
 const sameOwner = (a: Owner, b?: Owner) => !!a.accountHash && a.accountHash === b?.accountHash && a.workspaceId === b.workspaceId;
 
@@ -39,7 +40,7 @@ function imageSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
   const saved = batch.items.filter(i => i.status === 'saved');
   if (!pending.length && saved.length === batch.total) return;
   return {
-    ...batch, charged, records: batch.items, saved: saved.length, pending: pending[0], prior: [],
+    ...batch, image: batch, charged, records: batch.items, saved: saved.length, pending: pending[0], prior: [],
     blocked: pending.length > 1 || batch.items.length !== batch.total || batch.items.some((item, i) =>
       item.index !== i || (item.status === 'saved' ? i >= saved.length : !['failed', 'unknown', 'submitted', 'unsubmitted'].includes(item.status)) ||
       (pending.length && i === saved.length && item !== pending[0])),
@@ -47,14 +48,14 @@ function imageSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
 }
 
 function videoSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasNode, automatic = false): Snapshot | undefined {
-  const orders = project.videoOrders?.filter(o => o.canvasId === canvasId && o.nodeId === node.id && !o.supersededBy);
+  const orders = project.videoOrders?.filter(o => o.canvasId === canvasId && o.nodeId === node.id);
   const last = orders?.at(-1);
   const batch = last?.batch;
-  if (!orders || !last || last.compatible || !batch || !batch.inputFingerprint || !Number.isInteger(batch.total) ||
+  if (!orders || !last || last.supersededBy || last.compatible || !batch || !batch.inputFingerprint || !Number.isInteger(batch.total) ||
       batch.total < 1 || batch.total > 4) return;
   const charged = last.status === 'failed' && !!last.actualCostUsd;
   if (batch.total === 1 && !charged && !(automatic && (last.status === 'pending' || last.status === 'succeeded' || batch.awaitingDelivery))) return;
-  const records = orders.filter(o => o.batch?.id === batch.id);
+  const records = orders.filter(o => o.batch?.id === batch.id && !o.supersededBy);
   const prior: AssetRef[] = [];
   let blocked = false;
   const open = deliveryOrder(project, canvasId, node.id, true);
@@ -133,7 +134,7 @@ export async function mediaRetry(store: ProjectStore, projectId: string, canvasI
   }
   const version = createHash('sha256').update(JSON.stringify([projectId, canvasId, nodeId, node.type, node.data.lastJobId, key, state, snapshot.records])).digest('hex');
   const view: MediaRetry = { version, state, total, remaining: same ? total - saved : total };
-  return { view, key, prior, video, saved, inputs };
+  return { view, key, prior, video, saved, inputs, image: snapshot.image, root: project.rootDir };
 }
 
 export async function verifyMediaChoice(store: ProjectStore, projectId: string, canvasId: string, nodeId: string,
@@ -150,8 +151,18 @@ export async function verifyMediaChoice(store: ProjectStore, projectId: string, 
       ? fingerprint({ ...current.inputs, inputs: { ...current.inputs.inputs, ...reviewed } })
       : current.key;
     if (prepared && key === prepared) {
-      if (state === 'partial' && choice.action === 'fill') return current;
-      if ((state === 'partial' || state === 'changed' || state === 'charged') && choice.action === 'all') return;
+      if (state === 'partial' && choice.action === 'fill') return { fill: current };
+      if ((state === 'partial' || state === 'changed' || state === 'charged') && choice.action === 'all') {
+        const { image, video, root } = current;
+        const retire = image && imageReplacement(imageLedger(root, canvasId, nodeId), image);
+        return { retire(canvas: CanvasDocument, job: string, take: string, complete: boolean) {
+          // A stale job can lose canvas ownership without throwing. Only the final committed take counts.
+          const data = canvas.nodes.find(n => n.id === nodeId)?.data;
+          if (!complete || data?.lastJobId !== job || !data.outputAssets?.length ||
+              data.takeHistory?.[data.activeTakeIndex ?? -1]?.id !== take) throw new MediaNodeBusyError();
+          return retire ? retire(job) : store.supersedeVideoBatch(projectId, video!, job);
+        } };
+      }
     }
   }
   throw new MediaNodeBusyError();

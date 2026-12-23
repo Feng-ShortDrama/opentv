@@ -1903,7 +1903,7 @@ export class WorkflowExecutor {
     const projectId = project.id;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
     const currentOrder = outstandingVideoOrder(project, canvasId, nodeId)?.id === order.id;
-    const { loadVideoResult, saveVideoOutputs, restoredVideoPatch, deliveredVideoTake, recordVideoOrder } = await import('./media-batches.ts');
+    const { loadVideoResult, saveVideoOutputs, restoredVideoPatch, deliveredVideoTake, recordVideoOrder, videoRecoveryAssets } = await import('./media-batches.ts');
     const { buffer, attached, failureMessage } = await loadVideoResult(this.store, projectId, order,
       this.providers.recoverVideo.bind(this.providers), this.jobs.get(order.jobId ?? order.id)?.videoTask, !!workflow?.manual, signal, workflow?.locale);
     if (!buffer && order.status === 'failed' && currentOrder) return { ...await restoreOrderFailure(this.store, project, order,
@@ -1921,7 +1921,7 @@ export class WorkflowExecutor {
       const { outputAssets, outputMetadataSource } = attached ?? await saveVideoOutputs(this.store, projectId, canvasId, nodeId, order.take,
         [{ buffer: buffer!, mimeType: 'video/mp4' }]);
       const prior = this.store.mediaBatches && order.batch
-        ? (await import('./media-batches.ts')).videoRecoveryAssets(project, order, node) : undefined;
+        ? videoRecoveryAssets(project, order, node) : undefined;
       canvas = await this.setNodeStatus(projectId, canvasId, nodeId,
         order.supersededBy ? existing => existing.data.status ?? 'idle' : 'completed',
         existing => restoredVideoPatch(existing.data, order, outputAssets, outputMetadataSource, prior), undefined, revision);
@@ -1950,14 +1950,11 @@ export class WorkflowExecutor {
   }
 
   private async executeNode(
-    trace: GenerationTrace,
-    projectId: string,
-    canvasId: string | undefined,
-    nodeId: string,
-    options: RunNodeOptions = {},
-    workflowRevision?: ExecutionRevision,
+    trace: GenerationTrace, projectId: string, canvasId: string | undefined, nodeId: string,
+    options: RunNodeOptions, workflowRevision?: ExecutionRevision,
   ): Promise<{ node: CanvasNode; canvas: CanvasDocument; job: WorkflowJob }> {
-    const { intermediateTake, deliveredVideoTake, extFromMime, recordVideoOrder, saveVideoOutputs } = await import('./media-batches.ts');
+    const helpers = await import('./media-batches.ts');
+    const { intermediateTake, deliveredVideoTake, extFromMime, recordVideoOrder, saveVideoOutputs } = helpers;
     let project = await this.store.getProject(projectId);
     let canvas = await this.store.getCanvas(projectId, canvasId);
     const guarded = isGuarded(options);
@@ -2006,7 +2003,7 @@ export class WorkflowExecutor {
     // Validate required inputs by nodeType + mode BEFORE creating any job,
     // transitioning node status to running, resolving models, or calling providers.
     let requestedNode = applyNodeOverrides(targetNode, options.overrides as Record<string, unknown> | undefined);
-    const media = this.store.mediaBatches && ['image', 'video'].includes(targetNode.type) ? await import('./media-batches.ts') : undefined;
+    const media = this.store.mediaBatches && ['image', 'video'].includes(targetNode.type) ? helpers : undefined;
     const images = targetNode.type === 'image' ? media : undefined;
     const manualMedia = !guarded && !workflowRevision && !options.externalMcp;
     if (media && !manualMedia) media.requireClearMedia(project, canvas.id, targetNode);
@@ -2130,7 +2127,7 @@ export class WorkflowExecutor {
     const choice = manualMedia ? options.mediaChoice : undefined;
     const verifyChoice = () => media?.verifyMediaChoice(
       this.store, project.id, canvas.id, nodeId, options.canAccessProject, choice, manualMedia, reviewInputs && reviewFingerprint(reviewInputs), options.reviewedChoice);
-    let fill: Awaited<ReturnType<typeof verifyChoice>>;
+    let verified: Awaited<ReturnType<typeof verifyChoice>>;
     let costUsd: number | undefined;
     const checking = preRegisteredOwned && !replace ? outstanding : accepted;
     let recovering = checking && { order: checking, orders: project.videoOrders };
@@ -2233,7 +2230,7 @@ export class WorkflowExecutor {
           });
           if (releaseVideo) media.checkMediaSnapshot(targetNode, (await readCanvas()).nodes.find(n => n.id === nodeId));
         }
-        fill = await verifyChoice();
+        verified = await verifyChoice();
         const latest = await this.store.getProject(project.id);
         if (this.store.mediaBatches) project = latest;
         const order = deliveryOrder(latest, canvas.id, nodeId, this.store.mediaBatches);
@@ -2303,7 +2300,7 @@ export class WorkflowExecutor {
         const file = images.imageLedger(project.rootDir, canvas.id, nodeId);
         if (!options.imageReservations?.has(nodeId)) releaseImage = images.reserveImage(file);
         const current = images.checkImageOwner(targetNode, await readCanvas());
-        await verifyChoice();
+        verified = await verifyChoice();
         if (account) {
           if (guarded && !pending) await images.settleImageReceipt(file, current, receipt);
           batch = new images.ImageBatch(file, current, requestedCount, imageFingerprint,
@@ -2672,6 +2669,7 @@ export class WorkflowExecutor {
 
         const inputKey = videoOrderInputKey(project, canvas, requestedNode, Boolean(editModel));
         const batchCount = supersededOrder ? 1 : Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1)));
+        const fill = verified?.fill;
         const batch = media?.videoBatchRun(
             choice ? undefined : project.videoOrders?.findLast(o => o.canvasId === canvas.id && o.nodeId === nodeId), batchCount,
             reviewInputs ? reviewFingerprint(reviewInputs) : randomUUID(), supersededOrder?.id, fill?.video);
@@ -3176,6 +3174,7 @@ export class WorkflowExecutor {
       );
       if (videoOrder && this.store.mediaBatches) deliveredVideoTake(canvas, videoOrder);
       batch?.committed(canvas);
+      if (!batch && !videoOrder) await verified?.retire?.(canvas, jobId, take.id, succeededCount + 1 === requestedCount);
       succeededCount++;
       canvas = await markOutputChanged(canvas);
       if (videoOrder) {

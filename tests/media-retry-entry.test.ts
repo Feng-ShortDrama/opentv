@@ -130,6 +130,7 @@ for (const providerId of ['atlascloud', 'imagineart', undefined]) {
         const jobId = (await store.getCanvas(args[0], args[1])).nodes[0].data.lastJobId;
         assert.deepEqual(calls.map(r => r.idempotencyKey), [jobId + ':shot-b0', jobId + ':shot-b1']);
         assert.ok(calls.every(r => !r.batchItem && r.model === model.id));
+        assert.equal(await f.view(), null);
       }
       assert.deepEqual(read(), ledger);
       assert.equal(f.keys().length, 2);
@@ -172,6 +173,7 @@ test('a reviewed override runs only the confirmed specification after a draft ch
   assert.equal(calls.length, 2);
   assert.deepEqual(calls.map(r => [r.duration, r.resolution]), [[5, '720p'], [5, '720p']]);
   assert.notEqual(calls[0].idempotencyKey, calls[1].idempotencyKey);
+  assert.equal(await f.view(), null);
 });
 
 for (const recovery of ['lookup', 'retry'] as const) {
