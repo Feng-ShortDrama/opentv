@@ -129,6 +129,7 @@ import {
   modelSupportsMode,
   resolveNodeModeSwitchPatch,
   resolveVideoModelSelectionPlan,
+  showTakeSelector, textModeOptions,
 } from './nodeModeSelection';
 import { useI18n } from '@/store/useI18n';
 import { createStageActor, resolveStageActors, STAGE_ACTOR_LIMIT } from '@/utils/stage3dActors';
@@ -1275,6 +1276,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     return { compatibleModels: compatible, incompatibleModels: incompatible };
   }, [node.type, modelTab, activeVideoMode, strictVideoMode, filteredModels, videoMediaInputs, isZh]);
 
+  const hasScriptShots = node.type === 'script' && Boolean(node.data.scriptShots?.length);
   const modeOptions = useMemo<Array<{ id: GenerationMode; label: string }>>(() => {
     if (node.type === 'video') {
       return [
@@ -1302,11 +1304,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         { id: 'text-to-music', label: isZh ? '背景音乐' : 'BGM' },
       ];
     }
-    return [
-      { id: 'chat', label: isZh ? '文本生成' : 'Text Gen' },
-      { id: 'director', label: isZh ? '分镜导演' : 'Director' },
-    ];
-  }, [node.type, isZh]);
+    return textModeOptions(translations.scriptShots, hasScriptShots);
+  }, [node.type, isZh, hasScriptShots, translations.scriptShots]);
 
   const audioModesFor = (model: ModelDescriptor) => model.supportedModes?.length
     ? model.supportedModes.map(mode => normalizeAudioMode(mode))
@@ -2074,7 +2073,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const costId = React.useId();
   const costLabel = useDockCostLabel({
     node, canvas, models, modelId, model: effectiveModel, promptLength: billableLength, atlasHasApiKey,
-    blocked: isRunBlocked || !!recoverEdit, catalogReady: nodeModelCheck.catalogState === 'ready',
+    blocked: isRunBlocked || !!recoverEdit || (hasScriptShots && selectedMode === 'manual'), catalogReady: nodeModelCheck.catalogState === 'ready',
   });
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
@@ -3798,7 +3797,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     }
                     return (
                       <div className="otv-form-stack" style={{ gap: 'var(--od-space-10)' }}>
-                        {takes.length > 1 && (
+                        {showTakeSelector(takes.length, hasScriptShots, selectedMode) && (
                           <div className="otv-form-row">
                             <span>{isZh ? '生成版本' : 'Takes'}</span>
                             <div className="otv-node-takes">
@@ -4144,6 +4143,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                                   : isZh
                                     ? '当前不可用'
                                     : 'Unavailable'
+                                : hasScriptShots && selectedMode === 'manual' ? translations.scriptShots.run
                                 : embedded && (node.data.outputAssets?.length ?? 0) > 0
                                   ? isZh
                                     ? '更新生成'
