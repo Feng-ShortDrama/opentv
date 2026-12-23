@@ -399,7 +399,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.deepEqual(sanitizeTrackingProperties(agentBalanceExposure(false)), { option_value: 'server_402' });
     const sanitized = sanitizeTrackingProperties({
       product: 'opentv',
-      duration_ms: 120, install_evidence: 'reported_error', error_category: 'file_busy',
+      duration_ms: 120, install_evidence: 'reported_error', error_category: 'file_busy', check_failure: 'manifest_404',
       node_id: 'private node label', requested_count: 5, succeeded_count: -1, failed_count: 'private',
       badNum: Number.NaN,
       undefKey: undefined,
@@ -408,13 +408,13 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       email: 'user@example.com',
       rootDir: '/Users/alice/secret',
       nested: {
-        token: 'bearer-xyz',
+        token: 'bearer-xyz', check_failure: 'alice',
         safe: 'ok',
       },
     });
     assert.deepEqual(sanitized, {
       product: 'opentv',
-      duration_ms: 120, install_evidence: 'reported_error', error_category: 'file_busy',
+      duration_ms: 120, install_evidence: 'reported_error', error_category: 'file_busy', check_failure: 'manifest_404',
       nested: { safe: 'ok' },
     });
 
