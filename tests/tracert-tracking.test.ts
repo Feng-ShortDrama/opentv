@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import './helpers/connection-results.ts';
 import { assertTurnMetrics, startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
-import { assertAssetFailures, assertEmptyStitches, assertLocalDiagnostics, assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
+import { assertAssetFailures, assertEmptyStitches, assertMissingAdaptClip, assertLocalDiagnostics, assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
 import { triggerProviderGateFromDock } from './helpers/tracking-dock.ts';
 import { checkBrowserIdentity } from './helpers/tracking-identity.ts';
 import { launchBrowser } from './helpers/browser.ts';
@@ -3326,7 +3326,6 @@ exec sleep 30`);
     // 2. Sculta local 3D provider normalization and billing route
     assert.equal(normalizeTrackingProvider('sculta'), 'sculta');
     assert.equal(resolveTrackingBillingRoute('sculta'), 'local');
-
     // 3. Server pre-stitch failure + remake/adapt work_created sources
     const collector = await startMockCollector();
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-tracking-gaps-'));
@@ -3413,6 +3412,7 @@ exec sleep 30`);
       assertExportPairs(collector.events, 1, created.project.id);
       await assertAssetFailures(t, handle.store, collector.events, endpoint, handle.tracker);
       await assertEmptyStitches(endpoint, created.project.id, handle.tracker, collector.events);
+      await assertMissingAdaptClip(handle, created, endpoint, collector.events);
     } finally {
       await handle.close();
       await collector.close();

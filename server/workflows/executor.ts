@@ -11,6 +11,7 @@ import { imageAspectRatio } from '../../shared/image-ratios.ts';
 import { resolveImageMask } from './image-inputs.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
 import { GenerationTrace, generationStep } from '../generation-tracking.ts';
+import { markAssetAccessFailure } from '../media/asset-access.ts';
 import { localizeTemplateInputs } from './template-inputs.ts';
 import { isOpenDesignVideoTake } from '../../shared/video-take.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -1383,7 +1384,6 @@ export class WorkflowExecutor {
         path: img.path,
         durationSec: 3,
       }));
-
     const videoClipPaths: Array<{ path: string; durationSec?: number; nodeId?: string }> = [];
     const missingVideos: MediaInputCheckItem[] = [];
     for (const entry of videoAssets) {
@@ -1431,7 +1431,6 @@ export class WorkflowExecutor {
       });
       orderedVisualEntries.push(plannedVid);
     }
-
     orderedVisualEntries.sort((a, b) => a.orderIdx - b.orderIdx);
     const visualClips = orderedVisualEntries.map(({ path: clipPath, durationSec }) => ({
       path: clipPath,
@@ -1455,8 +1454,9 @@ export class WorkflowExecutor {
       const missing = script.filter(s => s.videoNodeId && !present.has(s.videoNodeId) &&
         byId.get(s.videoNodeId)?.data.status === 'completed');
       if (missing.length) {
-        throw new NodeValidationError('第 ' + missing.map(s => s.index).join('、') +
-          ' 段的视频文件或合成连线缺失，请恢复素材或重拍后再合成。', 'editor_missing_media');
+        throw markAssetAccessFailure(new NodeValidationError('第 ' + missing.map(s => s.index).join('、') +
+          ' 段的视频文件或合成连线缺失，请恢复素材或重拍后再合成。', 'editor_missing_media'),
+          missing.some(shot => videoAssets.some(entry => entry.node.id === shot.videoNodeId && missingVideos.some(video => video.relativePath === entry.ref.relativePath))));
       }
       const shotsByVideo = new Map<string, ScriptShot>();
       for (const shot of script) {
