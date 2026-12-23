@@ -2157,8 +2157,9 @@ export class WorkflowExecutor {
       return { node: targetNode, canvas, job: previous.job };
     }
 
+    const reviewNode = images?.implicitAccount(requestedNode, requiredProviderId) ? requestedNode : effectiveNode;
     let reviewInputs = !accepted && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
-      ? await captureRunInputs(this.store, project, canvas, images ? requestedNode : effectiveNode, options.canAccessProject, undefined, editModel).catch(() => undefined)
+      ? await captureRunInputs(this.store, project, canvas, reviewNode, options.canAccessProject, undefined, editModel).catch(() => undefined)
       : undefined;
     const account = images && (!!pending || await images.accountImage(this.providers, effectiveNode,
       requiredProviderId, options.signal, validationContext).catch(preflightFailure));

@@ -135,6 +135,11 @@ export async function settleImageReceipt(file: string, node: CanvasNode, receipt
   await receipt.finishRecovered(owner, complete ? last.operation : undefined);
 }
 
+// Ignore an injected account binding only when it preserves the draft's provider choice.
+export function implicitAccount(node: CanvasNode, required?: string) {
+  return required === 'opendesign-account' && (!node.data.providerId || node.data.providerId === 'opendesign');
+}
+
 export async function accountImage(gateway: ProviderGatewayLike, node: CanvasNode, required?: string, signal?: AbortSignal,
   context?: NodeModelValidationContext) {
   if (node.type !== 'image') return false;

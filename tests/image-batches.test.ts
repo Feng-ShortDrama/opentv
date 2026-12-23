@@ -574,3 +574,71 @@ test('unknown studio image handoff blocks agent replay and allows agent lookup a
   assert.equal(batches()[0].items[0].key, original.key);
   assert.equal(result.node.data.stale, false);
 });
+
+for (const route of ['caller switches to custom', 'studio returns to custom']) {
+  test('provider boundary stops workflow when ' + route, async t => {
+    const { state, studio, args, reopen, batches } = await unboundImage(t);
+    const customDraft = route === 'studio returns to custom';
+    if (customDraft) await studio.store.updateNode(...args, { data: { providerId: 'custom' } });
+    state.imagePollUnauthorized = true;
+    await assert.rejects(reopen().runNode(...args, customDraft ? { requiredProviderId: 'opendesign-account' } : {}));
+    const original = batches()[0].items[0];
+    assert.equal(original.status, 'submitted');
+    state.imagePollUnauthorized = false;
+    const [result] = await Promise.allSettled([reopen().runWorkflow(args[0], args[1], {
+      all: true, requiredProviderId: customDraft ? undefined : 'custom',
+    })]);
+    const data = (await studio.store.getCanvas(args[0], args[1])).nodes.find(n => n.id === args[2])!.data;
+    assert.equal(state.requests.length, 1);
+    assert.equal(batches()[0].items[0].key, original.key);
+    assert.equal(batches()[0].items[0].status, 'saved');
+    assert.equal(data.stale, true);
+    assert.equal(result.status, 'rejected');
+    assert.match(result.reason.message, /Previous image restored/);
+  });
+}
+
+test('provider boundary keeps the same custom take fingerprint with batches off and on', async t => {
+  const { studio, args, project, node, batches } = await unboundImage(t);
+  const buffer = makeValidPng(1);
+  // Take fingerprints include the output ID and path. Hold both constant across the two runs.
+  const saved = await studio.store.saveAssetBuffer(project.id, { filename: 'same.png', kind: 'image', buffer });
+  const run = async (flag: string) => {
+    const store = new ProjectStore(path.dirname(project.rootDir), {}, { OPENTV_MEDIA_BATCHES: flag });
+    await store.updateCanvas(args[0], args[1], { nodes: [node] });
+    t.mock.method(store, 'saveAssetBuffer', async () => saved);
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected provider'); };
+    const executor = new WorkflowExecutor(store, {
+      generateText: unexpected, generateVideo: unexpected, generateAudio: unexpected,
+      async generateImage(input) {
+        assert.equal(input.providerId, 'custom');
+        assert.equal(input.batchItem, undefined);
+        return { model: 'fixture', providerId: 'custom', outputs: [{ buffer, mimeType: 'image/png' }] };
+      },
+    });
+    const { node: result } = await executor.runNode(...args, { requiredProviderId: 'custom' });
+    const fingerprint = result.data.takeHistory?.[result.data.activeTakeIndex!].inputFingerprint;
+    assert.ok(fingerprint);
+    return fingerprint;
+  };
+  const baseline = await run('0');
+  assert.equal(await run('1'), baseline);
+  assert.deepEqual(batches(), []);
+});
+
+for (const providerId of ['atlascloud', 'opendesign']) {
+  test('provider boundary for account recovery from ' + providerId, async t => {
+    const { state, studio, args, run, reopen, batches } = await fixture(t);
+    await studio.store.updateNode(...args, { data: { providerId, model: 'nano-banana-3' } });
+    state.imagePollUnauthorized = true;
+    const account = () => reopen().runNode(...args, { requiredProviderId: 'opendesign-account' });
+    await assert.rejects(providerId === 'atlascloud' ? run : account);
+    const original = batches()[0].items[0];
+    assert.equal(original.status, 'submitted');
+    state.imagePollUnauthorized = false;
+    const result = await (providerId === 'atlascloud' ? account : run)();
+    assert.equal(state.requests.length, 1);
+    assert.equal(state.requests[0].key, original.key);
+    assert.equal(result.node.data.stale, providerId === 'atlascloud');
+  });
+}
