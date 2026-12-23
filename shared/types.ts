@@ -586,7 +586,7 @@ export type ProviderKind =
   | 'atlascloud' | 'runway'
   | 'openai-compatible'
   | 'fal'
-  | 'wavespeed'
+  | 'wavespeed' | 'imagineart'
   | 'local-video'
   | 'local-agent';
 

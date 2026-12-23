@@ -313,7 +313,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - `requested_count` 是本次请求的生成条数（1–4），`succeeded_count` 是本次成功写入节点历史的条数，`failed_count` 等于前两者之差，包含失败、取消和未执行的条数。单条也记录三个字段。每条按一次生成计数，末条版本聚合的资产和旧版本不重复计数。无画布节点的单条任务按既有终态判断成功。
   - `node_id` 仅用于关联同一节点的多次执行。对项目、画布、节点编号构成的 JSON 数组做 SHA-256，记录 64 位小写十六进制摘要。节点编号可由外部指定，禁止上报原值、节点名或提示词。无节点的任务省略该字段。
   - 视频终态的 `has_first_frame` 和 `has_last_frame` 分别表示是否发送首帧和尾帧。平台视频按提交载荷中的 `first_frame` 和 `last_frame` 角色计，风格参考图不算首帧。尚未提交时使用已解析的输入。无法判断时两项均省略，分析时要区分缺失和 `false`。
-  - 节点失败沿用 `failure_stage`。按准备输入和模型解析 `prepare`、读取或校验素材 `read`、上传 `upload`、询价 `quote`、排队 `queue`、提交 `submit`、轮询 `poll`、直接生成 `generate`、下载 `download` 和保存 `save` 区分。只标记导致终止的操作。可回退的询价失败不单独计失败。阶段细分不改变五段计时、工作流阶段或 `error_category`。未选模式时模型不可用，单节点记一次准备失败，整图预检记一次 `workflow_run_finished`（`preflight`，执行节点数为零）。
+  - 节点失败沿用 `failure_stage`。按准备输入和模型解析 `prepare`、读取或校验素材 `read`、上传 `upload`、询价 `quote`、排队 `queue`、提交 `submit`、轮询 `poll`、直接生成 `generate`、下载 `download` 和保存 `save` 区分。只标记导致终止的操作。生图前参考图读取或校验失败由原先的 `prepare` 改记 `read`。可回退的询价失败不单独计失败。阶段细分不改变五段计时、工作流阶段或 `error_category`。未选模式时模型不可用，单节点记一次准备失败，整图预检记一次 `workflow_run_finished`（`preflight`，执行节点数为零）。
   - 仅平台媒体任务接单后，轮询返回明确失败终态时记录 `upstream_error_code`。从任务的 `error.code` 或字符串 `error` 取值，去除首尾空白，统一小写。允许值为 `insufficient_balance`、`insufficient_credits`、`tier_limit_exceeded`、`plan_required`、`forbidden`、`not_entitled`、`unauthorized`、`auth_expired`、`invalid_token`、`token_expired`、`rate_limited`、`rate_limit_exceeded`、`too_many_requests`、`video_concurrency_limit_exceeded`、`request_state_unknown`、`content_policy_violation`、`input_image_rejected`、`inputimagesensitivecontentdetected`。未知或缺失记 `other`。不提取 HTTP 错误正文、下载错误或异常消息，不上传上游原文。
   - 仅 `billing_route=local` 且已识别引擎时记录 `local_engine`（`h3c`、`h3-ncnn`、`comfyui`、`freevideo`、`sglang`、`tela`）。预检也能识别引擎，该字段不代表已启动进程。仅本地 `outcome=failure` 记录 `local_failure_source`，按失败操作区分 `weights`、`executable`、`input`、`output`、`backend_route`（后端接口返回 404/405，不能据此断定缺路由）、`backend_response`、`unsupported`、`unknown`。沿用原 `error_category`。本地 HTTP 失败记录已知状态，输入和输出下载优先按资源标记。结构化错误码 `LOCAL_OUTPUT_INVALID` 归入 `output`，不匹配消息文本。新字段均不含路径、响应正文、模型名、设备标识或凭据。
   - 本地 H3 生图额外区分四个 `local_failure_source`。引擎未启用、仍在加载或返回 503 记 `engine_not_ready`，仅支持视频、缺少生图节点、接口明确不允许 POST 或提交返回 404/405 记 `endpoint_unsupported`，提交返回 400/422 或 ComfyUI 明确拒绝工作流记 `invalid_request`，连接失败记 `connection_failed`。这四类分别使用 `local_image_` 加来源作为错误码。连接失败归为 `network`，503 归为 `server_error`，其余归为 `validation`。仅提交和探测失败保留实际 HTTP 错误状态，未观测到错误状态记 0。旧服务不提供可选探测接口时，仍以实际提交结果为准。取消与超时沿用原分类。
@@ -340,6 +340,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - `export_id` 为每次执行独立生成的 UUID，用于关联同一导出的开始与结束。排队未执行不计。仅终态包含耗时、结果、片段、字幕和错误字段。
   - `work_id`: 项目 ID；`export_kind`: `'video_stitch' | 'project_zip'`；`format`: `'mp4' | 'zip'`；`caller`: `'ui' | 'agent' | 'external_mcp'`
   - 界面拦下的空画面不提交导出。服务端复查时间线、已连接上游、指定路径或整画布时，缺少可合成画面的请求以 `clip_count=0` 和 `error_category=validation` 结束。
+  - HTTP 成片导出时，素材路径解析失败或文件缺失、不可读记 `error_category=asset_read`。旧数据中路径解析失败可能落在 `runtime`、`not_found` 等类别，文件校验失败多记 `validation`，不能仅凭旧值回填。解析中断时省略 `clip_count`，避免把部分计数当成总数。解析完成后仍报实际片段数。不上报文件名、路径或异常原文。Agent 和 MCP 在素材校验通过后才开始记录导出。
   - 覆盖完整 `POST .../stitch`（含 pre-stitch 校验失败）、`POST .../export`、Remake 成片拼接与自动补拍重拼，以及 MCP 导出/合成。
   - `duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure' | 'cancelled'`；`clip_count` / `has_subtitles`（仅 `video_stitch`）；`error_category`: 仅非 `success` 时上报
 - **`turn_finished`**
@@ -363,7 +364,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - `client_app` 取 HTTP 会话或 stdio 连接初始化的 `clientInfo.name`。仅允许 `claude-code | claude-desktop | claude | codex | cursor | opencode | antigravity | workbuddy | windsurf | vscode | trae | kiro | dsh | hermes`，含 `codex-mcp-client`、`claude-ai`、`Visual Studio Code` 别名。未知名称记 `other`，缺省记 `none`。无效工具名记 `unknown`。
   - `tool_name`: `opentv_*` MCP 工具名；`transport`: `'http' | 'stdio'`；`duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure'`；`error_category`: 仅失败时上报。
   - 外部 HTTP / stdio 的 `opentv_run_node` 和 `opentv_import_asset` 在公共工具层每次调用结束时记录一次，排除 Studio 轮次及协议层提前拒绝。`mcp_attempts` 为 0（未进入处理函数）或 1（已进入），不统计供应商尝试。`mcp_keyed` 仅表示是否有非空幂等键，导入固定为 false，不记录键值。
-  - `mcp_retry_action` 取 `none`（成功）、`fix_input`（参数校验失败或输入图片被拒）、`refresh_canvas`（版本冲突）、`cancelled`（取消后失败）、`retry_later`（派发前 EBUSY）或 `check_state`（其他失败）。只有 retry_later 允许调用方稍后重试。取消与断线均不能证明上游未扣费，重新操作前请核对任务与素材。外部 run_node 的执行器终态为取消时（包括停服、客户端断开），generation_finished 保留 cancelled，tool_call_finished 保留 failure，两者 error_category 统一为 cancelled，工具动作也为 cancelled。单纯提供方超时、结果未明仍为 check_state。
+  - `mcp_retry_action` 取 `none`（成功）、`fix_input`（参数校验失败或输入图片被拒）、`refresh_canvas`（版本冲突）、`cancelled`（取消后失败）、`retry_later`（派发前 EBUSY 或视频节点已被占用）或 `check_state`（其他失败）。只有 retry_later 允许调用方稍后重试。取消与断线均不能证明上游未扣费，重新操作前请核对任务与素材。外部 run_node 的执行器终态为取消时（包括停服、客户端断开），generation_finished 保留 cancelled，tool_call_finished 保留 failure，两者 error_category 统一为 cancelled，工具动作也为 cancelled。单纯提供方超时、结果未明仍为 check_state。
   - Studio 托管 CLI Agent 通过 `POST /mcp?turn=...` 调用时复用发起轮次 `surface`；进程内 Pi Agent 调用通过 `skipToolCallTracking` 跳过，不与 `turn_finished` 混计。
 
 #### Agent 与 MCP 连接结果
@@ -500,6 +501,8 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 - `README.zh-CN.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_zh`
 - `README.ja.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ja`
 - `README.ko.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ko`
+- `README.id.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_id`
+- `README.th.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_th`
 - `install.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=install_md`
 
 ---

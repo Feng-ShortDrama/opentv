@@ -6,6 +6,11 @@ const inputCodes = new Set(['media_input_missing', 'media_input_empty', 'media_i
   'video_ref_missing_image', 'video_i2v_missing_first_frame']);
 const engines = new Set<LocalVideoEngine>(['h3c', 'h3-ncnn', 'comfyui', 'freevideo', 'sglang', 'tela']);
 
+// Keep HTTP error mapping independent of the lazy video preflight module.
+export abstract class LocalVideoRequestError extends Error {
+  abstract readonly code: string;
+}
+
 // Keep transport errors intact. Only the operation that failed can identify its resource.
 type Missing = 'node' | 'model' | 'endpoint';
 const failures = new WeakMap<Error, { source: LocalFailure; status?: number; missing?: Missing }>();
