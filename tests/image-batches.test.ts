@@ -6,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { eventBus } from '../server/events.ts';
+import { makeValidPng } from './fixtures/media.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { createWorkflowProviderAdapter } from '../server/providers/store.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
@@ -472,3 +474,229 @@ test('account discovery sees the same edit mode and direct references as image d
   assert.match(workflow.job.error!, /verified edit request/);
   assert.deepEqual(probe.mock.calls[0].arguments[4], { mode: 'image-to-image', hasReferenceImages: true });
 });
+
+async function unboundImage(t: TestContext) {
+  const f = await fixture(t);
+  delete f.node.data.providerId;
+  await f.studio.store.updateCanvas(f.project.id, f.canvas.id, { nodes: [f.node] });
+  return f;
+}
+
+for (const route of ['agent to studio', 'studio to agent', 'explicit provider edit']) {
+  test('image handoff after interrupted polling: ' + route, async t => {
+    const { state, studio, args, reopen, batches, run } = await unboundImage(t);
+    const agent = () => reopen().runNode(...args, { requiredProviderId: 'opendesign-account' });
+    state.imagePollUnauthorized = true;
+    await assert.rejects(route === 'studio to agent' ? run : agent);
+    const key = batches()[0].items[0].key;
+    assert.equal(batches()[0].items[0].status, 'submitted');
+    if (route === 'explicit provider edit') await studio.store.updateNode(...args, { data: { providerId: 'opendesign-account' } });
+    state.imagePollUnauthorized = false;
+    const result = await (route === 'studio to agent' ? agent : run)();
+    assert.equal(state.requests.length, 1);
+    assert.equal(state.requests[0].key, key);
+    assert.equal(batches().length, 1);
+    assert.equal(batches()[0].items[0].key, key);
+    assert.equal(batches()[0].items[0].status, 'saved');
+    assert.equal(result.node.data.stale, route === 'explicit provider edit');
+  });
+}
+
+test('unknown agent image handoff allows only byte-identical manual replay', async t => {
+  const { state, args, reopen, run, batches } = await unboundImage(t);
+  state.imageFault = { status: 409, body: { code: 'request_state_unknown' } };
+  await assert.rejects(reopen().runNode(...args, { requiredProviderId: 'opendesign-account' }), /charged/);
+  assert.equal(batches()[0].items[0].status, 'unknown');
+  state.imageFault = undefined;
+  await run();
+  assert.deepEqual(state.requests, [state.requests[0], state.requests[0]]);
+  assert.equal(batches().length, 1);
+  assert.equal(batches()[0].items[0].status, 'saved');
+});
+
+test('workflow handoff to a custom provider leaves the unknown account order untouched', async t => {
+  const { state, studio, args, run, batches } = await fixture(t);
+  state.imageFault = { status: 409, body: { code: 'request_state_unknown' } };
+  await assert.rejects(run, /charged/);
+  const original = batches();
+  await studio.store.updateNode(...args, { data: { providerId: 'custom', model: 'fixture' } });
+  const unexpected = async (): Promise<never> => { throw new Error('Unexpected provider'); };
+  let calls = 0;
+  const executor = new WorkflowExecutor(studio.store, {
+    generateText: unexpected, generateVideo: unexpected, generateAudio: unexpected,
+    async generateImage(input) {
+      assert.equal(input.providerId, 'custom');
+      assert.equal(input.batchItem, undefined);
+      calls++;
+      return { model: 'fixture', outputs: [{ buffer: makeValidPng(1), mimeType: 'image/png' }] };
+    },
+  });
+  await executor.runWorkflow(args[0], args[1], { all: true });
+  assert.equal(calls, 1);
+  assert.equal(state.requests.length, 1);
+  assert.deepEqual(batches(), original);
+});
+
+test('single image handoff commits the saved take on late cancellation', async t => {
+  const { state, studio, args, reopen, batches } = await fixture(t);
+  const controller = new AbortController();
+  t.after(eventBus.subscribe(event => {
+    if (event.canvasId === args[1] && event.type === 'assets:updated') controller.abort();
+  }));
+  await assert.rejects(reopen().runNode(...args, { signal: controller.signal }));
+  assert.ok(controller.signal.aborted);
+  const data = (await studio.store.getCanvas(args[0], args[1])).nodes.find(n => n.id === args[2])!.data;
+  assert.equal(state.requests.length, 1);
+  assert.equal(data.outputAssets?.length, 1);
+  assert.deepEqual(data.takeHistory?.[data.activeTakeIndex!].outputAssets, data.outputAssets);
+  const item = batches()[0].items[0];
+  assert.equal(item.status, 'saved');
+  assert.equal(item.outputs?.[0].id, data.outputAssets[0].id);
+});
+
+test('unknown studio image handoff blocks agent replay and allows agent lookup after manual confirmation', async t => {
+  const { state, args, reopen, run, batches } = await unboundImage(t);
+  const agent = () => reopen().runNode(...args, { requiredProviderIds: { image: 'opendesign-account' } });
+  state.imageFault = { status: 409, body: { code: 'request_state_unknown' } };
+  await assert.rejects(run, /charged/);
+  const original = batches()[0].items[0];
+  assert.equal(original.status, 'unknown');
+  await assert.rejects(agent, /charged/);
+  assert.equal(state.requests.length, 1);
+  state.imageFault = undefined;
+  state.imagePollUnauthorized = true;
+  await assert.rejects(run);
+  assert.deepEqual(state.requests, [state.requests[0], state.requests[0]]);
+  state.imagePollUnauthorized = false;
+  const result = await agent();
+  assert.equal(state.requests.length, 2);
+  assert.equal(batches().length, 1);
+  assert.equal(batches()[0].items[0].key, original.key);
+  assert.equal(result.node.data.stale, false);
+});
+
+for (const route of ['caller switches to custom', 'studio returns to custom']) {
+  test('provider boundary stops workflow when ' + route, async t => {
+    const { state, studio, args, reopen, batches } = await unboundImage(t);
+    const customDraft = route === 'studio returns to custom';
+    if (customDraft) await studio.store.updateNode(...args, { data: { providerId: 'custom' } });
+    state.imagePollUnauthorized = true;
+    await assert.rejects(reopen().runNode(...args, customDraft ? { requiredProviderId: 'opendesign-account' } : {}));
+    const original = batches()[0].items[0];
+    assert.equal(original.status, 'submitted');
+    state.imagePollUnauthorized = false;
+    const [result] = await Promise.allSettled([reopen().runWorkflow(args[0], args[1], {
+      all: true, requiredProviderId: customDraft ? undefined : 'custom',
+    })]);
+    const data = (await studio.store.getCanvas(args[0], args[1])).nodes.find(n => n.id === args[2])!.data;
+    assert.equal(state.requests.length, 1);
+    assert.equal(batches()[0].items[0].key, original.key);
+    assert.equal(batches()[0].items[0].status, 'saved');
+    assert.equal(data.stale, true);
+    assert.equal(result.status, 'rejected');
+    assert.match(result.reason.message, /Previous image restored/);
+  });
+}
+
+test('provider boundary keeps the same custom take fingerprint with batches off and on', async t => {
+  const { studio, args, project, node, batches } = await unboundImage(t);
+  const buffer = makeValidPng(1);
+  // Take fingerprints include the output ID and path. Hold both constant across the two runs.
+  const saved = await studio.store.saveAssetBuffer(project.id, { filename: 'same.png', kind: 'image', buffer });
+  const run = async (flag: string) => {
+    const store = new ProjectStore(path.dirname(project.rootDir), {}, { OPENTV_MEDIA_BATCHES: flag });
+    await store.updateCanvas(args[0], args[1], { nodes: [node] });
+    t.mock.method(store, 'saveAssetBuffer', async () => saved);
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected provider'); };
+    const executor = new WorkflowExecutor(store, {
+      generateText: unexpected, generateVideo: unexpected, generateAudio: unexpected,
+      async generateImage(input) {
+        assert.equal(input.providerId, 'custom');
+        assert.equal(input.batchItem, undefined);
+        return { model: 'fixture', providerId: 'custom', outputs: [{ buffer, mimeType: 'image/png' }] };
+      },
+    });
+    const { node: result } = await executor.runNode(...args, { requiredProviderId: 'custom' });
+    const fingerprint = result.data.takeHistory?.[result.data.activeTakeIndex!].inputFingerprint;
+    assert.ok(fingerprint);
+    return fingerprint;
+  };
+  const baseline = await run('0');
+  assert.equal(await run('1'), baseline);
+  assert.deepEqual(batches(), []);
+});
+
+for (const providerId of ['atlascloud', 'opendesign']) {
+  test('provider boundary for account recovery from ' + providerId, async t => {
+    const { state, studio, args, run, reopen, batches } = await fixture(t);
+    await studio.store.updateNode(...args, { data: { providerId, model: 'nano-banana-3' } });
+    state.imagePollUnauthorized = true;
+    const account = () => reopen().runNode(...args, { requiredProviderId: 'opendesign-account' });
+    await assert.rejects(providerId === 'atlascloud' ? run : account);
+    const original = batches()[0].items[0];
+    assert.equal(original.status, 'submitted');
+    state.imagePollUnauthorized = false;
+    const result = await (providerId === 'atlascloud' ? account : run)();
+    assert.equal(state.requests.length, 1);
+    assert.equal(state.requests[0].key, original.key);
+    assert.equal(result.node.data.stale, providerId === 'atlascloud');
+  });
+}
+
+for (const [count, recover, saved] of [[1, false, 1], [1, true, 1], [3, false, 3], [3, true, 1]] as const) {
+  test('guarded late image cancellation ' + (recover ? 'recovering ' : 'saving ') + saved + '/' + count, async t => {
+    const { state, studio, args, project, batches, reopen } = await fixture(t, count);
+    const options = { guarded: true, idempotencyKey: 'original' };
+    const receipt = new ExecutionReceipt(project.rootDir, args[1], args[2], options.idempotencyKey);
+    if (recover) {
+      state.imagePollUnauthorized = true;
+      await assert.rejects(reopen().runNode(...args, options));
+      assert.equal(await receipt.pendingJob(), batches()[0].jobId);
+      state.imagePollUnauthorized = false;
+    }
+    const controller = new AbortController();
+    let files = 0;
+    t.after(eventBus.subscribe(event => {
+      if (event.projectId === project.id && event.type === 'assets:updated' && ++files === saved) controller.abort();
+    }));
+    const key = recover ? 'recovery' : options.idempotencyKey;
+    await assert.rejects(reopen().runNode(...args, { ...options, idempotencyKey: key, signal: controller.signal }));
+    assert.ok(controller.signal.aborted);
+    const [batch] = batches();
+    const data = (await studio.store.getCanvas(args[0], args[1])).nodes[0].data;
+    assert.equal(data.status, 'completed');
+    assert.equal(data.outputAssets?.length, saved);
+    assert.equal(batch.items.filter(item => item.status === 'saved').length, saved);
+    assert.equal(state.requests.length, saved);
+    assert.equal(await receipt.pendingJob(), undefined);
+    const current = new ExecutionReceipt(project.rootDir, args[1], args[2], key);
+    if (saved < count) {
+      await receipt.check();
+      await current.check();
+      assert.equal(data.stale, true);
+      await reopen().runNode(...args, options);
+      assert.deepEqual(state.requests.map(r => r.key), batch.items.map(i => i.key));
+      await assert.rejects(receipt.check(), /already completed/);
+      return;
+    }
+    assert.equal(data.stale, false);
+    await assert.rejects(reopen().runNode(...args, options), /already (recorded|completed)/);
+    assert.equal(state.requests.length, saved);
+    await studio.store.updateNode(...args, { data: { providerId: 'custom', model: 'fixture' } });
+    let customPosts = 0;
+    const custom = new WorkflowExecutor(studio.store, {
+      ...createWorkflowProviderAdapter(studio.providers),
+      validateMediaBindings: async () => new Map(),
+      async generateImage() {
+        customPosts++;
+        return { model: 'fixture', outputs: [{ buffer: makeValidPng(1), mimeType: 'image/png' }] };
+      },
+    });
+    const retry = await custom.runNode(...args, options).catch(error => error);
+    assert.equal(customPosts, 0);
+    assert.match(String(retry), /already completed/);
+    await assert.rejects(receipt.check(), /already completed/);
+    await assert.rejects(current.check(), /already completed/);
+    assert.equal(state.requests.length, saved);
+  });
+}

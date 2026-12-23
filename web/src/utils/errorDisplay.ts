@@ -1,3 +1,4 @@
+import imagineArtCopy from '../../../shared/imagineart-copy.json' with { type: 'json' };
 import { localVideoJobMessage } from '../i18n/local-video-job.ts';
 import { byok } from '../i18n/byok.ts';
 import { failureGuide, localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
@@ -216,6 +217,8 @@ export function formatUserError(
   const isZh = locale === 'zh-CN';
   const raw = localizeWorkflowSummary(extractRawMessage(input), locale);
   if (opts?.errorCode === 'input_image_rejected' || isInputImageRejection(raw)) return inputImageNotice[locale];
+  const mediaHint = imagineArtCopy.publicMedia;
+  if (raw.endsWith(mediaHint['en-US'])) return raw.slice(0, -mediaHint['en-US'].length) + mediaHint[locale];
   const issue = scultaSetupIssue(raw);
   if (issue) return scultaSetup[locale][issue];
   const weights = localImageMessage(raw, locale) ?? localH3WeightMessage(raw, isZh);

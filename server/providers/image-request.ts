@@ -7,7 +7,7 @@ export interface ImageGenerationRequest {
   beforeResume?: () => Promise<void>;
   upscaleReview?: UpscaleReview;
   resolvedMask?: NodeModelValidationContext['resolvedMask'];
-  beforeDispatch?: () => Promise<void>;
+  beforeDispatch?: () => Promise<void>; onDispatchRejected?: () => void;
   requiredProviderId?: string;
   model?: string;
   providerId?: string;

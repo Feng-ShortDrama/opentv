@@ -485,3 +485,15 @@ for (const route of ['single', 'workflow'] as const) {
     assert.deepEqual((await shot.read()).data.rejectedImage, shot.order.imageInputs);
   });
 }
+
+test('handoff clears the previous video task before a missing frame breaks workflow retry', async t => {
+  const shot = await changedDuration(t);
+  await shot.store.updateNode(...shot.ids, 'shot', { data: { batchCount: 2 } });
+  shot.reject(() => rm(shot.submittedFrame!));
+  await assert.rejects(shot.workflow);
+  const { data } = await shot.read();
+  const child = shot.executor.listJobs(shot.ids[0]).find(j => j.nodeId === 'shot' && j.workflowJobId);
+  assert.ok(child);
+  assert.equal(shot.requests(), 1);
+  assert.deepEqual([data.videoOrderCheck, data.batchWarning, child.videoTask], [undefined, 0, undefined]);
+});
