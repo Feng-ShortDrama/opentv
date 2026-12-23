@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button } from 'open-design-ui/button';
 import type { CanvasDocument, CanvasNode } from '@shared/types';
 import type { MediaChoice, MediaRetry } from '@shared/media-retry';
-import { api } from '@/api/client';
+import { getMediaRetry } from '@/api/media-retry';
 import { useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 
@@ -23,7 +23,7 @@ function preview(projectId: string, canvasId: string, nodeId: string) {
       value = next;
       for (const notify of listeners) notify(next);
     };
-    api.mediaRetry(projectId, canvasId, nodeId, signal).then(({ retry }) => publish(retry), () => publish('error'));
+    getMediaRetry(projectId, canvasId, nodeId, signal).then(({ retry }) => publish(retry), () => publish('error'));
   };
   const timer = window.setTimeout(refresh, 100);
   return {

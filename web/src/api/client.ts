@@ -580,11 +580,6 @@ export const api = {
     });
   },
 
-  mediaRetry(projectId: string, canvasId: string, nodeId: string, signal: AbortSignal) {
-    return request<{ retry: import('@shared/media-retry').MediaRetry | null }>(
-      `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/media-retry`, { signal });
-  },
-
   async runNode(
     projectId: string, canvasId: string, nodeId: string, overrides: Record<string, unknown> | undefined,
     expectedRevision: string, accountScope = 'local', expectedVideoSpecs?: ExpectedVideoSpecs, confirmation?: RunConfirmation,
