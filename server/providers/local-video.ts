@@ -31,6 +31,8 @@ import {
 } from './h3-tela.ts';
 import {
   type ComfyHistoryOutputItem,
+  type ComfyPromptResponse,
+  comfyPromptFailure,
   extractComfyOutputs,
   matchingComfyMime,
   readComfyHistoryEntry,
@@ -548,18 +550,13 @@ async function runComfyPromptAndDownload(opts: {
     signal: withTimeout(opts.signal, 30_000),
   });
   if (!promptRes.ok) {
-    const errText = await promptRes.text().catch(() => '');
-    throw localResponseError(promptRes.status, `Local ComfyUI/FreeVideo /prompt failed (HTTP ${promptRes.status}): ${errText.slice(0, 400)}`);
+    throw comfyPromptFailure(await promptRes.json().catch(() => null), promptRes.status);
   }
 
-  const promptJson = (await promptRes.json()) as {
-    prompt_id?: string;
-    error?: unknown;
-    node_errors?: Record<string, unknown>;
-  };
+  const promptJson = (await promptRes.json()) as ComfyPromptResponse;
   if (promptJson.error) {
     if (opts.preferImages) throw new LocalImageError('invalid_request');
-    throw new Error(`Local server rejected prompt: ${JSON.stringify(promptJson.error)}`);
+    throw comfyPromptFailure(promptJson);
   }
   const promptId = promptJson.prompt_id;
   if (!promptId) {

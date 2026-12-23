@@ -2,13 +2,26 @@ import path from 'node:path';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 
-function historyFailure(messages: unknown) {
-  // ComfyUI includes current_inputs and tracebacks in execution_error. The canvas saves this message.
-  const event = Array.isArray(messages) && messages.find(item => Array.isArray(item) && item[0] === 'execution_error');
-  const id = event?.[1]?.node_id;
+// Both validation details and execution tracebacks can contain inputs. The canvas saves this message.
+function nodeFailure(id: unknown, status?: number) {
   const numbered = (typeof id === 'string' || typeof id === 'number') && /^\d{1,9}$/.test(String(id));
   const hint = errors.backend_response['en-US'];
-  return localFailure(new Error(numbered ? `#${id} · ${hint}` : hint), 'backend_response');
+  return localFailure(new Error(numbered ? `#${id} · ${hint}` : hint), 'backend_response', status);
+}
+
+export interface ComfyPromptResponse {
+  prompt_id?: string;
+  error?: { extra_info?: { node_id?: unknown } };
+  node_errors?: Record<string, unknown>;
+}
+
+export function comfyPromptFailure(result: ComfyPromptResponse | null, status?: number) {
+  if (status && status !== 400 && status !== 422) {
+    return localResponseError(status, `Local ComfyUI/FreeVideo /prompt failed (HTTP ${status})`);
+  }
+  const nodes = result?.node_errors;
+  const first = nodes && typeof nodes === 'object' && !Array.isArray(nodes) ? Object.keys(nodes)[0] : undefined;
+  return nodeFailure(result?.error?.extra_info?.node_id ?? first, status);
 }
 
 export async function readComfyHistoryEntry(response: Response, promptId: string) {
@@ -29,7 +42,9 @@ export async function readComfyHistoryEntry(response: Response, promptId: string
   const status = entry.status as { status_str?: string; completed?: boolean; messages?: unknown[] } | undefined;
   const state = status?.status_str?.toLowerCase();
   if (state === 'error' || state === 'failed') {
-    throw historyFailure(status?.messages);
+    const messages = Array.isArray(status?.messages) ? status.messages : [];
+    const event = messages.find(item => Array.isArray(item) && item[0] === 'execution_error');
+    throw nodeFailure(Array.isArray(event) ? event[1]?.node_id : undefined);
   }
   return { entry, completed: status?.completed === true || state === 'success' };
 }
