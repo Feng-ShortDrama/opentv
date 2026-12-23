@@ -47,27 +47,32 @@ function withLedger<T>(file: string, run: (db: DatabaseSync) => T) {
   } finally { db.close(); }
 }
 
-export function readImageBatches(file: string, latest = false): Batch[] {
+const latestRow = 'SELECT data FROM batches ORDER BY rowid DESC LIMIT 1';
+
+function readRows(file: string, latest: boolean): string[] {
   if (!statSync(file, { throwIfNoEntry: false })?.size) return [];
   return withLedger(file, db => {
     const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
     if (!table.get('batches')) return [];
-    const rows = db.prepare('SELECT data FROM batches ORDER BY rowid DESC' + (latest ? ' LIMIT 1' : '')).all();
+    const rows = db.prepare(latest ? latestRow : 'SELECT data FROM batches ORDER BY rowid DESC').all();
     // Never fall back to an earlier batch. A legacy writer changing the row invalidates the marker.
     if (latest && rows.length && table.get('retired') &&
         db.prepare('SELECT 1 FROM retired WHERE digest=?').get(digest(String(rows[0].data)))) return [];
-    return rows.map(row => JSON.parse(String(row.data)));
+    return rows.map(row => String(row.data));
   });
 }
 
-// Only a confirmed full replacement can retire an exact, settled snapshot. Keep the
-// original rows byte-for-byte readable by clients that only know the batches table.
-export function imageReplacement(file: string, batch: Batch) {
+export function readImageBatches(file: string, latest = false): Batch[] {
+  return readRows(file, latest).map(row => JSON.parse(row));
+}
+
+export function imageReplacement(file: string, { batch, raw }: { batch: Batch; raw: string }) {
   if (batch.items.some(unresolved)) throw unknownImageOrder();
-  const marker = digest(JSON.stringify(batch));
+  // Canvas reconciliation may have changed the batch without changing the SQLite row.
   return (jobId: string) => withLedger(file, db => {
     db.exec('PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS retired (digest TEXT PRIMARY KEY, job TEXT)');
-    db.prepare('INSERT OR IGNORE INTO retired VALUES (?, ?)').run(marker, jobId);
+    const insert = db.prepare(`INSERT OR IGNORE INTO retired SELECT ?, ? WHERE ? = (${latestRow})`);
+    if (!insert.run(digest(raw), jobId, raw).changes) return;
     for (const item of batch.items) charged.delete(item.key);
   });
 }
@@ -100,8 +105,9 @@ function unresolved(item: Item) {
 }
 
 export function reconcile(file: string, node: CanvasNode, locked = false) {
-  const [last] = readImageBatches(file, true);
-  if (!last) return;
+  const [raw] = readRows(file, true);
+  if (raw === undefined) return;
+  const last: Batch = JSON.parse(raw);
   for (const item of last.items) {
     if (!unresolved(item)) continue;
     const assets = attached(node, item);
@@ -110,7 +116,7 @@ export function reconcile(file: string, node: CanvasNode, locked = false) {
       if (locked) save(file, last);
     }
   }
-  return last;
+  return { batch: last, raw };
 }
 
 function markSaved(batch: Batch, item: Item, assets: AssetRef[]) {
@@ -124,7 +130,7 @@ function markSaved(batch: Batch, item: Item, assets: AssetRef[]) {
 
 export function imageState(root: string, canvasId: string, node: CanvasNode) {
   if (node.type !== 'image') return;
-  const batch = reconcile(imageLedger(root, canvasId, node.id), node);
+  const batch = reconcile(imageLedger(root, canvasId, node.id), node)?.batch;
   if (!batch) return;
   const pending = batch.items.find(unresolved);
   return {
@@ -142,7 +148,7 @@ export function imageState(root: string, canvasId: string, node: CanvasNode) {
 export async function settleImageReceipt(file: string, node: CanvasNode, receipt: ExecutionReceipt) {
   const owner = await receipt.pendingJob();
   if (!owner) return;
-  const last = reconcile(file, node, true);
+  const last = reconcile(file, node, true)?.batch;
   if (last?.jobId !== owner || last.items.some(unresolved)) return;
   const complete = last.items.every(i => i.status === 'saved' && attached(node, i)?.length);
   await receipt.finishRecovered(owner, complete ? last.operation : undefined);
@@ -209,7 +215,7 @@ export class ImageBatch {
     if (!Number.isInteger(total) || total < 1 || total > 4) throw new Error('Invalid image count.');
     this.file = file;
     this.node = node;
-    const last = reconcile(file, node, true);
+    const last = reconcile(file, node, true)?.batch;
     const pending = last?.items.find(unresolved);
     const lookup = pending?.status === 'submitted';
     if ((lookup ? last?.id : undefined) !== expected?.id) throw new Error('Image order changed. Check the latest result.');

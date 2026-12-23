@@ -39,8 +39,9 @@ function otherProvider({ data }: CanvasNode) {
 }
 
 function imageSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasNode, automatic = false): Snapshot | undefined {
-  const batch = reconcile(imageLedger(project.rootDir, canvasId, node.id), node);
-  if (!batch) return;
+  const image = reconcile(imageLedger(project.rootDir, canvasId, node.id), node);
+  if (!image) return;
+  const { batch } = image;
   const charged = batch.items.some(chargedImage);
   const pending = batch.items.filter(i => (i.status === 'submitted' && !chargedImage(i)) || i.status === 'unknown');
   if (batch.total < 2 && !charged && !(automatic && pending.length) &&
@@ -48,7 +49,7 @@ function imageSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
   const saved = batch.items.filter(i => i.status === 'saved');
   if (!pending.length && saved.length === batch.total) return;
   return {
-    ...batch, image: batch, charged, records: batch.items, saved: saved.length, pending: pending[0], prior: [],
+    ...batch, image, charged, records: batch.items, saved: saved.length, pending: pending[0], prior: [],
     blocked: pending.length > 1 || batch.items.length !== batch.total || batch.items.some((item, i) =>
       item.index !== i || (item.status === 'saved' ? i >= saved.length : !['failed', 'unknown', 'submitted', 'unsubmitted'].includes(item.status)) ||
       (pending.length && i === saved.length && item !== pending[0])),
