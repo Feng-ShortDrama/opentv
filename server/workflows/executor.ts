@@ -2157,8 +2157,9 @@ export class WorkflowExecutor {
       return { node: targetNode, canvas, job: previous.job };
     }
 
+    const reviewNode = images?.implicitAccount(requestedNode, requiredProviderId) ? requestedNode : effectiveNode;
     let reviewInputs = !accepted && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
-      ? await captureRunInputs(this.store, project, canvas, effectiveNode, options.canAccessProject, undefined, editModel).catch(() => undefined)
+      ? await captureRunInputs(this.store, project, canvas, reviewNode, options.canAccessProject, undefined, editModel).catch(() => undefined)
       : undefined;
     const account = images && (!!pending || await images.accountImage(this.providers, effectiveNode,
       requiredProviderId, options.signal, validationContext).catch(preflightFailure));
@@ -2201,6 +2202,14 @@ export class WorkflowExecutor {
     };
     let releaseImage: (() => void) | undefined;
     let batch: import('./image-batches.ts').ImageBatch | undefined;
+    const finishReceipt = async () => {
+      if (pending) {
+        const complete = batch?.completesRecovery;
+        await receipt.finishRecovered(pending.jobId, complete ? pending.operation : undefined);
+        if (guarded && complete && !changedImage) await receipt.rememberRecovery(jobId);
+      } else if (guarded) await receipt.finish();
+      else if (priorPending) await receipt.clearIfPending(priorPending);
+    };
     let releaseStitchCommit: (() => void) | undefined;
     const onParentAbort = () => controller.abort(options.signal?.reason);
     if (options.signal) {
@@ -2296,6 +2305,8 @@ export class WorkflowExecutor {
             controller.signal, { jobId: preRegisteredOwned ? jobId : undefined, continueAfterFailure });
           if (result.status === 'failed') job = { ...job, videoTask: { taskId, workspaceId, status: 'failed', actualCostUsd: order.actualCostUsd } };
           if ('retry' in result && result.retry) {
+            job = this.upsertJob({ ...job, videoTask: undefined });
+            recovering = undefined;
             if (result.detached) {
               ({ project, canvas, requestedNode, effectiveNode, requiredProviderId, inputs, validationContext,
                 editModel, combinedPrompt, reviewInputs, imageInputs, rejectedImage } = await refreshVideoRetry(
@@ -2303,8 +2314,6 @@ export class WorkflowExecutor {
                 (p, c, n) => this.prepareAndValidateNodeInputs(p, c, n, undefined, controller.signal, options.canAccessProject,
                   options.referenceReviews?.get(nodeId), trace)));
             }
-            job = this.upsertJob({ ...job, videoTask: undefined });
-            recovering = undefined;
             break recheck;
           }
           if (result.status === 'failed') {
@@ -2675,7 +2684,7 @@ export class WorkflowExecutor {
             });
           }
           anyResultOutputs += res.outputs.length;
-          if (batchCount > 1 && (batchIdx < batchCount - 1 || controller.signal.aborted) && batchRefs.length > 0) {
+          if ((batchIdx < batchCount - 1 || (controller.signal.aborted && (batch || batchCount > 1))) && batchRefs.length > 0) {
             await saveBatchTake({
               ...(aspectRatio !== undefined ? { aspectRatio } : {}),
               costUsd: res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { count: batchRefs.length }) : 0),
@@ -3193,11 +3202,8 @@ export class WorkflowExecutor {
           staleReason: undefined,
           staleSince: undefined,
         }),
-        jobId,
-        revision,
-        runId,
+        jobId, revision, runId,
       );
-
       batch?.committed(canvas);
       succeededCount++;
       canvas = await markOutputChanged(canvas);
@@ -3209,12 +3215,7 @@ export class WorkflowExecutor {
         await recordCost(costUsd);
       }
 
-      if (pending) {
-        const complete = batch?.completesRecovery;
-        await receipt.finishRecovered(pending.jobId, complete ? pending.operation : undefined);
-        if (guarded && complete && !changedImage) await receipt.rememberRecovery(jobId);
-      } else if (guarded) await receipt.finish();
-      else if (priorPending) await receipt.clearIfPending(priorPending);
+      await finishReceipt();
       job = this.upsertJob({
         ...job,
         status: 'completed',
@@ -3267,8 +3268,9 @@ export class WorkflowExecutor {
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
         : undefined;
-      if (pending && batch?.canRelease) await receipt.clearIfPending(pending.jobId);
-      if (claimed && (batch ? batch.canRelease : !priorDispatch && !priorVideoTake &&
+      if (batch?.saved && (claimed || pending)) await finishReceipt();
+      else if (pending && batch?.canRelease) await receipt.clearIfPending(pending.jobId);
+      else if (claimed && (batch ? batch.canRelease : !priorDispatch && !priorVideoTake &&
           ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected))) {
         await receipt.release();
       }
@@ -3295,12 +3297,11 @@ export class WorkflowExecutor {
             batchWarning: warningCount > 1 && !isCancelled ? warning : undefined,
             videoOrderCheck: recovering && started ? { orderId: recovering.order.id, jobId } : undefined,
             lastDurationMs: Date.now() - startMs,
-            stale: Boolean(batch && (changedImage || (targetNode.data.stale && !batch.saved))),
+            stale: Boolean(batch && (changedImage || (targetNode.data.stale && !batch.saved) ||
+              (pending && savedBatchTake && !batch.completesRecovery))),
             staleReason: undefined, staleSince: undefined,
           },
-          started ? jobId : targetNode.data.lastJobId,
-          revision,
-          runId,
+          started ? jobId : targetNode.data.lastJobId, revision, runId,
         ).catch(() => undefined);
         const settled = pendingStale && failed
           ? await markOutputChanged(failed).catch(() => {
@@ -3796,7 +3797,6 @@ export class WorkflowExecutor {
       if (options.authorizedNodeIds && !options.authorizedNodeIds.includes(id)) {
         throw new NodeValidationError(`Node is outside the authorized scope: ${id}`);
       }
-      if (images && imageStates.get(id)?.unknown) throw images.unknownImageOrder();
       if (guarded) {
         const key = options.idempotencyKey?.trim();
         const order = outstandingVideoOrder(project, initialCanvas.id, id);

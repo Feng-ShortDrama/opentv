@@ -135,6 +135,11 @@ export async function settleImageReceipt(file: string, node: CanvasNode, receipt
   await receipt.finishRecovered(owner, complete ? last.operation : undefined);
 }
 
+// Ignore an injected account binding only when it preserves the draft's provider choice.
+export function implicitAccount(node: CanvasNode, required?: string) {
+  return required === 'opendesign-account' && (!node.data.providerId || node.data.providerId === 'opendesign');
+}
+
 export async function accountImage(gateway: ProviderGatewayLike, node: CanvasNode, required?: string, signal?: AbortSignal,
   context?: NodeModelValidationContext) {
   if (node.type !== 'image') return false;
@@ -170,8 +175,10 @@ export class ImageReservations {
       if (original.type !== 'image') continue;
       const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
       const { node, requiredProviderId } = bindExecutionProvider(requested, options);
-      if (imageState(root, canvas.id, node)?.lookup ||
+      const state = imageState(root, canvas.id, node);
+      if (state?.lookup ||
           await accountImage(gateway, node, requiredProviderId, options.signal, contexts.get(node.id))) {
+        if (state?.unknown) throw unknownImageOrder();
         this.held.set(node.id, reserveImage(imageLedger(root, canvas.id, node.id)));
       }
     }
