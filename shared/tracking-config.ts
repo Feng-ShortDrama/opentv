@@ -1120,7 +1120,7 @@ export function isBillingDashboard(url: URL): boolean {
 export function buildOpenDesignOutboundUrl(input: OutboundAttributionInput): BuiltOutboundLink {
   let cleanUrl = cleanOpenDesignOutboundUrl(input.target, input.locale);
   if (input.target === 'billing_plan' || input.target === 'billing_recharge') {
-    const destination = new URL(input.billingUrl ? safeRechargeUrl(input.billingUrl) : cleanUrl);
+    const destination = new URL(safeRechargeUrl(input.billingUrl, cleanUrl));
     for (const key of new Set(destination.searchParams.keys())) {
       if (/^(od_|utm_|hook_id$)/i.test(key)) destination.searchParams.delete(key);
     }

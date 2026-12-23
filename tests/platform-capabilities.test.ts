@@ -454,6 +454,7 @@ test('web sign-in only opens a fallback once for the login started in this tab',
 
 test('standalone store uses the account, catalog, pricing and settings boundaries', async (t) => {
   const { store, storage, timers, apiUrl, BillingNotice } = await storeFixture(t);
+  const initial = store.useAppStore.getState();
   assert.equal(apiUrl(), standaloneApiPrefix);
   const calls: string[] = [];
   let models = [byok, cloud];
@@ -515,9 +516,10 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   assert.equal(state().accountStatus.signedIn, false);
 
   useAppStore.setState({ locale: 'en-US' });
+  initial.accountStatus = { ...signedIn, personalWithoutWorkspace: true };
   for (const [code, destination, expected, label] of [
     ['tier_limit_exceeded', 'https://go.open-design.ai/plans', 'https://go.open-design.ai/plans', /plan limit reached/],
-    ['insufficient_balance', 'https://example.org/', 'https://go.open-design.ai/', /Insufficient OpenDesign credits/],
+    ['insufficient_balance', 'https://example.org/', 'https://open-design.ai/cloud/dashboard?billing=recharge', /Insufficient OpenDesign credits/],
   ] as const) {
     state().pushToast('request failed', 'error', { code, rechargeUrl: destination });
     const notice = renderToStaticMarkup(React.createElement(BillingNotice, { billing: state().toasts.at(-1).billing, zh: false }));

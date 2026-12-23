@@ -601,7 +601,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
         const billing = target === 'billing_plan' ? 'plan' : 'recharge';
         const hookId = target === 'billing_plan' ? 'agent_upgrade' : 'agent_topup';
         const dashboard = `https://open-design.ai/cloud/dashboard?billing=${billing}&workspaceId=old&workspaceId=stale&od_entry_id=old`;
-        for (const billingUrl of [undefined, dashboard]) {
+        for (const billingUrl of [undefined, 'https://example.invalid/checkout', dashboard]) {
           const link = buildOpenDesignOutboundUrl({
             target, telemetryEnabled, billingWorkspaceId: 'ws & personal', hookId, billingUrl,
           });
