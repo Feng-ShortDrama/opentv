@@ -2158,7 +2158,7 @@ export class WorkflowExecutor {
     }
 
     let reviewInputs = !accepted && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
-      ? await captureRunInputs(this.store, project, canvas, effectiveNode, options.canAccessProject, undefined, editModel).catch(() => undefined)
+      ? await captureRunInputs(this.store, project, canvas, images ? requestedNode : effectiveNode, options.canAccessProject, undefined, editModel).catch(() => undefined)
       : undefined;
     const account = images && (!!pending || await images.accountImage(this.providers, effectiveNode,
       requiredProviderId, options.signal, validationContext).catch(preflightFailure));
@@ -2296,6 +2296,8 @@ export class WorkflowExecutor {
             controller.signal, { jobId: preRegisteredOwned ? jobId : undefined, continueAfterFailure });
           if (result.status === 'failed') job = { ...job, videoTask: { taskId, workspaceId, status: 'failed', actualCostUsd: order.actualCostUsd } };
           if ('retry' in result && result.retry) {
+            job = this.upsertJob({ ...job, videoTask: undefined });
+            recovering = undefined;
             if (result.detached) {
               ({ project, canvas, requestedNode, effectiveNode, requiredProviderId, inputs, validationContext,
                 editModel, combinedPrompt, reviewInputs, imageInputs, rejectedImage } = await refreshVideoRetry(
@@ -2303,8 +2305,6 @@ export class WorkflowExecutor {
                 (p, c, n) => this.prepareAndValidateNodeInputs(p, c, n, undefined, controller.signal, options.canAccessProject,
                   options.referenceReviews?.get(nodeId), trace)));
             }
-            job = this.upsertJob({ ...job, videoTask: undefined });
-            recovering = undefined;
             break recheck;
           }
           if (result.status === 'failed') {
@@ -2675,7 +2675,7 @@ export class WorkflowExecutor {
             });
           }
           anyResultOutputs += res.outputs.length;
-          if (batchCount > 1 && (batchIdx < batchCount - 1 || controller.signal.aborted) && batchRefs.length > 0) {
+          if ((batchIdx < batchCount - 1 || (controller.signal.aborted && (batch || batchCount > 1))) && batchRefs.length > 0) {
             await saveBatchTake({
               ...(aspectRatio !== undefined ? { aspectRatio } : {}),
               costUsd: res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { count: batchRefs.length }) : 0),
@@ -3796,7 +3796,6 @@ export class WorkflowExecutor {
       if (options.authorizedNodeIds && !options.authorizedNodeIds.includes(id)) {
         throw new NodeValidationError(`Node is outside the authorized scope: ${id}`);
       }
-      if (images && imageStates.get(id)?.unknown) throw images.unknownImageOrder();
       if (guarded) {
         const key = options.idempotencyKey?.trim();
         const order = outstandingVideoOrder(project, initialCanvas.id, id);

@@ -170,8 +170,10 @@ export class ImageReservations {
       if (original.type !== 'image') continue;
       const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
       const { node, requiredProviderId } = bindExecutionProvider(requested, options);
-      if (imageState(root, canvas.id, node)?.lookup ||
+      const state = imageState(root, canvas.id, node);
+      if (state?.lookup ||
           await accountImage(gateway, node, requiredProviderId, options.signal, contexts.get(node.id))) {
+        if (state?.unknown) throw unknownImageOrder();
         this.held.set(node.id, reserveImage(imageLedger(root, canvas.id, node.id)));
       }
     }
