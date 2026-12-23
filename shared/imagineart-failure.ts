@@ -4,12 +4,27 @@ export function byokBalanceMessage(provider: string, zh: boolean) {
   return copy.balance[zh ? 'zh' : 'en'].replace('{provider}', provider);
 }
 
-// Inspect the server's first failed node, never a provider mentioned in another provider's detail.
 const workflow = /^\d+ 个节点失败，跳过 \d+ 个依赖节点。请重试 .*? · /s;
 const insufficient = /\binsufficient[_\s]*(?:balance|credits?|quota)\b/i;
 
+// Labels may contain several separators. Stop at the first error, before any
+// provider quoted in its detail. A provider name alone can be part of a title.
+function workflowReason(message: string) {
+  const prefix = workflow.exec(message);
+  if (!prefix) return message;
+  let offset = prefix[0].length;
+  for (const part of message.slice(offset).split(' · ')) {
+    if (/^ImagineArt (?:submit error \(\d{3}\)|catalog (?:HTTP|could not)|submission (?:result|outcome)|poll (?:HTTP|failed)|output download failed|generation (?:failed|cancelled|canceled|error|expired)|(?:image|video) generation )/.test(part)) {
+      return message.slice(offset);
+    }
+    if (/^(?:OpenDesign|WaveSpeed|AtlasCloud|fal\.ai)\b|\b(?:HTTP\s*\d{3}|error\b|failed\b|failure\b|insufficient[_\s]|timeout\b)|失败[:：]|错误[:：]/i.test(part)) break;
+    offset += part.length + ' · '.length;
+  }
+  return '';
+}
+
 export function imagineArtFailure(message: string) {
-  const raw = message.trim().replace(workflow, '');
+  const raw = workflowReason(message.trim());
   if (!raw.startsWith('ImagineArt ')) return;
   if (/^ImagineArt catalog HTTP 402\b/.test(raw) ||
       /^ImagineArt catalog could not be loaded, .*; nothing was submitted\. \(ImagineArt catalog HTTP 402\b/.test(raw)) {
