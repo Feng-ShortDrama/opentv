@@ -1,3 +1,4 @@
+import shotNames from '@shared/shot-names.json';
 import { startVoiceTurn } from './voiceTurn';
 import { getVoiceStatus, transcribeVoice, type VoiceStatus } from '../../api/voice';
 import { useI18n } from '../../store/useI18n';
@@ -357,8 +358,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       return { projectId: first.id, canvasId: cid };
     }
     const created = await state
-      .createProject({ name: '语音短剧演示', kind: 'short-drama', aspectRatio: '9:16' })
-      .catch(() => null);
+      .createProject({ name: shotNames[state.locale].demo, kind: 'short-drama', aspectRatio: '9:16' }).catch(() => null);
     if (!created) return null;
     void navigate(buildWorkspacePath(created.id, 'canvas', created.activeCanvasId));
     return { projectId: created.id, canvasId: created.activeCanvasId };

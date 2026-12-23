@@ -3,6 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { imageInputSnapshot } from '../shared/rejected-image.ts';
+import { toAssetRef } from '../server/projects/asset-paths.ts';
 import { NodeValidationError } from '../shared/node-validation.ts';
 import { VideoPendingError } from '../server/providers/errors.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -63,16 +65,26 @@ for (const type of ['image', 'video'] as const) {
 
 for (const outcome of ['failed', 'rejected', 'timeout'] as const) test('video order ' + outcome, async t => {
   const { store, ids, providers, run } = await fixture(t, 'video');
+  const frame = toAssetRef(await store.saveAssetBuffer(ids[0], {
+    filename: 'frame.png', kind: 'image', role: 'first_frame', buffer: VALID_PNG_BUFFER,
+  }));
+  await store.updateNode(...ids, 'shot', { data: { mode: 'image-to-video', inputAssets: [frame] } });
+  const canvas = await store.getCanvas(...ids);
+  const imageInputs = imageInputSnapshot(canvas, canvas.nodes[0]);
+  assert.ok(imageInputs);
   await store.addProjectCost(ids[0], 0, { id: 'order', jobId: 'old', taskId: 'task', canvasId: ids[1], nodeId: 'shot',
     accountHash: 'fixture', status: outcome === 'timeout' ? 'failed' : 'pending', waitTimedOut: outcome === 'timeout',
-    imageInputs: { key: 'original-image' }, take: { id: 'take', createdAt: 'now', prompt: 'Train', mode: 'text-to-video' } });
+    imageInputs, take: { id: 'take', createdAt: 'now', prompt: 'Train', mode: 'image-to-video' } });
   providers.recoverVideo = async (_order, update) => {
     await update('failed', 0, undefined, outcome === 'rejected' ? 'input_image_rejected' : undefined);
     return undefined;
   };
   const job = await run();
   const node = (await store.getCanvas(...ids)).nodes[0];
-  if (outcome === 'rejected') assert.equal(node.data.errorCode, 'input_image_rejected');
+  if (outcome === 'rejected') {
+    assert.equal(node.data.errorCode, 'input_image_rejected');
+    assert.equal(node.data.rejectedImage?.key, imageInputs.key);
+  }
   assert.equal(job.nodeFailures?.[0].reason, outcome === 'timeout' ? 'order' : outcome === 'rejected' ? 'policy' : 'other');
   assert.equal(job.nodeFailures?.[0].taskId, 'task');
 });

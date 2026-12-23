@@ -1,16 +1,17 @@
 import { detectLocalVideoEngine, parseLocalVideoNotes, type LocalVideoEngine } from '../../shared/local-video-engine.ts';
-import { probeH3cWeights, readH3Output, resolveH3cExecutable } from './h3-cli.ts';
+import { h3ReferenceImages, probeH3cWeights, readH3Output, resolveH3cExecutable, writeH3Input } from './h3-cli.ts';
 import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './local-image.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { comfySystemStats, localModelCount } from './local-probe.ts';
+import { readLocalVideoDownload, readVideoItems } from './local-video-output.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
 import { bundledH3, bundledMediaEnv, computeH3cDimensions, hasBundledH3, verifyBundledH3 } from './h3-runtime.ts';
 import { receiptPath, verifiedWeights } from '../../scripts/local-h3/weights.mjs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import {
   buildH3NcnnArgs,
   computeH3NcnnDimensions,
@@ -705,26 +706,23 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
   const extractDirectOutput = async (
     body: typeof job,
   ): Promise<LocalMediaOutput[] | null> => {
-    if (Array.isArray(body.data) && body.data.length > 0) {
+    const videos = readVideoItems(body.data);
+    if (videos.length) {
       const outs: LocalMediaOutput[] = [];
-      for (const item of body.data) {
-        if (item.b64_json) {
-          outs.push({ buffer: Buffer.from(item.b64_json, 'base64'), mimeType: 'video/mp4' });
-        } else if (item.url) {
-          const resolvedUrl = new URL(item.url, `${baseUrl}/`).toString();
+      for (const video of videos) {
+        if (typeof video === 'string') {
+          const resolvedUrl = new URL(video, `${baseUrl}/`).toString();
           const dl = await fetch(resolvedUrl, {
             headers: buildAuthHeaders(opts.apiKey),
             signal: withTimeout(opts.signal, 120_000),
           });
           if (!dl.ok) throw localResponseError(dl.status, `Failed to download SGLang video (${dl.status})`, 'output');
-          outs.push({
-            buffer: Buffer.from(await dl.arrayBuffer()),
-            mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-            sourceUrl: resolvedUrl,
-          });
+          outs.push(await readLocalVideoDownload(dl, resolvedUrl));
+        } else {
+          outs.push(video);
         }
       }
-      if (outs.length > 0) return outs;
+      return outs;
     }
 
     const singleUrl = body.url || body.video_url || body.output_url || body.outputs?.[0];
@@ -735,13 +733,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
         signal: withTimeout(opts.signal, 120_000),
       });
       if (!dl.ok) throw localResponseError(dl.status, `Failed to download SGLang video (${dl.status})`, 'output');
-      return [
-        {
-          buffer: Buffer.from(await dl.arrayBuffer()),
-          mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-          sourceUrl: resolvedUrl,
-        },
-      ];
+      return [await readLocalVideoDownload(dl, resolvedUrl)];
     }
     return null;
   };
@@ -785,13 +777,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
         throw localResponseError(contentRes.status, `SGLang video content download failed (HTTP ${contentRes.status})`, 'output');
       }
       return {
-        outputs: [
-          {
-            buffer: Buffer.from(await contentRes.arrayBuffer()),
-            mimeType: contentRes.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-            sourceUrl: contentUrl,
-          },
-        ],
+        outputs: [await readLocalVideoDownload(contentRes, contentUrl)],
         predictionId: jobId,
       };
     }
@@ -863,24 +849,20 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
     if (opts.seed !== undefined) {
       args.push('--seed', String(opts.seed));
     }
-    if (opts.image) {
+    // --first-frame selects FL2VA, even when the user selected Ref2VA.
+    const useReferences = !opts.lastImage && (!opts.image || opts.model.toLowerCase().includes('ref2va'));
+    if (opts.image && !useReferences) {
       const first = await resolveInputMedia(opts.image, 'first.png', opts.signal);
-      const firstPath = path.join(tmpDir, first.filename);
-      await writeFile(firstPath, first.buffer);
-      args.push('--first-frame', firstPath);
+      args.push('--first-frame', await writeH3Input(tmpDir, 'first', first));
     }
     if (opts.lastImage) {
       const last = await resolveInputMedia(opts.lastImage, 'last.png', opts.signal);
-      const lastPath = path.join(tmpDir, last.filename);
-      await writeFile(lastPath, last.buffer);
-      args.push('--last-frame', lastPath);
+      args.push('--last-frame', await writeH3Input(tmpDir, 'last', last));
     }
-    if (!opts.image && !opts.lastImage && opts.referenceImages?.length) {
-      for (let i = 0; i < opts.referenceImages.length; i++) {
-        const ref = await resolveInputMedia(opts.referenceImages[i], `ref-${i}.png`, opts.signal);
-        const refPath = path.join(tmpDir, ref.filename);
-        await writeFile(refPath, ref.buffer);
-        args.push('--ref-image', refPath);
+    if (useReferences) {
+      for (const [i, image] of h3ReferenceImages(opts.image, opts.referenceImages).entries()) {
+        const ref = await resolveInputMedia(image, `ref-${i}.png`, opts.signal);
+        args.push('--ref-image', await writeH3Input(tmpDir, `ref-${i}`, ref));
       }
     }
 

@@ -140,7 +140,8 @@ test('capture the saved revision before session creation and preserve rejected t
     refreshProjectAssets: async () => {}, pushToast: () => {},
   });
   api.saveCanvas = async () => saved;
-  api.createAgentSession = async (_: string, opts: { canvasId: string }) => {
+  api.createAgentSession = async (_: string, opts: { canvasId: string; locale: string }) => {
+    assert.equal(opts.locale, store.getState().locale);
     assert.equal(opts.canvasId, 'a');
     store.setState({ activeCanvasId: 'b', canvases: { 'p:a': { ...saved, revision: 'r2' } } });
     created.resolve();
@@ -191,16 +192,16 @@ test('canvas and workflow requests require an explicit target and the captured r
     return Response.json({ canvas: {} });
   });
   await api.saveCanvas('p', { id: 'c', revision: 'r0' }, 'page');
-  await api.runNode('p', 'c', 'shot', { prompt: 'Rain' }, 'r1', 'account-1');
-  await api.runWorkflow('p', 'c', { all: true }, 'r2', 'account-2');
+  await api.runNode('p', 'c', 'shot', { prompt: 'Rain' }, 'r1', 'account-1', undefined, undefined, undefined, 'ko-KR');
+  await api.runWorkflow('p', 'c', { all: true }, 'r2', 'account-2', undefined, undefined, 'ja-JP');
   await api.runWorkflow('p', 'c', { nodeIds: ['shot'] }, 'r3');
   await api.selectNodeTake('p', 'c', 'shot', 0, 'r4');
   assert.deepEqual(polls, [1, 2, 3].map(id => '/api/jobs/job-' + id + '?projectId=p'));
   assert.deepEqual(scopes.slice(1, 4), ['account-1', 'account-2', 'local']);
   assert.deepEqual(calls, [
     { id: 'c', revision: 'r0', clientSaveId: 'page', expectedRevision: 'r0', preserveLipsyncConflicts: true },
-    { prompt: 'Rain', expectedRevision: 'r1' },
-    { all: true, expectedRevision: 'r2' },
+    { prompt: 'Rain', expectedRevision: 'r1', locale: 'ko-KR' },
+    { all: true, expectedRevision: 'r2', locale: 'ja-JP' },
     { nodeIds: ['shot'], expectedRevision: 'r3' },
     { expectedRevision: 'r4' },
   ]);
@@ -486,9 +487,9 @@ test('empty selection and save failure never start local generation', async (t) 
   await runNode('shot');
   const specs = Object.assign(Object.create(null), { shot: { durationSec: 5, resolution: '720p' } });
   assert.deepEqual(calls, [
-    ['p', 'a', { nodeIds: ['shot'] }, 'r1', 'account-1', specs],
-    ['p', 'a', { all: true }, 'r1', 'account-1', specs],
-    ['p', 'a', 'shot', undefined, 'r1', 'account-1', specs],
+    ['p', 'a', { nodeIds: ['shot'] }, 'r1', 'account-1', specs, undefined, store.getState().locale],
+    ['p', 'a', { all: true }, 'r1', 'account-1', specs, undefined, store.getState().locale],
+    ['p', 'a', 'shot', undefined, 'r1', 'account-1', specs, undefined, undefined, store.getState().locale],
   ]);
 });
 
@@ -1046,7 +1047,7 @@ test('OPEND-7403: retry queries a timed out video and requires confirmation for 
   const calls: string[] = [];
   api.saveCanvas = async (_: string, doc: unknown) => doc;
   api.recoverVideoOrder = async (_: string, id: string) => { calls.push('check ' + id); return { status: 'pending' }; };
-  api.runNode = async (...args: unknown[]) => { calls.push('submit ' + args.at(-1)); return {}; };
+  api.runNode = async (...args: unknown[]) => { calls.push('submit ' + args[8]); return {}; };
   const { runNode } = store.getState();
   await runNode('shot');
   order.status = 'succeeded';
