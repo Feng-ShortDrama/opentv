@@ -29,7 +29,7 @@ import { membership } from '@/i18n/membership';
 import { isPaidMultimodalPlan, nodeErrorHookId } from '@/utils/monetization';
 import { planLabel, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
-import { isImagineArtBalanceError, formatUserError, isContentSafetyError } from '@/utils/errorDisplay';
+import { imagineArtFailure, formatUserError, isContentSafetyError } from '@/utils/errorDisplay';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { createTrackingEntryId, trackUiClick } from '@/tracking/tracert';
 import { useElementViewed } from '@/tracking/useElementViewed';
@@ -490,7 +490,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         const isOtherWorkspaceTierFailure =
           data.errorCode === 'tier_limit_exceeded' && !showTierUpgrade && Boolean(errorMessage);
         const mediaLimitErr = isOtherWorkspaceTierFailure ? undefined : mediaLimitMessage(data.errorCode, isZh);
-        const wrapError = !!orderMessage || data.errorCode === 'input_image_rejected' || isImagineArtBalanceError(errorMessage || errorSummary);
+        const wrapError = !!orderMessage || data.errorCode === 'input_image_rejected' || !!imagineArtFailure(errorMessage || errorSummary);
         const displayError = orderMessage ?? (
           data.errorCode === 'auth_expired'
             ? errorSummary

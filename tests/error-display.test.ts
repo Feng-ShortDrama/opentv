@@ -404,9 +404,62 @@ it('keeps ImagineArt balance failures separate from OpenDesign credits', () => {
     assert.equal(classifyNodeError(raw), undefined);
     assert.equal(formatUserError(raw, locale, { context: 'node' }), expected);
     assert.equal(formatUserError('ImagineArt submit error (402)', locale), expected);
-    assert.equal(formatUserError('ImagineArt generation failed: insufficient_quota', locale), expected);
     const official = 'OpenDesign image submit HTTP 402: insufficient balance';
     assert.equal(classifyNodeError(official), 'insufficient_balance');
     assert.equal(formatUserError(official, locale), officialMessage);
   }
+});
+
+const workflowFailure = (reason: string) => `1 个节点失败，跳过 0 个依赖节点。请重试 Video · ${reason}`;
+
+it('attributes only rejected ImagineArt submissions and catalog 402s, including workflow summaries', () => {
+  for (const reason of [
+    'ImagineArt submit error (402): private-detail',
+    'ImagineArt submit error (400): insufficient_balance private-detail',
+    'ImagineArt submit error (422): insufficient credits private-detail',
+    'ImagineArt submit error (403): insufficient_quota private-detail',
+    'ImagineArt catalog HTTP 402: private-detail',
+    'ImagineArt catalog could not be loaded, so model "demo" inputs were not checked; nothing was submitted. (ImagineArt catalog HTTP 402)',
+  ]) {
+    for (const raw of [reason, workflowFailure(reason)]) {
+      assert.equal(classifyNodeError(raw), undefined);
+      for (const locale of ['zh-CN', 'en-US'] as const) {
+        const expected = formatUserError('ImagineArt submit error (402)', locale);
+        assert.equal(formatUserError(raw, locale, { context: 'toast' }), expected);
+        assert.equal(formatUserError(expected, locale, { context: 'toast' }), expected);
+        assert.equal(formatAgentToolSummary({ tool: 'run_node', summary: raw }, locale === 'zh-CN'), expected);
+        assert.deepEqual(formatConsumerAgentError(raw, locale === 'zh-CN'), { summary: expected });
+      }
+    }
+  }
+  const official = 'OpenDesign image submit HTTP 402: insufficient balance · ImagineArt submit error (402)';
+  assert.equal(classifyNodeError(workflowFailure(official)), 'insufficient_balance');
+  assert.equal(formatUserError(workflowFailure(official), 'en-US'), 'OpenDesign credits exhausted (not charged)');
+});
+
+for (const reason of [
+  'ImagineArt submission result is unknown: ImagineArt submit error (503): insufficient balance. Check ImagineArt before starting a new order.',
+  'ImagineArt submit error (408): insufficient balance',
+  'ImagineArt submit error (409): insufficient credits',
+  'ImagineArt submit error (502): insufficient_quota',
+  'ImagineArt poll HTTP 402 for generation id. The original image may already have been charged.',
+  'ImagineArt output download failed (HTTP 402): insufficient balance',
+  'ImagineArt image generation id timed out waiting for completion. The original image may already have been charged.',
+  'ImagineArt generation failed: insufficient balance. The original image may already have been charged.',
+  'ImagineArt generation failed: insufficient_quota',
+]) {
+  it(`keeps original-order guidance for ${reason}`, () => {
+    for (const raw of [reason, workflowFailure(reason)]) {
+      assert.equal(classifyNodeError(raw), undefined);
+      assert.match(formatUserError(raw, 'en-US'), /original order/i);
+      assert.match(formatUserError(raw, 'zh-CN'), /原订单/);
+      assert.doesNotMatch(formatUserError(raw, 'en-US'), /OpenDesign|top up|switch models|not charged/i);
+    }
+  });
+}
+
+it('keeps the same-generation retry note and ignores dimensions in rejected requests', () => {
+  const video = 'ImagineArt poll HTTP 402 for generation id. Retrying this node checks the same generation; it does not submit a new one.';
+  assert.match(formatUserError(video, 'en-US'), /same generation/);
+  assert.doesNotMatch(formatUserError('ImagineArt submit error (400): width (402) must be divisible by 8', 'en-US'), /balance|top up/i);
 });

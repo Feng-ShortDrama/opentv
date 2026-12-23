@@ -1,3 +1,4 @@
+import { byokBalanceMessage, imagineArtFailureMessage } from '../../../shared/imagineart-failure.ts';
 import imagineArtCopy from '../../../shared/imagineart-copy.json' with { type: 'json' };
 import { localVideoJobMessage } from '../i18n/local-video-job.ts';
 import { byok } from '../i18n/byok.ts';
@@ -48,6 +49,7 @@ export interface FormatUserErrorOptions {
 }
 
 export { extractRequiredCredits };
+export { imagineArtFailure } from '../../../shared/imagineart-failure.ts';
 
 export function humanizeVideoDownloadErrorForAdaptation(raw: string): string | undefined {
   if (!isOpenDesignVideoDownloadError(raw)) return undefined;
@@ -81,13 +83,8 @@ function hasAuthExpired(input: unknown): boolean {
 
 const balanceFailure = /\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i;
 
-export function isImagineArtBalanceError(raw: string): boolean {
-  return /^ImagineArt\b/i.test(raw) && (balanceFailure.test(raw) || /\(402\)|insufficient[_\s]*quota/i.test(raw));
-}
-
 function detectByokProvider(raw: string): string | undefined {
   if (/^OpenDesign\b/i.test(raw)) return;
-  if (isImagineArtBalanceError(raw)) return 'ImagineArt';
   if (/atlas\s*cloud|atlascloud/i.test(raw)) return 'AtlasCloud';
   if (/wavespeed/i.test(raw)) return 'WaveSpeed';
   if (/volcengine|\bark\b/i.test(raw)) return 'Volcengine Ark';
@@ -222,7 +219,11 @@ export function formatUserError(
   opts?: FormatUserErrorOptions,
 ): string {
   const isZh = locale === 'zh-CN';
-  const raw = localizeWorkflowSummary(extractRawMessage(input), locale);
+  const message = extractRawMessage(input);
+  const imagineArt = imagineArtFailureMessage(message, isZh);
+  if (imagineArt) return imagineArt;
+  if (message === byokBalanceMessage('ImagineArt', false)) return byokBalanceMessage('ImagineArt', isZh);
+  const raw = localizeWorkflowSummary(message, locale);
   if (opts?.errorCode === 'input_image_rejected' || isInputImageRejection(raw)) return inputImageNotice[locale];
   const mediaHint = imagineArtCopy.publicMedia;
   if (raw.endsWith(mediaHint['en-US'])) return raw.slice(0, -mediaHint['en-US'].length) + mediaHint[locale];
@@ -292,13 +293,9 @@ export function formatUserError(
   }
 
   // 1. Billing / Credits / Quota (402)
-  if (byokProvider && byokProvider !== 'ImagineArt' && /insufficient[_\s]*quota/i.test(raw)) return byok[locale].balance;
-  if (byokProvider === 'ImagineArt' || balanceFailure.test(raw)) {
-    if (byokProvider) {
-      return isZh
-        ? `${byokProvider} 账户余额不足，请前往对应平台充值或切换其他模型`
-        : `Insufficient balance on ${byokProvider}. Top up there or switch models.`;
-    }
+  if (byokProvider && /insufficient[_\s]*quota/i.test(raw)) return byok[locale].balance;
+  if (balanceFailure.test(raw)) {
+    if (byokProvider) return byokBalanceMessage(byokProvider, isZh);
     return formatByErrorCode('insufficient_balance', raw, isZh);
   }
 

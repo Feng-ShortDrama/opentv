@@ -9,7 +9,7 @@ import { formatQueuedReason, pendingOrderNotice, queueCopy, videoOrders } from '
 import { classifyNodeError } from '../../utils/monetization';
 import { displayNodeLabel } from '../../utils/nodeVisuals';
 import { PortalContainer } from '../../productRoot';
-import { isImagineArtBalanceError, formatUserError } from '../../utils/errorDisplay';
+import { imagineArtFailure, formatUserError } from '../../utils/errorDisplay';
 import { use, useEffect, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArchiveStackLine from 'open-design-ui/icons/archive-stack-line';
@@ -256,8 +256,8 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
     if (j.videoTask && j.status === 'cancelled') return videoCopy.stopped;
     const raw = j.status === 'error' ? (j.error || j.message) : j.message;
     if (!raw) return undefined;
+    if (imagineArtFailure(raw)) return formatUserError(raw, locale);
     if (j.status === 'error') {
-      if (isImagineArtBalanceError(raw)) return formatUserError(raw, locale);
       const code = classifyNodeError(raw);
       const friendly = code ? mediaLimitMessage(code, isZh) : undefined;
       if (friendly) return friendly;
