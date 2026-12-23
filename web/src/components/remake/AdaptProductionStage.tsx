@@ -57,7 +57,8 @@ interface AdaptProductionStageProps {
 const issueKind = { picture: '画面', motion: '动作', sound: '声音', story: '剧情' };
 const isNodeContentSafety = (text: string) => isContentSafetyError(text) || /safety|风控|违规/i.test(text);
 export function humanizeNodeError(raw?: string): string {
-  if (!raw) return '这一镜生成未成功，可直接点下方按钮重试。'; if (isImagineArtBalanceError(raw)) return formatUserError(raw, useAppStore.getState().locale);
+  if (!raw) return '这一镜生成未成功，可直接点下方按钮重试。';
+  if (isImagineArtBalanceError(raw)) return formatUserError(raw, useAppStore.getState().locale);
   if (isInputImageRejection(raw)) return inputImageNotice[useAppStore.getState().locale];
   const downloadError = humanizeVideoDownloadErrorForAdaptation(raw);
   if (downloadError) return downloadError;
@@ -96,7 +97,6 @@ export function humanizeNodeError(raw?: string): string {
   }
   return `生成失败：${raw.slice(0, 90)}`;
 }
-
 function submissionError(err: unknown) {
   if (err instanceof ProductionAccountError) return err.message;
   const switched = switchedOrderError(err);

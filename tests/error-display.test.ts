@@ -403,6 +403,8 @@ it('keeps ImagineArt balance failures separate from OpenDesign credits', () => {
   ] as const) {
     assert.equal(classifyNodeError(raw), undefined);
     assert.equal(formatUserError(raw, locale, { context: 'node' }), expected);
+    assert.equal(formatUserError('ImagineArt submit error (402)', locale), expected);
+    assert.notEqual(classifyNodeError('OpenDesign image submit HTTP 402: insufficient balance'), undefined);
     assert.match(formatUserError('OpenDesign image submit HTTP 402: insufficient balance', locale), /OpenDesign/);
   }
 });

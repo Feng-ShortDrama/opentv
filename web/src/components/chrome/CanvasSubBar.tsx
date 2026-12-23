@@ -62,7 +62,6 @@ const SUBBAR_BP = {
   COLLAPSE_UTILITIES: 580,
   ULTRA_NARROW: 460,
 } as const;
-
 const jobBadge: Partial<Record<WorkflowJob['status'], string>> = {
   running: 'otv-badge-cyan', completed: 'otv-badge-success', error: 'otv-badge-danger',
 };
@@ -257,7 +256,8 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
     if (j.videoTask && j.status === 'cancelled') return videoCopy.stopped;
     const raw = j.status === 'error' ? (j.error || j.message) : j.message;
     if (!raw) return undefined;
-    if (j.status === 'error') { if (isImagineArtBalanceError(raw)) return formatUserError(raw, locale);
+    if (j.status === 'error') {
+      if (isImagineArtBalanceError(raw)) return formatUserError(raw, locale);
       const code = classifyNodeError(raw);
       const friendly = code ? mediaLimitMessage(code, isZh) : undefined;
       if (friendly) return friendly;
