@@ -817,9 +817,11 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
 }
 
 async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
+  opts.signal?.throwIfAborted();
   const { bin, modelDir } = resolveH3cPaths(opts.baseUrl, opts.notes);
   if (bin === bundledH3) {
-    await verifyBundledH3(opts.signal);
+    // codesign can reject with its own AbortError instead of the caller's reason.
+    await verifyBundledH3(opts.signal).finally(() => opts.signal?.throwIfAborted());
     if (!verifiedWeights(path.join(os.homedir(), '.opentv', 'local-h3'), modelDir)) {
       throw localFailure(new Error('Verify FL2VA weights in Local H3 settings.'), 'weights');
     }
@@ -921,11 +923,8 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
 
       child.on('close', (code) => {
         opts.signal?.removeEventListener('abort', onAbort);
-        if (code === 0) {
-          resolve();
-        } else {
-          reject(new Error(`h3.c exited with code ${code}: ${outputTail.trim() || 'no output'}`));
-        }
+        if (code === 0) resolve();
+        else reject(new Error(`h3.c exited with code ${code}: ${outputTail.trim() || 'no output'}`));
       });
     });
 
@@ -941,6 +940,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
 }
 
 export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
+  opts.signal?.throwIfAborted();
   const engine = detectLocalVideoEngine({ baseUrl: opts.baseUrl, notes: opts.notes });
   if (engine === 'h3c') {
     const release = await reserveH3('use');

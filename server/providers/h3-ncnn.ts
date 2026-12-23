@@ -281,6 +281,7 @@ export interface H3NcnnGenerateInput {
 export async function generateViaH3NcnnCli(
   opts: H3NcnnGenerateInput,
 ): Promise<{ outputs: Array<{ buffer: Buffer; mimeType: string }>; predictionId: string }> {
+  opts.signal?.throwIfAborted();
   const cfg = resolveH3NcnnConfig(opts.baseUrl, opts.notes);
   if (!hasH3NcnnWeights(cfg.modelDir)) {
     throw localFailure(Object.assign(new Error(
