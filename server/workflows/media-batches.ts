@@ -4,9 +4,10 @@ import { checkImageOwner, type ImageReservations } from './image-batches.ts';
 import { requireClearMedia } from './media-retry.ts';
 import type { WorkflowReservations } from './video-reservation.ts';
 
-// One lazy entry for the optional media controls. Each ledger owns its storage and replay rules.
+// One lazy entry for media execution and recovery. Each ledger owns its storage and replay rules.
 export * from './image-batches.ts';
 export * from './video-batch.ts';
+export * from './video-output.ts';
 export * from './video-reservation.ts';
 export * from './media-retry.ts';
 

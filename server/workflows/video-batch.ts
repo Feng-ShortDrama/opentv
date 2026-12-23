@@ -10,7 +10,7 @@ const sameScope = (a: Scope, b: Scope) => a.accountHash === b.accountHash && a.w
 
 export function videoBatchRun(last: VideoOrder | undefined, total: number, inputFingerprint: string, replaces?: string, resume?: VideoOrder) {
   const prior = resume ?? last;
-  if (prior?.status === 'failed' && prior.actualCostUsd) throw new Error('Check the charge on the node.');
+  if (prior?.batch && prior.status === 'failed' && prior.actualCostUsd) throw new Error('Check the charge on the node.');
   let id = resume?.batch?.id ?? String(randomUUID());
   let owner: Scope | undefined = resume;
   return (index: number, draft: Draft, take: (modelId: string) => VideoOrder['take'], save: (order: VideoOrder) => Promise<void>) => {

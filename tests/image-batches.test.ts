@@ -115,7 +115,7 @@ test('two windows and a workflow cannot submit a whitespace-prefixed account mod
   const first = run();
   await Promise.race([accepted.promise, first]);
   await assert.rejects(reopen().runNode(...args), /node busy/);
-  await assert.rejects(reopen().runWorkflow(args[0], args[1], { all: true }), /node busy/);
+  await assert.rejects(reopen().runWorkflow(args[0], args[1], { all: true }), /on the node/);
   await first;
   assert.equal(state.requests.length, 1);
 });

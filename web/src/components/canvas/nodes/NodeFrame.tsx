@@ -490,7 +490,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         const isOtherWorkspaceTierFailure =
           data.errorCode === 'tier_limit_exceeded' && !showTierUpgrade && Boolean(errorMessage);
         const mediaLimitErr = isOtherWorkspaceTierFailure ? undefined : mediaLimitMessage(data.errorCode, isZh);
-        const displayError =
+        const displayError = orderMessage ?? (
           data.errorCode === 'auth_expired'
             ? errorSummary
             : isVideoDownloadFailure
@@ -501,13 +501,13 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                 formatUserError(errorMessage || errorSummary, locale, {
                   errorCode: data.errorCode, batchWarning: !!batchWarning,
                   context: 'node',
-                });
+                }));
         return (
-        <div role="alert" className="otv-node-error-strip nodrag" title={orderMessage || data.errorCode === 'input_image_rejected' ? orderMessage || displayError : localizeWorkflowSummary(errorMessage || errorSummary, locale)}>
+        <div role="alert" className="otv-node-error-strip nodrag" title={orderMessage || data.errorCode === 'input_image_rejected' ? displayError : localizeWorkflowSummary(errorMessage || errorSummary, locale)}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
-              <span className="otv-node-error-summary" data-wrap={!!orderMessage || data.errorCode === 'input_image_rejected' || undefined}>{orderMessage ?? displayError}</span>
+              <span className="otv-node-error-summary" data-wrap={!!orderMessage || data.errorCode === 'input_image_rejected' || undefined}>{displayError}</span>
             </div>
             {!!batchWarning && <span className="otv-batch-warning">{mediaBatches ? t.mediaRetry.hint : failureGuide[locale].batch(batchWarning)}</span>}
             {errorHookId === 'node_402_topup' && <NodeBalanceCost node={nodeSnapshot} />}

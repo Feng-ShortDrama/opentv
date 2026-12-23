@@ -1903,7 +1903,7 @@ export class WorkflowExecutor {
     const projectId = project.id;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
     const currentOrder = outstandingVideoOrder(project, canvasId, nodeId)?.id === order.id;
-    const { loadVideoResult, saveVideoOutputs, restoredVideoPatch, deliveredVideoTake, recordVideoOrder } = await import('./video-output.ts');
+    const { loadVideoResult, saveVideoOutputs, restoredVideoPatch, deliveredVideoTake, recordVideoOrder } = await import('./media-batches.ts');
     const { buffer, attached, failureMessage } = await loadVideoResult(this.store, projectId, order,
       this.providers.recoverVideo.bind(this.providers), this.jobs.get(order.jobId ?? order.id)?.videoTask, !!workflow?.manual, signal, workflow?.locale);
     if (!buffer && order.status === 'failed' && currentOrder) return { ...await restoreOrderFailure(this.store, project, order,
@@ -1957,7 +1957,7 @@ export class WorkflowExecutor {
     options: RunNodeOptions = {},
     workflowRevision?: ExecutionRevision,
   ): Promise<{ node: CanvasNode; canvas: CanvasDocument; job: WorkflowJob }> {
-    const { intermediateTake, deliveredVideoTake, extFromMime, recordVideoOrder, saveVideoOutputs } = await import('./video-output.ts');
+    const { intermediateTake, deliveredVideoTake, extFromMime, recordVideoOrder, saveVideoOutputs } = await import('./media-batches.ts');
     let project = await this.store.getProject(projectId);
     let canvas = await this.store.getCanvas(projectId, canvasId);
     const guarded = isGuarded(options);
@@ -2127,7 +2127,7 @@ export class WorkflowExecutor {
     this.abortControllers.set(jobId, controller);
     this.activeNodeJobs.set(nodeExecKey, jobId);
     let releaseVideo: (() => void) | undefined;
-    const choice = media && manualMedia ? options.mediaChoice : undefined;
+    const choice = manualMedia ? options.mediaChoice : undefined;
     const verifyChoice = () => media?.verifyMediaChoice(
       this.store, project.id, canvas.id, nodeId, options.canAccessProject, choice, manualMedia, reviewInputs && reviewFingerprint(reviewInputs), options.reviewedChoice);
     let fill: Awaited<ReturnType<typeof verifyChoice>>;
@@ -2291,7 +2291,7 @@ export class WorkflowExecutor {
           videos?.set(nodeId, { count: (previous?.count ?? 0) + 1, fingerprint: recoveredFingerprint(node), job });
           return { node, canvas, job };
         }
-        const confirmation = videoConfirmation(latest, canvas, requestedNode, order, supersede, this.store.mediaBatches,
+        const confirmation = media && choice?.action === 'all' ? undefined : videoConfirmation(latest, canvas, requestedNode, order, supersede, this.store.mediaBatches,
           guarded, options.confirmedVideoOrderId);
         if (confirmation === 'changed') throw new NodeValidationError('Video order changed. Check Jobs again. / 视频订单已变化，请重新核对任务队列。');
         if (confirmation) {

@@ -165,7 +165,7 @@ export async function accountImage(gateway: ProviderGatewayLike, node: CanvasNod
 
 export function checkImageOwner(node: CanvasNode, canvas: CanvasDocument) {
   const current = canvas.nodes.find(n => n.id === node.id);
-  if (!current || node.data.lastJobId !== current.data.lastJobId ||
+  if (current?.type !== node.type || node.data.lastJobId !== current.data.lastJobId ||
       (['queued', 'running'].includes(node.data.status) && node.data.status !== current.data.status)) {
     throw new Error('Image run changed. Check the latest result.');
   }
@@ -301,6 +301,7 @@ export class ImageBatch {
   item(index: number) {
     const batch = this.batch;
     let item = batch.items[index];
+    if (chargedImage(item)) throw unknownImageOrder();
     if (item.status === 'failed') {
       const { index: slot, previous, ...attempt } = item;
       batch.items[index] = item = fresh(batch.id, slot, [...previous, attempt]);

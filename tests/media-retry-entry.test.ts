@@ -3,45 +3,13 @@ import { test } from 'node:test';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { imageLedger, readImageBatches } from '../server/workflows/image-batches.ts';
-import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
-import type { VideoGenerationRequest } from '../server/providers/store.ts';
+import type { ImageGenerationRequest, VideoGenerationRequest } from '../server/providers/store.ts';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
-import { setup } from './fixtures/media-retry.ts';
+import { entries, setup } from './fixtures/media-retry.ts';
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
-
-async function entries({ studio, args, app, url, store }: Fixture) {
-  const [projectId, canvasId, nodeId] = args;
-  const { executor, agentRuntime } = studio;
-  const session = await agentRuntime.createSession(projectId, { canvasId, mode: 'auto' });
-  const http = async (endpoint: string, body: object) => {
-    const response = await app.request(endpoint + '/run?wait=1', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-    });
-    if (!response.ok) throw new Error(await response.text());
-  };
-  const mcp = async (tool: string, scope: object) => {
-    const result = await callOpenTvMcpTool('opentv_' + tool, { projectId, canvasId, ...scope },
-      { ...studio, projectStore: store });
-    if (result.isError) throw new Error(result.content[0].text);
-  };
-  const workflow = url.split('/nodes/')[0];
-  return {
-    node: () => http(url, {}),
-    all: () => http(workflow, { all: true }),
-    stale: () => http(workflow, { nodeIds: [nodeId] }),
-    from: () => http(workflow, { nodeIds: [nodeId], stopOnError: false }),
-    mcpNode: () => mcp('run_node', { nodeId }),
-    mcpWorkflow: () => mcp('run_workflow', { all: true }),
-    agentNode: () => agentRuntime.executeNativeTool(session, 'run_node', { nodeId }),
-    agentWorkflow: () => agentRuntime.executeNativeTool(session, 'run_workflow', { nodeIds: [nodeId] }),
-    executorNode: () => executor.runNode(...args),
-    executorWorkflow: () => executor.runWorkflow(projectId, canvasId, { all: true }),
-  };
-}
 
 async function blocked(f: Fixture) {
   const before = f.keys();
@@ -56,17 +24,6 @@ async function blocked(f: Fixture) {
 }
 
 for (const kind of ['image', 'video'] as const) {
-  test(kind + ' all entry points submit fresh keys on a clear node', async t => {
-    const f = await setup(t, kind, 2);
-    for (const [name, run] of Object.entries(await entries(f))) {
-      const before = f.keys();
-      await run();
-      const id = f.keys()[before.length]!.split('-b0-')[0];
-      assert.deepEqual(f.keys(), [...before, id + '-b0-r0', id + '-b1-r0'], name);
-      assert.equal(new Set(f.keys()).size, before.length + 2);
-    }
-  });
-
   for (const status of ['partial', 'changed', 'retry', 'lookup', 'check', 'expired'] as const) {
     test(kind + ' ' + status + ' blocks every implicit entry before queueing', async t => {
       const f = await setup(t, kind, 2);
@@ -102,12 +59,14 @@ for (const kind of ['image', 'video'] as const) {
   }
 }
 
-for (const count of [1, 2]) {
-  test('a charged video failure requires explicit regeneration of all ' + count, async t => {
-    const f = await setup(t, 'video', count);
+for (const kind of ['image', 'video'] as const) for (const count of [1, 2]) {
+  test('a charged ' + kind + ' failure requires explicit regeneration of all ' + count, async t => {
+    const f = await setup(t, kind, count);
+    f.state.imageFailureCost = 0.26;
+    f.state.imageTerminal = 'failed';
     f.state.pollHandler = () => ({ status: 'failed', actual_cost_usd: 0.26 });
     assert.ok(!(await f.submit()).ok);
-    f.state.pollHandler = undefined;
+    f.state.pollHandler = f.state.imageTerminal = undefined;
     await blocked(f);
     assert.equal((await f.view())?.state, 'charged');
     assert.equal((await f.submit(await f.choose('fill'))).status, 409);
@@ -135,40 +94,47 @@ test('flag off keeps the existing new key on a second run after a charged video 
   assert.notEqual(f.keys()[0], f.keys()[1]);
 });
 
-for (const unknown of [true, false]) {
-  test('switching image provider after ' + (unknown ? 'a lost response' : 'a refusal'), async t => {
-    const f = await setup(t, 'image', 2);
-    f.fault(1, unknown);
-    await f.submit();
-    f.clear();
-    const { store, args, project } = f;
-    const read = () => readImageBatches(imageLedger(project.rootDir, args[1], args[2]));
-    const ledger = read();
-    const calls: (string | undefined)[] = [];
-    const unexpected = async (): Promise<never> => { throw new Error('Unexpected provider'); };
-    const executor = new WorkflowExecutor(store, {
-      generateText: unexpected, generateVideo: unexpected, generateAudio: unexpected,
-      async generateImage(input) {
-        assert.equal(input.providerId, 'atlascloud');
-        assert.equal(input.batchItem, undefined);
-        calls.push(input.idempotencyKey);
-        return { model: 'fixture', outputs: [{ buffer: VALID_PNG_BUFFER, mimeType: 'image/png' }] };
-      },
+for (const providerId of ['atlascloud', 'imagineart', undefined]) {
+  for (const unknown of [true, false]) {
+    test('switching to ' + providerId + ' after ' + (unknown ? 'a lost image response' : 'a refusal'), async t => {
+      const f = await setup(t, 'image', 2);
+      f.fault(1, unknown);
+      await f.submit();
+      f.clear();
+      const { store, args, project, studio: { providers } } = f;
+      const read = () => readImageBatches(imageLedger(project.rootDir, args[1], args[2]));
+      const ledger = read();
+      const model = { ...findCuratedModel('google/nano-banana-3/text-to-image')!, providerId: providerId ?? 'atlascloud' };
+      const provider = { id: model.providerId, kind: model.providerId, name: 'Mock', enabled: true, hasApiKey: true };
+      const calls: ImageGenerationRequest[] = [];
+      t.mock.method(providers, 'listProviders', async () => [provider]);
+      t.mock.method(providers, 'resolveModel', async () => ({ model, provider }));
+      t.mock.method(providers, 'listModelsWithWarnings', async () => ({ models: [model], warnings: [] }));
+      t.mock.method(providers, 'generateImage', async (input: ImageGenerationRequest) => {
+        await input.beforeDispatch?.();
+        calls.push(input);
+        return { modelId: model.id, providerId: model.providerId, outputs: [{ buffer: VALID_PNG_BUFFER, mimeType: 'image/png' }] };
+      });
+      await store.updateNode(...args, { data: { providerId, model: model.id } });
+      assert.equal((await f.view())?.state, unknown ? 'check' : 'changed');
+      const all = await f.choose('all');
+      assert.equal((await f.submit()).status, 409);
+      assert.equal((await f.submit(await f.choose('fill'))).status, 409);
+      if (unknown) {
+        assert.equal((await f.submit(all)).status, 409);
+        assert.deepEqual(calls, []);
+      } else {
+        const result = await f.submit(all);
+        assert.equal(result.status, 200, await result.text());
+        assert.equal((await f.submit(all)).status, 409);
+        const jobId = (await store.getCanvas(args[0], args[1])).nodes[0].data.lastJobId;
+        assert.deepEqual(calls.map(r => r.idempotencyKey), [jobId + ':shot-b0', jobId + ':shot-b1']);
+        assert.ok(calls.every(r => !r.batchItem && r.model === model.id));
+      }
+      assert.deepEqual(read(), ledger);
+      assert.equal(f.keys().length, 2);
     });
-    await store.updateNode(...args, { data: { providerId: 'atlascloud', model: 'fixture' } });
-    assert.equal((await f.view())?.state, unknown ? 'check' : 'changed');
-    const all = await f.choose('all');
-    if (unknown) {
-      await assert.rejects(executor.runNode(...args), /on the node/);
-      await assert.rejects(executor.runNode(...args, { mediaChoice: all }));
-      assert.deepEqual(calls, []);
-    } else {
-      const { job } = await executor.runNode(...args, { mediaChoice: all });
-      assert.deepEqual(calls, [job.id + ':shot-b0', job.id + ':shot-b1']);
-    }
-    assert.deepEqual(read(), ledger);
-    assert.equal(f.keys().length, 2);
-  });
+  }
 }
 
 test('a reviewed override runs only the confirmed specification after a draft change', async t => {
@@ -250,25 +216,6 @@ for (const kind of ['image', 'video'] as const) {
   });
 }
 
-for (const count of [1, 2]) {
-  test('a charged image failure requires explicit regeneration of all ' + count, async t => {
-    const f = await setup(t, 'image', count);
-    f.state.imageFailureCost = 0.26;
-    f.state.imageTerminal = 'failed';
-    assert.ok(!(await f.submit()).ok);
-    f.state.imageTerminal = undefined;
-    assert.equal((await f.view())?.state, 'charged');
-    await blocked(f);
-    assert.equal((await f.submit(await f.choose('fill'))).status, 409);
-    assert.equal((await f.submit(await f.choose('recover'))).status, 409);
-    assert.equal(f.keys().length, 1);
-    assert.equal((await f.submit(await f.choose('all'))).status, 200);
-    const [first, next] = f.keys().map(key => key!.split('-b0-')[0]);
-    assert.notEqual(first, next);
-    assert.deepEqual(f.keys(), [first + '-b0-r0', ...Array.from({ length: count }, (_, i) => next + '-b' + i + '-r0')]);
-  });
-}
-
 for (const kind of ['image', 'video'] as const) {
   test(kind + ' automated runs leave a single accepted task for manual lookup', async t => {
     const f = await setup(t, kind, 1);
@@ -287,3 +234,34 @@ for (const kind of ['image', 'video'] as const) {
     assert.deepEqual(f.keys(), before);
   });
 }
+
+test('a charged failure found by lookup cannot fall through to a new order or require a second confirmation', async t => {
+  const f = await setup(t, 'video', 1);
+  f.state.pollFailure = { status: 401, body: {} };
+  assert.ok(!(await f.submit()).ok);
+  const order = (await f.store.getProject(f.project.id)).videoOrders![0];
+  await f.store.addProjectCost(f.project.id, 0, { ...order, waitTimedOut: true });
+  f.state.pollFailure = undefined;
+  f.state.pollHandler = () => ({ status: 'failed', actual_cost_usd: 0.26 });
+  assert.ok(!(await f.submit()).ok);
+  assert.deepEqual(f.keys(), [order.batch!.key]);
+  assert.equal((await f.view())?.state, 'charged');
+  f.state.pollHandler = undefined;
+  const res = await f.submit(await f.choose('all'));
+  assert.equal(res.status, 200, await res.text());
+  assert.equal(f.keys().length, 2);
+  assert.notEqual(f.keys()[1], order.batch!.key);
+});
+
+test('a charged failure discovered while checking a changed single video never falls through to submission', async t => {
+  const f = await setup(t, 'video', 1);
+  f.state.pollFailure = { status: 401, body: {} };
+  assert.ok(!(await f.submit()).ok);
+  const before = f.keys();
+  await f.store.updateNode(...f.args, { data: { prompt: 'changed' } });
+  f.state.pollFailure = undefined;
+  f.state.pollHandler = () => ({ status: 'failed', actual_cost_usd: 0.26 });
+  assert.ok(!(await f.submit()).ok);
+  assert.equal((await f.view())?.state, 'charged');
+  assert.deepEqual(f.keys(), before);
+});

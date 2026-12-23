@@ -191,7 +191,7 @@ test('two windows and a workflow cannot overlap a paid video submission', async 
   try {
     await Promise.race([entered.promise, owner.then(() => assert.fail('Missing POST'))]);
     await assert.rejects(fresh().runNode(...args), /busy/);
-    await assert.rejects(fresh().runWorkflow(args[0], args[1], { all: true }), /busy/);
+    await assert.rejects(fresh().runWorkflow(args[0], args[1], { all: true }), /on the node/);
   } finally {
     release.resolve();
     await owner;

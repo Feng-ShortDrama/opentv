@@ -53,7 +53,7 @@ function lockGuard(file: string) {
 }
 
 export function checkMediaSnapshot(previous: CanvasNode, current?: CanvasNode) {
-  if (!current || previous.data.lastJobId !== current.data.lastJobId ||
+  if (current?.type !== previous.type || previous.data.lastJobId !== current.data.lastJobId ||
       (['running', 'queued'].includes(previous.data.status) && previous.data.status !== current.data.status)) {
     throw new MediaNodeBusyError();
   }
