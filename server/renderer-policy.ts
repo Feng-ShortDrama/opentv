@@ -7,7 +7,7 @@ function dshFrameAncestors(env: NodeJS.ProcessEnv): string {
   const port = Number(env.OPENTV_DSH_PORT?.trim() || DEFAULT_DSH_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return "'none'";
   // Desktop hosts its main document on a custom origin, not the HTTP gateway.
-  const desktop = env.OPENTV_HOST === 'dsh' ? ' dsh-app://app' : '';
+  const desktop = env.OPENTV_HOST === 'dsh' && env.OPENTV_DESKTOP_APP !== '1' ? ' dsh-app://app' : '';
   return `http://127.0.0.1:${port} http://localhost:${port}${desktop}`;
 }
 
