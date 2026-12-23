@@ -15,13 +15,17 @@ export function compareCanvasPosition(a: CanvasNode, b: CanvasNode) {
   return Math.abs(dy) > 20 ? dy : a.position.x - b.position.x;
 }
 
-export function matchStitchAssets(nodes: CanvasNode[], paths: string[], track: 'visual' | 'audio') {
+export function matchStitchAssets(
+  nodes: CanvasNode[], paths: string[], track: 'visual' | 'audio', omittedAudio?: ReadonlySet<string>,
+) {
   const outputs = new Map<string, Map<string, { node: CanvasNode; asset: AssetRef }>>();
   const inputs: typeof outputs = new Map();
+  const omitted: typeof outputs = new Map();
   for (const node of nodes) {
     const kind = node.type === 'editor' ? 'video' : node.type;
     if (track === 'audio' ? kind !== 'audio' : kind !== 'video' && kind !== 'image') continue;
-    for (const [assets, byPath] of [[node.data.outputAssets, outputs], [node.data.inputAssets, inputs]] as const) {
+    for (const [assets, candidates] of [[node.data.outputAssets, outputs], [node.data.inputAssets, inputs]] as const) {
+      const byPath = omittedAudio?.has(node.id) ? omitted : candidates;
       for (const asset of assets ?? []) {
         if (asset.kind !== kind || !asset.relativePath) continue;
         const matches = byPath.get(asset.relativePath) ?? new Map();
@@ -30,9 +34,9 @@ export function matchStitchAssets(nodes: CanvasNode[], paths: string[], track: '
       }
     }
   }
-  // A reference input must not take the place of a copy that outputs the same file.
+  // An explicitly requested file can still be used when only an omitted branch owns it.
   return paths.map(path => {
-    const matches = outputs.get(path) ?? inputs.get(path);
+    const matches = outputs.get(path) ?? inputs.get(path) ?? omitted.get(path);
     const match = matches?.values().next().value;
     if (match && matches && matches.size > 1) matches.delete(match.node.id);
     return { path, node: match?.node, asset: match?.asset };
@@ -47,6 +51,7 @@ export function resolveStitchShots(nodes: CanvasNode[], paths: string[]) {
 
   const clips = matchStitchAssets(nodes, paths, 'visual').map(match => match.node?.id);
   const present = new Set(clips);
+  const existing = new Set(nodes.map(node => node.id));
   const bound = new Map<string, ScriptShot>();
   for (const shot of allShots) {
     if (shot.videoNodeId && present.has(shot.videoNodeId)) bound.set(shot.videoNodeId, shot);
@@ -57,9 +62,15 @@ export function resolveStitchShots(nodes: CanvasNode[], paths: string[]) {
   // Unindexed voices play sequentially, so only admit audio from selected shots.
   const shots = clips.map((id, index): Partial<ScriptShot> => {
     const fallback = allShots[index];
-    let shot = id ? bound.get(id) : undefined;
-    if (!shot && fallback && !fallback.videoNodeId && !fallback.imageNodeId && !fallback.visualBindingDetached) {
-      shot = fallback;
+    let shot: Partial<ScriptShot> | undefined = id ? bound.get(id) : undefined;
+    if (!shot && fallback && !fallback.visualBindingDetached) {
+      const visualId = fallback.videoNodeId || fallback.imageNodeId;
+      if (!visualId) {
+        shot = fallback;
+      } else if (fallback.audioNodeId && !existing.has(visualId) && !present.has(fallback.imageNodeId ?? '')) {
+        // A replaced visual keeps its voice slot, but its old caption may no longer apply.
+        shot = { audioNodeId: fallback.audioNodeId };
+      }
     }
     if (shot?.audioNodeId && !audioNodeIdToClipIndex.has(shot.audioNodeId)) {
       audioNodeIdToClipIndex.set(shot.audioNodeId, index);

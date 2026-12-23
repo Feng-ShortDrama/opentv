@@ -1841,7 +1841,7 @@ export async function createServer(
         };
 
         const audioSources = Array.isArray(body.audioPaths)
-          ? matchStitchAssets(canvas.nodes, body.audioPaths, 'audio')
+          ? matchStitchAssets(canvas.nodes, body.audioPaths, 'audio', omittedAudio)
           : canvas.nodes
               .filter(node => node.type === 'audio' && !omittedAudio.has(node.id))
               .sort(compareCanvasPosition)

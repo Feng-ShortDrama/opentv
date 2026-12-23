@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -189,3 +189,31 @@ test('exporting both copies of a video keeps each branch caption and voice', asy
     assert.equal(audible, start !== 0.7, 'Audio at ' + start);
   }
 });
+
+for (const shared of [true, false]) {
+  const scenario = shared ? 'only the copy of a shared audio file is selected' : 'the original video was deleted';
+  test('/stitch keeps the second clip voice aligned when ' + scenario, async t => {
+    const { script, voice, video, shot, node, project, stitch } = await fixture(t);
+    const intro = node('intro', 'video');
+    const clip = video.data.outputAssets![0];
+    const introPath = 'assets/videos/intro.mp4';
+    await copyFile(path.join(project.rootDir, clip.relativePath), path.join(project.rootDir, introPath));
+    intro.data.outputAssets = [{ ...clip, id: 'intro-asset', relativePath: introPath }];
+    const selected = node('selected', 'script');
+    selected.data.scriptShots = [
+      { ...shot, id: 'intro-shot', videoNodeId: intro.id, audioNodeId: undefined, dialogue: 'Opening' },
+      { ...shot, index: 2, videoNodeId: shared ? video.id : 'deleted-video', audioNodeId: 'selected-voice' },
+    ];
+    const nodes = [selected, intro, video, { ...voice, id: 'selected-voice' }];
+    if (shared) {
+      nodes.unshift(script, node('old-video', 'video'), { ...voice, data: { ...voice.data, audioTrackKind: 'bgm' } });
+    }
+    const file = await stitch(nodes, [introPath, clip.relativePath],
+      shared ? [voice.data.outputAssets![0].relativePath] : undefined);
+    const { pcm, srt } = await inspectExport(file);
+    assert.equal(srt.includes('Original'), shared);
+    const audible = (start: number) => pcm.subarray(start * 16000, start * 16000 + 1600).some(byte => byte !== 0);
+    assert.equal(audible(0.1), false, 'The first clip must stay silent');
+    assert.equal(audible(1.1), true, 'The voice must start on the second clip');
+  });
+}
