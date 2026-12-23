@@ -13,6 +13,7 @@ export interface AccountLoginStatus {
   loginCreateFailed?: boolean;
   loginId?: string;
   loginExpiresAt?: number;
+  loginRemainingMs?: number;
   loginError?: LoginError;
   browserOpenFailed?: boolean;
   reauthRequired?: boolean;

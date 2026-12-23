@@ -6,7 +6,7 @@ import { loginNeedsCheck } from '../../store/login-poll';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 
-function CopyLink({ url, authorize }: { url: string; authorize: (action: () => void) => boolean }) {
+function CopyLink({ url, authorize }: { url: string; authorize: (action?: () => void) => boolean }) {
   const t = useI18n().login;
   const [result, setResult] = useState<'copy' | 'copied' | 'copyFailed'>('copy');
   async function copy() {
@@ -24,7 +24,7 @@ function CopyLink({ url, authorize }: { url: string; authorize: (action: () => v
           <span role="alert">{t.copyFailed}</span>
           <input className="otv-input" readOnly value={url} onFocus={event => event.currentTarget.select()}
             onClick={event => event.currentTarget.select()}
-            onCopy={event => { if (!authorize(() => {})) event.preventDefault(); }}
+            onCopy={event => { if (!authorize()) event.preventDefault(); }}
             onDragStart={event => event.preventDefault()} />
         </label>
       )}
@@ -45,18 +45,22 @@ export function LoginNotice() {
   if (!notice) return null;
   const pending = notice === 'pending';
   const url = pending ? safeAuthorizationUrl(account?.authUrl) : undefined;
-  function authorize(action: () => void) {
+  function authorize(action?: () => void) {
     const state = useAppStore.getState();
     if (!account || state.accountStatus !== account || state.loginNotice !== 'pending') return false;
     if (loginNeedsCheck(account)) {
+      const started = performance.now();
+      const wall = Date.now();
       void state.refreshAccount(true, { skipModels: true, fromOtherTab: true }).then(fresh => {
         const current = useAppStore.getState();
-        if (fresh && fresh !== account && current.accountStatus === fresh && current.loginNotice === 'pending' &&
-            fresh.loginPending && fresh.loginId === account.loginId && fresh.authUrl === account.authUrl) action();
+        // A response produced before suspend can arrive after the link expires.
+        const elapsed = Math.max(performance.now() - started, Date.now() - wall);
+        if (fresh && elapsed < (fresh.loginRemainingMs ?? 0) && fresh !== account && current.accountStatus === fresh && current.loginNotice === 'pending' &&
+            fresh.loginPending && fresh.loginId === account.loginId && fresh.authUrl === account.authUrl) action?.();
       });
       return false;
     }
-    action();
+    action?.();
     return true;
   }
   const invalid = pending && account?.authUrl && !url;

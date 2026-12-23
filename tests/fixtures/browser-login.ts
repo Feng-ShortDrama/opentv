@@ -171,7 +171,13 @@ export function registerLoginTests(loginBrowser: LoginBrowser) {
     }
     const both = (selector: string) => Promise.all([page, peer].map(tab => tab.waitForSelector(selector)));
     await both(manual);
-    assert.ok((await getAccountStatus(true)).loginPending);
+    const opened = await Promise.all([page, peer].map(tab => tab.$eval(manual, el => {
+      let value: string | undefined;
+      window.open = url => { value = String(url); return null; };
+      (el as HTMLButtonElement).click();
+      return value;
+    })));
+    assert.ok(opened[0] && opened[0] === opened[1]);
     await peer.click('[data-testid="login-cancel"]');
     await both('[data-state="cancelled"]');
     await clickInBackground(start);

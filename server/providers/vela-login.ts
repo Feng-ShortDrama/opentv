@@ -134,9 +134,10 @@ export function expireLogin(login: PendingLoginState | null) {
 }
 
 export function loginFields(login: PendingLoginState) {
+  const loginRemainingMs = Math.max(0, login.expiresAt - Date.now());
   return {
-    loginPending: true, loginId: login.id, loginExpiresAt: login.expiresAt,
-    ...(!login.exited && Date.now() < login.expiresAt && login.authUrl ? { authUrl: login.authUrl } : {}),
+    loginPending: true, loginId: login.id, loginExpiresAt: login.expiresAt, loginRemainingMs,
+    ...(!login.exited && loginRemainingMs > 0 && login.authUrl ? { authUrl: login.authUrl } : {}),
     ...(login.progress.browserFailed ? { browserOpenFailed: true } : {}),
   };
 }
