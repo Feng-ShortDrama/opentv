@@ -1,5 +1,8 @@
 export const mediaRetryCopy = {
   'zh-CN': {
+    unconfirmed: '结果未确认，请先核对订单。',
+    canCheck: '结果未确认，可查询原订单。',
+    charged: '已报告扣费。全部重做会重新计费。',
     partial: (n: number) => n ? `已完成 ${n} 条。补齐只收剩余条目的费用，全部重做会重新计费。` : '尚未生成成功。重新生成会计费。',
     fill: (n: number) => `补齐剩余 ${n} 条`,
     all: (n: number) => `全部重新生成 ${n} 条`,
@@ -13,6 +16,9 @@ export const mediaRetryCopy = {
     hint: '请在节点上核对已完成的结果和费用后再生成。',
   },
   'en-US': {
+    unconfirmed: 'Result unconfirmed. Check the order first.',
+    canCheck: 'Result unconfirmed. You can check the original order.',
+    charged: 'A charge was reported. Regenerating all items will be billed again.',
     partial: (n: number) => n ? `${n} complete. Pay only for missing items, or pay again for all items.` : 'No items completed. Generating again will be billed.',
     fill: (n: number) => `Generate ${n} missing`,
     all: (n: number) => `Regenerate all ${n}`,
@@ -26,6 +32,9 @@ export const mediaRetryCopy = {
     hint: 'Check completed items and costs on the node before generating again.',
   },
   'ja-JP': {
+    unconfirmed: '結果は未確認です。先に注文を確認してください。',
+    canCheck: '結果は未確認です。元の注文を確認できます。',
+    charged: '課金が報告されました。全件再生成すると再度課金されます。',
     partial: (n: number) => n ? `${n} 件完了。残りのみ生成するとその分だけ、全件再生成すると全件分が再度課金されます。` : '完了した項目はありません。再生成すると課金されます。',
     fill: (n: number) => `残り ${n} 件を生成`,
     all: (n: number) => `全 ${n} 件を再生成`,
@@ -39,6 +48,9 @@ export const mediaRetryCopy = {
     hint: '再生成する前にノードで完了済みの結果と料金を確認してください。',
   },
   'ko-KR': {
+    unconfirmed: '결과가 확인되지 않았습니다. 먼저 주문을 확인하세요.',
+    canCheck: '결과가 확인되지 않았습니다. 기존 주문을 조회할 수 있습니다.',
+    charged: '요금이 청구된 것으로 보고되었습니다. 전체를 다시 생성하면 요금이 다시 청구됩니다.',
     partial: (n: number) => n ? `${n}개 완료. 나머지만 생성하면 해당 수량만, 전체를 다시 생성하면 전체 수량이 다시 청구됩니다.` : '완료된 항목이 없습니다. 다시 생성하면 요금이 청구됩니다.',
     fill: (n: number) => `나머지 ${n}개 생성`,
     all: (n: number) => `전체 ${n}개 다시 생성`,

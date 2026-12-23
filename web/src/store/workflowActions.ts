@@ -602,7 +602,7 @@ export async function runWorkflow(
     if (err instanceof ApiError && err.status === 409) {
       rollbackClearedErrors();
       refreshRemoteCanvas(activeProjectId, activeCanvasId, true);
-      get().pushToast(msg, 'warning');
+      get().pushToast(detail?.code === 'media_node_busy' ? getTranslations(locale).mediaRetry.hint : msg, 'warning');
       return;
     }
     if (typeof detail?.code === 'string' && detail.code.startsWith('local_image_') && get().canvases[targetKey] === clearedCanvas) {

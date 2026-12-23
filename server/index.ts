@@ -1630,7 +1630,7 @@ export async function createServer(
         checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
         jobId, idempotencyKey, expectedRevision,
         referenceReviews: checked?.referenceReviews, upscales: checked?.upscales, expectedVideoSpecs: expectedVideoSpecs as ExpectedVideoSpecs | undefined,
-        checkMediaChoice: store.mediaBatches, mediaChoice,
+        mediaChoice, reviewedChoice: checked?.overrides.get(nodeId),
         confirmedVideoOrderId: typeof confirmedVideoOrderId === 'string' ? confirmedVideoOrderId : undefined,
         overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
         signal,

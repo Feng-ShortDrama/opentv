@@ -73,7 +73,10 @@ export function pendingVideoStopsQueue(error: unknown, isAdaptation: boolean | u
 }
 
 export class MediaNodeBusyError extends Error {
-  constructor(cause?: unknown) {
-    super('Media node busy. Check the current run before retrying.', { cause });
+  readonly needsChoice: boolean;
+  constructor(cause?: unknown, needsChoice = false) {
+    super(needsChoice ? 'Check completed items and costs on the node before generating again.'
+      : 'Media node busy. Check the current run before retrying.', { cause });
+    this.needsChoice = needsChoice;
   }
 }

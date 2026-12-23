@@ -14,6 +14,7 @@ import { OpenTvTracker } from '../server/tracking.ts';
 import { CancelledNodeRun, WorkflowExecutor } from '../server/workflows/executor.ts';
 import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
 import { ImageBatch, imageLedger, ImageReservations, readImageBatches, reserveImage } from '../server/workflows/image-batches.ts';
+import { mediaAction } from './fixtures/media-actions.ts';
 import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 
 async function fixture(t: TestContext, count = 1, enabled = true) {
@@ -204,8 +205,8 @@ for (const code of ['request_state_unknown', 'idempotency_conflict', 'with-task'
       assert.equal(state.requests.length, 1);
     } else {
       await assert.rejects(run(), /charged/);
-      await assert.rejects(reopen().runNode(...args, { guarded: true }), /charged/);
-      await assert.rejects(reopen().runWorkflow(args[0], args[1], { all: true }), /charged/);
+      await assert.rejects(reopen().runNode(...args, { guarded: true }), /on the node/);
+      await assert.rejects(reopen().runWorkflow(args[0], args[1], { all: true }), /on the node/);
       assert.equal(state.requests.length, 1);
       const first = batches()[0].items[0].firstSubmittedAt;
       state.imageFault = undefined;
@@ -300,13 +301,14 @@ for (const terminal of ['failed', 'expired'] as const) {
 }
 
 test('a confirmed refusal rotates only the failed item', async t => {
-  const { state, run, batches } = await fixture(t, 2);
+  const { state, run, batches, studio, args } = await fixture(t, 2);
   state.onImageSubmitted = () => { state.imageFault = { status: 429, body: { code: 'rate_limited' } }; };
   await assert.rejects(run());
   const [batch] = batches();
   state.imageFault = undefined;
   state.onImageSubmitted = undefined;
-  await run();
+  await assert.rejects(run, /on the node/);
+  await studio.executor.runNode(...args, await mediaAction(studio.store, args));
   assert.deepEqual(state.requests.map(r => r.key), ['-b0-r0', '-b1-r0', '-b1-r1'].map(k => batch.id + k));
 });
 
@@ -418,7 +420,9 @@ test('external MCP retains the pending receipt when a terminal ledger update fai
   assert.equal(batch.items[0].status, 'submitted');
   assert.equal(await receipt.pendingJob(), batch.jobId);
   sql('DROP TRIGGER fail');
-  await assert.rejects(run());
+  await assert.rejects(run(), /on the node/);
+  assert.equal(await receipt.pendingJob(), batch.jobId);
+  await assert.rejects(reopen().runNode(...args));
   assert.equal(await receipt.pendingJob(), undefined);
   assert.equal(batches()[0].items[0].status, 'failed');
   state.imageTerminal = undefined;
@@ -472,7 +476,7 @@ test('account discovery sees the same edit mode and direct references as image d
   probe.mock.resetCalls();
   const workflow = await executor.runWorkflow(project, canvas, { nodeIds: ['edit'], stopOnError: false });
   assert.match(workflow.job.error!, /verified edit request/);
-  assert.deepEqual(probe.mock.calls[0].arguments[4], { mode: 'image-to-image', hasReferenceImages: true });
+  assert.deepEqual(probe.mock.calls.at(-1)?.arguments[4], { mode: 'image-to-image', hasReferenceImages: true });
 });
 
 async function unboundImage(t: TestContext) {
@@ -492,7 +496,8 @@ for (const route of ['agent to studio', 'studio to agent', 'explicit provider ed
     assert.equal(batches()[0].items[0].status, 'submitted');
     if (route === 'explicit provider edit') await studio.store.updateNode(...args, { data: { providerId: 'opendesign-account' } });
     state.imagePollUnauthorized = false;
-    const result = await (route === 'studio to agent' ? agent : run)();
+    if (route === 'studio to agent') await assert.rejects(agent, /on the node/);
+    const result = await run();
     assert.equal(state.requests.length, 1);
     assert.equal(state.requests[0].key, key);
     assert.equal(batches().length, 1);
@@ -531,8 +536,9 @@ test('workflow handoff to a custom provider leaves the unknown account order unt
       return { model: 'fixture', outputs: [{ buffer: makeValidPng(1), mimeType: 'image/png' }] };
     },
   });
-  await executor.runWorkflow(args[0], args[1], { all: true });
-  assert.equal(calls, 1);
+  await assert.rejects(executor.runWorkflow(args[0], args[1], { all: true }), /on the node/);
+  await assert.rejects(executor.runNode(...args), /on the node/);
+  assert.equal(calls, 0);
   assert.equal(state.requests.length, 1);
   assert.deepEqual(batches(), original);
 });
@@ -554,21 +560,22 @@ test('single image handoff commits the saved take on late cancellation', async t
   assert.equal(item.outputs?.[0].id, data.outputAssets[0].id);
 });
 
-test('unknown studio image handoff blocks agent replay and allows agent lookup after manual confirmation', async t => {
+test('unknown studio image handoff blocks agent replay and requires a manual lookup after confirmation', async t => {
   const { state, args, reopen, run, batches } = await unboundImage(t);
   const agent = () => reopen().runNode(...args, { requiredProviderIds: { image: 'opendesign-account' } });
   state.imageFault = { status: 409, body: { code: 'request_state_unknown' } };
   await assert.rejects(run, /charged/);
   const original = batches()[0].items[0];
   assert.equal(original.status, 'unknown');
-  await assert.rejects(agent, /charged/);
+  await assert.rejects(agent, /on the node/);
   assert.equal(state.requests.length, 1);
   state.imageFault = undefined;
   state.imagePollUnauthorized = true;
   await assert.rejects(run);
   assert.deepEqual(state.requests, [state.requests[0], state.requests[0]]);
   state.imagePollUnauthorized = false;
-  const result = await agent();
+  await assert.rejects(agent, /on the node/);
+  const result = await run();
   assert.equal(state.requests.length, 2);
   assert.equal(batches().length, 1);
   assert.equal(batches()[0].items[0].key, original.key);
@@ -591,10 +598,10 @@ for (const route of ['caller switches to custom', 'studio returns to custom']) {
     const data = (await studio.store.getCanvas(args[0], args[1])).nodes.find(n => n.id === args[2])!.data;
     assert.equal(state.requests.length, 1);
     assert.equal(batches()[0].items[0].key, original.key);
-    assert.equal(batches()[0].items[0].status, 'saved');
-    assert.equal(data.stale, true);
+    assert.equal(batches()[0].items[0].status, 'submitted');
+    assert.equal(data.outputAssets?.length ?? 0, 0);
     assert.equal(result.status, 'rejected');
-    assert.match(result.reason.message, /Previous image restored/);
+    assert.match(result.reason.message, /on the node/);
   });
 }
 
@@ -636,10 +643,11 @@ for (const providerId of ['atlascloud', 'opendesign']) {
     const original = batches()[0].items[0];
     assert.equal(original.status, 'submitted');
     state.imagePollUnauthorized = false;
-    const result = await (providerId === 'atlascloud' ? account : run)();
+    if (providerId === 'atlascloud') await assert.rejects(account, /on the node/);
+    const result = await run();
     assert.equal(state.requests.length, 1);
     assert.equal(state.requests[0].key, original.key);
-    assert.equal(result.node.data.stale, providerId === 'atlascloud');
+    assert.equal(result.node.data.stale, false);
   });
 }
 
@@ -660,7 +668,9 @@ for (const [count, recover, saved] of [[1, false, 1], [1, true, 1], [3, false, 3
       if (event.projectId === project.id && event.type === 'assets:updated' && ++files === saved) controller.abort();
     }));
     const key = recover ? 'recovery' : options.idempotencyKey;
-    await assert.rejects(reopen().runNode(...args, { ...options, idempotencyKey: key, signal: controller.signal }));
+    if (recover) await assert.rejects(reopen().runNode(...args, options), /on the node/);
+    const request = recover ? count === 1 ? {} : await mediaAction(studio.store, args) : options;
+    await assert.rejects(reopen().runNode(...args, { ...request, signal: controller.signal }));
     assert.ok(controller.signal.aborted);
     const [batch] = batches();
     const data = (await studio.store.getCanvas(args[0], args[1])).nodes[0].data;
@@ -674,9 +684,10 @@ for (const [count, recover, saved] of [[1, false, 1], [1, true, 1], [3, false, 3
       await receipt.check();
       await current.check();
       assert.equal(data.stale, true);
-      await reopen().runNode(...args, options);
+      await assert.rejects(reopen().runNode(...args, options), /on the node/);
+      await reopen().runNode(...args, await mediaAction(studio.store, args));
       assert.deepEqual(state.requests.map(r => r.key), batch.items.map(i => i.key));
-      await assert.rejects(receipt.check(), /already completed/);
+      await assert.rejects(reopen().runNode(...args, options), /already recorded/);
       return;
     }
     assert.equal(data.stale, false);
@@ -696,7 +707,7 @@ for (const [count, recover, saved] of [[1, false, 1], [1, true, 1], [3, false, 3
     assert.equal(customPosts, 0);
     assert.match(String(retry), /already completed/);
     await assert.rejects(receipt.check(), /already completed/);
-    await assert.rejects(current.check(), /already completed/);
+    if (!recover) await assert.rejects(current.check(), /already completed/);
     assert.equal(state.requests.length, saved);
   });
 }

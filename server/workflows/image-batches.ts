@@ -2,11 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { applyNodeOverrides } from '../../shared/node-validation.ts';
 import type { AssetRef, CanvasDocument, CanvasNode } from '../../shared/types.ts';
 import type { ExecutionReceipt } from './execution-guard.ts';
-import type { ProviderGatewayLike, RunWorkflowOptions } from './executor.ts';
-import { bindExecutionProvider, type NodeModelValidationContext } from './execution-provider.ts';
+import type { ProviderGatewayLike } from './executor.ts';
+import type { NodeModelValidationContext } from './execution-provider.ts';
 
 type Scope = { accountHash: string; workspaceId?: string };
 type Attempt = {
@@ -82,8 +81,15 @@ function saved(batch: Batch) {
   return batch.items.every(item => item.status === 'saved');
 }
 
+// A paid failure stays submitted on disk. A different process (or eviction) must
+// check the original task again before it can offer a new, billable generation.
+const charged = new Map<string, string>();
+export function chargedImage(item: Attempt) {
+  return item.status === 'submitted' && !!item.taskId && charged.get(item.key) === item.taskId;
+}
+
 function unresolved(item: Item) {
-  return item.status === 'submitted' || item.status === 'unknown';
+  return item.status === 'unknown' || (item.status === 'submitted' && !chargedImage(item));
 }
 
 export function reconcile(file: string, node: CanvasNode, locked = false) {
@@ -169,18 +175,9 @@ export function checkImageOwner(node: CanvasNode, canvas: CanvasDocument) {
 export class ImageReservations {
   private readonly held = new Map<string, () => void>();
 
-  async claim(root: string, canvas: CanvasDocument, nodes: CanvasNode[], options: RunWorkflowOptions,
-    gateway: ProviderGatewayLike, contexts: ReadonlyMap<string, NodeModelValidationContext>) {
-    for (const original of nodes) {
-      if (original.type !== 'image') continue;
-      const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
-      const { node, requiredProviderId } = bindExecutionProvider(requested, options);
-      const state = imageState(root, canvas.id, node);
-      if (state?.lookup ||
-          await accountImage(gateway, node, requiredProviderId, options.signal, contexts.get(node.id))) {
-        if (state?.unknown) throw unknownImageOrder();
-        this.held.set(node.id, reserveImage(imageLedger(root, canvas.id, node.id)));
-      }
+  claim(root: string, canvas: CanvasDocument, nodes: CanvasNode[]) {
+    for (const node of nodes) {
+      if (node.type === 'image') this.held.set(node.id, reserveImage(imageLedger(root, canvas.id, node.id)));
     }
   }
 
@@ -355,6 +352,11 @@ export class ImageBatch {
         this.retryReceipt();
       },
       failed: (cost?: number) => {
+        if (cost && item.taskId) {
+          if (charged.size >= 1024) charged.delete(charged.keys().next().value!);
+          charged.set(item.key, item.taskId);
+          return;
+        }
         if (cost || (replay && !item.taskId)) throw unknownImageOrder();
         persist({ status: 'failed' });
       },

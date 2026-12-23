@@ -84,16 +84,20 @@ export async function saveVideoOutputs(
 }
 
 export function restoredVideoPatch(data: CanvasNodeData, order: VideoOrder,
-  outputAssets: NodeTake['outputAssets'], outputMetadataSource: NodeTake['outputMetadataSource']): Partial<CanvasNodeData> {
+  outputAssets: NodeTake['outputAssets'], outputMetadataSource: NodeTake['outputMetadataSource'], prior?: AssetRef[]): Partial<CanvasNodeData> {
   const history = data.takeHistory ?? [];
   const index = history.findIndex(take => take.id === order.take.id);
-  const takeHistory = index < 0 ? [...history, { ...order.take, outputMetadataSource, outputAssets }] : history;
+  const existing = history[index];
+  outputAssets = existing?.outputAssets ?? outputAssets;
+  if (prior && outputAssets?.length === 1) outputAssets = [...prior, ...outputAssets];
+  const takeHistory = index < 0 ? [...history, { ...order.take, outputMetadataSource, outputAssets }]
+    : outputAssets === existing.outputAssets ? history : history.with(index, { ...existing, outputAssets });
   if (order.supersededBy) return { takeHistory, errorCode: data.errorCode, batchWarning: data.batchWarning };
   const { durationSec, resolution } = order.take;
   return {
     ...(!order.compatible?.protocol.endsWith('-upscale') && durationSec !== undefined ? { durationSec } : {}),
     ...(resolution !== undefined ? { resolution } : {}),
-    outputAssets: history[index]?.outputAssets ?? outputAssets,
+    outputAssets,
     takeHistory, activeTakeIndex: index < 0 ? history.length : index, lastCostUsd: order.take.costUsd,
     videoOrderCheck: undefined, errorMessage: undefined, stale: false, staleReason: undefined, staleSince: undefined,
   };

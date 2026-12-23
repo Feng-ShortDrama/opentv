@@ -188,7 +188,7 @@ export async function pollMediaResponse(
 // A task ID always wins. Only an explicit business refusal can close the order.
 export async function replayVideoRequest(batch: NonNullable<VideoOrder['batch']>, url: string, headers: Record<string, string>,
   parse: Parameters<typeof videoSubmission>[2], signal?: AbortSignal) {
-  const { originalVideoRequest } = await import('../workflows/video-batch.ts');
+  const { originalVideoRequest } = await import('../workflows/media-batches.ts');
   const { key, body } = originalVideoRequest(batch);
   try {
     const response = await amrFetch(url, {

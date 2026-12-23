@@ -1,5 +1,5 @@
 export interface MediaRetry {
-  state: 'partial' | 'changed' | 'lookup' | 'retry' | 'expired' | 'check';
+  state: 'partial' | 'changed' | 'lookup' | 'retry' | 'expired' | 'check' | 'charged';
   version: string;
   total: number;
   remaining: number;

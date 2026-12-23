@@ -5,11 +5,15 @@ import path from 'node:path';
 import { ProjectStore } from '../../server/projects/store.ts';
 import { WorkflowExecutor } from '../../server/workflows/executor.ts';
 import { ImageBatch, ImageNodeBusyError } from '../../server/workflows/image-batches.ts';
+import { mediaOwner, mediaRetry } from '../../server/workflows/media-retry.ts';
+import { mediaAction } from './media-actions.ts';
 import { makeValidPng } from './media.ts';
 
 const [root, projectId, canvasId, nodeId, phase, route, idempotencyKey] = process.argv.slice(2);
 const store = new ProjectStore(root, {}, { OPENTV_MEDIA_BATCHES: '1' });
 const unexpected = async (): Promise<never> => { throw new Error('Unexpected provider'); };
+const member = await mediaOwner();
+assert.ok(member?.accountHash);
 let slot = -1;
 const controller = new AbortController();
 const { signal } = controller;
@@ -41,7 +45,7 @@ const executor = new WorkflowExecutor(store, {
       return { model: 'fixture', outputs: [{ buffer: makeValidPng(9), mimeType: 'image/png' }] };
     }
     assert.ok(batchItem);
-    const key = batchItem.prepare({ accountHash: 'member', workspaceId: 'team' }, 'fixture');
+    const key = batchItem.prepare({ accountHash: member.accountHash!, workspaceId: member.workspaceId }, 'fixture');
     slot = Number(/-b(\d+)-r\d+$/.exec(key)![1]);
     if (phase === 'cancel-before' && slot === 1) {
       controller.abort();
@@ -78,7 +82,11 @@ const current = canvas.nodes.find(n => n.id === nodeId)!.data;
 record('reconciled', [current.status, current.outputAssets?.length ?? 0, Boolean(current.stale)]);
 
 async function runNode(id: string) {
-  if (route !== 'mcp') return executor.runNode(projectId, canvasId, id, { idempotencyKey, signal });
+  if (route !== 'mcp') {
+    const ids = [projectId, canvasId, id] as const;
+    const retry = id === nodeId && (phase === 'resume' || phase === 'continue') && await mediaRetry(store, ...ids, mediaOwner);
+    return executor.runNode(...ids, { signal, ...retry ? await mediaAction(store, ids) : { idempotencyKey } });
+  }
   const { callOpenTvMcpTool } = await import('../../server/mcp/tools.ts');
   const { ProviderService } = await import('../../server/providers/store.ts');
   let failure: unknown;
@@ -88,7 +96,7 @@ async function runNode(id: string) {
     projectStore: store, executor, signal, studioOrigin: 'http://127.0.0.1:41730',
     providers: new ProviderService(path.join(root, 'config.json')), onFailure: cause => { failure = cause; },
   });
-  if (result.isError) throw failure ?? new Error('MCP invocation failed');
+  if (result.isError) throw failure ?? new Error(result.content[0].text);
 }
 
 try {
@@ -111,7 +119,7 @@ try {
     process.exit(47);
   }
   if (phase === 'blocked') {
-    assert.match(String(error), /charged|unknown/);
+    assert.match(String(error), /charged|unknown|on the node/);
     process.exit(44);
   }
   if (phase === 'resume') {

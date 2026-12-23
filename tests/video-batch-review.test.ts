@@ -13,6 +13,7 @@ import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import type { OpenTvTracker } from '../server/tracking.ts';
 import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
 import { MediaNodeBusyError, reserveMediaNode } from '../server/workflows/video-reservation.ts';
+import { mediaAction } from './fixtures/media-actions.ts';
 import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 
 async function setup(t: TestContext, noIdentity = false) {
@@ -285,7 +286,7 @@ for (const route of ['node', 'workflow']) {
     assert.equal(await receipt.pendingJob(), undefined);
     const retry = await run().catch((error: Error) => error);
     assert.deepEqual(state.requests.map(r => r.key), [saved.batch!.key, refused.batch!.key]);
-    assert.match(String(retry), /already completed/);
+    assert.match(String(retry), /on the node/);
     await assert.rejects(receipt.check(), /already completed/);
     assert.equal((await read()).totalCostUsd, 0.24);
     assert.deepEqual((await store.getCanvas(projectId, canvasId)).nodes[0].data.takeHistory?.map(t => t.id), [saved.take.id]);
@@ -306,12 +307,13 @@ test('cancellation between paid video takes consumes the guarded operation key',
   await assert.rejects(executor.runNode(...args, { ...options, signal: controller.signal }));
   const receipt = new ExecutionReceipt(project.rootDir, args[1], args[2], options.idempotencyKey);
   assert.equal(await receipt.pendingJob(), undefined);
-  await assert.rejects(executor.runNode(...args, options), /already completed/);
+  await assert.rejects(executor.runNode(...args, options), /on the node/);
+  await assert.rejects(receipt.check(), /already completed/);
   assert.equal(state.requests.length, 1);
 });
 
 test('a second video with unknown status keeps its receipt until replay confirms refusal', async t => {
-  const { args, executor, project, state, store, run, orders } = await setup(t);
+  const { args, executor, project, state, store, orders } = await setup(t);
   await store.updateNode(...args, { data: { batchCount: 2 } });
   const options = { guarded: true, idempotencyKey: 'unknown' };
   const receipt = new ExecutionReceipt(project.rootDir, args[1], args[2], options.idempotencyKey);
@@ -319,10 +321,11 @@ test('a second video with unknown status keeps its receipt until replay confirms
   await assert.rejects(executor.runNode(...args, options), VideoSubmissionUnknownError);
   assert.equal(await receipt.pendingJob(), (await orders())[0].jobId);
   state.faultHandler = () => ({ status: 422, body: { error: 'rejected' } });
-  await assert.rejects(run);
+  await assert.rejects(executor.runNode(...args, await mediaAction(store, args, 'recover')));
   assert.deepEqual(state.requests[2], state.requests[1]);
   assert.equal(await receipt.pendingJob(), undefined);
-  await assert.rejects(executor.runNode(...args, options), /already completed/);
+  await assert.rejects(executor.runNode(...args, options), /on the node/);
+  await assert.rejects(receipt.check(), /already completed/);
   assert.equal(state.requests.length, 3);
 });
 

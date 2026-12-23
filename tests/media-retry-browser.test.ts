@@ -52,6 +52,15 @@ for (const enabled of [true, false]) {
           await page.$eval(selector, element => (element as HTMLElement).click());
           await page.waitForSelector('.otv-param-dock');
           if (enabled) await page.waitForSelector('[data-testid="media-retry"][data-state="' + status + '"]', { timeout: 7000 });
+          if (['retry', 'expired', 'check', 'lookup'].includes(status)) {
+            const expected = status === 'lookup'
+              ? ['结果未确认，可查询原订单。', 'Result unconfirmed. You can check the original order.']
+              : ['结果未确认，请先核对订单。', 'Result unconfirmed. Check the order first.'];
+            assert.equal(await page.$eval('.otv-node-error-summary', el => el.textContent), expected[index]);
+          }
+          if (status === 'off') {
+            assert.match(await page.$eval('.otv-node-error-summary', el => el.textContent!), /频繁|too many|rate limit/i);
+          }
           if (status === 'partial') {
             await page.waitForFunction(() => document.querySelector('[data-testid="media-fill"]')?.textContent?.includes('$0.04'), { timeout: 5000 });
             assert.match(await page.$eval('[data-testid="media-all"]', el => el.textContent!), /\$0\.06/);
@@ -81,7 +90,7 @@ for (const enabled of [true, false]) {
         }
       };
       if (!enabled) return await show('off');
-      if (screenshots) {
+      {
         await store.updateNode(...args, { data: { prompt: 'A lighthouse at sunset' } });
         await show('changed');
         await store.updateNode(...args, { data: { prompt: 'A lighthouse at sunrise' } });
@@ -91,9 +100,15 @@ for (const enabled of [true, false]) {
             "UPDATE batches SET data=json_set(data,'$.items[1].status',?,'$.items[1].firstSubmittedAt',?)",
           ).run(status, time);
           update('unknown', Date.now());
-          await show('retry');
+          await t.test('retry red strip', () => show('retry'));
           update('unknown', Date.now() - 86_400_000);
-          await show('expired');
+          await t.test('expired red strip', () => show('expired'));
+          update('unknown', Date.now() + 86_400_000);
+          await t.test('check red strip', () => show('check'));
+          update('submitted', Date.now());
+          db.exec("UPDATE batches SET data=json_set(data,'$.items[1].taskId','accepted')");
+          await t.test('lookup red strip', () => show('lookup'));
+          db.exec("UPDATE batches SET data=json_remove(data,'$.items[1].taskId')");
           update('failed', Date.now());
         } finally { db.close(); }
       }
