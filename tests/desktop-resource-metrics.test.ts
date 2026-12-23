@@ -205,7 +205,10 @@ test('a completed document stuck on the static boot splash recovers once, withou
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const origin = 'http://127.0.0.1:4500';
   const style = { tagName: 'STYLE', checkVisibility: () => false };
-  const splash = { className: 'otv-boot-splash', checkVisibility: () => true };
+  const splash = {
+    className: 'otv-boot-splash', checkVisibility: () => true,
+    get classList() { return { contains: (name: string) => this.className === name }; },
+  };
   const root = { children: [style, splash], innerText: 'OpenTV Studio' };
   const document = { readyState: 'interactive', hidden: false, getElementById: () => root };
   const webContents = Object.assign(new EventEmitter(), {
@@ -239,3 +242,60 @@ test('a completed document stuck on the static boot splash recovers once, withou
   await tick(5000);
   assert.equal(reloads, 1);
 });
+
+for (const phase of ['initial', 'confirmation', 'layout']) {
+  test(`boot splash recovery handles ${phase === 'layout' ? 'reordered styles and extra classes' : 'a hidden ' + phase + ' check'}`, async t => {
+    const { guardBlankWindow } = await import('../desktop/src/blank-window.ts');
+    const { runInNewContext } = await import('node:vm');
+    const { EventEmitter } = await import('node:events');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const tick = async (ms: number) => {
+      t.mock.timers.tick(ms);
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    const style = { tagName: 'STYLE', checkVisibility: () => false };
+    const className = phase === 'layout' ? 'branded otv-boot-splash compact' : 'otv-boot-splash';
+    const splash = { className, classList: { contains: (name: string) => className.split(' ').includes(name) }, checkVisibility: () => true };
+    const root = { children: phase === 'layout' ? [splash, style] : [style, splash], innerText: 'OpenTV Studio' };
+    const document = { readyState: 'complete', hidden: false, getElementById: () => root };
+    const origin = 'http://127.0.0.1:4500';
+    let checks = 0;
+    let reloads = 0;
+    const webContents = Object.assign(new EventEmitter(), {
+      getURL: () => origin,
+      executeJavaScript: async (code: string) => {
+        checks++;
+        return runInNewContext(code, { document, window: {} });
+      },
+    });
+    const win = Object.assign(new EventEmitter(), {
+      webContents, isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+    });
+    guardBlankWindow(win, () => origin, () => { reloads++; });
+    if (phase !== 'layout') {
+      if (phase === 'confirmation') await tick(15_000);
+      document.hidden = true;
+      await tick(phase === 'initial' ? 15_000 : 5000);
+      assert.equal(reloads, 0);
+      document.hidden = false;
+      win.emit('focus');
+    }
+    const before = checks;
+    await tick(14_000);
+    win.emit('focus');
+    await tick(1000);
+    assert.equal(checks, before + 1);
+    await tick(4000);
+    win.emit('focus');
+    win.emit('show');
+    win.emit('restore');
+    await tick(1000);
+    assert.equal(reloads, 1);
+    win.emit('focus');
+    win.emit('show');
+    await tick(15_000);
+    await tick(5000);
+    assert.equal(reloads, 1);
+    assert.equal(checks, before + 2);
+  });
+}
