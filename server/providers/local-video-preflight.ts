@@ -65,7 +65,8 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 function modelVariant(id: string) {
-  return /(?:^|[/\\_-])(?:minimax[-_])?h3[-_](fl2va|ref2va|image)(?:[._-]|$)/i.exec(id)?.[1]?.toLowerCase();
+  const variant = /(?:^|[/\\_-])(?:minimax[-_])?h3[-_](fl2va|t2va|ref2va|image)(?:[._/\\-]|$)/i.exec(id)?.[1]?.toLowerCase();
+  return variant === 't2va' ? 'fl2va' : variant;
 }
 
 export function builtInVideoVariant(model: string) {
@@ -80,7 +81,7 @@ export function resolveVideoModel(ids: string[], requested: string, combo = fals
   if (matches.length === 1) return matches[0];
   if (matches.length > 1) return;
   // An engine can advertise a generic alias or serve a default checkpoint.
-  if (!combo && (!ids.length || ids.some(id => !modelVariant(id)))) return;
+  if (ids.length ? ids.some(id => !modelVariant(id)) : !combo) return;
   throw new LocalVideoError('model', undefined, 'MiniMax H3 ' + variant.toUpperCase());
 }
 
@@ -110,7 +111,7 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
   signal?.throwIfAborted();
   const catalog = record(info) ? info : {};
   const keys = Object.keys(catalog);
-  const known = keys.length === 0 || keys.some(key => /^(?:MiniMaxH3|FreeVideo|LoadImage$|SaveVideo$|VHS_|KSampler$)/i.test(key)
+  const known = keys.some(key => /^(?:MiniMaxH3|FreeVideo|LoadImage$|SaveVideo$|VHS_|KSampler$)/i.test(key)
     || (record(catalog[key]) && record(catalog[key].input)));
   const freeVideoNode = keys.find(key => /^(FreeVideoMiniMaxH3|FreeVideoGenerate|MiniMaxH3Generate)$/i.test(key));
   const saveNode = keys.includes('SaveVideo') ? 'SaveVideo' : 'VHS_VideoCombine';

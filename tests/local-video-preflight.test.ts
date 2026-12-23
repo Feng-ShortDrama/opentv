@@ -9,7 +9,7 @@ const opts = { baseUrl: 'http://127.0.0.1:8188', model: 'local/minimax-h3-fl2va'
 const free = (models: string[]) => ({ FreeVideoGenerate: { input: { required: { model: [models] } } }, SaveVideo: {} });
 
 for (const [engine, info, name, kind] of [
-  ['comfyui', {}, 'MiniMaxH3Loader', 'node'],
+  ['comfyui', { KSampler: {} }, 'MiniMaxH3Loader', 'node'],
   ['comfyui', { MiniMaxH3Loader: {} }, 'MiniMaxH3Sampler', 'node'],
   ['freevideo', { FreeVideoGenerate: {} }, 'VHS_VideoCombine', 'node'],
   ['freevideo', free(['MiniMax-H3-Ref2VA']), 'FL2VA', 'model'],
@@ -111,6 +111,8 @@ test('cancelling discovery never starts a job', async t => {
 for (const [status, source, category] of [
   [0, 'connection_failed', 'network'], [503, 'engine_not_ready', 'server_error'],
   [405, 'endpoint_unsupported', 'validation'], [422, 'invalid_request', 'validation'],
+  [401, 'backend_response', 'auth'], [403, 'backend_response', 'auth'], [402, 'backend_response', 'runtime'],
+  [429, 'backend_response', 'rate_limit'], [500, 'backend_response', 'server_error'],
 ] as const) {
   test('unsupported discovery still submits and classifies response ' + status, async t => {
     const calls: string[] = [];
@@ -155,4 +157,69 @@ test('an explicit SGLang model keeps its ID and actual rejection status without 
     return true;
   });
   assert.deepEqual(calls, ['/v1/videos']);
+});
+
+const comfy = (models: string[]) => ({
+  MiniMaxH3Loader: { input: { required: { model_name: [models] } } }, MiniMaxH3Sampler: {}, SaveVideo: {},
+});
+const ref = 'minimax_h3_ref2va_pruned_int8_convrot.safetensors';
+const windows = 'MiniMax-H3-FL2VA\\model.safetensors';
+const unix = 'MiniMax-H3-FL2VA/model.safetensors';
+const textModel = 'minimax_h3_t2va_int8.safetensors';
+for (const [engine, scenario, info, expected] of [
+  ['comfyui', 'Windows folder', comfy([windows]), windows],
+  ['freevideo', 'Unix folder', free([unix]), unix],
+  ['comfyui', 'T2VA alias', comfy([textModel]), textModel],
+  ['freevideo', 'unknown alias', free([ref, 'minimax-h3.safetensors']), opts.model],
+  ['comfyui', 'unknown checkpoint', comfy(['custom']), 'minimax-h3-fl2va'],
+  ['tela', 'Ref2VA only', { data: [{ id: ref }] }, ref],
+  ['tela', 'mixed Ref2VA', { data: [{ id: 'flux-dev' }, { id: ref }] }, ref],
+  ['comfyui', 'empty discovery', {}, 'minimax-h3-fl2va'],
+] as const) {
+  test(engine + ' still submits once for ' + scenario, async t => {
+    const submitted: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+      if (init.method !== 'POST') return Response.json(info);
+      const body = JSON.parse(String(init.body));
+      submitted.push(body.model ?? body.prompt['1'].inputs.model ?? body.prompt['1'].inputs.model_name);
+      return new Response(null, { status: 422 });
+    });
+    await assert.rejects(generateLocalVideo({ ...opts, notes: 'engine=' + engine }), { code: 'local_video_invalid_request' });
+    assert.deepEqual(submitted, [expected]);
+  });
+}
+
+for (const status of [401, 403, 404]) {
+  test('H3 connection test preserves endpoint guidance for HTTP ' + status, () => {
+    for (const engine of ['comfyui', 'SGLang', 'Tela', 'FreeVideo']) {
+      for (const locale of ['zh-CN', 'en-US'] as const) {
+        const message = 'endpoint returned HTTP ' + status + ' (localhost)';
+        assert.equal(formatUserError(engine + ' ' + message, locale), formatUserError(message, locale));
+      }
+    }
+  });
+}
+
+test('explicit error codes take priority over local engine names and status numbers', () => {
+  const opts = { errorCode: 'insufficient_balance' } as const;
+  assert.equal(formatUserError('ComfyUI failed (HTTP 400)', 'en-US', opts), formatUserError('', 'en-US', opts));
+});
+
+test('a local engine label does not override a download failure', () => {
+  const message = 'OpenDesign video download failed (HTTP 403)';
+  assert.equal(formatUserError('ComfyUI: ' + message, 'en-US'), formatUserError(message, 'en-US'));
+  assert.equal(formatUserError('Failed to download Tela video (401)', 'en-US'), 'Failed to download Tela video (401)');
+});
+
+test('workflow credit counts and billing errors are not local HTTP failures', () => {
+  for (const message of ['Required credits: 450', 'HTTP 402', 'HTTP 429']) {
+    assert.equal(formatUserError('ComfyUI: ' + message, 'en-US', { context: 'agent' }),
+      formatUserError(message, 'en-US', { context: 'agent' }));
+  }
+});
+
+test('upload and poll refusals are neither submission nor connection failures', () => {
+  for (const message of ['ComfyUI /upload/image failed (HTTP 403)', 'SGLang video poll failed (HTTP 401)']) {
+    assert.doesNotMatch(formatUserError(message, 'en-US'), /connect|engine logs/i);
+  }
 });

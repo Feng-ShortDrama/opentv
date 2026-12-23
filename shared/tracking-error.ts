@@ -23,6 +23,11 @@ export function structuredTrackingError(error: unknown): string | undefined {
     if (localCode === 'connection_failed') return 'network';
     if (localCode === 'engine_not_ready') return status === 503 ? 'server_error' : 'validation';
     if (localCode === 'endpoint_unsupported' || localCode === 'invalid_request') return 'validation';
+    if (errCode === 'local_video_backend_response') {
+      if (status === 401 || status === 403) return 'auth';
+      if (status === 429) return 'rate_limit';
+      return status && status >= 500 && status < 600 ? 'server_error' : 'runtime';
+    }
     if (status === 402 && rec.phase === 'download') return 'runtime';
     if (billingCode === 'insufficient_balance' || errCode === 'insufficient_balance' || status === 402) {
       return 'insufficient_balance';

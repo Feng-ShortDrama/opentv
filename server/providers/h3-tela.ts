@@ -292,8 +292,9 @@ export async function generateViaTelaVideo(
 
   const { resolveVideoModel, submitLocalVideo, videoModelIds } = await import('./local-video-preflight.ts');
   const availableModels = await videoModelIds(v1Url, buildHeaders(opts.apiKey), opts.signal);
-  const resolvedModel = resolveVideoModel(availableModels, opts.model)
-    ?? pickTelaCheckpointId(availableModels, opts.model, 'video');
+  // Tela can use Ref2VA for text-only jobs even when FL2VA is absent.
+  const resolvedModel = availableModels.includes(opts.model) ? opts.model
+    : pickTelaCheckpointId(availableModels, opts.model, 'video') ?? resolveVideoModel(availableModels, opts.model);
   const duration = opts.duration ?? 5;
   const frames = Math.min(362, Math.max(5, Math.round(duration * 24)));
 

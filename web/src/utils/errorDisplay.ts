@@ -224,7 +224,6 @@ export function formatUserError(
   if (issue) return scultaSetup[locale][issue];
   const weights = localMediaMessage(raw, locale) ?? localH3WeightMessage(raw, isZh);
   if (weights) return weights;
-  if (/comfyui|freevideo|sglang|tela\b|local\s+server/i.test(raw) && /\b(?:HTTP\s*)?4\d\d\b/i.test(raw)) return videoErrors.response[locale];
   const context = opts?.context ?? 'general';
 
   // A successful generation can still fail while retrieving the finished MP4.
@@ -337,7 +336,11 @@ export function formatUserError(
   }
   const jobMessage = localVideoJobMessage(raw, locale);
   if (jobMessage) return jobMessage;
-  if (/comfyui|sglang|local\s+server|system_stats|ECONNREFUSED/i.test(raw)) {
+  // Only saved submission failures use the old unstructured H3 format.
+  if (/^(?:Local )?(?:ComfyUI(?:\/FreeVideo)?|FreeVideo|SGLang|Tela)(?: \/(?:prompt|v1\/videos))? failed \(HTTP 4\d\d\)/i.test(raw)) {
+    return videoErrors.response[locale];
+  }
+  if (!/\bHTTP\s*4\d\d\b/i.test(raw) && /comfyui|sglang|local\s+server|system_stats|ECONNREFUSED/i.test(raw)) {
     return isZh
       ? '无法连接本地模型服务，请确认服务已启动后重试'
       : 'Could not connect to the local model service. Make sure it is running and try again.';
