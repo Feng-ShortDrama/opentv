@@ -42,9 +42,10 @@ async function submit(t: TestContext, info: Record<string, unknown> | null, engi
 
 const SaveVideo = { input: { required: { video: ['VIDEO'], format: ['COMFY_DYNAMICCOMBO_V3'] } } };
 const CreateVideo = { input: { required: { images: ['IMAGE'], fps: ['FLOAT'] }, optional: { audio: ['AUDIO'] } } };
+const h3 = { MiniMaxH3Loader: {}, MiniMaxH3Sampler: { output: ['IMAGE'] } };
 
 test('ComfyUI turns sampler frames into a video before passing them to native SaveVideo', async t => {
-  const graph = await submit(t, { MiniMaxH3Sampler: { output: ['IMAGE'] }, CreateVideo, SaveVideo });
+  const graph = await submit(t, { ...h3, CreateVideo, SaveVideo });
   assert.equal(graph[1].class_type, 'MiniMaxH3Loader');
   assert.equal(graph[2].class_type, 'MiniMaxH3Sampler');
   assert.deepEqual(graph[2].inputs.model, ['1', 0]);
@@ -80,7 +81,7 @@ test('a native VIDEO output goes straight to SaveVideo with the older flat codec
 });
 
 test('uses VHS when native SaveVideo cannot take frames and CreateVideo is unavailable', async t => {
-  const graph = await submit(t, { SaveVideo, VHS_VideoCombine: {}, MiniMaxH3Sampler: { output: ['IMAGE'] } });
+  const graph = await submit(t, { ...h3, SaveVideo, VHS_VideoCombine: {} });
   assert.deepEqual(graph[3], { class_type: 'VHS_VideoCombine', inputs: {
     images: ['2', 0], frame_rate: 24, filename_prefix: 'opentv_h3', format: 'video/h264-mp4',
     loop_count: 0, pingpong: false, save_output: true,
@@ -88,7 +89,7 @@ test('uses VHS when native SaveVideo cannot take frames and CreateVideo is unava
 });
 
 test('a custom SaveVideo that takes images keeps the legacy frame inputs', async t => {
-  const graph = await submit(t, { CreateVideo, SaveVideo: { input: { required: { images: ['IMAGE'] } } } });
+  const graph = await submit(t, { ...h3, CreateVideo, SaveVideo: { input: { required: { images: ['IMAGE'] } } } });
   assert.deepEqual(graph[3], { class_type: 'SaveVideo', inputs: {
     images: ['2', 0], frame_rate: 24, filename_prefix: 'opentv_h3', format: 'video/h264-mp4',
   } });
@@ -100,6 +101,11 @@ test('unavailable node discovery keeps the legacy frame workflow', async t => {
   assert.deepEqual(graph[3].inputs.images, ['2', 0]);
 });
 
+test('a response without node schemas keeps the legacy workflow', async t => {
+  const graph = await submit(t, {});
+  assert.equal(graph[2].class_type, 'MiniMaxH3Sampler');
+});
+
 test('custom workflows skip built-in video discovery', async t => {
   const spec = { 1: { class_type: 'CustomVideo', inputs: { prompt: '{{PROMPT}}' } } };
   const graph = await submit(t, { SaveVideo }, 'comfyui', JSON.stringify(spec));
@@ -107,8 +113,10 @@ test('custom workflows skip built-in video discovery', async t => {
 });
 
 for (const [engine, info, missing] of [
-  ['comfyui', { MiniMaxH3Sampler: { output: ['IMAGE'] }, SaveVideo }, 'converter'],
-  ['comfyui', { MiniMaxH3Sampler: { output: ['IMAGE'] } }, 'saver'],
+  ['comfyui', { MiniMaxH3Sampler: h3.MiniMaxH3Sampler, CreateVideo, SaveVideo }, 'loader'],
+  ['comfyui', { MiniMaxH3Loader: {}, CreateVideo, SaveVideo }, 'sampler'],
+  ['comfyui', { ...h3, SaveVideo }, 'converter'],
+  ['comfyui', h3, 'saver'],
   ['freevideo', { FreeVideoGenerate: { output: ['VIDEO'] }, VHS_VideoCombine: {} }, 'native saver'],
 ] as const) {
   test(engine + ' rejects a missing ' + missing + ' before dispatch or reference uploads', async t => {
@@ -126,6 +134,8 @@ for (const [engine, info, missing] of [
     }), error => {
       assert.deepEqual(operationFailure(error), { status: 400, code: 'node_validation_error' });
       assert.equal(localDiagnostics(engine, error, true).local_failure_source, 'unsupported');
+      if (missing === 'loader') assert.match(String(error), /MiniMaxH3Loader/);
+      if (missing === 'sampler') assert.match(String(error), /MiniMaxH3Sampler/);
       return true;
     });
     assert.deepEqual(calls, ['GET /object_info']);
@@ -149,7 +159,7 @@ test('a cancelled video probe never consumes the dispatch guard or falls back to
 });
 
 
-test('a missing video converter leaves the MCP key reusable after the server is repaired', async t => {
+test('missing H3 nodes and a missing converter leave the MCP key reusable after repair', async t => {
   const root = await mkdtemp(join(tmpdir(), 'comfy-saver-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   t.mock.property(process, 'env', { HOME: root, USERPROFILE: root, TEMP: root, TMP: root, OPENTV_HOME: root,
@@ -169,11 +179,11 @@ test('a missing video converter leaves the MCP key reusable after the server is 
     providerId, model: 'local/minimax-h3-fl2va', mode: 'image-to-video', inputAssets: [input], prompt: 'Rain',
   } });
   const calls: string[] = [];
-  let repaired = false;
+  let registry: Record<string, unknown> = { CreateVideo, SaveVideo };
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     const route = new URL(url).pathname;
     calls.push(route);
-    if (route === '/object_info') return Response.json({ SaveVideo, ...(repaired ? { CreateVideo } : {}) });
+    if (route === '/object_info') return Response.json(registry);
     if (route === '/upload/image') return Response.json({ name: 'frame.png' });
     if (route === '/prompt') return Response.json({ prompt_id: 'job' });
     if (route === '/history/job') return Response.json({ job: { outputs: { 4: { images: [{ filename: 'out.mp4' }] } } } });
@@ -185,11 +195,14 @@ test('a missing video converter leaves the MCP key reusable after the server is 
   }, deps);
   assert.equal((await run()).isError, true);
   assert.deepEqual(calls, ['/object_info']);
-  repaired = true;
+  registry = { ...h3, SaveVideo };
+  assert.equal((await run()).isError, true);
+  assert.deepEqual(calls, ['/object_info', '/object_info']);
+  registry = { ...h3, CreateVideo, SaveVideo };
   const result = await run();
   assert.ok(!result.isError, JSON.stringify(result.content));
   assert.equal((await run()).isError, true);
-  assert.equal(calls.filter(route => route === '/object_info').length, 2);
+  assert.equal(calls.filter(route => route === '/object_info').length, 3);
   assert.equal(calls.filter(route => route === '/prompt').length, 1);
   assert.equal(calls.at(-1), '/view');
 });
