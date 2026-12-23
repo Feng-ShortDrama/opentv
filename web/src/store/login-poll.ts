@@ -6,6 +6,13 @@ const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNT
 
 export const LOGIN_CHANGE_KEY = 'opentv.loginChanged';
 
+// Wall time includes suspend. The monotonic projection also catches a renderer clock rollback.
+// A suspect deadline requires a server check, never a client-only timeout.
+export function loginNeedsCheck(status: AccountStatus) {
+  const deadline = status.loginExpiresAt;
+  return deadline !== undefined && (Date.now() >= deadline || performance.timeOrigin + performance.now() >= deadline);
+}
+
 export function createLoginFallback(isWeb: () => boolean) {
   return {
     id: undefined as string | undefined,
@@ -13,7 +20,7 @@ export function createLoginFallback(isWeb: () => boolean) {
       // A later poll may already describe another tab's login.
       if (!this.id || status.loginId !== this.id || !status.loginPending || !status.browserOpenFailed) return;
       const url = safeAuthorizationUrl(status.authUrl);
-      if (!url || !isWeb()) return;
+      if (!url || !isWeb() || loginNeedsCheck(status)) return;
       this.id = undefined;
       try { window.open(url, '_blank', 'noopener,noreferrer'); } catch {
         // fail-open: the notice still offers the manual link when popups are blocked.
@@ -60,7 +67,7 @@ export function loginOutcome(status: AccountStatus) {
 
 // Keep one timer and at most one status request per browser authorization.
 export function pollBrowserLogin(check: (refresh: boolean) => Promise<boolean>, win = window, doc = document, onStop?: (expired: boolean) => void) {
-  const deadline = Date.now() + LOGIN_TIMEOUT_MS;
+  const deadline = performance.now() + LOGIN_TIMEOUT_MS;
   let stopped = false;
   let checking = false;
   let accountUpdated = false;
@@ -87,7 +94,7 @@ export function pollBrowserLogin(check: (refresh: boolean) => Promise<boolean>, 
       return;
     }
     win.clearTimeout(timer);
-    const expired = Date.now() >= deadline;
+    const expired = performance.now() >= deadline;
     checking = true;
     try {
       // The server already verified and cached the account before sending SSE.

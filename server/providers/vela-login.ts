@@ -135,8 +135,8 @@ export function expireLogin(login: PendingLoginState | null) {
 
 export function loginFields(login: PendingLoginState) {
   return {
-    loginPending: true, loginId: login.id,
-    ...(!login.exited && login.authUrl ? { authUrl: login.authUrl } : {}),
+    loginPending: true, loginId: login.id, loginExpiresAt: login.expiresAt,
+    ...(!login.exited && Date.now() < login.expiresAt && login.authUrl ? { authUrl: login.authUrl } : {}),
     ...(login.progress.browserFailed ? { browserOpenFailed: true } : {}),
   };
 }

@@ -20,8 +20,8 @@ type LoginBrowser = (t: TestContext) => Promise<{
 
 export function registerLoginTests(loginBrowser: LoginBrowser) {
   test('OPEND-7633: returning at the deadline checks for completed authorization before expiring', async t => {
-    let now = Date.now();
-    t.mock.method(Date, 'now', () => now);
+    let now = performance.now();
+    t.mock.method(performance, 'now', () => now);
     const win = Object.assign(new EventTarget(), { setTimeout: () => 1, clearTimeout: () => {} });
     const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
     const stopped = Promise.withResolvers<boolean>();
@@ -35,6 +35,75 @@ export function registerLoginTests(loginBrowser: LoginBrowser) {
     win.dispatchEvent(new Event('focus'));
     assert.equal(await stopped.promise, false);
     assert.equal(checks, 1);
+  });
+
+  test('OPEND-7633: resume blocks copy and reopen before the first status response and permits a fresh login', async t => {
+    const fixture = await loginBrowser(t);
+    if (!fixture) return;
+    const { page, url, signInAs, finish } = fixture;
+    await page.goto(url);
+    await page.locator('[data-testid="sidebar-quick-signin-btn"]').click();
+    const manual = '[data-testid="login-manual"]';
+    await page.waitForSelector(manual);
+    const first = (await getAccountStatus(true)).loginId;
+    assert.ok(first);
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now + 420_000);
+    const leaked = await page.evaluate(() => {
+      const clock = Date.now;
+      Date.now = () => clock() + 420_000;
+      const result = { copied: false, opened: false };
+      Object.assign(window, { result });
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { result.copied = true; } } });
+      window.open = () => { result.opened = true; return null; };
+      const manual = document.querySelector<HTMLElement>('[data-testid="login-manual"]')!;
+      manual.addEventListener('click', event => {
+        result.opened ||= !event.defaultPrevented && manual.hasAttribute('href');
+        event.preventDefault();
+      }, { once: true });
+      document.querySelector<HTMLButtonElement>('[data-testid="login-copy"]')!.click();
+      manual.click();
+      return result;
+    });
+    assert.deepEqual(leaked, { copied: false, opened: false });
+    await page.waitForSelector('[data-state="timeout"]');
+    assert.deepEqual(await page.evaluate(() => Reflect.get(window, 'result')), { copied: false, opened: false });
+    assert.equal(await page.$(manual), null);
+    await page.click('[data-testid="login-retry"]');
+    await page.waitForSelector(manual);
+    const second = (await getAccountStatus(true)).loginId;
+    assert.ok(second && second !== first);
+    await signInAs('bob', false);
+    await finish(0);
+    await page.waitForSelector('[data-testid="login-notice"]', { hidden: true });
+    assert.ok((await getAccountStatus(true)).signedIn);
+  });
+
+  test('OPEND-7633: renderer clock changes in either direction preserve a live login', async t => {
+    const fixture = await loginBrowser(t);
+    if (!fixture) return;
+    const { page, url } = fixture;
+    await page.goto(url);
+    await page.locator('[data-testid="sidebar-quick-signin-btn"]').click();
+    await page.waitForSelector('[data-testid="login-manual"]');
+    const first = (await getAccountStatus(true)).loginId;
+    await page.evaluate(() => {
+      const clock = Date.now;
+      Date.now = () => clock() + 420_000;
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {
+        document.body.dataset.copied = 'yes';
+      } } });
+    });
+    await page.click('[data-testid="login-copy"]');
+    await page.waitForSelector('body[data-copied]');
+    await page.evaluate(() => {
+      const clock = Date.now;
+      Date.now = () => clock() - 840_000;
+    });
+    await page.click('[data-testid="login-manual"]');
+    await page.waitForSelector('html[data-login-open]');
+    assert.ok(first && (await getAccountStatus(true)).loginId === first);
+    await page.click('[data-testid="login-cancel"]');
   });
 
   test('OPEND-7633: a slow login start keeps peers busy without inventing a network error', async t => {
@@ -102,7 +171,7 @@ export function registerLoginTests(loginBrowser: LoginBrowser) {
     }
     const both = (selector: string) => Promise.all([page, peer].map(tab => tab.waitForSelector(selector)));
     await both(manual);
-    assert.equal(await peer.$eval(manual, el => el.getAttribute('href')), await page.$eval(manual, el => el.getAttribute('href')));
+    assert.ok((await getAccountStatus(true)).loginPending);
     await peer.click('[data-testid="login-cancel"]');
     await both('[data-state="cancelled"]');
     await clickInBackground(start);
@@ -185,18 +254,19 @@ export function registerLoginTests(loginBrowser: LoginBrowser) {
     const copy = '[data-testid="login-copy"]';
     assert.ok(await page.$(copy));
     await page.click(copy);
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.copied), account.authUrl);
+    assert.ok(await page.evaluate(() => document.documentElement.dataset.copied) === account.authUrl);
     await page.click(copy);
     await page.waitForSelector('[data-testid="login-notice"] [role="alert"]');
     const reopened = await page.$eval('[data-testid="login-manual"]', el => {
-      const link = el as HTMLAnchorElement;
-      link.addEventListener('click', event => event.preventDefault(), { once: true });
-      link.click();
-      return { href: link.href, target: link.target, rel: link.rel, label: link.textContent };
+      let matches = false;
+      window.open = (url, target, features) => {
+        matches = url === document.documentElement.dataset.copied && target === '_blank' && features === 'noopener,noreferrer';
+        return null;
+      };
+      (el as HTMLButtonElement).click();
+      return { matches, label: el.textContent };
     });
-    assert.equal(reopened.href, account.authUrl);
-    assert.equal(reopened.target, '_blank');
-    assert.equal(reopened.rel, 'noopener noreferrer');
+    assert.ok(reopened.matches);
     assert.match(reopened.label ?? '', /重新打开浏览器|Reopen browser/);
     assert.equal((await getAccountStatus(true)).loginId, account.loginId);
     await page.click('[data-testid="login-cancel"]');
