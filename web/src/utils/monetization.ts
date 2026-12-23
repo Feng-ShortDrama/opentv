@@ -1,3 +1,4 @@
+import { imagineArtFailure } from '../../../shared/imagineart-failure.ts';
 import type { CanvasNodeData, ProjectMetadata, ProviderConfig } from '../../../shared/types.ts';
 import {
   isOpenDesignVideoDownloadAuthExpiredMessage,
@@ -39,6 +40,7 @@ function nestedAuthExpired(error: unknown): boolean {
 
 export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | undefined {
   const message = nestedErrorMessage(error);
+  if (imagineArtFailure(message)) return undefined;
   if (isOpenDesignVideoDownloadError(error)) {
     if (isOpenDesignVideoDownloadAuthExpiredMessage(message) || nestedStatus(error, 401) || nestedAuthExpired(error)) {
       return 'auth_expired';
@@ -53,6 +55,7 @@ export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | u
     }
     if (typeof status === 'number' && status >= 500) return undefined;
     const body = (error as { body?: Record<string, unknown> }).body;
+    if (body?.code === 'input_image_rejected') return body.code;
     if (body?.code === 'link_forbidden') return undefined;
     const billingCode = (body?.billing as { code?: unknown } | undefined)?.code;
     if (billingCode === 'insufficient_balance') return 'insufficient_balance';

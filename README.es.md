@@ -24,7 +24,7 @@
 
 <div align="center">
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · **Español**
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Bahasa Indonesia](README.id.md) · [ภาษาไทย](README.th.md) · [Türkçe](README.tr.md) · **Español**
 
 </div>
 
@@ -122,7 +122,7 @@ npm run mcp:check
 Luego dale instrucciones directas a tu agente:
 
 ```text
-Use OpenTV MCP tools and opentv://skills/short-drama to create a 9:16 cyberpunk mystery short drama with locked character & style consistency, render shots with MiniMax H3 and HappyWan, voice with Gemini TTS, and stitch final.mp4 with embedded SRT subtitles via FFmpeg.
+Usa las herramientas MCP de OpenTV y opentv://skills/short-drama para crear un microdrama de misterio cyberpunk en formato 9:16 con consistencia bloqueada de personajes y estilo, renderiza las tomas con MiniMax H3 y HappyWan, genera las voces con Gemini TTS y une final.mp4 con subtítulos SRT incrustados mediante FFmpeg.
 ```
 
 ### 3. Skills de producción integrados
@@ -319,7 +319,7 @@ Un ID por sí solo puede ayudar a agrupar un modelo en el selector, pero no esta
 
 Cuando un modelo anuncia `capabilities.first_frame` o `capabilities.input_reference`, elige **First Frame** y conecta un primer fotograma. OpenTV lo envía como `input_reference`. Para modelos que declaran `reference_images`, un `max_reference_images` positivo o el modo `reference-to-video`, elige **Reference** para guiar un clip con imágenes ordenadas. Un límite general `max_input_images` por sí solo no habilita este modo. Este modo usa la extensión opcional `reference_images`. Cada JPEG, PNG o WebP local se envía como un campo multipart separado.
 
-Para **Video Edit**, la pasarela debe anunciar `type: "video-to-video"` o incluir `"video-to-video"` en `supported_modes` del modelo (o en tu `supportedModes` manual). Selecciona **Video Edit** explícitamente en el nodo y conecta un MP4 local de hasta 256 MiB. El nombre del modelo por sí solo no selecciona la ruta de edición. OpenTV envía `model`, `prompt` y el archivo fuente como `video` a `POST /videos/edits`. El origen determina la duración y dimensiones. El sondeo y la descarga usan las mismas rutas que la generación.
+Para **Video Edit**, la pasarela debe anunciar `type: "video-to-video"` o incluir `"video-to-video"` en `supported_modes` del modelo (o en tu `supportedModes` manual). Conecta un MP4 local de hasta 256 MiB. Si el nodo no tiene modo, OpenTV selecciona **Video Edit** automáticamente para un modelo solo de edición o para un modelo que declare edición y tenga un vídeo de origen. Un modo explícito tiene prioridad. El nombre del modelo por sí solo no selecciona la ruta de edición. Si reemplazas el clip mientras una edición está pendiente, puedes comprobar el pedido original o confirmar un nuevo pedido; ambos pueden generar cargos. OpenTV envía `model`, `prompt` y el archivo fuente como `video` a `POST /videos/edits`. El origen determina la duración y dimensiones. El sondeo y la descarga usan las mismas rutas que la generación.
 
 Conecta imágenes de estilo directamente al nodo de edición. En ediciones de vídeo compatibles con OpenAI, los bloqueos de consistencia solo aportan texto al prompt. Las ediciones con cuenta OpenDesign y AtlasCloud conservan sus referencias de personaje existentes. Las imágenes de estilo requieren la extensión `capabilities.edit_reference_images: true`. OpenTV las envía en orden como campos repetidos `reference_images`, hasta `max_input_images` (uno por defecto). Una pasarela que solo acepta imágenes para generación no puede recibir estilos en ediciones. Ark nativo requiere una URL de origen alojada o un ID de recurso del proveedor, por lo que la edición de MP4 local sigue sin estar disponible allí.
 
@@ -435,15 +435,15 @@ Expone control headless completo mediante Stdio gestionado (`~/.opentv/run-mcp.m
 
 | Grupo | Herramientas | Propósito |
 | --- | --- | --- |
-| **Account (2)** | `opentv_account_login`, `opentv_account_status` | Inicio de sesión en navegador con OpenDesign y estado de clave API |
-| **Adaptation (6)** | `opentv_analyze_reference`, `opentv_adapt_analyze`, `opentv_adapt_list_sources`, `opentv_adapt_get_source`, `opentv_adapt_draft_script`, `opentv_adapt_build_workflow` | Analiza una referencia, recupera fuentes, redacta un guion y construye un flujo editable |
-| **Interactive Film-Game (8)** | `opentv_interactive_list`, `opentv_interactive_get`, `opentv_interactive_create`, `opentv_interactive_import_canvas`, `opentv_interactive_save`, `opentv_interactive_validate`, `opentv_interactive_simulate`, `opentv_interactive_export` | Crea, valida, simula y exporta historias interactivas de cine-juego |
-| **Projects & Doctor (7)** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_open_preview`, `opentv_list_canvases`, `opentv_create_canvas` | Diagnósticos FFmpeg/proveedor, proyectos, vistas previas y pestañas de lienzo |
-| **Canvas Graph (8)** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | CRUD de nodos, cambio de tomas, construcción atómica por lotes DAG y bloqueos |
-| **Assets & QA (4)** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | Importación directa de archivos, extracción de entidades/voces y QA con FFprobe |
-| **Execution & Models (6)** | `opentv_run_node`, `opentv_run_workflow`, `opentv_get_job`, `opentv_list_jobs`, `opentv_cancel_job`, `opentv_list_models` | Ejecución individual/DAG, trabajos asíncronos y 631+ modelos |
-| **3D Blocking & Local H3 (4)** | `opentv_build_3d_sculta`, `opentv_render_3d_views`, `opentv_stage_update`, `opentv_local_h3_status` | Sets `.glb` en Rust Sculta, vistas multiángulo, cámaras `stage3d` y comprobación GPU local H3 |
-| **Mastering & Templates (4)** | `opentv_stitch_video`, `opentv_export_project`, `opentv_list_templates`, `opentv_instantiate_template` | Ensamblado FFmpeg + multiplexado SRT, `.opentv.zip` y plantillas |
+| **Cuenta (2)** | `opentv_account_login`, `opentv_account_status` | Inicio de sesión en navegador con OpenDesign y estado de clave API |
+| **Adaptación (6)** | `opentv_analyze_reference`, `opentv_adapt_analyze`, `opentv_adapt_list_sources`, `opentv_adapt_get_source`, `opentv_adapt_draft_script`, `opentv_adapt_build_workflow` | Analiza una referencia, recupera fuentes, redacta un guion y construye un flujo editable |
+| **Cine-juego interactivo (8)** | `opentv_interactive_list`, `opentv_interactive_get`, `opentv_interactive_create`, `opentv_interactive_import_canvas`, `opentv_interactive_save`, `opentv_interactive_validate`, `opentv_interactive_simulate`, `opentv_interactive_export` | Crea, valida, simula y exporta historias interactivas de cine-juego |
+| **Proyectos y diagnóstico (7)** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_open_preview`, `opentv_list_canvases`, `opentv_create_canvas` | Diagnósticos FFmpeg/proveedor, proyectos, vistas previas y pestañas de lienzo |
+| **Grafo del lienzo (8)** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | CRUD de nodos, cambio de tomas, construcción atómica por lotes DAG y bloqueos |
+| **Recursos y QA (4)** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | Importación directa de archivos, extracción de entidades/voces y QA con FFprobe |
+| **Ejecución y modelos (6)** | `opentv_run_node`, `opentv_run_workflow`, `opentv_get_job`, `opentv_list_jobs`, `opentv_cancel_job`, `opentv_list_models` | Ejecución individual/DAG, trabajos asíncronos y 631+ modelos |
+| **Blocking 3D y H3 local (4)** | `opentv_build_3d_sculta`, `opentv_render_3d_views`, `opentv_stage_update`, `opentv_local_h3_status` | Sets `.glb` en Rust Sculta, vistas multiángulo, cámaras `stage3d` y comprobación GPU local H3 |
+| **Masterización y plantillas (4)** | `opentv_stitch_video`, `opentv_export_project`, `opentv_list_templates`, `opentv_instantiate_template` | Ensamblado FFmpeg + multiplexado SRT, `.opentv.zip` y plantillas |
 
 ### Stack técnico y mapa del código
 
@@ -487,7 +487,7 @@ Las contribuciones son bienvenidas en plantillas de drama/anuncios ([`server/pro
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date&amp;theme=dark" />
     <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
-    <img alt="OpenTV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
+    <img alt="Historial de estrellas de OpenTV" src="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
   </picture>
 </a>
 
