@@ -557,6 +557,12 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
   const keepClipAudio = options.keepClipAudio ?? true;
   const transitions = options.clips.map((clip, i) =>
     i > 0 ? incomingTransition(clip.transitionIn) : undefined);
+  const hasTransitions = transitions.some(Boolean);
+  const fadeOutFilter = (i: number, seconds: number) => {
+    if (i + 1 >= options.clips.length || !(options.smoothClipAudio || transitions[i + 1])) return '';
+    const fade = Math.min(0.008, seconds / 4);
+    return fade > 0 ? `afade=t=out:st=${(seconds - fade).toFixed(6)}:d=${fade.toFixed(6)}` : '';
+  };
   const videoArgs = await videoEncoderArgs(ffmpeg, width, height, fps);
 
   await mkdir(path.dirname(options.outputPath), { recursive: true });
@@ -667,8 +673,8 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
       if (useOriginalAudio) {
         const afParts: string[] = [];
-        const playedSec = (sourceSec: number) => Math.min(
-          Math.max(0, sourceSec - Math.max(0, clip.trimStartSec ?? 0)) / speed,
+        const seconds = Math.min(
+          Math.max(0, (probe.videoDurationSec ?? probe.durationSec) - Math.max(0, clip.trimStartSec ?? 0)) / speed,
           trimSourceDur !== undefined ? trimSourceDur / speed : clip.durationSec && clip.durationSec > 0 ? clip.durationSec : Infinity);
         if (speed !== 1) {
           afParts.push(`atempo=${speed.toFixed(4)}`);
@@ -677,18 +683,15 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         if (clipVol !== 1) {
           afParts.push(`volume=${Math.max(0, clipVol)}`);
         }
-        const fadeIn = i > 0 && (options.smoothClipAudio || transitions[i]);
-        const fadeOut = i + 1 < options.clips.length && (options.smoothClipAudio || transitions[i + 1]);
-        if (fadeIn || fadeOut) {
-          const seconds = playedSec(probe.durationSec);
+        if (i > 0 && (options.smoothClipAudio || transitions[i])) {
           const fade = Math.min(0.008, seconds / 4);
-          if (fade > 0 && fadeIn) afParts.push(`afade=t=in:d=${fade.toFixed(6)}`);
-          if (fade > 0 && fadeOut) {
-            afParts.push(`afade=t=out:st=${(seconds - fade).toFixed(6)}:d=${fade.toFixed(6)}`);
-          }
+          if (fade > 0) afParts.push(`afade=t=in:d=${fade.toFixed(6)}`);
         }
+        // Transition exports measure the actual cut after frame-rate conversion.
+        const fadeOut = hasTransitions ? '' : fadeOutFilter(i, seconds);
+        if (fadeOut) afParts.push(fadeOut);
         // Sound that ends before its picture would pull later clips' sound forward across transitions.
-        afParts.push(`apad=whole_dur=${playedSec(probe.videoDurationSec ?? probe.durationSec).toFixed(6)}`);
+        afParts.push(`apad=whole_dur=${seconds.toFixed(6)}`);
         args.push('-af', afParts.join(','));
         args.push('-map', '0:v:0', '-map', '0:a:0');
       } else {
@@ -715,7 +718,6 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
     }
 
     options.onProgress?.(75);
-    const hasTransitions = transitions.some(Boolean);
 
     const stitchedVideoPath = path.join(tempDir, 'stitched-video.mp4');
     let xfadeSucceeded = false;
@@ -726,22 +728,26 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         const filterSteps: string[] = [];
         const videos: string[] = [];
         const audios: string[] = [];
-        let previousSec = 0;
-        for (const [i, file] of normalizedPaths.entries()) {
+        const durations: number[] = [];
+        for (const file of normalizedPaths) {
           xfadeArgs.push('-i', file);
           const probe = await probeMedia(file, options.signal);
-          const seconds = probe.videoDurationSec ?? probe.durationSec;
+          durations.push(probe.videoDurationSec ?? probe.durationSec);
+        }
+        const cuts = transitions.map((type, i) =>
+          type ? transitionDurationSec(durations[i - 1], durations[i], options.clips[i].transitionDurationSec) : 0);
+        for (const [i, seconds] of durations.entries()) {
           let video = `[${i}:v]`;
           // Only the outgoing frame overlaps the next clip, just as in the preview.
-          if (transitions[i + 1]) {
+          if (cuts[i + 1]) {
             const lastFrame = Math.max(0, Math.round(seconds * fps) - 1);
             filterSteps.push(`${video}split[base${i}][tail${i}]`);
             filterSteps.push(`[tail${i}]trim=start_frame=${lastFrame},setpts=PTS-STARTPTS[still${i}]`);
             video = `[base${i}]`;
           }
           const type = transitions[i];
-          if (type) {
-            const duration = transitionDurationSec(previousSec, seconds, options.clips[i].transitionDurationSec);
+          const duration = cuts[i];
+          if (duration) {
             const effect = type === 'fade' ? 'fadeblack' : type;
             filterSteps.push(`[still${i - 1}]tpad=stop_mode=clone:stop=${Math.ceil(duration * fps)}[hold${i}]`);
             filterSteps.push(`[hold${i}]${video}xfade=transition=${effect}:duration=${duration.toFixed(6)}:offset=0[v${i}]`);
@@ -749,9 +755,9 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
           }
           videos.push(video);
           // AAC padding must not accumulate across cuts or move a later clip's sound.
-          filterSteps.push(`[${i}:a]apad,atrim=duration=${seconds.toFixed(6)},asetpts=PTS-STARTPTS[a${i}]`);
+          const fadeOut = fadeOutFilter(i, seconds);
+          filterSteps.push(`[${i}:a]apad,atrim=duration=${seconds.toFixed(6)},asetpts=PTS-STARTPTS${fadeOut ? ',' + fadeOut : ''}[a${i}]`);
           audios.push(`[a${i}]`);
-          previousSec = seconds;
         }
         filterSteps.push(`${videos.join('')}concat=n=${videos.length}:v=1:a=0[vout]`);
         filterSteps.push(`${audios.join('')}concat=n=${audios.length}:v=0:a=1[aout]`);

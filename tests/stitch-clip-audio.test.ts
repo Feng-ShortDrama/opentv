@@ -10,17 +10,17 @@ import { resolveMediaBinaries, stitchClips, videoEncoderArgs, type StitchOptions
 const exec = promisify(execFile);
 const { ffmpeg, ffprobe } = await resolveMediaBinaries();
 
-test('clip sound that ends before its picture neither shifts later sound nor shortens the export',
+test('clip audio and transitions stay aligned with the picture',
   { skip: !ffmpeg || !ffprobe }, async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-clip-audio-'));
     t.after(() => rm(root, { force: true, recursive: true }));
     const width = 160, height = 120, fps = 24, rate = 8000;
-    const source = async (name: string, videoSec: number, audioSec: number) => {
+    const source = async (name: string, videoSec: number, audioSec: number, sourceFps = fps) => {
       const file = path.join(root, name + '.mp4');
       await exec(ffmpeg!, [
-        '-v', 'error', '-f', 'lavfi', '-i', `testsrc2=s=${width}x${height}:r=${fps}:d=${videoSec}`,
+        '-v', 'error', '-f', 'lavfi', '-i', `testsrc2=s=${width}x${height}:r=${sourceFps}:d=${videoSec}`,
         '-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=44100:duration=${audioSec}`,
-        ...await videoEncoderArgs(ffmpeg!, width, height, fps), '-pix_fmt', 'yuv420p', '-c:a', 'aac', file,
+        ...await videoEncoderArgs(ffmpeg!, width, height, sourceFps), '-pix_fmt', 'yuv420p', '-c:a', 'aac', file,
       ]);
       return file;
     };
@@ -70,6 +70,50 @@ test('clip sound that ends before its picture neither shifts later sound nor sho
       assert.ok(peak(1.2, 2.95) < 50, 'the second clip must not be audible before its cut');
       assert.ok(peak(3.05, 3.2) > 1000);
       assert.ok(peak(5.8, 5.95) > 1000);
+    });
+
+    await t.test('audio longer than the picture fades out before the video cut', async () => {
+      const longAudio = await source('long-audio', 1, 1.1);
+      const { peak } = await render('long-audio', {
+        clips: [{ path: longAudio }, { path: full, muted: true, transitionIn: 'fade' }],
+      });
+      const beforeFade = peak(0.98, 0.99);
+      assert.ok(beforeFade > 1000);
+      assert.ok(peak(0.998, 1) < beforeFade * 0.4, 'the final 2 ms should be attenuated');
+    });
+
+    await t.test('a 30 fps clip fades out at the actual 24 fps cut', async () => {
+      const input = await source('converted', 1.1, 1.2, 30);
+      const { frames, peak } = await render('converted', {
+        clips: [{ path: input }, { path: full, muted: true, transitionIn: 'fade' }],
+      });
+      assert.equal(frames, 26 + 3 * fps);
+      const cut = 26 / fps;
+      const beforeFade = peak(cut - 0.02, cut - 0.01);
+      assert.ok(beforeFade > 1000);
+      assert.ok(peak(cut - 0.002, cut) < beforeFade * 0.4, 'fade must finish at the converted frame boundary');
+    });
+
+    await t.test('a fast short clip skips both adjacent transitions but preserves a later wipe', async () => {
+      const clip = { path: full, muted: true, trimEndSec: 1, brightness: -1 };
+      const { frames, outputPath } = await render('short-cuts', {
+        clips: [
+          clip,
+          { ...clip, durationSec: 0.2, trimEndSec: 0.2, speed: 2, brightness: 1, transitionIn: 'fade' },
+          { ...clip, transitionIn: 'fade' },
+          { ...clip, brightness: 1, transitionIn: 'wipeleft' },
+        ],
+      });
+      const shortFrames = frames - 3 * fps;
+      assert.ok(shortFrames === 2 || shortFrames === 3);
+      const { stdout: pixels } = await exec(ffmpeg!, [
+        '-v', 'error', '-i', outputPath, '-vf', 'scale=2:1:flags=area',
+        '-pix_fmt', 'gray', '-f', 'rawvideo', '-',
+      ], { encoding: 'buffer' });
+      assert.ok(pixels[2 * fps] > 200, 'the short clip starts on white');
+      assert.ok(pixels[2 * (fps + shortFrames)] < 50, 'the following clip starts on black');
+      const wipe = 2 * (2 * fps + shortFrames + 5);
+      assert.ok(Math.abs(pixels[wipe] - pixels[wipe + 1]) > 150, 'the later wipe still blends both clips');
     });
 
     await t.test('consecutive transitions and a hard cut keep a late voiceover on the timeline', async () => {

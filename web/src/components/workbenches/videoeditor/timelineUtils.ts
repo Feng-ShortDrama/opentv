@@ -486,6 +486,14 @@ export function buildExportTimeline(timeline: EditorTimelineState): EditorTimeli
   };
 }
 
+function transitionClipDuration(clip: EditorTimelineClip): number {
+  const end = clip.trimEndSec ?? clip.sourceDurationSec;
+  if (clip.kind !== 'video' || end === undefined || end <= 0) return clip.durationSec;
+  // The minimum timeline duration can exceed the playable footage at higher speeds.
+  const playable = (end - (clip.trimStartSec ?? 0)) / clampNum(clip.speed ?? 1, 0.5, 2);
+  return Math.min(clip.durationSec, playable);
+}
+
 export function findActiveClipsAtTime(
   timeline: Pick<EditorTimelineState, 'clips'> & SubtitleState,
   t: number,
@@ -513,7 +521,9 @@ export function findActiveClipsAtTime(
     transitionProgress: 0,
   };
   if (activeClip && previous && type) {
-    const duration = transitionDurationSec(previous.durationSec, activeClip.durationSec, activeClip.transitionDurationSec);
+    const duration = transitionDurationSec(
+      transitionClipDuration(previous), transitionClipDuration(activeClip), activeClip.transitionDurationSec,
+    );
     const elapsed = safeT - activeClip.startSec;
     if (elapsed < duration) {
       videoState.outgoingClip = previous;
