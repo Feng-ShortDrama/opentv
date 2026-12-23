@@ -1,6 +1,6 @@
 import { agentModelRequest } from '../../shared/agent-model-id.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-defaults.ts';
-import { fetchOpenDesignJson, getOpenDesignBearer, OPENDESIGN_WORKSPACES_PATH } from '../providers/opendesign.ts';
+import { fetchOpenDesignJson, getOpenDesignBearer, loadOpenDesignCatalog, OPENDESIGN_WORKSPACES_PATH } from '../providers/opendesign.ts';
 import type { AgentModelInfo, AgentModelSource } from './pi-contract.ts';
 import type { ProviderService } from '../providers/store.ts';
 
@@ -36,9 +36,12 @@ async function resolvePlatform(providers: ProviderService, requested: string, pi
     return { modelId: requested.slice('opendesign:'.length), workspaceId: profile.workspaceId };
   }
   if (pi) {
-    const { selectAgentModel } = await import('./pi-models.ts');
+    if (requested && requested !== DEFAULT_MODEL_BY_MODALITY.text) return;
+    const { createVelaModelSource, selectAgentModel } = await import('./pi-models.ts');
     signal.throwIfAborted();
-    const { source, model } = await selectAgentModel(providers, requested, signal);
+    // Automatic routing needs the picker's scoped catalog to select the same default.
+    const account = createVelaModelSource(providers.getAgentLinkProfile('turn'), loadOpenDesignCatalog);
+    const { source, model } = await selectAgentModel(providers, requested, signal, account);
     if (source.id !== 'opentv-vela') return;
     return { modelId: model.id, workspaceId: await source.workspaceId?.(), selection: { source, model } };
   }

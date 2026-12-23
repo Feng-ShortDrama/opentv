@@ -40,7 +40,7 @@ async function fundingFixture(t: TestContext, webDistDir?: string) {
   const workspace = { workspaceId: 'studio', workspaceType: 'personal', workspaceName: 'Studio', isDefault: true,
     workspaceMemberId: 'member', role: 'owner', lifecycleState: 'active' };
   const workspaces = [workspace];
-  const upstream = { mode: 'empty', completions: 0, slowCatalog: false };
+  const upstream = { mode: 'empty', completions: 0, slowCatalog: false, defaultModel: 'director' };
   const queries: string[] = [];
   const received: { tools?: unknown[] }[] = [];
   const link = httpServer(async (req, res) => {
@@ -65,7 +65,7 @@ async function fundingFixture(t: TestContext, webDistDir?: string) {
       return res.end('data: ' + JSON.stringify({ id: 'mini', model: 'gpt-4o', choices }) + '\n\ndata: [DONE]\n\n');
     }
     if (target === '/v1/models' && upstream.slowCatalog) await new Promise(resolve => setTimeout(resolve, 1100));
-    if (target === '/v1/models') return json({ data: [{ id: 'director', default: true }] });
+    if (target === '/v1/models') return json({ data: [{ id: upstream.defaultModel, default: true }] });
     if (target !== '/v1/chat/completions') return res.writeHead(404).end();
     upstream.completions++;
     if (upstream.mode === 'late') {
@@ -107,11 +107,22 @@ test('an explicit platform model checks funds even when the catalog takes over 8
   assert.equal(queries.length, 1);
 });
 
+test('automatic selection reuses the scoped picker catalog when Link slows down', async t => {
+  const { handle, upstream, queries } = await fundingFixture(t);
+  await handle.providers.listModels({ providerId: 'opendesign-account', modality: 'text' });
+  upstream.slowCatalog = true;
+  const result = await previewDirectorFunding(handle.providers, true, 'default', true);
+  assert.equal(result.blocked, true);
+  assert.match(queries.at(-1)!, /modelId=director$/);
+});
+
 test('funding follows the current route on every send', async t => {
-  const { home, handle, apiUrl, queries, workspaces } = await fundingFixture(t);
+  const { home, handle, apiUrl, queries, workspaces, upstream } = await fundingFixture(t);
   const providers = handle.providers;
   const preview = (model = 'director', scope?: string) =>
     previewDirectorFunding(providers, true, 'opendesign:' + model, true, scope);
+  const automatic = () => previewDirectorFunding(providers, true, 'default', true);
+  assert.ok((await automatic()).blocked);
   assert.ok((await preview()).blocked);
   await t.test('switching model ignores the prior model shortfall', async () => {
     assert.equal((await preview('second')).blocked, false);
@@ -123,18 +134,24 @@ test('funding follows the current route on every send', async t => {
     await writeFile(path.join(home, '.amr', 'config.json'), JSON.stringify({
       profiles: { prod: { controlKey: 'second', runtimeKey: 'second-runtime', user: { id: 'other' }, apiUrl, linkUrl: apiUrl } },
     }));
+    upstream.defaultModel = 'second-account';
     const current = await providers.getAccountStatus(true);
     assert.notEqual(current.accountScope, prior);
     const count = queries.length;
     assert.equal((await preview('director', prior)).blocked, false);
     assert.equal(queries.length, count);
     assert.ok((await preview('director', current.accountScope)).blocked);
+    assert.equal((await automatic()).blocked, false);
+    assert.match(queries.at(-1)!, /modelId=second-account$/);
   });
   await t.test('switching workspace ignores the prior workspace shortfall', async () => {
+    upstream.defaultModel = 'second-workspace';
     workspaces.push({ ...workspaces[0], workspaceId: 'other', isDefault: false });
     const current = await providers.setActiveOpenDesignWorkspace('other');
     assert.equal(current.workspaceId, 'other');
     assert.equal((await preview('director', current.accountScope)).blocked, false);
+    assert.equal((await automatic()).blocked, false);
+    assert.match(queries.at(-1)!, /modelId=second-workspace$/);
     assert.match(queries.at(-1)!, /workspaces\/other\/billing/);
   });
 });
