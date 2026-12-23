@@ -29,7 +29,7 @@ import { membership } from '@/i18n/membership';
 import { isPaidMultimodalPlan, nodeErrorHookId } from '@/utils/monetization';
 import { planLabel, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
-import { formatUserError, isContentSafetyError } from '@/utils/errorDisplay';
+import { isImagineArtBalanceError, formatUserError, isContentSafetyError } from '@/utils/errorDisplay';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { createTrackingEntryId, trackUiClick } from '@/tracking/tracert';
 import { useElementViewed } from '@/tracking/useElementViewed';
@@ -503,7 +503,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                   context: 'node',
                 }));
         return (
-        <div role="alert" className="otv-node-error-strip nodrag" title={orderMessage || data.errorCode === 'input_image_rejected' ? displayError : localizeWorkflowSummary(errorMessage || errorSummary, locale)}>
+        <div role="alert" className="otv-node-error-strip nodrag" title={orderMessage || data.errorCode === 'input_image_rejected' || isImagineArtBalanceError(errorMessage || errorSummary) ? displayError : localizeWorkflowSummary(errorMessage || errorSummary, locale)}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />

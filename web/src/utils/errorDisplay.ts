@@ -79,8 +79,13 @@ function hasAuthExpired(input: unknown): boolean {
   return record.authExpired === true || hasAuthExpired(record.body);
 }
 
+export function isImagineArtBalanceError(raw: string): boolean {
+  return /^ImagineArt\b/i.test(raw) && /\(402\)|\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i.test(raw);
+}
+
 function detectByokProvider(raw: string): string | undefined {
   if (/^OpenDesign\b/i.test(raw)) return;
+  if (/^ImagineArt\b/i.test(raw)) return 'ImagineArt';
   if (/atlas\s*cloud|atlascloud/i.test(raw)) return 'AtlasCloud';
   if (/wavespeed/i.test(raw)) return 'WaveSpeed';
   if (/volcengine|\bark\b/i.test(raw)) return 'Volcengine Ark';
@@ -286,7 +291,7 @@ export function formatUserError(
 
   // 1. Billing / Credits / Quota (402)
   if (byokProvider && /insufficient[_\s]*quota/i.test(raw)) return byok[locale].balance;
-  if (/\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i.test(raw)) {
+  if (/\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i.test(raw) || (byokProvider === 'ImagineArt' && /\(402\)/.test(raw))) {
     if (byokProvider) {
       return isZh
         ? `${byokProvider} 账户余额不足，请前往对应平台充值或切换其他模型`

@@ -394,3 +394,15 @@ it('localizes Sculta setup failures without showing internal diagnostics', () =>
     assert.equal(messages.size, 4);
   }
 });
+
+it('keeps ImagineArt balance failures separate from OpenDesign credits', () => {
+  const raw = 'ImagineArt submit error (402): insufficient balance secret-upstream';
+  for (const [locale, expected] of [
+    ['zh-CN', 'ImagineArt 账户余额不足，请前往对应平台充值或切换其他模型'],
+    ['en-US', 'Insufficient balance on ImagineArt. Top up there or switch models.'],
+  ] as const) {
+    assert.equal(classifyNodeError(raw), undefined);
+    assert.equal(formatUserError(raw, locale, { context: 'node' }), expected);
+    assert.match(formatUserError('OpenDesign image submit HTTP 402: insufficient balance', locale), /OpenDesign/);
+  }
+});

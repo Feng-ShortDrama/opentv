@@ -1,3 +1,4 @@
+import { isImagineArtBalanceError } from './errorDisplay.ts';
 import type { CanvasNodeData, ProjectMetadata, ProviderConfig } from '../../../shared/types.ts';
 import {
   isOpenDesignVideoDownloadAuthExpiredMessage,
@@ -39,6 +40,7 @@ function nestedAuthExpired(error: unknown): boolean {
 
 export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | undefined {
   const message = nestedErrorMessage(error);
+  if (isImagineArtBalanceError(message)) return undefined;
   if (isOpenDesignVideoDownloadError(error)) {
     if (isOpenDesignVideoDownloadAuthExpiredMessage(message) || nestedStatus(error, 401) || nestedAuthExpired(error)) {
       return 'auth_expired';
