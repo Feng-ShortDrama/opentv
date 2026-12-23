@@ -166,8 +166,9 @@ export function testLaunchTracking(desktopFixture) {
     assert.deepEqual(f.launches, []);
     assert.deepEqual(f.healthEvents.map(e => [e.event, e.outcome, e.home_interactive_ms]),
       [['desktop_launch_finished', 'success', undefined]]);
-    await desktopFixture(t, 'linux', false, 'silent', {}, 'system', { firstFrame, active: false });
-    assert.equal(attempts, 1);
+    const off = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', { firstFrame, active: false });
+    assert.equal(attempts, 2); // Local timing still observes the frame without sending usage events.
+    assert.deepEqual(off.launches, []);
   });
 
   test('includes initial chunk loading in the frame deadline', async t => {

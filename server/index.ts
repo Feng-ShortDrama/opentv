@@ -1,23 +1,23 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { BRAND } from '../shared/brand.ts';
 import { withTraceSampling } from './providers/amr-request.ts';
-import { prepareDesktopEnvironment } from './desktop-tools.ts';
+import { runServer } from './run-server.ts';
 import { sessionProfile } from './mcp/session.ts';
 import { validateLoopbackMcpEndpoint } from './mcp/endpoint.ts';
 import { apiSession, listenerOrigin, matchesToken, mcpSession, sessionToken } from './local-auth.ts';
 import { GenerationTrace } from './generation-tracking.ts';
 import { waitForProxyOrAbort } from '../shared/desktop-startup.ts';
-import { deferDesktopNetwork, installDesktopNetwork } from './desktop-proxy.ts';
+import { deferDesktopNetwork } from './desktop-proxy.ts';
 import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
 import { ChildProcessRegistry, withJobSignal } from './child-processes.ts';
 import { fileValidator } from './file-cache.ts';
 import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
 import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
 import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket } from './request-guard.ts';
-import { monitorDesktopStalls, monitorHeap, watchDesktopParent } from './desktop-watchdog.ts';
+import { monitorDesktopStalls, monitorHeap } from './desktop-watchdog.ts';
 import { membershipRoutes } from './tv-membership.ts';
 import { rechargeRoutes } from './recharge.ts';
-import { desktopPolicy, desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
+import { desktopPolicy, desktopConsentChanged, desktopFailure } from './desktop-diagnostics.ts';
 import { mountLazyVoice } from './lazy-voice.ts';
 import { fileTranscriptionRoutes } from './file-transcription.ts';
 import { goPricing } from './go-pricing.ts';
@@ -102,7 +102,7 @@ import {
   syncInstalledMcpHosts,
   uninstallMcpHost,
 } from './mcp/hosts.ts';
-import { startupMaintenance, announceDesktopReady, announceEmbeddedReady } from './desktop-startup.ts';
+import { startupMaintenance } from './desktop-startup.ts';
 import {
   clearRuntimeStateIfOwned,
   DEFAULT_OPENTV_PORT,
@@ -204,6 +204,7 @@ const STATIC_MIME_TYPES: Record<string, string> = {
 };
 
 export interface ServerOptions {
+  startupLog?: ReturnType<typeof import('./startup-log.ts').sidecarStartupLog>;
   jobLimits?: JobLimits;
   // Standalone owns the entire local store. A hosted adapter must supply
   // authorization before sharing a backend between users.
@@ -311,6 +312,8 @@ function dimensionsForAspectRatio(aspectRatio: AspectRatio | undefined): {
 export async function createServer(
   options: ServerOptions = {},
 ): Promise<OpenTvServerHandle> {
+  const boot = options.startupLog;
+  const created = boot?.begin('create');
   loadLocalEnvOnce(REPO_ROOT);
 
   const host = options.host ?? '127.0.0.1';
@@ -419,6 +422,7 @@ export async function createServer(
 
   const app = new Hono();
   const server = createHttpServer(getRequestListener(app.fetch));
+  boot?.watch(server);
   const http = httpShutdown(server);
   app.use('*', http.guard);
   const children = new ChildProcessRegistry();
@@ -3586,7 +3590,7 @@ export async function createServer(
       safeRel.startsWith('assets/') && safeRel.length > 'assets/'.length;
 
     const indexPath = path.join(webDistDir, 'index.html');
-    const hasDist = existsSync(webDistDir);
+    const hasDist = boot ? boot.exists(webDistDir) : existsSync(webDistDir);
 
     const publicOrigin = readPublicOrigin();
     const hasPublicOrigin = Boolean(publicOrigin && /^https?:\/\//i.test(publicOrigin));
@@ -3594,9 +3598,11 @@ export async function createServer(
     if (hasDist) {
       if (safeRel !== 'index.html' && !safeRel.includes('..') && !safeRel.includes('\\')) {
         const candidate = path.resolve(webDistDir, safeRel);
-        if (candidate.startsWith(webDistDir + path.sep) && existsSync(candidate)) {
+        if (candidate.startsWith(webDistDir + path.sep) && (boot ? boot.exists(candidate) : existsSync(candidate))) {
           try {
+            const checked = boot?.begin('file_stat');
             const info = await stat(candidate);
+            checked?.();
             if (info.isFile()) {
               const ext = path.extname(candidate).toLowerCase();
               const mime = STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
@@ -3653,7 +3659,7 @@ export async function createServer(
       : `Web UI build not found at <code>${escapedDistDir}</code>. Run <code>npm run build</code> or <code>npm run dev</code>.`;
     const missingDistHtml = `<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#0d0d0f;color:#eee"><h2>${BRAND.displayName} Server Running</h2><p>${missingDistDetail}</p></body></html>`;
 
-    if (!hasDist || !existsSync(indexPath)) {
+    if (!hasDist || !(boot ? boot.exists(indexPath) : existsSync(indexPath))) {
       return new Response(missingDistHtml, {
         status: 200,
         headers: noStoreHtmlHeaders,
@@ -3662,7 +3668,9 @@ export async function createServer(
 
     let html: string;
     try {
+      const read = boot?.begin('html_read');
       html = packagedHtml ?? await readFile(indexPath, 'utf8');
+      read?.();
       if (process.env.OPENTV_DESKTOP_PACKAGED === '1') packagedHtml = html;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | null)?.code;
@@ -3686,7 +3694,9 @@ export async function createServer(
     if (hasPublicOrigin) {
       html = html.replaceAll(BRAND.websiteUrl, publicOrigin!);
     }
+    const preferences = boot?.begin('preferences');
     const uiPreferencesBootstrap = await providers.getBootstrappedUiPreferences();
+    preferences?.();
     // Bootstrap the same public snapshot before the first route or promo can mount.
     if (runtime) html = html.replace('<html ', `<html data-runtime-config="${encodeURIComponent(JSON.stringify(config()))}" `);
     html = injectUiPreferencesIntoHtml(markPending(html), uiPreferencesBootstrap);
@@ -3704,6 +3714,7 @@ export async function createServer(
     if (closeTask) await closeTask;
     closeTask = undefined;
     http.reset();
+    const bound = boot?.begin('listen');
     const targetPort = portOverride ?? configuredPort;
     const targetHost = hostOverride ?? host;
     await new Promise<void>((resolve, reject) => {
@@ -3725,6 +3736,8 @@ export async function createServer(
       server.once('listening', onListening);
       server.listen(targetPort, targetHost);
     });
+    bound?.();
+    const policy = boot?.begin('policy');
     const recoverSessions = managedSessionRecovery(desktopApp && shouldWriteRuntimeState, http.signal, autoDetect,
       mcpHostOptions, failed => { failedMcpHosts = failed; });
     const startPolicy = () => http.signal.aborted ? undefined : runtime?.start(snapshot => {
@@ -3737,9 +3750,10 @@ export async function createServer(
       }
     });
     initialPolicy = options.initialProxy ? waitForProxyOrAbort(options.initialProxy, http.signal).then(startPolicy) : startPolicy();
-    const policyReady = Promise.resolve(initialPolicy).then(() => { initialPolicy = undefined; });
+    const policyReady = Promise.resolve(initialPolicy).then(() => { initialPolicy = undefined; policy?.(); });
     if (shouldWriteRuntimeState) {
       const desktopAppPath = process.env.OPENTV_DESKTOP_APP_PATH?.trim() || undefined;
+      const published = boot?.begin('runtime_state');
       await writeRuntimeState(
         {
           pid: process.pid, port: actualPort, host: targetHost, origin: currentBaseUrl,
@@ -3752,17 +3766,25 @@ export async function createServer(
         },
         runtimeStatePath,
       ).catch(() => console.warn('Cannot publish private Studio runtime state'));
-      startupMcpReady = policyReady.then(() => syncStartupIntegrations({
-        ...mcpHostOptions(),
-        endpoint: localMcpUrl(targetHost, actualPort), desktopAppPath, tracker, autoDetect, signal: http.signal,
-      })).then(result => {
+      published?.();
+      startupMcpReady = policyReady.then(async () => {
+        const synced = boot?.begin('integrations');
+        const result = await syncStartupIntegrations({
+          ...mcpHostOptions(),
+          endpoint: localMcpUrl(targetHost, actualPort), desktopAppPath, tracker, autoDetect, signal: http.signal,
+        });
+        synced?.();
         ({ connected: newMcpHosts, failed: failedMcpHosts } = result);
       });
     }
-    if (desktopApp) void maintenance.start().catch(() => console.warn('Startup maintenance incomplete'));
+    if (desktopApp) {
+      const maintained = boot?.begin('maintenance');
+      void maintenance.start().catch(() => console.warn('Startup maintenance incomplete')).finally(maintained);
+    }
     return { port: actualPort, url: currentBaseUrl };
   };
 
+  created?.();
   const stopMonitor = desktopApp ? monitorDesktopStalls(diagnosticsRecorder) : undefined;
   const stopHeap = desktopApp ? monitorHeap(tracker) : undefined;
   const drain = async (): Promise<void> => {
@@ -3817,38 +3839,5 @@ export async function startServer(options: ServerOptions = {}): Promise<OpenTvSe
 
 const entryArg = process.argv[1];
 if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
-  const desktop = prepareDesktopEnvironment(process.env);
-  const initialProxy = installDesktopNetwork(process);
-  monitorDesktopFaults();
-  const env = process.env;
-  const embedded = env.OPENTV_HOST === 'dsh' && !desktop;
-  // A DSH panel does not own the desktop's discovery file or installed hosts.
-  const starting = startServer({ initialProxy, writeRuntimeState: !embedded });
-  const desktopShutdown = desktop
-    ? watchDesktopParent(async () => (await starting).close(), () => {
-      void starting.then(handle => handle.watcher.refresh(), () => {});
-    }) : undefined;
-  starting
-    .then((handle) => {
-      console.log(`OpenTV server listening on ${handle.url}`);
-      let closing = false;
-      const shutdown = desktopShutdown ?? (async () => {
-        if (closing) return;
-        closing = true;
-        await handle.close();
-        process.exit(0);
-      });
-      if (desktopShutdown && process.connected) {
-        process.on('message', message => { void desktopRequest(handle.port, message, handle.apiToken); });
-      }
-      if (desktopShutdown) announceDesktopReady(handle.url, desktopShutdown, handle.apiToken);
-      else if (embedded) announceEmbeddedReady(env, handle.url);
-      process.once('SIGINT', shutdown);
-      process.once('SIGTERM', shutdown);
-    })
-    .catch(async (err) => {
-      await desktopFault('startup_failed', err);
-      console.error('Failed to start OpenTV server:', err);
-      process.exit(1);
-    });
+  runServer(startServer, process.env);
 }

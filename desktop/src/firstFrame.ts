@@ -6,8 +6,11 @@ type Timing = ReturnType<typeof startupTiming>;
 export async function reportFirstFrame(
   win: FrameWindow, started: number, activation: Promise<void>, timing: Timing,
   tracker: DesktopTracker | undefined, warm: boolean, active: () => boolean,
+  observed: (visible: boolean) => void,
 ) {
-  if (!await observeHome(win, activation, started) || win.isDestroyed?.() || !active()) return;
+  const visible = await observeHome(win, activation, started) && !win.isDestroyed?.();
+  observed(visible);
+  if (!visible || !active()) return;
   return tracker ? reportHome(timing, tracker, warm) : Math.round(performance.now());
 }
 
