@@ -356,7 +356,7 @@ function resolveModel(
     model.capabilities = {
       aspectRatios: ['adaptive', '16:9', '9:16', '1:1', '4:3', '3:4'], ...model.capabilities,
       ...(/-(flash|fast|mini)-/i.test(id) && { resolutions: ['480p', '720p'] }),
-      ...(/^dreamina-seedance-2-6-\d{6}$/i.test(id) && { resolutions: ['720p', '1080p'] }),
+      ...(/^dreamina-seedance-2-6(?:-\d{6})?$/i.test(id) && { resolutions: ['720p', '1080p'] }),
       supportsFirstFrame: model.supportedModes.includes('image-to-video'),
       maxInputImages: model.supportsReferenceImages ? max : model.supportsFirstLastFrame ? 2
         : model.supportedModes.includes('image-to-video') ? 1 : 0,

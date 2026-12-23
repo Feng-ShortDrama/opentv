@@ -23,10 +23,10 @@ const seedAudio = 'doubao-seed-audio-1-5-261128';
 const key = 'mock-ark-credential';
 const request = { providerId, model, prompt: 'roll' };
 const bytePlus = {
-  providerId: 'ark-byteplus',
+  providerId: 'byteplus',
   baseUrl: 'https://ark.ap-southeast.bytepluses.com/api/v3',
   model: 'dreamina-seedance-2-5-flash-261115',
-  standard26: 'dreamina-seedance-2-6-261215',
+  standard26: ['dreamina-seedance-2-6-261215', 'dreamina-seedance-2-6'],
 };
 const clip = 'https://media.example/clip.mp4?signature=private';
 const success = { status: 'succeeded', content: { video_url: clip } };
@@ -47,7 +47,7 @@ async function setup(context: TestContext, responses: Response[] = []) {
       return Response.json({ data: ids.map(id => ({ id })) });
     }
     if (url === `${bytePlus.baseUrl}/models`) {
-      return Response.json({ data: [bytePlus.model, bytePlus.standard26].map(id => ({ id })) });
+      return Response.json({ data: [bytePlus.model, ...bytePlus.standard26].map(id => ({ id })) });
     }
     if (url === 'https://text.example/models') return Response.json({ data: [{ id: 'deepseek-v4.1-flash' }] });
     if (url === 'https://voice.example/models') {
@@ -463,12 +463,16 @@ test('BytePlus lists Dreamina Seedance and submits the original model ID with it
     Response.json({ id: 'cgt-byteplus' }), Response.json(success), new Response(mp4),
   ]);
   await service.upsertProvider({ id: bytePlus.providerId, baseUrl: bytePlus.baseUrl, apiKey: key });
-  const [flash, standard] = await service.listModels({ providerId: bytePlus.providerId, modality: 'video' });
+  const [flash, ...standard] = await service.listModels({ providerId: bytePlus.providerId, modality: 'video' });
   assert.ok(isModelAvailable(flash));
   assert.equal(flash.compatible?.protocol, 'ark-video');
   assert.deepEqual(flash.capabilities?.resolutions, ['480p', '720p']);
-  assert.ok(isModelAvailable(standard));
-  assert.deepEqual(standard.capabilities?.resolutions, ['720p', '1080p']);
+  assert.deepEqual(standard.map(model => model.id), bytePlus.standard26);
+  for (const model of standard) {
+    assert.ok(isModelAvailable(model));
+    assert.equal(model.compatible?.audioControl, 'toggle');
+    assert.deepEqual(model.capabilities?.resolutions, ['720p', '1080p']);
+  }
 
   const image = makeValidPng(12, 34, 56);
   const result = await service.generateVideo({
