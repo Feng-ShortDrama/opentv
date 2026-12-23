@@ -24,6 +24,9 @@ for (const [locale, queue, video] of [
 }
 
 test('legacy cloud times and review phases survive upgrades', () => {
+  assert.equal(formatProgress('生成视频中…', 'en-US'), 'Generating video…');
+  assert.equal(formatProgress('progress.shotFrame', 'en-US'), 'Drawing first frame…');
+  assert.equal(formatProgress('progress.shotVoice', 'zh-CN'), '配音中…');
   assert.equal(formatProgress('云端处理中（已等待 3 分钟）', 'en-US'), 'Processing in the cloud (waited 3m)');
   assert.equal(formatProgress('progress.cloudGenerate:1', 'zh-CN'), '云端生成中（已等待 1 秒）');
   assert.equal(progressKey('正在审片，核对补拍前后衔接…'), 'reviewRetake');

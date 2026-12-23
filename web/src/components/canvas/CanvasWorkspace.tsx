@@ -1262,7 +1262,7 @@ const CanvasInner: React.FC = () => {
         } catch {
           // Fall back to asset prompt metadata
         }
-        const textData = buildTextNodeDataFromContent(rawText, asset.name);
+        const textData = buildTextNodeDataFromContent(rawText, asset.name, locale);
         addNode(textData.nodeType, {
           position,
           data: {
@@ -1293,7 +1293,7 @@ const CanvasInner: React.FC = () => {
         },
       });
     },
-    [activeProjectId, activeCanvasId, addNode, updateNode, refreshProjectAssets, pushToast, isZh],
+    [activeProjectId, activeCanvasId, addNode, updateNode, refreshProjectAssets, pushToast, isZh, locale],
   );
 
   const hasSupportedDragPayload = useCallback((dt: DataTransfer | null): boolean => {
@@ -1426,7 +1426,7 @@ const CanvasInner: React.FC = () => {
 
       const plainText = e.dataTransfer.getData('text/plain')?.trim();
       if (plainText) {
-        const textData = buildTextNodeDataFromContent(plainText);
+        const textData = buildTextNodeDataFromContent(plainText, undefined, locale);
         const position = computeDropPositions(flowPos, 1)[0];
         addNode('text', {
           position,
@@ -1443,7 +1443,7 @@ const CanvasInner: React.FC = () => {
       hasSupportedDragPayload,
       reactFlow,
       spawnDroppedInternalAsset,
-      addNode,
+      addNode, locale,
       isZh,
       pushToast,
       spawnDroppedFiles,
