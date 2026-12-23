@@ -47,18 +47,19 @@ function withLedger<T>(file: string, run: (db: DatabaseSync) => T) {
   } finally { db.close(); }
 }
 
-const latestRow = 'SELECT data FROM batches ORDER BY rowid DESC LIMIT 1';
+const schema = 'PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS ';
+const rowsSql = 'SELECT data FROM batches ORDER BY rowid DESC';
 
 function readRows(file: string, latest: boolean): string[] {
   if (!statSync(file, { throwIfNoEntry: false })?.size) return [];
   return withLedger(file, db => {
     const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
     if (!table.get('batches')) return [];
-    const rows = db.prepare(latest ? latestRow : 'SELECT data FROM batches ORDER BY rowid DESC').all();
+    const rows = db.prepare(rowsSql + (latest ? ' LIMIT 1' : '')).all().map(row => String(row.data));
     // Never fall back to an earlier batch. A legacy writer changing the row invalidates the marker.
     if (latest && rows.length && table.get('retired') &&
-        db.prepare('SELECT 1 FROM retired WHERE digest=?').get(digest(String(rows[0].data)))) return [];
-    return rows.map(row => String(row.data));
+        db.prepare('SELECT 1 FROM retired WHERE digest=?').get(digest(rows[0]))) return [];
+    return rows;
   });
 }
 
@@ -66,20 +67,9 @@ export function readImageBatches(file: string, latest = false): Batch[] {
   return readRows(file, latest).map(row => JSON.parse(row));
 }
 
-export function imageReplacement(file: string, { batch, raw }: { batch: Batch; raw: string }) {
-  if (batch.items.some(unresolved)) throw unknownImageOrder();
-  // Canvas reconciliation may have changed the batch without changing the SQLite row.
-  return (jobId: string) => withLedger(file, db => {
-    db.exec('PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS retired (digest TEXT PRIMARY KEY, job TEXT)');
-    const insert = db.prepare(`INSERT OR IGNORE INTO retired SELECT ?, ? WHERE ? = (${latestRow})`);
-    if (!insert.run(digest(raw), jobId, raw).changes) return;
-    for (const item of batch.items) charged.delete(item.key);
-  });
-}
-
 function save(file: string, batch: Batch) {
   withLedger(file, db => {
-    db.exec('PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
+    db.exec(schema + 'batches (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
     db.prepare('INSERT INTO batches VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data')
       .run(batch.id, JSON.stringify(batch));
   });
@@ -100,7 +90,7 @@ export function chargedImage(item: Attempt) {
   return item.status === 'submitted' && !!item.taskId && charged.get(item.key) === item.taskId;
 }
 
-function unresolved(item: Item) {
+export function unresolved(item: Item) {
   return item.status === 'unknown' || (item.status === 'submitted' && !chargedImage(item));
 }
 
@@ -116,7 +106,15 @@ export function reconcile(file: string, node: CanvasNode, locked = false) {
       if (locked) save(file, last);
     }
   }
-  return { batch: last, raw };
+  // Reconciliation can change the in-memory batch. Retire only the exact original row, if still current.
+  const retire = (job: string) => withLedger(file, db => {
+    if (last.items.some(unresolved)) throw unknownImageOrder();
+    db.exec(schema + 'retired (digest TEXT PRIMARY KEY, job TEXT)');
+    const insert = db.prepare(`INSERT OR IGNORE INTO retired SELECT ?, ? WHERE ? = (${rowsSql} LIMIT 1)`);
+    if (!insert.run(digest(raw), job, raw).changes) return;
+    for (const item of last.items) charged.delete(item.key);
+  });
+  return { batch: last, retire };
 }
 
 function markSaved(batch: Batch, item: Item, assets: AssetRef[]) {

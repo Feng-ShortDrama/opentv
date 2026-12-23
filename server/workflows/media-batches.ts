@@ -5,7 +5,10 @@ import { requireClearMedia } from './media-retry.ts';
 import type { WorkflowReservations } from './video-reservation.ts';
 
 // One lazy entry for media execution and recovery. Each ledger owns its storage and replay rules.
-export * from './image-batches.ts';
+export {
+  ImageBatch, ImageReservations, accountImage, checkImageOwner, imageLedger, imageState, implicitAccount,
+  reserveImage, settleImageReceipt,
+} from './image-batches.ts';
 export * from './video-batch.ts';
 export * from './video-output.ts';
 export * from './video-reservation.ts';

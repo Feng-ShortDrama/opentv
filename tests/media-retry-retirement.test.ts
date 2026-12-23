@@ -213,7 +213,7 @@ for (const kind of ['image', 'video'] as const) {
   });
 }
 
-for (const interruption of ['canvas crash', 'receipt write failure'] as const) {
+for (const interruption of ['canvas crash', 'receipt write failure', 'task ID write failure'] as const) {
   test('image retirement after ' + interruption + ' uses the untouched ledger row', async t => {
     const f = await setup(t, 'image', 2);
     const { project, args, store } = f;
@@ -230,8 +230,8 @@ for (const interruption of ['canvas crash', 'receipt write failure'] as const) {
       f.state.onImageSubmitted = () => {
         const db = new DatabaseSync(file);
         try {
-          db.exec("CREATE TRIGGER full BEFORE UPDATE ON batches WHEN json_extract(NEW.data,'$.items[0].status')='saved' " +
-            "BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+          const when = interruption === 'receipt write failure' ? "WHEN json_extract(NEW.data,'$.items[0].status')='saved'" : '';
+          db.exec(`CREATE TRIGGER full BEFORE UPDATE ON batches ${when} BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
         } finally { db.close(); }
       };
       assert.ok(!(await f.submit()).ok);
@@ -239,7 +239,8 @@ for (const interruption of ['canvas crash', 'receipt write failure'] as const) {
     const raw = legacy(file);
     const [original] = readImageBatches(file);
     const key = original.id + '-b0-r0';
-    assert.deepEqual(original.items.map(i => i.status), ['submitted', 'unsubmitted']);
+    const status = interruption === 'task ID write failure' ? 'unknown' : 'submitted';
+    assert.deepEqual(original.items.map(i => i.status), [status, 'unsubmitted']);
     const canvas = await f.reopen().reconcileCanvasExecutionState(await store.getCanvas(args[0], args[1]));
     assert.equal(canvas.nodes[0].data.takeHistory?.[0].id, 'take-' + key);
     await store.updateNode(...args, { data: { providerId: 'atlascloud', model: 'google/nano-banana-3/text-to-image' } });
@@ -258,6 +259,7 @@ for (const interruption of ['canvas crash', 'receipt write failure'] as const) {
     const initial = interruption === 'canvas crash' ? readFileSync(path.join(root, 'posts'), 'utf8').trim().split('\n') : [];
     assert.deepEqual([...initial, ...f.keys()], [key]);
     assert.equal(new Set(calls).size, 5);
+    assert.deepEqual(f.state.imageLookups, interruption === 'canvas crash' ? [] : ['img-1']);
   });
 }
 
