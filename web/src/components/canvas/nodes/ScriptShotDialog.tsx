@@ -10,12 +10,13 @@ import { editShot, shotDialogue, shotDurationBounds, shotScene, validShot } from
 interface Props {
   shot: ScriptShot;
   adding: boolean;
+  conflict: boolean;
   story?: string;
   onSave: (shot: ScriptShot) => void;
   onCancel: () => void;
 }
 
-export function ScriptShotDialog({ shot, adding, story, onSave, onCancel }: Props) {
+export function ScriptShotDialog({ shot, adding, conflict, story, onSave, onCancel }: Props) {
   const { app, scriptShots: copy } = useI18n();
   const [title, setTitle] = useState(shot.title);
   const [scene, setScene] = useState(shotScene(shot));
@@ -71,11 +72,13 @@ export function ScriptShotDialog({ shot, adding, story, onSave, onCancel }: Prop
                   <textarea className="otv-textarea" name="dialogue" rows={2} value={dialogue}
                     onChange={e => { setDialogue(e.target.value); setTimingError(false); }} />
                 </label>
-                {timingError && <div className="otv-confirm-error" role="alert">{copy.timingError}</div>}
+                {(conflict || timingError) && (
+                  <div className="otv-confirm-error" role="alert">{conflict ? copy.conflict : copy.timingError}</div>
+                )}
               </div>
               <div className="otv-modal-footer">
                 <Button type="button" variant="secondary" size="sm" onClick={onCancel}>{app.cancel}</Button>
-                <Button type="submit" variant="primary" size="sm" disabled={!valid}>{app.save}</Button>
+                <Button type="submit" variant="primary" size="sm" disabled={!valid || conflict}>{app.save}</Button>
               </div>
             </form>
           </Dialog.Popup>

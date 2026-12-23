@@ -15,7 +15,7 @@ import { useAppStore } from '@/store/useAppStore';
 import shotNames from '@shared/shot-names.json';
 import { useI18n } from '@/store/useI18n';
 import { ScriptShotDialog } from './ScriptShotDialog';
-import { scriptShotPatch, shotDialogue, shotScene } from './scriptShotEdit';
+import { hasShotConflict, scriptShotPatch, shotDialogue, shotScene } from './scriptShotEdit';
 import { NodeFrame } from './NodeFrame';
 import './ScriptNode.css';
 
@@ -50,6 +50,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     if (busy) setEditor(undefined);
   }, [busy]);
   const shots = nodeData.scriptShots ?? [];
+  const conflict = !!editor && hasShotConflict(shots, editor);
   const entities = project?.entities ?? [];
   const promptTrim = (nodeData.prompt ?? '').trim();
   const outputTrim = (nodeData.outputText ?? '').trim();
@@ -81,7 +82,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   };
 
   const saveShot = (shot: ScriptShot) => {
-    if (!editor) return;
+    if (!editor || conflict) return;
     const patch = scriptShotPatch(shots, editor, shot);
     if (patch) updateNode(id, patch, true, true);
     setEditor(undefined);
@@ -310,7 +311,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       )}
       {editor && !busy && (
         <ScriptShotDialog shot={editor.shot} adding={editor.position === undefined} story={promptTrim}
-          onSave={saveShot} onCancel={() => setEditor(undefined)} />
+          conflict={conflict} onSave={saveShot} onCancel={() => setEditor(undefined)} />
       )}
     </NodeFrame>
   );

@@ -46,9 +46,25 @@ export function editShot(shot: ScriptShot, fields: Pick<ScriptShot, 'title' | 's
   return next;
 }
 
-export function scriptShotPatch(shots: ScriptShot[], editor: { shot: ScriptShot; position?: number }, next: ScriptShot) {
+type ShotEditor = { shot: ScriptShot; position?: number };
+
+function shotValue(shot: ScriptShot) {
+  // A canvas reload can reorder object keys without changing the shot or its timed lines.
+  return JSON.stringify(shot, (_, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+      : value);
+}
+
+export function hasShotConflict(shots: ScriptShot[], editor: ShotEditor) {
+  if (editor.position === undefined) return false;
+  const current = shots[editor.position];
+  return !current || (current !== editor.shot && shotValue(current) !== shotValue(editor.shot));
+}
+
+export function scriptShotPatch(shots: ScriptShot[], editor: ShotEditor, next: ScriptShot) {
   if (editor.position === undefined) return manualScript([...shots, next]);
-  if (next === editor.shot || shots[editor.position] !== editor.shot) return;
+  if (next === editor.shot || hasShotConflict(shots, editor)) return;
   return manualScript(shots.with(editor.position, next));
 }
 

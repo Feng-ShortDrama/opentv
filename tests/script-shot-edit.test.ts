@@ -44,11 +44,38 @@ test('editing one imported shot preserves other rows with the same ID and index'
   assert.equal(shots[1].scene, 'Harbor');
 });
 
+test('saving after a canvas reload keeps the draft and unrelated remote changes', () => {
+  const original = { ...shot, scene: 'Beach', lines: [{ speakerName: 'Ali', text: 'Hi', startSec: 1, endSec: 2 }] };
+  const shots = [original, { ...shot, id: 'b', index: 2, scene: 'Hill' }];
+  const editor = { shot: original, position: 0 };
+  const edited = editShot(original, { ...original, scene: 'Pier', dialogue: shotDialogue(original) })!;
+  const reloaded = structuredClone(shots);
+  reloaded[1].scene = 'Valley';
+  const saved = scriptShotPatch(reloaded, editor, edited);
+  assert.deepEqual(saved?.scriptShots, [edited, reloaded[1]]);
+  assert.match(saved!.outputText, /Pier.*\n.*Valley/);
+  assert.equal(scriptShotPatch(reloaded, editor, original), undefined);
+  const { scene, ...rest } = structuredClone(original);
+  const reordered = { scene, ...rest };
+  assert.equal(scriptShotPatch([reordered], editor, edited)?.scriptShots[0], edited);
+});
+
 test('a stale editor cannot overwrite a regenerated shot with the same ID and position', () => {
   const original = { ...shot, scene: 'Beach' };
   const generated = { ...original, scene: 'Harbor', imageNodeId: 'new-image' };
   const edited = editShot(original, { ...original, scene: 'Pier' })!;
   assert.equal(scriptShotPatch([generated], { shot: original, position: 0 }, edited), undefined);
+});
+
+test('saving cannot restore a deleted shot or overwrite changed timing or bindings', () => {
+  const original = { ...shot, scene: 'Beach', lines: [{ speakerName: 'Ali', text: 'Hi', startSec: 1, endSec: 2 }] };
+  const editor = { shot: original, position: 0 };
+  const edited = editShot(original, { ...original, scene: 'Pier', dialogue: shotDialogue(original) })!;
+  const retimed = structuredClone(original);
+  retimed.lines[0].endSec = 3;
+  assert.equal(scriptShotPatch([retimed], editor, edited), undefined);
+  assert.equal(scriptShotPatch([{ ...original, imageNodeId: 'new' }], editor, edited), undefined);
+  assert.equal(scriptShotPatch([], editor, edited), undefined);
 });
 
 test('editing a legacy shot without a scene updates its image prompt', () => {
