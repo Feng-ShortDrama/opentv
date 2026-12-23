@@ -1347,3 +1347,14 @@ test('native fallback creation tools use the active turn locale', async t => {
   assert.deepEqual(nodes.slice(2, 4).map(n => n.data.label), ['AI監督', 'キャラクター三面図 · Kai']);
   assert.deepEqual(nodes.slice(4).map(n => n.data.scriptShots?.[0].title), ['カット 1', 'カット 1']);
 });
+
+test('a turn without a resolved system language keeps legacy creation labels', async t => {
+  const { server, store, providers, send, projectId, canvasId, session } = await fixture(t);
+  await providers.updateUserSettings({ locale: 'system' });
+  t.mock.method(providers, 'generateText', async () => {
+    await server.agentRuntime.executeNativeTool(session, 'add_node', { type: 'director', prompt: 'Rain' });
+    return { modelId: 'test', content: 'ok' };
+  });
+  assert.equal((await send({ selectedNodeIds: [] })).status, 200);
+  assert.equal((await store.getCanvas(projectId, canvasId)).nodes.at(-1)?.data.label, 'AI 导演台');
+});

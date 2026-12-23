@@ -263,7 +263,7 @@ const MAX_TURN_IMAGES = 8;
 const MAX_CODEX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 interface PreparedTurn {
-  language: ReturnType<typeof import('./turn-language.ts').turnLanguage>;
+  language: ReturnType<typeof import('./turn-language.ts').turnLanguage> & { creationLocale?: string };
   selection?: import('./director-funding.ts').PiSelection;
   authorizeText: (route: TextRoute) => Promise<void>;
   adaptation: boolean;
@@ -1551,8 +1551,7 @@ export class AgentRuntime {
     }
     const title = typeof input.title === 'string' ? input.title.trim().slice(0, 120) : '';
     const session: AgentSession = {
-      id, projectId,
-      canvasId: resolvedCanvasId,
+      id, projectId, canvasId: resolvedCanvasId,
       ...(title ? { title, titleCustomized: true } : { title: (await this.projectStore.creationNames(input.locale)).session }),
       agentId,
       modelId,
@@ -2328,7 +2327,7 @@ ${choiceHint}
     guard?: TurnGuard,
     piOverwriteApproved?: boolean,
   ): Promise<NativeToolOutput> {
-    const { copy, locale } = this.activeRuns.get(runKey(session.projectId, session.id))?.language ?? await this.resolveLanguage();
+    const { copy, creationLocale: locale } = this.activeRuns.get(runKey(session.projectId, session.id))?.language ?? await this.resolveLanguage();
     const options = guard ? { expectedRevision: guard.binding.revision } : undefined;
     const projectId = session.projectId;
     const project = await this.projectStore.getProject(projectId);
@@ -3444,7 +3443,8 @@ ${choiceHint}
 
   private async resolveLanguage(locale?: UiLocale) {
     const { concreteLocale, turnLanguage } = await import('./turn-language.ts');
-    return turnLanguage(concreteLocale(locale) ?? concreteLocale((await this.providers.getUserSettings?.())?.locale) ?? 'en-US');
+    const creationLocale = concreteLocale(locale) ?? (await this.providers.getUserSettings?.())?.locale ?? locale;
+    return { ...turnLanguage(concreteLocale(creationLocale) ?? 'en-US'), creationLocale };
   }
 
   private async runNativeTurn(
@@ -5156,7 +5156,7 @@ ${choiceHint}
           prompt: context.turn, prior: context.prior,
           assistantMsg: { id: messageId, role: 'assistant', content: '', createdAt: new Date().toISOString() },
           deps: {
-            conversationKey: conversationKey(turn), turn: context.guard, locale: context.language.locale,
+            conversationKey: conversationKey(turn), turn: context.guard, locale: context.language.creationLocale,
             projectStore: this.projectStore, providers: this.providers, templateStore: this.templateStore, skillStore: this.skillStore,
             tracker: this.tracker,
             trackingContext: turnTrackingContext,
