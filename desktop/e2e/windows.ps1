@@ -21,8 +21,8 @@ if ($env:OPENTV_API_ENV -eq 'test' -or $env:OPENTV_UPDATE_CHANNEL -eq 'test') {
   $displayNames += $brand.legacy.candidateDisplayNames
 }
 $names = '^(' + (($displayNames | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')( \(\d+\))?$'
-function Get-Installs {
-  foreach ($hive in 'HKCU:', 'HKLM:') {
+function Get-Installs([string[]]$Hives = @('HKCU:', 'HKLM:')) {
+  foreach ($hive in $Hives) {
     $parent = "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall"
     if (!(Test-Path -LiteralPath $parent)) { continue }
     Get-ItemProperty "$parent\*" |
@@ -58,56 +58,64 @@ function Assert-Protocols($Executable, $Hive, $Preserved = @{}) {
   }
 }
 if ($Action -eq 'VerifyProtocol') { Assert-Protocols $exe $Scope; return }
-function Get-Residue([switch]$RetryEnumeration) {
+function Get-Residue([Collections.Generic.List[string]]$Failures, [switch]$IncludeFiles) {
+  function Read-Location($Label, [scriptblock]$Probe) {
+    try { & $Probe } catch {
+      $message = $_.Exception.Message.Replace($Root, 'install-directory', [StringComparison]::OrdinalIgnoreCase)
+      if ($env:USERPROFILE) { $message = $message.Replace($env:USERPROFILE, 'user-profile', [StringComparison]::OrdinalIgnoreCase) }
+      $Failures.Add("$Label ($message)")
+      "$Label/enumeration-failed"
+    }
+  }
   foreach ($hive in 'HKCU', 'HKLM') {
     foreach ($scheme in $schemes) {
-      if (Test-Path "${hive}:\Software\Classes\$scheme") { "$hive/protocol/$scheme" }
+      Read-Location "$hive/protocol/$scheme" {
+        if (Test-Path "${hive}:\Software\Classes\$scheme") { $Label }
+      }
     }
-    if (Test-Path "${hive}:\$key") { "$hive/$key" }
+    Read-Location "$hive/$key" { if (Test-Path "${hive}:\$key") { $Label } }
+    Read-Location "$hive/uninstall-entry" {
+      Get-Installs "${hive}:" | ForEach-Object { $Label }
+    }
   }
-  if (Test-Path -LiteralPath $Root) { 'install-directory' }
-  foreach ($app in Get-Process OpenTV -ErrorAction SilentlyContinue) { "OpenTV PID $($app.Id)" }
-  $location = 'uninstall-entries'
-  try {
-    Get-Installs | ForEach-Object { "$($_.PSDrive.Name)/uninstall-entry" }
-    foreach ($location in 'DesktopDirectory', 'Programs') {
-      Get-Links $location | ForEach-Object { "$location/$($_.Name)" }
+  foreach ($folder in 'DesktopDirectory', 'Programs') {
+    Read-Location $folder { Get-Links $folder | ForEach-Object { "$folder/$($_.Name)" } }
+  }
+  $directory = Read-Location 'install-directory' { if (Test-Path -LiteralPath $Root) { $Label } }
+  if ($directory) { $directory }
+  Read-Location 'OpenTV' {
+    # A wildcard returns no matches without suppressing process enumeration errors.
+    Get-Process -Name 'OpenTV*' | Where-Object ProcessName -eq 'OpenTV' | ForEach-Object { "OpenTV PID $($_.Id)" }
+  }
+  if ($IncludeFiles -and $directory) {
+    Read-Location 'install-directory/contents' {
+      # Bound the log even if the entire installation survived.
+      Get-ChildItem -LiteralPath $Root -Force -Recurse -ErrorAction Stop |
+        Select-Object -First 25 | ForEach-Object {
+          'install-directory/' + [IO.Path]::GetRelativePath($Root, $_.FullName).Replace('\', '/')
+        }
     }
-  } catch {
-    "$location/enumeration-failed"
-    if (!$RetryEnumeration -or ($_.CategoryInfo.Category -notin 'ObjectNotFound','PermissionDenied' -and
-        $_.Exception -isnot [System.Management.Automation.ItemNotFoundException] -and
-        $_.Exception -isnot [IO.FileNotFoundException] -and $_.Exception -isnot [IO.DirectoryNotFoundException] -and
-        $_.Exception -isnot [UnauthorizedAccessException])) { throw }
   }
 }
 function Assert-Clean([switch]$AfterUninstall) {
   $timer = [Diagnostics.Stopwatch]::StartNew()
-  $remaining = [Collections.Generic.List[string]]::new()
-  try {
-    do {
-      $retry = $AfterUninstall -and $timer.ElapsedMilliseconds -lt $CleanupTimeoutMs
-      $remaining.Clear()
-      Get-Residue -RetryEnumeration:$retry | ForEach-Object { $remaining.Add($_) }
-      if ($AfterUninstall -and !$record.Contains('initialResidue')) { $record.initialResidue = $remaining.ToArray() }
-      if (!$remaining.Count -or !$retry) { break }
-      $delay = [Math]::Min(100L, $CleanupTimeoutMs - $timer.ElapsedMilliseconds)
-      if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
-    } while ($true)
-    if ('install-directory' -in $remaining) {
-      # Bound the log even if the entire installation survived.
-      Get-ChildItem -LiteralPath $Root -Force -Recurse -ErrorAction SilentlyContinue |
-        Select-Object -First 25 | ForEach-Object {
-          $relative = [IO.Path]::GetRelativePath($Root, $_.FullName).Replace('\', '/')
-          $remaining.Add("install-directory/$relative")
-        }
-    }
-    if ($remaining.Count) { throw "Expected a clean disposable Windows user, found $($remaining -join ', ')" }
-  } finally {
-    if ($AfterUninstall) {
-      $record.cleanupWaitMs = $timer.ElapsedMilliseconds
-      $record.residue = $remaining.ToArray()
-    }
+  $failures = [Collections.Generic.List[string]]::new()
+  do {
+    $retry = $AfterUninstall -and $timer.ElapsedMilliseconds -lt $CleanupTimeoutMs
+    $failures.Clear()
+    $remaining = @(Get-Residue $failures -IncludeFiles:(!$retry))
+    if ($AfterUninstall -and !$record.initialResidue.Count) { $record.initialResidue = $remaining }
+    if (!$remaining.Count -or !$retry) { break }
+    $delay = [Math]::Min(100L, $CleanupTimeoutMs - $timer.ElapsedMilliseconds)
+    if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
+  } while ($true)
+  if ($AfterUninstall) {
+    $record.cleanupWaitMs = $timer.ElapsedMilliseconds
+    $record.residue = $remaining
+  }
+  if ($remaining.Count) {
+    $details = ($remaining + $failures.ToArray()) -join ', '
+    throw "Expected a clean disposable Windows user, found $details"
   }
 }
 function Assert-Installed {
@@ -198,6 +206,11 @@ $dir = Join-Path (Split-Path $Root) ('临时 files ' + [guid]::NewGuid().ToStrin
 $log = Join-Path $Report 'nsis.jsonl'
 $drive = (Get-Item -LiteralPath (Split-Path $Root)).PSDrive.Name
 $record = [ordered]@{ action = $Action; writable = $false; freeBytes = (Get-PSDrive -Name $drive).Free }
+if ($Action -eq 'Uninstall') {
+  $record.initialResidue = @()
+  $record.cleanupWaitMs = 0
+  $record.residue = @()
+}
 $created = $null
 try {
   $created = New-Item -ItemType Directory -Path $dir

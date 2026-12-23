@@ -7,26 +7,34 @@ $env:LOCALAPPDATA = $env:USERPROFILE = $Work
 $env:OPENTV_REQUIRE_NSIS_LOG = '1'
 $staged = Join-Path $Work 'pending/setup.exe'
 function Test-Path([Alias('LiteralPath')]$Path) {
+  if ($fault.path -and $Path -like 'HKCU:*\Classes\opendesign-tv*' -and $fault.path-- -gt 0) {
+    throw [IO.IOException]::new("Key being deleted under $target")
+  }
+  if ($simulateEntry -and $Path -like 'HKLM:*\Uninstall') { return $true }
   if ($enumerateRegistry -and $Path -like 'HKCU:*\Uninstall') { return $true }
   if ($Path -like 'HK*:*') { return $Path -in $protocolKeys }
   Microsoft.PowerShell.Management\Test-Path -LiteralPath $Path
 }
-function Get-ItemProperty {
+function Get-ItemProperty($Path) {
+  if ($simulateEntry -and $Path -like 'HKLM:*') { return [pscustomobject]@{ DisplayName = 'OpenTV' } }
   if (!$enumerateRegistry) { throw 'Queried a missing registry key' }
-  if ($fault.unexpected) { throw 'Unexpected registry failure' }
+  if ($fault.io) { throw [IO.IOException]::new('Sharing violation') }
   if ($fault.remaining-- -gt 0) { throw [UnauthorizedAccessException]::new('Registry denied') }
 }
 function Get-Process {
-  if ($simulateProcess) { [pscustomobject]@{ Id = 4321 } }
+  if ($simulateProcess) { [pscustomobject]@{ Id = 4321; ProcessName = 'OpenTV' } }
 }
 function Get-ChildItem($LiteralPath, $Filter, [switch]$Recurse, [switch]$Force, $ErrorAction) {
   if ($Filter -eq '*.lnk') {
+    if ($simulateLink -and $Folder -eq 'Programs') {
+      return [pscustomobject]@{ BaseName = 'OpenTV'; Name = 'OpenTV.lnk' }
+    }
     if ($fault -and !$enumerateRegistry -and $fault.remaining-- -gt 0) {
       throw [IO.DirectoryNotFoundException]::new('Shortcut directory disappeared')
     }
     return
   }
-  Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $LiteralPath -Filter $Filter -Recurse:$Recurse -Force:$Force
+  Microsoft.PowerShell.Management\Get-ChildItem @PSBoundParameters
 }
 function Start-Process($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) {
   if (!$Wait -or !$PassThru -or $ArgumentList -cne "/S /currentuser _?=$target" -or
@@ -92,13 +100,12 @@ if ($rows.Count -ne 3 -or $rows[0].exit -ne 7 -or 'uninstalled' -notin $rows[-1]
 }
 
 & {
-  $enumerateRegistry = $true
-  $fault = @{ unexpected = $true }
-  function Start-Sleep($Milliseconds) {
-    if ($fault.unexpected) { throw 'Unexpected failure was retried' }
-    Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+  $fault = @{ path = 1 }
+  Invoke-TestUninstall 0 $true
+  $row = Get-Content (Join-Path $Work 'nsis.jsonl') -Tail 1 | ConvertFrom-Json
+  if (!($row.initialResidue -match 'HKCU/protocol/.*/enumeration-failed') -or $row.residue.Count) {
+    throw 'Expected a retry after Test-Path failed'
   }
-  Assert-Failure { Invoke-TestUninstall 0 $true } 'Unexpected registry failure'
   foreach ($enumerateRegistry in $true, $false) {
     $fault = @{ remaining = 1 }
     $message = if ($enumerateRegistry) { 'Registry denied' } else { 'Shortcut directory disappeared' }
@@ -117,6 +124,21 @@ if ($rows.Count -ne 3 -or $rows[0].exit -ne 7 -or 'uninstalled' -notin $rows[-1]
         !($row.residue -match 'enumeration-failed')) { throw 'Missing residue on enumeration failure' }
     $simulateProcess = $false
   }
+}
+
+& {
+  $enumerateRegistry = $simulateEntry = $simulateLink = $true
+  $fault = @{ path = 100; io = $true }
+  $residue = 'persistent'
+  Assert-Failure { Invoke-TestUninstall 0 $true } 'HKLM/uninstall-entry.*Programs/OpenTV.lnk.*nested/held.dll.*Key being deleted under install-directory.*Sharing violation'
+  $row = Get-Content (Join-Path $Work 'nsis.jsonl') -Tail 1 | ConvertFrom-Json
+  foreach ($item in 'HKCU/uninstall-entry/enumeration-failed', 'HKLM/uninstall-entry', 'Programs/OpenTV.lnk', 'install-directory') {
+    if ($item -notin $row.initialResidue -or $item -notin $row.residue) { throw "Missing $item" }
+  }
+  if ($row.cleanupWaitMs -lt $testTimeout -or 'install-directory/nested/held.dll' -notin $row.residue) {
+    throw 'Expected a strict final check with file details after concurrent failures'
+  }
+  Remove-Item -LiteralPath $target -Recurse
 }
 
 function Get-CimInstance { [pscustomobject]@{ ExecutablePath = $running } }
