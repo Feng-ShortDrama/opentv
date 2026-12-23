@@ -1,4 +1,5 @@
-import { isVideoEditOrder } from '@shared/video-order-inputs';
+import { failureGuide, localizeWorkflowSummary, warningCount } from '@/i18n/workflow-failure';
+import { editRecoveryId } from '../editRecovery';
 import { LoginButton } from '../../common/LoginButton';
 import { mediaLimitMessage, sanitizeUserErrorMessage } from '@shared/media-limit';
 import { displayNodeLabel } from '@/utils/nodeVisuals';
@@ -127,6 +128,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isBusy = isActive || isQueued;
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
+  const batchWarning = isError && data.batchWarning && warningCount(data.batchCount);
   const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
   const isVideoDownloadFailure = isOpenDesignVideoDownloadError(data.errorMessage);
   const errorHookId = nodeErrorHookId(data.errorCode, isVideoDownloadFailure);
@@ -177,11 +179,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       }),
     [activeCanvas, nodeSnapshot, locale, activeEntities, models, canvasMediaHealth],
   );
-  const recoverEdit = useAppStore(s => {
-    if (nodeType !== 'video') return false;
-    const order = s.getActiveProject()?.videoOrders?.findLast(o => o.canvasId === s.activeCanvasId && o.nodeId === id);
-    return order && !order.supersededBy && (order.status === 'pending' || order.status === 'succeeded') && isVideoEditOrder(order);
-  });
+  const recoverEdit = useAppStore(s => editRecoveryId(s, nodeSnapshot));
   const runDisabledReason = recoverEdit ? undefined : !modelAvailability.ready
     ? modelAvailability.reason
     : mediaIssue?.message;
@@ -494,16 +492,17 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               ? errorMessage
               : mediaLimitErr ??
                 formatUserError(errorMessage || errorSummary, locale, {
-                  errorCode: data.errorCode,
+                  errorCode: data.errorCode, batchWarning: !!batchWarning,
                   context: 'node',
                 });
         return (
-        <div role="alert" className="otv-node-error-strip nodrag" title={data.errorCode === 'input_image_rejected' ? displayError : errorMessage || errorSummary}>
+        <div role="alert" className="otv-node-error-strip nodrag" title={data.errorCode === 'input_image_rejected' ? displayError : localizeWorkflowSummary(errorMessage || errorSummary, locale)}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
               <span className="otv-node-error-summary" data-wrap={data.errorCode === 'input_image_rejected' || undefined}>{displayError}</span>
             </div>
+            {!!batchWarning && <span className="otv-batch-warning">{failureGuide[locale].batch(batchWarning)}</span>}
             {errorHookId === 'node_402_topup' && <NodeBalanceCost node={nodeSnapshot} />}
             {rejectedInput && !hasOpenOrder && (
               <Button
