@@ -140,6 +140,7 @@ import {
   ProjectStore,
   type UserDataScope,
 } from './projects/store.ts';
+import { nodeRunRequest, registerMediaRetry } from './workflows/node-run-request.ts';
 import { studioProject } from './projects/video-order.ts';
 import { loadGraphModels, normalizeCanvasMedia } from './projects/account-models.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
@@ -1605,14 +1606,14 @@ export async function createServer(
     return c.json(review);
   });
 
-  if (store.mediaBatches) (await import('./workflows/node-run-request.ts')).registerMediaRetry(api, store, providers, canReadProject);
+  if (store.mediaBatches) registerMediaRetry(api, store, providers, canReadProject);
 
   api.on('POST', [...nodeRunPaths], async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const nodeId = c.req.param('nid');
     const { idempotencyKey, locale, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId,
-      mediaChoice, overrides } = await (await import('./workflows/node-run-request.ts')).nodeRunRequest(c, store.mediaBatches);
+      mediaChoice, overrides } = await nodeRunRequest(c, store.mediaBatches);
     let checked: ReturnType<typeof confirmRun> | undefined;
     if (confirmation !== undefined) {
       if (Object.keys(overrides).length) throw new NodeValidationError('Review overrides separately.');

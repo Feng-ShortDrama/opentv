@@ -2004,7 +2004,7 @@ export class WorkflowExecutor {
     // Validate required inputs by nodeType + mode BEFORE creating any job,
     // transitioning node status to running, resolving models, or calling providers.
     let requestedNode = applyNodeOverrides(targetNode, options.overrides as Record<string, unknown> | undefined);
-    const images = this.store.imageBatches && targetNode.type === 'image' ? await import('./image-batches.ts') : undefined;
+    const images = this.store.imageBatches && targetNode.type === 'image' ? await import('./media-batches.ts') : undefined;
     const pending = images?.imageState(project.rootDir, canvas.id, targetNode)?.lookup;
     const upscale = options.upscales?.get(nodeId);
     // A pending edit is bound to its submitted take, independent of the current draft or catalog.
@@ -2122,7 +2122,7 @@ export class WorkflowExecutor {
     this.activeNodeJobs.set(nodeExecKey, jobId);
     let releaseVideo: (() => void) | undefined;
     const choice = options.mediaChoice, checkChoice = options.checkMediaChoice || choice;
-    const verifyChoice = async () => (await import('./media-retry.ts')).verifyMediaChoice(
+    const verifyChoice = async () => (await import('./media-batches.ts')).verifyMediaChoice(
       this.store, project.id, canvas.id, nodeId, options.canAccessProject, choice, reviewInputs && reviewFingerprint(reviewInputs));
     let fill: Awaited<ReturnType<typeof verifyChoice>>;
     let costUsd: number | undefined;
@@ -3713,7 +3713,7 @@ export class WorkflowExecutor {
     const guarded = isGuarded(options);
     const direct = isAdaptation && initialCanvas.nodes.some(n =>
       n.id === 'adapt-editor' && n.data.adaptProduction?.directVideo);
-    const images = this.store.imageBatches && initialCanvas.nodes.some(n => n.type === 'image') ? await import('./image-batches.ts') : undefined;
+    const images = this.store.imageBatches && initialCanvas.nodes.some(n => n.type === 'image') ? await import('./media-batches.ts') : undefined;
     const targetIds = 'nodeIds' in scope ? new Set(scope.nodeIds)
       : isAdaptation && (!guarded || direct) ? new Set(initialCanvas.nodes
         .filter(n => !direct || n.type !== 'image' || !/^adapt-(?:char-\d+|scene-\d+|shot-\d+-img)$/.test(n.id))
