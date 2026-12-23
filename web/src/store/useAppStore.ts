@@ -3817,7 +3817,7 @@ function createAppStore(
     return true;
   },
   recheckLogin: () => {
-    if (get().loginNotice !== 'pending' || !stopLoginPoll?.isActive()) return;
+    if (mountedBuild || get().loginNotice !== 'pending' || !stopLoginPoll?.isActive()) return;
     fallback.id = undefined;
     set({ loginNotice: 'starting' });
     stopLoginPoll.recheck();

@@ -23,6 +23,7 @@ export function createLoginFallback(isWeb: () => boolean) {
   return {
     id: undefined as string | undefined,
     open(status: AccountStatus) {
+      if (mountedBuild) return;
       // A later poll may already describe another tab's login.
       if (!this.id || status.loginId !== this.id || !status.loginPending || !status.browserOpenFailed) return;
       const url = safeAuthorizationUrl(status.authUrl);
