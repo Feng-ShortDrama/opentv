@@ -170,11 +170,18 @@ test('Tela preserves the canvas reference order when only Ref2VA is available', 
   await service.generateVideo({ providerId: provider.id, model: 'local-h3', prompt: 'test',
     mode: 'first-last-frame', image: first, lastImage: last, referenceImages: [first, last] });
   assert.equal(payload.model, checkpoint);
+  assert.equal(payload.input_reference, undefined);
+  assert.equal(payload.first_frame, undefined);
+  assert.equal(payload.last_frame, uri(last));
   assert.deepEqual(payload.refs, [uri(first), uri(last)]);
+  await service.generateVideo({ providerId: provider.id, model: 'local-h3-ref', prompt: 'test',
+    mode: 'image-to-video', image: first, referenceImages: [last, first] });
+  assert.equal(payload.input_reference, undefined);
+  assert.deepEqual(payload.refs, [uri(last), uri(first)]);
 });
 
 for (const engine of ['comfyui', 'freevideo', 'tela']) {
-  test(engine + ' does not send FL2VA frames twice as reference images', async t => {
+  test(engine + ' keeps FL2VA frame roles separate and reuses Ref2VA images', async t => {
     const { service, provider } = await fixture(t, engine);
     const first = makeValidPng(255, 0, 0), last = makeValidPng(0, 0, 255), ref = makeValidPng(0, 255, 0);
     const uri = (image: Buffer) => 'data:image/png;base64,' + image.toString('base64');
@@ -213,7 +220,8 @@ for (const engine of ['comfyui', 'freevideo', 'tela']) {
       await service.generateVideo({ providerId: provider.id, model: 'local-h3', prompt: 'test',
         mode: lastImage ? 'first-last-frame' : 'image-to-video', image: first, lastImage, referenceImages });
       if (engine === 'tela') {
-        assert.equal(payload.input_reference, uri(first));
+        assert.equal(payload.first_frame, uri(first));
+        assert.equal(payload.input_reference, undefined);
         assert.equal(payload.last_frame, lastImage && uri(lastImage));
         assert.equal(payload.refs, undefined);
       } else {
@@ -222,14 +230,27 @@ for (const engine of ['comfyui', 'freevideo', 'tela']) {
         });
       }
     }
-    await service.generateVideo({ providerId: provider.id, model: 'local-h3', prompt: 'test',
-      mode: 'image-to-video', image: first, referenceImages: [first, ref] });
-    if (engine === 'tela') assert.deepEqual(payload.refs, [uri(ref)]);
-    else assert.deepEqual(graphInputs(), { first: 'first.png', last: undefined, reference: 'ref.png', loaders: 2 });
+    // Direct callers can pass a short alias without ProviderService canonicalizing it.
+    await generateLocalVideo({ baseUrl: provider.baseUrl, notes: provider.notes, model: 'local-h3',
+      prompt: 'test', image: first, referenceImages: [first, ref] });
+    if (engine === 'tela') {
+      assert.equal(payload.first_frame, uri(first));
+      assert.equal(payload.input_reference, undefined);
+      assert.deepEqual(payload.refs, [uri(ref)]);
+    } else assert.deepEqual(graphInputs(), { first: 'first.png', last: undefined, reference: 'ref.png', loaders: 2 });
     await service.generateVideo({ providerId: provider.id, model: 'local-h3-ref', prompt: 'test',
       mode: 'reference-to-video', referenceImages: [ref] });
     if (engine === 'tela') assert.deepEqual(payload.refs, [uri(ref)]);
     else assert.deepEqual(graphInputs(), { first: undefined, last: undefined, reference: 'ref.png', loaders: 1 });
+    await service.generateVideo({ providerId: provider.id, model: 'local-h3-ref', prompt: 'test',
+      mode: 'image-to-video', image: first, referenceImages: [first] });
+    if (engine === 'tela') {
+      assert.equal(payload.input_reference, undefined);
+      assert.equal(payload.first_frame, undefined);
+      assert.deepEqual(payload.refs, [uri(first)]);
+    } else {
+      assert.deepEqual(graphInputs(), { first: 'first.png', last: undefined, reference: 'first.png', loaders: 1 });
+    }
   });
 }
 

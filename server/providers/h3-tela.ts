@@ -2,7 +2,7 @@ import { localImageFetch } from './local-image.ts';
 import { localModelCount } from './local-probe.ts';
 import { localResponseError } from './local-diagnostics.ts';
 import { localVideoJobState } from './local-video-job.ts';
-import { builtInVideoReferences } from './local-video-models.ts';
+import { builtInVideoInputs } from './local-video-models.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ProviderConfig, ProviderTestResult } from '../../shared/types.ts';
 import { readLocalVideoDownload, readVideoItems } from './local-video-output.ts';
@@ -308,13 +308,15 @@ export async function generateViaTelaVideo(
     ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
   };
 
-  if (opts.image) {
-    payload.input_reference = await toDataUri(opts.image, 'first_frame.png', opts.resolveMedia, opts.signal);
+  const { variant, references } = builtInVideoInputs(opts, resolvedModel);
+  // Tela prepends input_reference to refs. Only first_frame pins the opening frame.
+  if (opts.image && !(variant === 'ref2va' && references.includes(opts.image))) {
+    const key = variant === 'fl2va' ? 'first_frame' : 'input_reference';
+    payload[key] = await toDataUri(opts.image, 'first_frame.png', opts.resolveMedia, opts.signal);
   }
   if (opts.lastImage) {
     payload.last_frame = await toDataUri(opts.lastImage, 'last_frame.png', opts.resolveMedia, opts.signal);
   }
-  const references = builtInVideoReferences(opts, resolvedModel);
   if (references.length) {
     const refs: string[] = [];
     for (const [i, ref] of references.entries()) {

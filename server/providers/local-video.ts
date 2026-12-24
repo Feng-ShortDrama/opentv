@@ -41,7 +41,7 @@ import {
   readComfyHistoryEntry,
 } from './comfy-output.ts';
 import { localVideoJobState } from './local-video-job.ts';
-import { buildLocalVideoModels, builtInVideoReferences } from './local-video-models.ts';
+import { buildLocalVideoModels, builtInVideoInputs } from './local-video-models.ts';
 export { buildH3NcnnArgs, computeH3NcnnDimensions, hasH3NcnnWeights, resolveH3NcnnConfig };
 export { DEFAULT_TELA_URL, isTelaEndpointUrl, pickTelaCheckpointId, validateHttpEndpointUrl };
 import os from 'node:os';
@@ -393,34 +393,19 @@ async function buildComfyVideoWorkflow(opts: {
   let nextId = 1;
   const allocId = () => String(nextId++);
 
-  let firstFrameRef: [string, number] | undefined;
-  let lastFrameRef: [string, number] | undefined;
-  const refNodeRefs: Array<[string, number]> = [];
-
-  if (opts.firstFrameName) {
+  const loaders = new Map<string, [string, number]>();
+  function loadImage(image: string): [string, number] {
+    const existing = loaders.get(image);
+    if (existing) return existing;
     const id = allocId();
-    workflow[id] = {
-      class_type: 'LoadImage',
-      inputs: { image: opts.firstFrameName },
-    };
-    firstFrameRef = [id, 0];
+    workflow[id] = { class_type: 'LoadImage', inputs: { image } };
+    const link: [string, number] = [id, 0];
+    loaders.set(image, link);
+    return link;
   }
-  if (opts.lastFrameName) {
-    const id = allocId();
-    workflow[id] = {
-      class_type: 'LoadImage',
-      inputs: { image: opts.lastFrameName },
-    };
-    lastFrameRef = [id, 0];
-  }
-  for (const refName of opts.refImageNames) {
-    const id = allocId();
-    workflow[id] = {
-      class_type: 'LoadImage',
-      inputs: { image: refName },
-    };
-    refNodeRefs.push([id, 0]);
-  }
+  const firstFrameRef = opts.firstFrameName && loadImage(opts.firstFrameName);
+  const lastFrameRef = opts.lastFrameName && loadImage(opts.lastFrameName);
+  const refNodeRefs = opts.refImageNames.map(loadImage);
 
   if (freeVideoNode) {
     const genId = allocId();
@@ -921,7 +906,7 @@ export async function generateLocalVideo(
     await opts.onProgress?.('Uploading last frame to local server...');
     lastFrameName = await uploadComfyImage(baseUrl, opts.apiKey, opts.lastImage, 'last_frame.png', opts.signal);
   }
-  const references = custom ? opts.referenceImages ?? [] : builtInVideoReferences(opts);
+  const references = custom ? opts.referenceImages ?? [] : builtInVideoInputs(opts).references;
   for (const [i, ref] of references.entries()) {
     const frame = ref === opts.image ? firstFrameName : ref === opts.lastImage ? lastFrameName : undefined;
     refImageNames.push(frame ?? await uploadComfyImage(baseUrl, opts.apiKey, ref, `ref_${i + 1}.png`, opts.signal));
