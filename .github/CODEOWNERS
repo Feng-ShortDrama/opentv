@@ -31,8 +31,9 @@
 /.gitattributes @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
 /CLAUDE.md @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
 
-# Pullfrog review workflow and agent instruction/MCP files (all anchored per tests/supply-chain.test.ts).
+# Review config and agent instruction/MCP files (all anchored per tests/supply-chain.test.ts).
 /REVIEW.md @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
+/.coderabbit.yaml @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
 /AGENTS.md @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
 /desktop/AGENTS.md @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
 /desktop/CLAUDE.md @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
