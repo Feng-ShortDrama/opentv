@@ -10,12 +10,14 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { ProviderService } from '../server/providers/store.ts';
+import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
+import type { CanvasNode } from '../shared/types.ts';
 import { listLocalVideoModels } from '../server/providers/local-video.ts';
 import { GenerationTrace } from '../server/generation-tracking.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
+import { makeValidPng } from './fixtures/media.ts';
 
 async function fixture(t: TestContext, engine: string, enabled = true) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'local generation-'));
@@ -62,6 +64,52 @@ test('local aliases never reach a cloud catalog, even with a stale hint', async 
     }
   }
   assert.equal(requests, 0);
+});
+
+test('workflow preflight checks the resolved reference channel without limiting Tela or first/last frames', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected request'); });
+  for (const engine of ['comfyui', 'freevideo', 'sglang', 'tela']) {
+    const { service, provider } = await fixture(t, engine);
+    const { validateMediaBindings } = createWorkflowProviderAdapter(service);
+    const check = (mode: string, referenceImages: string[]) => {
+      const model = mode === 'first-last-frame' ? 'local/minimax-h3-fl2va' : 'local/minimax-h3-ref2va';
+      const node: CanvasNode = { id: 'shot', type: 'video', position: { x: 0, y: 0 },
+        data: { label: 'Shot', nodeType: 'video', status: 'idle', model, mode, providerId: provider.id } };
+      return validateMediaBindings([node], undefined, new Map([[node.id, { mode, videoInputs: { referenceImages } }]]), true);
+    };
+    await check('first-last-frame', ['a.png', 'b.png']);
+    await check('reference-to-video', ['a.png']);
+    const two = check('reference-to-video', ['a.png', 'b.png']);
+    if (engine === 'tela') await two;
+    else await assert.rejects(two, { code: 'video_ref_single_image' });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('single-image video channels reject extra references as input errors before dispatch', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected request'); });
+  const dispatch = t.mock.fn(async () => {});
+  for (const engine of ['comfyui', 'freevideo', 'sglang']) {
+    const { service, provider } = await fixture(t, engine);
+    await assert.rejects(service.generateVideo({
+      providerId: provider.id, model: 'local/minimax-h3-ref2va', mode: 'reference-to-video', prompt: 'test',
+      referenceImages: [makeValidPng(), makeValidPng(0, 0, 255)], beforeDispatch: dispatch,
+    }), error => {
+      assert.ok(error instanceof Error);
+      assert.deepEqual(operationFailure(error), { status: 400, code: 'node_validation_error', reason: 'video_ref_single_image' });
+      assert.equal(localDiagnostics(undefined, error, true).local_failure_source, 'input');
+      const en = formatUserError(error, 'en-US', { context: 'toast' });
+      assert.match(en, /one reference image/);
+      const zh = formatUserError(error, 'zh-CN');
+      assert.match(zh, /一张参考图/);
+      assert.equal(formatUserError(zh, 'en-US'), en);
+      assert.match(formatUserError(error, 'ja-JP'), /参照画像/);
+      assert.match(formatUserError(error, 'ko-KR'), /참조 이미지/);
+      return true;
+    });
+  }
+  assert.equal(dispatch.mock.callCount(), 0);
+  assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('concurrent local image and video failures retain actual HTTP status and engine', async t => {
