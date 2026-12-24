@@ -146,12 +146,15 @@ export interface SkillCatalogManifest {
   skills: SkillCatalogEntry[];
 }
 
-export type SkillOrigin = 'official' | 'hosted' | 'custom';
+export type SkillOrigin = 'community' | 'official' | 'hosted' | 'custom';
 
 export interface SkillRecord extends SkillCatalogEntry {
   origin: SkillOrigin;
   enabled: boolean;
   installedHosts: string[];
+  updateState?: 'available' | 'preserved';
+  overwriteHosts?: string[];
+  currentInstall?: boolean;
   resourceUri: string;
   coverUrl?: string;
 }

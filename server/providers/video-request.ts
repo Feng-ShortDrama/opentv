@@ -1,5 +1,7 @@
+import { generationStep } from '../generation-tracking.ts';
 import { hasReferenceMedia, referenceProtocol } from '../../shared/video-references.ts';
-import { NodeValidationError } from '../../shared/node-validation.ts';
+import { NodeValidationError, validationMessage } from '../../shared/node-validation.ts';
+import { detectLocalVideoEngine } from '../../shared/local-video-engine.ts';
 import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import type { VideoEditInputs } from '../workflows/execution-provider.ts';
@@ -21,6 +23,7 @@ export interface VideoGenerationRequest {
   onTerminalError?: (error: unknown) => void;
   onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
   requiredProviderId?: string;
+  videoBatch?: import('../workflows/video-batch.ts').VideoBatchItem;
   onReceipt?: (receipt: VideoReceipt) => Promise<void>;
   model?: string;
   mode?: string;
@@ -50,6 +53,14 @@ export interface VideoGenerationRequest {
   signal?: AbortSignal;
 }
 
+export function assertVideoReferenceCount(provider: ProviderConfig, mode: string | undefined, count: number) {
+  if (mode !== 'reference-to-video' || count <= 1) return;
+  const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
+  if (provider.kind === 'fal' || provider.kind === 'wavespeed' || engine === 'sglang' || engine === 'comfyui' || engine === 'freevideo') {
+    throw new NodeValidationError(validationMessage('video_ref_single_image', 'en-US'), 'video_ref_single_image');
+  }
+}
+
 export async function validateVideoRequest(model: ModelDescriptor, provider: ProviderConfig, req: VideoGenerationRequest,
   edit: boolean, currentKey: () => Promise<string | undefined>): Promise<BeforeVideoDispatch | undefined> {
   const selfContained = referenceProtocol(model.compatible?.protocol);
@@ -57,13 +68,13 @@ export async function validateVideoRequest(model: ModelDescriptor, provider: Pro
     const { checkReferenceReview } = await import('./reference-inputs.ts');
     checkReferenceReview(model, provider, req.referenceImages?.length ?? 0, req.references, req.referenceReview);
   }
-  if (!edit) {
+  if (!edit) await generationStep('read', async () => {
     if (req.image) await validateProviderMediaInput(req.image, 'image', { signal: req.signal });
     if (req.lastImage) await validateProviderMediaInput(req.lastImage, 'image', { signal: req.signal });
     for (const ref of req.referenceImages ?? []) await validateProviderMediaInput(ref, 'image', { signal: req.signal, selfContained });
     if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
-  }
+  });
 
   if (!req.referenceReview) return req.beforeDispatch;
   return async (submission, spec) => {

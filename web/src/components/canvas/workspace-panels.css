@@ -989,7 +989,7 @@
   gap: var(--od-space-6);
 }
 
-.otv-node-error-summary {
+.otv-node-error-summary:not([data-wrap]) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1069,17 +1069,6 @@
 .otv-node.selected .otv-handle-left.react-flow__handle::before,
 .otv-node.selected .otv-handle-right.react-flow__handle::before {
   pointer-events: auto;
-}
-
-.otv-shot-mini {
-  padding: var(--od-space-6) var(--od-space-8);
-  border-radius: var(--otv-radius-xs);
-  background: var(--otv-inset);
-  display: flex;
-  flex-direction: column;
-  gap: var(--od-space-2);
-  flex-shrink: 0;
-  min-width: 0;
 }
 
 /* ==================== Floating Node Param Dock ==================== */

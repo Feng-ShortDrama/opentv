@@ -284,15 +284,38 @@ test('rejects missing prompt and mismatched references before sending any data',
   assert.deepEqual(requests, []);
 });
 
-test('the workflow adapter preserves negative prompts and explicit image seeds including zero', async t => {
-  const { prompts } = backend(t);
+async function localService(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'comfy-service-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  isolateLocalWorkflows(t);
+  const env = isolateLocalWorkflows(t);
   const service = new ProviderService(join(dir, 'config.json'));
   const id = 'local-minimax-h3';
   await service.upsertProvider({ id, kind: 'local-video', name: 'Local', enabled: true,
     baseUrl: options.baseUrl, notes: options.notes });
+  return { service, id, env };
+}
+
+for (const video of [false, true]) {
+  test('non-finite seeds fall back to a numeric seed in a custom ' + (video ? 'video' : 'image') + ' workflow', async t => {
+    const { prompts } = backend(t, video);
+    const { service, id, env } = await localService(t);
+    env.OPENTV_LOCAL_H3_WORKFLOW = videoTemplate;
+    env.OPENTV_LOCAL_H3_IMAGE_WORKFLOW = JSON.stringify(graph);
+    for (const seed of [NaN, Infinity, -Infinity, 0]) {
+      const request = { providerId: id, prompt: 'Rain', extraParams: { seed } };
+      if (video) await service.generateVideo({ ...request, model: videoOptions.model });
+      else await service.generateImage({ ...request, model: options.model });
+      const submitted = prompts.at(-1) as Record<string, { inputs: { seed: number } }>;
+      const actual = submitted[video ? '1' : '5'].inputs.seed;
+      assert.ok(Number.isFinite(actual));
+      if (seed === 0) assert.equal(actual, 0);
+    }
+  });
+}
+
+test('the workflow adapter preserves negative prompts and explicit image seeds including zero', async t => {
+  const { prompts } = backend(t);
+  const { service, id } = await localService(t);
   const adapter = createWorkflowProviderAdapter(service);
   for (const seed of [0, 1]) {
     await adapter.generateImage({ providerId: id, requiredProviderId: id, model: options.model,

@@ -33,6 +33,17 @@ async function fixture(t: TestContext, overrides: { id?: string; enabled?: boole
   return { service, env: isolateLocalWorkflows(t), validate: createWorkflowProviderAdapter(service).validateMediaBindings };
 }
 
+test('ComfyUI without an edit workflow rejects one or more direct images with the same model conflict', async t => {
+  const { service } = await fixture(t, { notes: 'engine=comfyui' });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => assert.fail('unexpected request'));
+  for (const count of [1, 2]) {
+    await assert.rejects(service.generateImage({
+      providerId, model, prompt: 'Rain', referenceImages: Array(count).fill('unread.png'),
+    }), { code: 'image_reference_model_conflict' });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test('Tela without a base URL uses its own default for workflow probes and generation', async t => {
   const { service, validate } = await fixture(t);
   const calls: string[] = [];
