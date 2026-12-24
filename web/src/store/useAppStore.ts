@@ -804,6 +804,7 @@ export interface AppState extends ConfirmationState {
   allLocalAgents: LocalAgentInfo[];
   customAgents: LocalAgentInfo[];
   sessions: Record<string, AgentSession[]>;
+  fundingWaits?: Record<string, AbortController>;
   rejectedTurns: Record<string, AgentTurnInput & { shortfall?: boolean; movedFrom?: AgentTurnInput }>;
   activeSessionId: Record<string, string>;
   agentTasks: AgentTaskSummary[];
@@ -1022,7 +1023,7 @@ export interface AppState extends ConfirmationState {
   loadSessions: (projectId: string, canvasId?: string) => Promise<void>;
   createSession: (
     projectId: string,
-    opts?: Omit<import('@shared/agent-session-utils').CreateSessionInput, 'id'>,
+    opts?: Omit<import('@shared/agent-session-utils').CreateSessionInput, 'id'>, signal?: AbortSignal,
   ) => Promise<AgentSession>;
   setActiveSession: (projectId: string, sessionId: string, canvasId?: string) => void;
   updateAgentSession: (
@@ -4238,10 +4239,9 @@ function createAppStore(
     }
   },
 
-  createSession: async (projectId, opts) => {
+  createSession: async (projectId, opts, signal) => {
     const lifetime = accountLifetime;
-    const resolvedCanvasId =
-      opts?.canvasId?.trim() ||
+    const resolvedCanvasId = opts?.canvasId?.trim() ||
       (get().activeProjectId === projectId ? get().activeCanvasId ?? undefined : undefined) ||
       get().projects.find((p) => p.id === projectId)?.activeCanvasId ||
       undefined;
@@ -4251,7 +4251,7 @@ function createAppStore(
       ...opts, locale: opts?.locale ?? get().locale,
       permissionMode: opts?.permissionMode ?? get().userSettings.permissionMode,
       canvasId: resolvedCanvasId,
-    }, get().standalone ? get().accountStatus?.accountScope : undefined);
+    }, get().standalone ? get().accountStatus?.accountScope : undefined, signal);
     lifetime.signal.throwIfAborted();
     const finalCanvasId = session.canvasId?.trim() || resolvedCanvasId;
     if (finalCanvasId) bumpSessionLoadSeq(canvasKey(projectId, finalCanvasId));
@@ -5007,7 +5007,7 @@ function createAppStore(
       pendingSelections.clear();
       blockingAgentSessions.clear();
       store.setState({
-        sessions: {}, activeSessionId: {}, agentTasks: [], rejectedTurns: {}, pendingAgentMention: null,
+        sessions: {}, activeSessionId: {}, agentTasks: [], rejectedTurns: {}, fundingWaits: undefined, pendingAgentMention: null,
         // Signing in via provider setup still requires an explicit Continue.
         ...(before?.signedIn && state.modal?.kind === 'provider-setup' ? { modal: null } : {}),
       });

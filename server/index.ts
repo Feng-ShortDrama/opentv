@@ -2769,7 +2769,7 @@ export async function createServer(
   api.post('/projects/:id/agent/sessions', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as CreateSessionInput;
     if (!body || !validFirstTurn(body.firstTurn)) return c.json({ error: 'Invalid first turn.' }, 400);
-    const session = await agentRuntime.createSession(c.req.param('id'), body, c.req.header('X-OpenTV-Account-Scope'));
+    const session = await agentRuntime.createSession(c.req.param('id'), body, c.req.header('X-OpenTV-Account-Scope'), c.req.raw.signal);
     return c.json({ session }, 201);
   });
 
@@ -2821,7 +2821,7 @@ export async function createServer(
     const body = readAgentInput(await c.req.json(), c.req.param('id'));
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const result = await agentRuntime.startTurn(projectId, sessionId, {
-      ...body, fundingPreview: { scope: c.req.header('X-OpenTV-Account-Scope') },
+      ...body, fundingPreview: { scope: c.req.header('X-OpenTV-Account-Scope'), signal: c.req.raw.signal },
       ...turnTelemetry(c.req.raw),
     });
     return c.json(result);

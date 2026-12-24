@@ -758,9 +758,9 @@ async function fetchWorkspaceAndBillingState(params: {
   };
 }
 
-export function hasCachedPositiveBalance(token: string, workspaceId: string) {
-  return cachedStatus?.token === token && cachedStatus.status.workspaceId === workspaceId &&
-    (cachedStatus.status.billing?.balanceUsd ?? 0) > 0;
+export function cachedFundingSnapshot(token?: string, workspaceId?: string) {
+  if (token !== undefined && (cachedStatus?.token !== token || cachedStatus.status.workspaceId !== workspaceId)) return;
+  return cachedStatus?.status.billing;
 }
 
 export function getCachedAccountUserId(): string | null {

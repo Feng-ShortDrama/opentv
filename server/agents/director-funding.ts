@@ -1,8 +1,15 @@
 import { agentModelRequest } from '../../shared/agent-model-id.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-defaults.ts';
-import { fetchOpenDesignJson, getOpenDesignBearer, hasCachedPositiveBalance, loadOpenDesignCatalog, OPENDESIGN_WORKSPACES_PATH } from '../providers/opendesign.ts';
+import { fetchOpenDesignJson, getOpenDesignBearer, cachedFundingSnapshot, loadOpenDesignCatalog, OPENDESIGN_WORKSPACES_PATH } from '../providers/opendesign.ts';
 import type { AgentModelInfo, AgentModelSource } from './pi-contract.ts';
 import type { ProviderService } from '../providers/store.ts';
+
+const depleted = new WeakSet<object>();
+
+export function onCloudShortfall() {
+  const snapshot = cachedFundingSnapshot();
+  return () => { if (snapshot) depleted.add(snapshot); };
+}
 
 const deadlineMs = 800;
 const firstTurnDeadlineMs = 3000;
@@ -61,7 +68,8 @@ async function check(
   const account = () => providers.getOpenDesignScopeOptions().then(options => getOpenDesignBearer(options, scope));
   const before = await account();
   if (before?.workspaceId !== workspaceId || signal.aborted) return false;
-  if (extendDeadline && !hasCachedPositiveBalance(before.token, workspaceId)) extendDeadline();
+  const snapshot = cachedFundingSnapshot(before.token, workspaceId);
+  if (!snapshot || snapshot.balanceUsd <= 0 || depleted.has(snapshot)) extendDeadline?.();
   const url = before.apiUrl + OPENDESIGN_WORKSPACES_PATH + '/' + encodeURIComponent(workspaceId) +
     '/billing/funding-check?modelId=' + encodeURIComponent(modelId);
   const result = await fetchOpenDesignJson(url, before.token, { workspaceId, signal });
@@ -71,20 +79,20 @@ async function check(
 }
 
 export async function previewDirectorFunding(
-  providers: ProviderService, native: boolean, requested: string, pi: boolean, scope?: string,
+  providers: ProviderService, native: boolean, requested: string, pi: boolean, scope?: string, signal?: AbortSignal,
 ): Promise<Preview> {
+  signal?.throwIfAborted();
   if (!native) return { blocked: false };
   const controller = new AbortController();
   const deadline = Promise.withResolvers<Preview>();
   const preview: Preview = { blocked: false };
-  const started = performance.now();
   const expire = () => { controller.abort(); deadline.resolve(preview); };
-  let timer = setTimeout(expire, deadlineMs);
-  // Only the funding request gets extra time. Route and account discovery stay bounded.
-  const extendDeadline = requested.startsWith('opendesign:') ? () => {
-    clearTimeout(timer);
-    timer = setTimeout(expire, firstTurnDeadlineMs - (performance.now() - started));
-  } : undefined;
+  const cancel = () => { controller.abort(); deadline.reject(signal?.reason); };
+  signal?.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(expire, deadlineMs);
+  // Both budgets start at admission. Only an explicit funding request can retire the shorter one.
+  const limit = requested.startsWith('opendesign:') ? setTimeout(expire, firstTurnDeadlineMs) : undefined;
+  const extendDeadline = limit ? () => clearTimeout(timer) : undefined;
   const read = async () => {
     const route = await resolvePlatform(providers, requested, pi, controller.signal);
     if (controller.signal.aborted) return preview;
@@ -92,11 +100,16 @@ export async function previewDirectorFunding(
     return { ...preview, blocked: await check(providers, route, scope, controller.signal, extendDeadline) };
   };
   try {
-    return await Promise.race([read(), deadline.promise]);
+    const result = await Promise.race([read(), deadline.promise]);
+    signal?.throwIfAborted();
+    return result;
   } catch {
+    signal?.throwIfAborted();
     // fail-open: only a confirmed model-specific shortfall can block sending.
     return preview;
   } finally {
+    signal?.removeEventListener('abort', cancel);
+    clearTimeout(limit);
     clearTimeout(timer);
   }
 }
@@ -107,9 +120,10 @@ export type FirstTurn = { requested: string; scope?: string; pi: boolean; select
 
 export async function prepareFirstTurn(
   pending: Map<string, FirstTurn>, id: string, providers: ProviderService, pi: boolean,
-  scope: string | undefined, requested: string,
+  scope: string | undefined, requested: string, signal?: AbortSignal,
 ) {
-  const preview = await previewDirectorFunding(providers, true, requested, pi, scope);
+  const preview = await previewDirectorFunding(providers, true, requested, pi, scope, signal);
+  signal?.throwIfAborted();
   if (preview.blocked) return true;
   const entry = { requested, scope, pi, selection: preview.selection };
   pending.set(id, entry);
@@ -118,12 +132,51 @@ export async function prepareFirstTurn(
 }
 
 export async function consumeFirstTurn(
-  pending: Map<string, FirstTurn>, id: string, providers: ProviderService, requested: string, pi: boolean, scope?: string,
+  pending: Map<string, FirstTurn>, id: string, providers: ProviderService, requested: string, pi: boolean, scope?: string, signal?: AbortSignal,
 ): Promise<Preview> {
+  signal?.throwIfAborted();
   const entry = pending.get(id);
   pending.delete(id);
   if (entry && entry.requested === requested && entry.scope === scope && entry.pi === pi) {
     return { blocked: false, selection: entry.selection };
   }
-  return previewDirectorFunding(providers, true, requested, pi, scope);
+  return previewDirectorFunding(providers, true, requested, pi, scope, signal);
+}
+
+export class DirectorFunding {
+  readonly pending = new Map<string, FirstTurn>();
+  private readonly checks = new Map<string, AbortController>();
+  private lifetime = new AbortController();
+
+  get signal() { return this.lifetime.signal; }
+
+  cancel(key: string) {
+    this.pending.delete(key);
+    const check = this.checks.get(key);
+    check?.abort();
+    return Boolean(check);
+  }
+
+  reset(reason: Error) {
+    this.pending.clear();
+    this.lifetime.abort(reason);
+    this.lifetime = new AbortController();
+  }
+
+  async consume(key: string, providers: ProviderService, requested: string, pi: boolean, scope: string | undefined,
+    turn?: AbortSignal, connection?: AbortSignal) {
+    const check = new AbortController();
+    this.checks.set(key, check);
+    const signals = [this.signal, check.signal];
+    if (turn) signals.push(turn);
+    if (connection) signals.push(connection);
+    const signal = AbortSignal.any(signals);
+    try {
+      const preview = await consumeFirstTurn(this.pending, key, providers, requested, pi, scope, signal);
+      signal.throwIfAborted();
+      return preview;
+    } finally {
+      this.checks.delete(key);
+    }
+  }
 }

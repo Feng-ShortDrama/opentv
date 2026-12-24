@@ -126,6 +126,7 @@ export async function saveAgentSelection(
   const { store, signal, pendingSelections } = currentAgentContext();
   const key = canvasKey(projectId, canvasId);
   if (signal.aborted) return;
+  store.getState().fundingWaits?.[agentDraftKey(projectId, canvasId, movingFrom ?? sessionId)]?.abort();
   const previous = pendingSelections.get(key);
   const result = Promise.resolve(previous?.result).then(last => signal.aborted ? null : save(sessionId ?? last?.id)).catch(error => {
     if (signal.aborted) return null;
@@ -147,6 +148,28 @@ export function resolveAgentSend(
   const pending = context.pendingSelections.get(canvasKey(projectId, canvasId));
   return prepareAgentSend(context, projectId, canvasId, expected, pending, draft, options, 'message',
     context.prepareCanvas(projectId, canvasId));
+}
+
+class FundingCancelled extends Error {}
+
+async function withFundingWait<T>(store: StoreApi<AppState>, key: string | undefined, request: (signal?: AbortSignal) => Promise<T>) {
+  if (!key) return request();
+  const controller = new AbortController();
+  const current = store.getState().fundingWaits;
+  if (current?.[key]) throw new FundingCancelled();
+  store.setState({ fundingWaits: { ...current, [key]: controller } });
+  try {
+    return await request(controller.signal);
+  } catch (error) {
+    if (controller.signal.aborted) throw new FundingCancelled();
+    throw error;
+  } finally {
+    const waits = { ...store.getState().fundingWaits };
+    if (waits[key] === controller) {
+      delete waits[key];
+      store.setState({ fundingWaits: waits });
+    }
+  }
 }
 
 // Read the selection captured by the caller, even if its PATCH settled
@@ -209,14 +232,16 @@ async function prepareAgentSend(
   }
   if (live) return { session: live, modelId, revision };
 
-  const created = await state.createSession(projectId, {
+  const waitKey = delivery === 'turn' && agentId === 'opentv-native' && modelId.startsWith('opendesign:')
+    ? agentDraftKey(projectId, canvasId) : undefined;
+  const created = await withFundingWait(store, waitKey, requestSignal => state.createSession(projectId, {
     firstTurn: delivery === 'turn' && agentId === 'opentv-native' ? {
       models: draft.content.match(/@model:[^\s,;]+/gi)?.join(' ') ?? '',
       mentions: draft.mentions?.filter(item => item.kind === 'model'),
     } : undefined,
     canvasId, agentId, modelId, mode: draft.mode, permissionMode: draft.permissionMode,
     reasoning: draft.reasoning ?? state.userSettings.defaultAgent?.reasoning,
-  }).catch(error => {
+  }, requestSignal)).catch(error => {
     if (error instanceof ApiError && error.status === 409 &&
         (error.body as { code?: string })?.code === 'director_insufficient_balance') throw new FundingDenied(modelId);
     throw error;
@@ -269,6 +294,7 @@ export async function sendMessage(
   try {
     target = await prepareAgentSend(context, projectId, targetCanvasId, expected, pending, input, options, delivery, saving);
   } catch (err) {
+    if (err instanceof FundingCancelled) return reject();
     if (err instanceof FundingDenied) return reject(err.message);
     if (!context.signal.aborted) get().pushToast(err instanceof Error ? err.message : 'Session creation failed', 'error');
     return reject();
@@ -334,8 +360,10 @@ export async function sendMessage(
       ...payload, expectedRevision: target.revision, locale: get().locale,
       ...(get().standalone && get().accountStatus?.accountScope ? { expectedAccountScope: get().accountStatus?.accountScope } : {}),
     };
+    const waitKey = expected && !session.messages.length && session.agentId === 'opentv-native' && modelId.startsWith('opendesign:')
+      ? agentDraftKey(projectId, targetCanvasId, session.id) : undefined;
     const res = delivery === 'turn'
-      ? await api.startAgentTurn(projectId, sessionId, body)
+      ? await withFundingWait(store, waitKey, signal => api.startAgentTurn(projectId, session.id, body, signal))
       : await api.sendAgentMessage(projectId, sessionId, body, body.stagePrompt ? options.onSetupAccepted : undefined);
     if (context.signal.aborted) return false;
     if (res.session) {
@@ -371,6 +399,7 @@ export async function sendMessage(
     void get().refreshProjectAssets(projectId);
   } catch (err) {
     if (context.signal.aborted) return false;
+    if (err instanceof FundingCancelled) return reject();
     // Discovery may have replaced the startup catalog while the picker was open.
     // Read its cached result without re-running probes or replaying the user's turn.
     const code = err instanceof ApiError && (err.status === 400 || err.status === 409)

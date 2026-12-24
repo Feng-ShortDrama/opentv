@@ -1,3 +1,5 @@
+import { checkSessionProvider, NATIVE_AGENT_ID, SessionProviderMismatchError, textProviderId } from './session-provider.ts';
+import { DirectorFunding, onCloudShortfall, prepareFirstTurn } from './director-funding.ts';
 import { isExcerptTextFile, isCodexLocalImageFile, sliceUtf8Bytes } from './attachment-excerpts.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { codexBearer, registerTurn, turnEnvironment, turnHeaders } from '../local-auth.ts';
@@ -131,44 +133,15 @@ function parseAgentModelTracking(rawModelId?: string) {
   return { modelId: parsed.model, modelProvider: parsed.providerId };
 }
 export class TurnInProgressError extends Error {}
-export class SessionProviderMismatchError extends Error {
-  constructor() {
-    super('Select the new model and open a blank conversation before sending.');
-  }
-}
+export { NATIVE_AGENT_ID, SessionProviderMismatchError } from './session-provider.ts';
 function runKey(projectId: string, sessionId: string) {
   return JSON.stringify([projectId, sessionId]);
 }
-
-export const NATIVE_AGENT_ID = 'opentv-native';
 
 // Account owners are SHA-256 digests. Reserve a distinct, stable owner for offline work.
 const LOCAL_SESSION_OWNER = 'local';
 function nativeSessionOwner(identity?: { owner: string }) {
   return identity?.owner ?? LOCAL_SESSION_OWNER;
-}
-
-// The composer persists explicit selections with PATCH. A turn must not
-// silently hand the saved conversation to another endpoint. Legacy bare IDs
-// carry no provider identity, so only an exact match is safe for those.
-function textProviderId(modelId: string) {
-  return modelId.startsWith('opendesign:') ? 'opendesign-account' : agentModelRequest(modelId).providerId;
-}
-
-function checkSessionProvider(session: Pick<AgentSession, 'agentId' | 'modelId'>, input: SendAgentMessageInput) {
-  const agent = input.agentId ? resolveAgentIdAlias(input.agentId) : session.agentId;
-  if (session.agentId !== NATIVE_AGENT_ID && agent !== NATIVE_AGENT_ID) return input;
-  if (agent !== session.agentId) throw new SessionProviderMismatchError();
-  const { modelId: saved } = session;
-  const { modelId: requested } = input;
-  if (!saved || saved === 'default' || saved === requested) return input;
-  if (requested === undefined) return { ...input, modelId: saved };
-  if (typeof requested === 'string') {
-    if (saved.startsWith('opendesign:') && requested.startsWith('opendesign:')) return input;
-    const provider = /^byok:([^:]+):.+$/.exec(saved)?.[1];
-    if (provider && /^byok:([^:]+):.+$/.exec(requested)?.[1] === provider) return input;
-  }
-  throw new SessionProviderMismatchError();
 }
 
 export { SessionCanvasMismatchError } from './turn-policy.ts';
@@ -224,7 +197,7 @@ interface QueuedTurnTelemetry {
 
 export interface SendAgentMessageInput {
   locale?: UiLocale;
-  fundingPreview?: { scope?: string };
+  fundingPreview?: { scope?: string; signal?: AbortSignal };
   singleReference?: string;
   onTurnFinished?: TurnReporter;
   trackingContext?: RequestTrackingContext;
@@ -1524,9 +1497,10 @@ export class AgentRuntime {
     return process.env.OPENTV_PI_AGENT !== '0';
   }
 
-  private readonly pendingFunding = new Map<string, import('./director-funding.ts').FirstTurn>();
+  private readonly funding = new DirectorFunding();
 
-  async createSession(projectId: string, input: CreateSessionInput = {}, scope?: string): Promise<AgentSession> {
+  async createSession(projectId: string, input: CreateSessionInput = {}, scope?: string, connection?: AbortSignal): Promise<AgentSession> {
+    const lifetime = this.funding.signal;
     const now = new Date().toISOString();
     const agentId = resolveAgentIdAlias(input.agentId || NATIVE_AGENT_ID);
     const id = input.id ? sanitizeId(input.id) : `sess-${randomUUID().slice(0, 8)}`;
@@ -1540,14 +1514,15 @@ export class AgentRuntime {
     const modelId = input.modelId || (agentId === NATIVE_AGENT_ID ? defaults?.defaultModels?.text || '' : 'default');
     const first = input.firstTurn;
     if (first && agentId === NATIVE_AGENT_ID && !input.id && !input.textOnlyTarget) {
-      const { prepareFirstTurn } = await import('./director-funding.ts');
-      const generation = this.accountGeneration;
+      if (this.closing) throw new TurnInProgressError('Agent session is closing');
+      const signal = connection ? AbortSignal.any([lifetime, connection]) : lifetime;
       const { textModelOverride } = await this.resolveMentions(projectId, resolvedCanvasId, first.models,
         first.mentions?.filter(item => item.kind === 'model'));
       if (textModelOverride) checkSessionProvider({ agentId, modelId }, { content: first.models, modelId: textModelOverride });
-      const blocked = await prepareFirstTurn(this.pendingFunding, id, this.providers, this.usePi(), scope, textModelOverride || modelId);
-      if (generation !== this.accountGeneration) this.pendingFunding.delete(id);
-      else if (blocked) throw new DirectorShortfallError('Insufficient balance.');
+      const blocked = await prepareFirstTurn(this.funding.pending, runKey(projectId, id), this.providers, this.usePi(),
+        scope, textModelOverride || modelId, signal);
+      signal.throwIfAborted();
+      if (blocked) throw new DirectorShortfallError('Insufficient balance.');
     }
     const title = typeof input.title === 'string' ? input.title.trim().slice(0, 120) : '';
     const session: AgentSession = {
@@ -1588,6 +1563,7 @@ export class AgentRuntime {
   ): Promise<AgentSession | null> {
     if (!patch.modelId && !patch.agentId) return this.applySessionPatch(projectId, sessionId, patch);
     const key = runKey(projectId, sessionId);
+    if (this.funding.cancel(key)) await this.starting.get(key);
     if (this.selecting.has(key) || this.starting.has(key) || this.preparing.has(key)) throw new SessionProviderMismatchError();
     this.selecting.add(key);
     try {
@@ -1657,6 +1633,7 @@ export class AgentRuntime {
 
   async close() {
     this.closing = true;
+    this.funding.reset(new TurnInProgressError('Agent session is closing'));
     await Promise.allSettled([...this.starting.values(), ...this.preparing.values()]);
     await Promise.allSettled([...this.activeRuns.values()].map(run => this.stopSession(run.projectId, run.sessionId)));
   }
@@ -1666,6 +1643,7 @@ export class AgentRuntime {
     this.clearPendingEmit(sessionId);
     const key = runKey(projectId, sessionId);
     this.deleting.add(key);
+    this.funding.cancel(key);
     try {
       await this.starting.get(key);
       await this.preparing.get(key);
@@ -2150,7 +2128,7 @@ ${choiceHint}
   // Revocation cannot wait for an upstream model that ignores cancellation.
   invalidateAccountTurns() {
     this.accountGeneration++;
-    this.pendingFunding.clear();
+    this.funding.reset(new SessionProviderMismatchError());
     this.grants.clear();
     this.grantLogin = undefined;
     for (const run of this.activeRuns.values()) {
@@ -4592,11 +4570,6 @@ ${choiceHint}
     if (input.modelId !== undefined) session.modelId = input.modelId;
     const native = session.agentId === NATIVE_AGENT_ID;
     const pi = native && this.usePi();
-    const abortController = new AbortController();
-    if (input.signal) {
-      if (input.signal.aborted) abortController.abort();
-      else input.signal.addEventListener('abort', () => abortController.abort(), { once: true });
-    }
     const sameOrigin = (m: { agentId?: string; canvasId?: string }) =>
       m.agentId === session.agentId && m.canvasId === canvas.id;
     const { attachmentOnly } = await import('./turn-language.ts');
@@ -4618,10 +4591,17 @@ ${choiceHint}
     }
     let selection: PreparedTurn['selection'];
     if (native && !session.textOnly && !session.messages.length && !session.compactedSummary && !existingRun && !queueId && input.fundingPreview) {
-      const { consumeFirstTurn } = await import('./director-funding.ts');
-      const preview = await consumeFirstTurn(this.pendingFunding, session.id, this.providers, resolved.textModelOverride || session.modelId, pi, input.fundingPreview.scope);
-      if (preview.blocked && generation === this.accountGeneration) throw new DirectorShortfallError('Insufficient balance.');
+      const key = runKey(projectId, session.id);
+      if (this.closing || this.deleting.has(key) || generation !== this.accountGeneration) throw new SessionProviderMismatchError();
+      const preview = await this.funding.consume(key, this.providers, resolved.textModelOverride || session.modelId,
+        pi, input.fundingPreview.scope, input.signal, input.fundingPreview.signal);
+      if (preview.blocked) throw new DirectorShortfallError('Insufficient balance.');
       selection = preview.selection;
+    }
+    const abortController = new AbortController();
+    if (input.signal) {
+      if (input.signal.aborted) abortController.abort();
+      else input.signal.addEventListener('abort', () => abortController.abort(), { once: true });
     }
     if (!session.textOnly && session.agentId === NATIVE_AGENT_ID && session.mode !== 'plan') {
       input = { ...input, content: await importTurnFiles(this.projectStore, projectId, input.content, abortController.signal) };
@@ -4822,6 +4802,7 @@ ${choiceHint}
     report?: TurnReporter,
     turnTrackingContext?: RequestTrackingContext,
   ): Promise<{ session: AgentSession; assistantMessage?: AgentMessage }> {
+    const markDepleted = onCloudShortfall();
     const turn = { ...session, mode: context.guard.binding.mode };
     const { agentId, mode } = turn;
     let turnError: unknown;
@@ -5286,6 +5267,7 @@ ${choiceHint}
       const pending = session.messages.at(-1);
       if (native && !session.textTarget && pending?.role === 'user') pending.omitFromContext = true;
       session.billing = aborted ? undefined : billing;
+      if (!aborted && native && session.textTarget?.providerId === 'opendesign-account' && billing?.code === 'insufficient_balance') markDepleted();
       session.state = code === 'ABORTED' ? 'cancelled' : 'failed';
       session.turnActivity = undefined;
       session.approvals = undefined;
@@ -5379,7 +5361,9 @@ ${choiceHint}
   }
 
   async stopSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
-    const active = this.activeRuns.get(runKey(projectId, sessionId));
+    const key = runKey(projectId, sessionId);
+    if (this.funding.cancel(key)) await this.starting.get(key);
+    const active = this.activeRuns.get(key);
     const check = this.getMutableSession(projectId, sessionId);
     if (active) (active.stopChecks ??= new Set()).add(check);
     const session = await check;

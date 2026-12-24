@@ -1035,10 +1035,10 @@ export const api = {
   async createAgentSession(
     projectId: string,
     opts?: Omit<CreateSessionInput, 'id'>,
-    expectedAccountScope?: string,
+    expectedAccountScope?: string, signal?: AbortSignal,
   ): Promise<AgentSession> {
     const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions`, {
-      method: 'POST',
+      method: 'POST', signal,
       headers: expectedAccountScope ? { 'X-OpenTV-Account-Scope': expectedAccountScope } : undefined,
       body: JSON.stringify(opts ?? {}),
     });
@@ -1077,12 +1077,12 @@ export const api = {
   async startAgentTurn(
     projectId: string,
     sessionId: string,
-    payload: AgentTurnRequest,
+    payload: AgentTurnRequest, signal?: AbortSignal,
   ): Promise<{ session: AgentSession; queued: boolean; steered?: boolean }> {
     return request(
       `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/turn`,
       {
-        method: 'POST',
+        method: 'POST', signal,
         headers: payload.expectedAccountScope ? { 'X-OpenTV-Account-Scope': payload.expectedAccountScope } : undefined,
         body: JSON.stringify(payload),
       },
