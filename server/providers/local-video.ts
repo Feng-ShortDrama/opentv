@@ -65,6 +65,7 @@ export interface LocalVideoGenerationOptions {
   notes?: string;
   model: string;
   prompt: string;
+  negativePrompt?: string;
   image?: string | Buffer;
   lastImage?: string | Buffer;
   referenceImages?: Array<string | Buffer>;
@@ -928,13 +929,12 @@ export async function generateLocalVideo(
   }
 
   const workflow = custom ? custom({
-    PROMPT: opts.prompt, MODEL: opts.model,
+    PROMPT: opts.prompt, NEGATIVE_PROMPT: opts.negativePrompt ?? '', MODEL: opts.model,
     FIRST_FRAME: firstFrameName ?? '', LAST_FRAME: lastFrameName ?? '', REF_IMAGE_1: refImageNames[0] ?? '',
   }) : await buildComfyVideoWorkflow({
     plan,
     prompt: opts.prompt,
-    width,
-    height,
+    width, height,
     frames,
     fps,
     seed,

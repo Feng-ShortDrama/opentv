@@ -284,14 +284,14 @@ test('rejects missing prompt and mismatched references before sending any data',
   assert.deepEqual(requests, []);
 });
 
-async function localService(t: TestContext) {
+async function localService(t: TestContext, notes = options.notes) {
   const dir = await mkdtemp(join(tmpdir(), 'comfy-service-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const env = isolateLocalWorkflows(t);
   const service = new ProviderService(join(dir, 'config.json'));
   const id = 'local-minimax-h3';
   await service.upsertProvider({ id, kind: 'local-video', name: 'Local', enabled: true,
-    baseUrl: options.baseUrl, notes: options.notes });
+    baseUrl: options.baseUrl, notes });
   return { service, id, env };
 }
 
@@ -309,6 +309,28 @@ for (const video of [false, true]) {
       const actual = submitted[video ? '1' : '5'].inputs.seed;
       assert.ok(Number.isFinite(actual));
       if (seed === 0) assert.equal(actual, 0);
+    }
+  });
+}
+
+for (const engine of ['comfyui', 'freevideo']) {
+  test(engine + ' binds the canvas negative prompt once in a custom video graph', async t => {
+    const { prompts } = backend(t, true);
+    const { service, id, env } = await localService(t, 'engine=' + engine);
+    const adapter = createWorkflowProviderAdapter(service);
+    env.OPENTV_LOCAL_H3_WORKFLOW = JSON.stringify({
+      1: { class_type: 'Video', inputs: {
+        text: '{{PROMPT}}', negative: '{{NEGATIVE_PROMPT}}', label: 'avoid: {{NEGATIVE_PROMPT}}',
+      } },
+    });
+    const prompt = 'Rain {{NEGATIVE_PROMPT}}';
+    for (const negativePrompt of ['blur, "watermark"\n{{PROMPT}} {{SEED}}', undefined]) {
+      await adapter.generateVideo({ model: videoOptions.model, providerId: id, prompt, negativePrompt });
+      assert.deepEqual(prompts.at(-1), {
+        1: { class_type: 'Video', inputs: {
+          text: prompt, negative: negativePrompt ?? '', label: 'avoid: ' + (negativePrompt ?? ''),
+        } },
+      });
     }
   });
 }
