@@ -1,3 +1,4 @@
+import { errorLimit } from './sentry-limit.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { release as kernelRelease } from 'node:os';
@@ -49,6 +50,7 @@ export function createReporter(options: {
   const file = path.join(dir, 'outbox.json');
   const enabled = () => Boolean(target && options.allowed());
   const budgetFile = path.join(dir, 'attempts.json');
+  const limit = errorLimit(dir);
   const attempts: number[] = [];
   const breadcrumbs: object[] = [];
   let queue: Pending[] = [];
@@ -64,6 +66,12 @@ export function createReporter(options: {
       const now = Date.now();
       while (attempts.length && attempts[0] <= now - 60000) attempts.shift();
       if (attempts.length >= 20) return;
+      const nonfatal = item.type === 'event' && (item.payload as { level?: string })?.level === 'error';
+      if (nonfatal && !limit.attempt()) {
+        queue.shift();
+        save();
+        continue;
+      }
       attempts.push(now);
       // A crash loop can restart the main process many times in one minute.
       persist(budgetFile, attempts);
@@ -78,7 +86,7 @@ export function createReporter(options: {
           },
           signal: AbortSignal.any([AbortSignal.timeout(3000), controller.signal]),
         });
-        if (response.status >= 500 || [407, 408, 429].includes(response.status)) return;
+        if (response.status >= 500 || [407, 408].includes(response.status) || (response.status === 429 && !nonfatal)) return;
       } catch { return; }
       queue = queue.filter(entry => entry !== item);
       save();
@@ -102,6 +110,7 @@ export function createReporter(options: {
       attempts.length = 0;
       persist(budgetFile, null);
       session.forget();
+      limit.forget();
       save();
     } else if (!active) {
       active = true;
@@ -128,6 +137,8 @@ export function createReporter(options: {
       sync();
       if (!active) return;
       session.error(fatal);
+      const skipped = fatal ? 0 : limit.admit(role, reason, fault);
+      if (skipped === undefined) return;
       const event_id = randomUUID().replaceAll('-', '');
       const frames = fault.locations.map(({ file, line, column }) => ({
         filename: 'app:///' + file, abs_path: 'app:///' + file, lineno: line, colno: column, in_app: true,
@@ -137,6 +148,7 @@ export function createReporter(options: {
       }));
       const timestamp = Date.now() / 1000;
       send('event', {
+        extra: skipped ? { suppressed_since_last_event: skipped } : undefined,
         event_id, timestamp, release, environment: channel, platform: 'javascript', level: fatal ? 'fatal' : 'error',
         // Stackless stalls from different processes must not collapse into a single issue.
         fingerprint: !fatal && (reason === 'event_loop_stall' || reason === 'unresponsive') ? [role, reason] : undefined,

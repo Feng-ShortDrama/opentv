@@ -164,5 +164,5 @@ test('stackless stalls group by role and reason across launches without regroupi
   reporter.capture('sidecar', 'unexpected_exit', empty, 'JKLM-NPQR', true);
   await reporter.flush();
   const expected = [['main', 'event_loop_stall'], ['sidecar', 'event_loop_stall'], ['renderer', 'unresponsive']];
-  assert.deepEqual(groups, [...expected, ...expected, undefined, undefined]);
+  assert.deepEqual(groups, [...expected, undefined, undefined]);
 });
