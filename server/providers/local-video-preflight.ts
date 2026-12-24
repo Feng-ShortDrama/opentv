@@ -1,4 +1,5 @@
 import copy from '../../shared/local-video-errors.json' with { type: 'json' };
+import { comfyPromptNodeLabel } from './comfy-output.ts';
 import { localFailure, LocalVideoRequestError } from './local-diagnostics.ts';
 
 export class LocalVideoError extends LocalVideoRequestError {
@@ -28,6 +29,15 @@ export async function submitLocalVideo(url: string, init: RequestInit, request: 
   }
   if (response.ok) return response;
   const status = response.status;
+  if ((status === 400 || status === 422) && new URL(url).pathname.endsWith('/prompt')) {
+    const body = await response.json().catch(error => {
+      init.signal?.throwIfAborted();
+      if (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name)) throw error;
+      return null;
+    });
+    init.signal?.throwIfAborted();
+    throw new LocalVideoError('invalid_request', status, comfyPromptNodeLabel(body));
+  }
   await response.body?.cancel();
   if (status === 404 || status === 405) {
     const route = new URL(url).pathname.endsWith('/prompt') ? '/prompt' : '/v1/videos';

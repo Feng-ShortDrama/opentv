@@ -34,6 +34,8 @@ import {
 } from './h3-tela.ts';
 import {
   type ComfyHistoryOutputItem,
+  type ComfyPromptResponse,
+  comfyPromptNodeLabel,
   extractComfyOutputs,
   matchingComfyMime,
   readComfyHistoryEntry,
@@ -510,14 +512,10 @@ async function runComfyPromptAndDownload(opts: {
     body: JSON.stringify({ prompt: opts.workflow, client_id: clientId }),
     signal: withTimeout(opts.signal, 30_000),
   });
-  const promptJson = (await promptRes.json()) as {
-    prompt_id?: string;
-    error?: unknown;
-    node_errors?: Record<string, unknown>;
-  };
+  const promptJson = (await promptRes.json()) as ComfyPromptResponse;
   if (promptJson.error || (!promptJson.prompt_id && Object.keys(promptJson.node_errors ?? {}).length)) {
     if (!video) throw new LocalImageError('invalid_request');
-    throw new video.LocalVideoError('invalid_request');
+    throw new video.LocalVideoError('invalid_request', undefined, comfyPromptNodeLabel(promptJson));
   }
   const promptId = promptJson.prompt_id;
   if (!promptId) {
