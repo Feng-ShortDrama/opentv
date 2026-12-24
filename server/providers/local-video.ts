@@ -616,6 +616,8 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
   const { builtInVideoVariant, resolveVideoModel, submitLocalVideo, videoModelIds } = await import('./local-video-preflight.ts');
   const ids = builtInVideoVariant(opts.model) ? await videoModelIds(v1, buildAuthHeaders(opts.apiKey), opts.signal) : [];
   const checkpoint = resolveVideoModel(ids, opts.model);
+  opts.signal?.throwIfAborted();
+  await opts.beforeDispatch?.();
   const payload: Record<string, unknown> = {
     model: checkpoint ?? opts.model,
     prompt: opts.prompt,
@@ -879,10 +881,7 @@ export async function generateLocalVideo(
     const release = await reserveH3('use');
     return generateViaH3NcnnCli({ ...opts, resolveMedia: resolveInputMedia }).finally(release);
   }
-  if (engine === 'sglang' || engine === 'tela') await opts.beforeDispatch?.();
-  if (engine === 'sglang') {
-    return generateViaSglangVideo(opts);
-  }
+  if (engine === 'sglang') return generateViaSglangVideo(opts);
   if (engine === 'tela') {
     const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution, 32);
     return generateViaTelaVideo({
