@@ -491,21 +491,19 @@ async function runComfyPromptAndDownload(opts: {
 
   // Cancellation needs the raw 404/405 status even for image jobs.
   const job = { baseUrl: opts.baseUrl, promptId, headers, signal: opts.signal, request: fetch };
-  let outputItems: ComfyHistoryOutputItem[] = await withComfyPromptCancellation(job, async () => {
+  let outputItems: ComfyHistoryOutputItem[] = await withComfyPromptCancellation(job, async onTimeout => {
     await opts.onProgress?.(`Queued local job ${promptId}...`);
-
     const deadline = Date.now() + 15 * 60_000;
     let pollDelayMs = 150;
-
+    const historyUrl = `${opts.baseUrl}/history/${encodeURIComponent(promptId)}`;
+    const historyHeaders = buildAuthHeaders(opts.apiKey, { Accept: 'application/json' });
     while (Date.now() < deadline) {
       opts.signal?.throwIfAborted();
-
-      const histRes = await request(`${opts.baseUrl}/history/${encodeURIComponent(promptId)}`, {
-        method: 'GET',
-        headers: buildAuthHeaders(opts.apiKey, { Accept: 'application/json' }),
-        signal: withTimeout(opts.signal, 15_000),
+      const signal = withTimeout(opts.signal, 15_000);
+      const histRes = await request(historyUrl, { method: 'GET', headers: historyHeaders, signal }).catch(error => {
+        if (signal.aborted) onTimeout();
+        throw error;
       });
-
       const history = await readComfyHistoryEntry(histRes, promptId);
       if (history) {
         const items = extractComfyOutputs(history.entry, opts.preferImages);
@@ -521,6 +519,7 @@ async function runComfyPromptAndDownload(opts: {
       });
       pollDelayMs = Math.min(1500, Math.round(pollDelayMs * 1.6));
     }
+    onTimeout();
     throw new Error(`Local generation timed out waiting for job ${promptId}`);
   });
 
