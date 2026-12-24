@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { test, type TestContext } from 'node:test';
+import { test, beforeEach, type TestContext } from 'node:test';
+import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { listLocalVideoModels } from '../server/providers/local-video.ts';
@@ -18,6 +19,8 @@ import { OpenTvTracker } from '../server/tracking.ts';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { makeValidPng } from './fixtures/media.ts';
+
+beforeEach(t => { if ('mock' in t) isolateLocalWorkflows(t); });
 
 async function fixture(t: TestContext, engine: string, enabled = true) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'local generation-'));

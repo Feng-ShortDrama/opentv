@@ -1,5 +1,3 @@
-import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import copy from '../../shared/local-video-errors.json' with { type: 'json' };
 import { comfyPromptNodeLabel } from './comfy-output.ts';
 import { localFailure, LocalVideoRequestError } from './local-diagnostics.ts';
@@ -144,21 +142,4 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
   const options = complete ? modelOptions(catalog[loader], freeVideoNode ? 'model' : 'model_name') : undefined;
   const fallback = freeVideoNode ? model : model.includes('ref2va') ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va';
   return { freeVideoNode, output, checkpoint: (options && resolveVideoModel(options, model, true)) ?? fallback };
-}
-
-export async function loadCustomWorkflowTemplate(spec: string | undefined, vars: Record<string, string | number>): Promise<Record<string, unknown> | null> {
-  if (!spec) return null;
-
-  let rawText = spec;
-  if (!spec.startsWith('{') && existsSync(spec)) {
-    rawText = await readFile(spec, 'utf8');
-  }
-
-  let substituted = rawText;
-  for (const [key, val] of Object.entries(vars)) {
-    const token = `{{${key}}}`;
-    const replacement = typeof val === 'number' ? String(val) : JSON.stringify(val).slice(1, -1);
-    substituted = substituted.split(token).join(replacement);
-  }
-  return JSON.parse(substituted) as Record<string, unknown>;
 }

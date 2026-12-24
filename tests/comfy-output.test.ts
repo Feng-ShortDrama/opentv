@@ -5,13 +5,16 @@ import { ProviderService } from '../server/providers/store.ts';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { it, type TestContext } from 'node:test';
+import { it, beforeEach, type TestContext } from 'node:test';
+import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
 import { generateLocalImage, generateLocalVideo } from '../server/providers/local-video.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
 import { localMediaMessage } from '../web/src/i18n/local-media.ts';
 import { classifyTrackingError } from '../shared/tracking-config.ts';
 import { operationFailure } from '../server/workflows/http-jobs.ts';
+
+beforeEach(t => { if ('mock' in t) isolateLocalWorkflows(t); });
 
 const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
@@ -89,6 +92,34 @@ it('isolates concurrent requests and retains matching outputs across preview and
   assert.deepEqual(image.outputs.map(o => o.buffer), [png, png]);
   assert.deepEqual(video.outputs.map(o => o.buffer), [mp4]);
   assert.equal(video.outputs[0].mimeType, 'video/mp4');
+});
+
+it('keeps saved images in batch order and falls back to previews only when no saved image succeeds', async t => {
+  const files: Candidate[] = [
+    ['small.png', png, 'image/png', 200, 'temp'],
+    ['first.png', png, 'image/png', 200, 'output'],
+    ['crop.png', png, 'image/png', 200, 'temp'],
+    ['second.png', png],
+  ];
+  const names = async (candidates: Candidate[]) => {
+    const result = await generateLocalImage(await workflow(t, candidates));
+    return result.outputs.map(o => new URL(o.sourceUrl!).searchParams.get('filename'));
+  };
+  assert.deepEqual(await names(files), ['first.png', 'second.png']);
+  assert.deepEqual(await names([files[0], files[2]]), ['small.png', 'crop.png']);
+  assert.deepEqual(await names([files[0], ['missing.png', png, 'image/png', 404]]), ['small.png']);
+});
+
+it('never downloads a ComfyUI input as the result of an image edit', async t => {
+  const input: Candidate = ['reference.png', png, 'image/png', 200, 'input'];
+  const preview: Candidate = ['preview.png', png, 'image/png', 200, 'temp'];
+  let downloads = 0;
+  const view = () => { downloads++; };
+  await assert.rejects(generateLocalImage(await workflow(t, [input], view)), { code: 'LOCAL_OUTPUT_INVALID' });
+  assert.equal(downloads, 0);
+  const result = await generateLocalImage(await workflow(t, [input, preview], view));
+  assert.equal(downloads, 1);
+  assert.equal(new URL(result.outputs[0].sourceUrl!).searchParams.get('filename'), 'preview.png');
 });
 
 it('preserves legacy image and video formats without specific MIME headers', async t => {
