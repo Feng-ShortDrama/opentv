@@ -1,7 +1,7 @@
 import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { unavailableLocalImage } from './local-image.ts';
-import type { LocalVideoEngine } from './local-video.ts';
+import type { LocalVideoEngine, LocalVideoGenerationOptions } from './local-video.ts';
 
 const h3Models = [
   { id: 'local/minimax-h3-fl2va', aliases: ['local-h3', 'local/h3', 'minimax-h3-local'], modality: 'video' },
@@ -12,6 +12,16 @@ const h3Models = [
 export function localH3Model(raw: string) {
   const key = raw.trim().toLowerCase();
   return h3Models.find(m => m.id === key || m.aliases.includes(key));
+}
+
+export function builtInVideoReferences(
+  opts: Pick<LocalVideoGenerationOptions, 'model' | 'image' | 'lastImage' | 'referenceImages'>,
+  checkpoint?: string,
+) {
+  const { model, image, lastImage, referenceImages = [] } = opts;
+  // The canvas merges frame paths into its references. Tela may select a Ref2VA checkpoint.
+  if (model !== 'local/minimax-h3-fl2va' || (checkpoint && /ref2va/i.test(checkpoint))) return referenceImages;
+  return referenceImages.filter(ref => ref !== image && ref !== lastImage);
 }
 
 export function providerH3Model(provider: ProviderConfig, raw: string) {

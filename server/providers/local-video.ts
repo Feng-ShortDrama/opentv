@@ -41,7 +41,7 @@ import {
   readComfyHistoryEntry,
 } from './comfy-output.ts';
 import { localVideoJobState } from './local-video-job.ts';
-import { buildLocalVideoModels, localH3Model } from './local-video-models.ts';
+import { buildLocalVideoModels, builtInVideoReferences } from './local-video-models.ts';
 export { buildH3NcnnArgs, computeH3NcnnDimensions, hasH3NcnnWeights, resolveH3NcnnConfig };
 export { DEFAULT_TELA_URL, isTelaEndpointUrl, pickTelaCheckpointId, validateHttpEndpointUrl };
 import os from 'node:os';
@@ -865,12 +865,6 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
   }
 }
 
-function builtInVideoReferences({ model, image, lastImage, referenceImages = [] }: LocalVideoGenerationOptions) {
-  // The canvas merges frame paths into its references. FL2VA already has dedicated frame inputs.
-  return localH3Model(model)?.id === 'local/minimax-h3-fl2va'
-    ? referenceImages.filter(ref => ref !== image && ref !== lastImage) : referenceImages;
-}
-
 export async function generateLocalVideo(
   opts: LocalVideoGenerationOptions,
   env?: NodeJS.ProcessEnv,
@@ -892,7 +886,10 @@ export async function generateLocalVideo(
   if (engine === 'tela') {
     const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution, 32);
     return generateViaTelaVideo({
-      ...opts, width, height, referenceImages: builtInVideoReferences(opts), resolveMedia: resolveInputMedia,
+      ...opts,
+      width,
+      height,
+      resolveMedia: resolveInputMedia,
     });
   }
 
@@ -947,8 +944,12 @@ export async function generateLocalVideo(
   });
 
   return runComfyPromptAndDownload({
-    baseUrl, apiKey: opts.apiKey, workflow, preferImages: false,
-    signal: opts.signal, onProgress: opts.onProgress,
+    baseUrl,
+    apiKey: opts.apiKey,
+    workflow,
+    preferImages: false,
+    signal: opts.signal,
+    onProgress: opts.onProgress,
   });
 }
 

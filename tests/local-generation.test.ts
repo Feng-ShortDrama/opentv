@@ -155,6 +155,24 @@ test('non-media local models cannot be dispatched to a configured media provider
   assert.deepEqual(requests, []);
 });
 
+test('Tela preserves the canvas reference order when only Ref2VA is available', async t => {
+  const { service, provider } = await fixture(t, 'tela');
+  const checkpoint = 'minimax_h3_ref2va_pruned_int8_convrot.safetensors';
+  const first = makeValidPng(255, 0, 0), last = makeValidPng(0, 0, 255);
+  const uri = (image: Buffer) => 'data:image/png;base64,' + image.toString('base64');
+  let payload: Record<string, unknown> = {};
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (new URL(url).pathname === '/v1/models') return Response.json({ data: [{ id: checkpoint }] });
+    assert.equal(new URL(url).pathname, '/v1/videos');
+    payload = JSON.parse(String(init.body));
+    return Response.json({ data: [{ b64_json: VALID_MP4_BUFFER.toString('base64') }] });
+  });
+  await service.generateVideo({ providerId: provider.id, model: 'local-h3', prompt: 'test',
+    mode: 'first-last-frame', image: first, lastImage: last, referenceImages: [first, last] });
+  assert.equal(payload.model, checkpoint);
+  assert.deepEqual(payload.refs, [uri(first), uri(last)]);
+});
+
 for (const engine of ['comfyui', 'freevideo', 'tela']) {
   test(engine + ' does not send FL2VA frames twice as reference images', async t => {
     const { service, provider } = await fixture(t, engine);
