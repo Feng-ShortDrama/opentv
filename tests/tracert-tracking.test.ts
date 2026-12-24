@@ -17,6 +17,7 @@ import { assertAssetFailures, assertEmptyStitches, assertMissingAdaptClip, asser
 import { triggerProviderGateFromDock } from './helpers/tracking-dock.ts';
 import { checkBrowserIdentity } from './helpers/tracking-identity.ts';
 import { launchBrowser } from './helpers/browser.ts';
+import { createReporter, endpoints } from '../desktop/src/sentry.ts';
 import { reportHome } from '../desktop/src/firstFrame.ts';
 import { startupTiming } from '../desktop/src/startup.ts';
 import { startMemorySampler } from '../desktop/src/memory-sampler.ts';
@@ -3421,7 +3422,6 @@ exec sleep 30`);
 });
 
 it('desktop crash reports honor opt-out, retry offline, correlate symbols, and close the prior session', async t => {
-  const { createReporter, endpoints } = await import('../desktop/src/sentry.ts');
   const dir = await mkdtemp(path.join(os.tmpdir(), 'desktop-reporter-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   let consent = true;
@@ -3457,16 +3457,16 @@ it('desktop crash reports honor opt-out, retry offline, correlate symbols, and c
   assert.equal(event.tags.incident_id, 'ABCD-EFGH');
   assert.equal(event.debug_meta.images[0].debug_id, 'debug-id');
   assert.equal(payloads.find(payload => payload.status === 'crashed').attrs.release, event.release);
+  next.capture('main', 'unhandled_rejection', { name: 'Error', locations: [] }, 'ABCD-EFGH', false);
   consent = false;
   next.sync();
   const count = bodies.length;
   next.capture('sidecar', 'startup_failed', { name: 'Error', locations: [] }, 'ABCD-EFGH', true);
   assert.equal(bodies.length, count);
-  for (const name of ['outbox.json', 'session.json']) assert.equal(existsSync(path.join(dir, 'stable', name)), false);
+  for (const name of ['outbox.json', 'session.json', 'error-limit.json']) assert.equal(existsSync(path.join(dir, 'stable', name)), false);
 });
 
 it('desktop crash loops share a bounded send budget across restarts and purge it on revocation', async t => {
-  const { createReporter } = await import('../desktop/src/sentry.ts');
   const dir = await mkdtemp(path.join(os.tmpdir(), 'desktop-crash-loop-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   let attempts = 0;
