@@ -119,6 +119,7 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
   const loader = freeVideoNode ?? 'MiniMaxH3Loader';
   const complete = record(info) && known && !('error' in info) && Object.values(info).every(record);
   const output = prepareComfyVideoOutput(complete ? catalog as ComfyObjectInfo : {}, freeVideoNode ?? 'MiniMaxH3Sampler');
+  if (output.image < 0 && output.video < 0) throw new LocalVideoError('invalid_request');
   if (complete) {
     const required = freeVideoNode ? [loader] : [loader, 'MiniMaxH3Sampler'];
     required.push(keys.includes('SaveVideo') || output.image < 0 ? 'SaveVideo' : 'VHS_VideoCombine');
@@ -126,7 +127,6 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
     const missing = required.filter(key => !keys.includes(key));
     if (missing.length) throw new LocalVideoError('node', undefined, missing.join(', '));
   }
-  if (output.image < 0 && output.video < 0) throw new LocalVideoError('invalid_request');
   if (output.image < 0 && !output.native) throw new LocalVideoError('node', undefined, 'SaveVideo');
   if (output.native && output.video < 0 && !catalog.CreateVideo && !catalog.VHS_VideoCombine) {
     throw new LocalVideoError('node', undefined, 'CreateVideo');

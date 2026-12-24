@@ -894,7 +894,6 @@ export async function generateLocalVideo(opts: LocalVideoGenerationOptions): Pro
     Boolean(opts.image || opts.lastImage || opts.referenceImages?.length), opts.signal);
   opts.signal?.throwIfAborted();
   await opts.beforeDispatch?.();
-  opts.signal?.throwIfAborted();
   let firstFrameName: string | undefined;
   let lastFrameName: string | undefined;
   const refImageNames: string[] = [];

@@ -160,6 +160,52 @@ for (const [engine, info, missing] of [
   });
 }
 
+test('a generator without visual output is invalid even when the saver is missing', async t => {
+  const runtime = t.mock.property(process, 'env');
+  runtime.env = { ...runtime.env, OPENTV_LOCAL_H3_WORKFLOW: '' };
+  const calls: string[] = [];
+  const generator = { FreeVideoGenerate: { output: ['AUDIO', 'LATENT'] } };
+  let info: Record<string, unknown>;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(new URL(url).pathname);
+    return Response.json(info);
+  });
+  for (const saver of [{}, { SaveVideo }]) {
+    info = { ...generator, ...saver };
+    await assert.rejects(generateLocalVideo({
+      notes: 'engine=freevideo', model: 'local/minimax-h3-fl2va', prompt: 'test',
+      beforeDispatch: async () => { calls.push('dispatch'); },
+    }), error => {
+      assert.deepEqual(operationFailure(error), { status: 400, code: 'local_video_invalid_request' });
+      assert.deepEqual(localDiagnostics('freevideo', error, true), {
+        local_engine: 'freevideo', local_failure_source: 'invalid_request',
+      });
+      assert.doesNotMatch(String(error), /SaveVideo/);
+      return true;
+    });
+  }
+  assert.deepEqual(calls, ['/object_info', '/object_info']);
+});
+
+test('cancellation at dispatch reaches the upload signal and stops before the prompt', async t => {
+  const runtime = t.mock.property(process, 'env');
+  runtime.env = { ...runtime.env, OPENTV_LOCAL_H3_WORKFLOW: '' };
+  const controller = new AbortController();
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const route = new URL(url).pathname;
+    calls.push(route);
+    if (route === '/object_info') return Response.json({ ...h3, LoadImage: {}, CreateVideo, SaveVideo });
+    init.signal?.throwIfAborted();
+    assert.fail('unexpected request after cancellation');
+  });
+  await assert.rejects(generateLocalVideo({
+    notes: 'engine=comfyui', model: 'local-h3', prompt: 'test', image: VALID_PNG_BUFFER,
+    signal: controller.signal, beforeDispatch: async () => { calls.push('dispatch'); controller.abort(); },
+  }), error => error === controller.signal.reason);
+  assert.deepEqual(calls, ['/object_info', 'dispatch', '/upload/image']);
+});
+
 test('a cancelled video probe never consumes the dispatch guard or falls back to a submission', async t => {
   const runtime = t.mock.property(process, 'env');
   runtime.env = { ...runtime.env, OPENTV_LOCAL_H3_WORKFLOW: '' };
