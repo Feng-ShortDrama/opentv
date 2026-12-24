@@ -54,7 +54,7 @@ function isChunkLoadError(err: unknown): boolean {
 
 function expectedRejection(error: unknown) {
   if (error instanceof ApiError) return error.status === 401 || error.status === 402;
-  if (error instanceof JobCancelledError || (error instanceof Error && error.name === 'AbortError')) return true;
+  if (error instanceof JobCancelledError) return true;
   return offlineFetchFailed(error);
 }
 

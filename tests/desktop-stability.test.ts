@@ -145,7 +145,8 @@ test('stackless stalls group by role and reason across launches without regroupi
   const dir = await mkdtemp(join(tmpdir(), 'opentv-fingerprints-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const groups: unknown[] = [];
-  const reporter = createReporter({
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 23) });
+  const start = () => createReporter({
     dir, dsn: 'https://public@example.invalid/1', channel: 'stable', version: '1.0.0', ids: {},
     allowed: () => true, hasDump: () => false,
     transport: async (_url, init) => {
@@ -156,13 +157,18 @@ test('stackless stalls group by role and reason across launches without regroupi
   });
   const empty = { name: 'Error', locations: [] };
   for (const id of ['ABCD-EFGH', 'JKLM-NPQR']) {
+    const reporter = start();
     reporter.capture('main', 'event_loop_stall', empty, id, false);
     reporter.capture('sidecar', 'event_loop_stall', empty, id, false);
     reporter.capture('renderer', 'unresponsive', empty, id, false);
+    await reporter.flush();
+    reporter.end();
+    t.mock.timers.tick(86_400_000);
   }
+  const reporter = start();
   reporter.capture('main', 'unhandled_rejection', empty, 'JKLM-NPQR', false);
   reporter.capture('sidecar', 'unexpected_exit', empty, 'JKLM-NPQR', true);
   await reporter.flush();
   const expected = [['main', 'event_loop_stall'], ['sidecar', 'event_loop_stall'], ['renderer', 'unresponsive']];
-  assert.deepEqual(groups, [...expected, undefined, undefined]);
+  assert.deepEqual(groups, [...expected, ...expected, undefined, undefined]);
 });

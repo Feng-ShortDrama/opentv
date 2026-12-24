@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
+import { OPENTV_PRISM_PUBLIC_ORIGIN } from '../shared/prism-templates.ts';
 import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
 
 it('records a root route failure once and sends only the sanitized fault to the desktop host', async (t) => {
@@ -69,18 +70,28 @@ it('keeps expected rejections in local diagnostics without marking online failur
     if (navigator) Object.defineProperty(globalThis, 'navigator', navigator);
     else Reflect.deleteProperty(globalThis, 'navigator');
   });
-  const { apiFetch } = await vite.ssrLoadModule('/src/api/transport.ts');
-  const failure = new TypeError('offline');
-  t.mock.method(globalThis, 'fetch', async () => { throw failure; });
-  await assert.rejects(apiFetch('/test'), (error: unknown) => error === failure);
-  for (const error of [new ApiError('', 401), new ApiError('', 402), new JobCancelledError(),
-    new DOMException('', 'AbortError'), failure, new ApiError('', 503), new TypeError('bug')]) {
-    recordClientDiagnosticError({ kind: 'unhandled_rejection', error });
-  }
+  const { apiFetch, fetchPublicJson } = await vite.ssrLoadModule('/src/api/transport.ts');
+  const signal = new AbortController().signal;
+  const report = (error: unknown) => recordClientDiagnosticError({ kind: 'unhandled_rejection', error });
+  const rejected = async (send: () => Promise<Response>, expected: boolean) => {
+    const failure = new TypeError('fetch rejected');
+    const mock = t.mock.method(globalThis, 'fetch', async () => { throw failure; });
+    await assert.rejects(send(), (error: unknown) => error === failure);
+    mock.mock.restore();
+    report(failure);
+    assert.equal(reports.at(-1), expected);
+  };
+  await rejected(() => apiFetch('/test'), false);
+  await rejected(() => fetchPublicJson('http://127.0.0.1/test', signal), false);
+  await rejected(() => fetchPublicJson('/api/test', signal), false);
+  await rejected(() => fetchPublicJson(OPENTV_PRISM_PUBLIC_ORIGIN, {}), false);
+  await rejected(() => fetchPublicJson(OPENTV_PRISM_PUBLIC_ORIGIN, signal), true);
   Object.defineProperty(globalThis, 'navigator', { value: { onLine: true } });
-  recordClientDiagnosticError({ kind: 'unhandled_rejection', error: new TypeError('Failed to fetch') });
+  await rejected(() => fetchPublicJson(OPENTV_PRISM_PUBLIC_ORIGIN, signal), false);
+  for (const error of [new ApiError('', 401), new ApiError('', 402), new JobCancelledError(),
+    new DOMException('deadline', 'AbortError'), new ApiError('', 503), new TypeError('bug')]) report(error);
   recordClientDiagnosticError({ kind: 'route_boundary', error: new ApiError('', 401) });
   recordClientDiagnosticError({ kind: 'api_error', status: 401 });
-  assert.deepEqual(reports, [true, true, true, true, true, false, false, false, false]);
-  assert.equal(getClientDiagnosticsSnapshot().errors.length, 10);
+  assert.deepEqual(reports.slice(6), [true, true, true, false, false, false, false]);
+  assert.equal(getClientDiagnosticsSnapshot().errors.length, 14);
 });

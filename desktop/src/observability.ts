@@ -113,8 +113,8 @@ export function startDiagnostics(options: {
       marker = { incidentId: id, role, reason, timestamp: new Date().toISOString() };
       logger.state('crash-marker.json', marker);
     }
-    const localOnly = reason === 'unhandled_rejection' && (fault.name === 'AbortError' ||
-      (role === 'renderer' && (error as { localOnly?: unknown } | null)?.localOnly === true));
+    const localOnly = reason === 'unhandled_rejection' && role === 'renderer' &&
+      (error as { localOnly?: unknown } | null)?.localOnly === true;
     reporter.capture(role, reason, fault, id, fatal, localOnly);
   }
 
