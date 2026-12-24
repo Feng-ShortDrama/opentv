@@ -70,7 +70,7 @@ async function fundingFixture(t: TestContext, webDistDir?: string) {
     if (target === '/v1/models') return json({ data: [{ id: upstream.defaultModel, default: true }] });
     if (target !== '/v1/chat/completions') return res.writeHead(404).end();
     upstream.completions++;
-    if (upstream.mode === 'late') {
+    if (['late', 'timeout', 'offline'].includes(upstream.mode)) {
       res.writeHead(402, { 'Content-Type': 'application/json', 'x-should-retry': 'false' });
       return res.end(JSON.stringify({ error: { code: 'insufficient_balance', message: 'Insufficient credits' } }));
     }
@@ -397,7 +397,9 @@ test('director retains a blocked home draft and checks fresh funding once on dou
   const mini = { id: 'gpt-4o', name: 'gpt-4o', displayName: 'gpt-4o', modality: 'text',
     providerKind: 'openai-compatible', providerId: 'Mini-A', categories: [] };
   const byokId = 'byok:Mini-A:gpt-4o';
+  const admissionCases = ['timeout', 'offline', 'available', 'shortfall700', 'shortfall1500'] as const;
   for (const [locale, draft, title, local, key, route] of [
+    ...admissionCases.map(mode => ['en-US', 'Keep the sunrise scene', 'Insufficient balance', '', '', mode] as const),
     ['en-US', 'Keep the sunrise scene', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'late'],
     ['zh-CN', '保留海边日出分镜', '余额不足', '用本机 Agent', '用自己的密钥', 'late'],
     ['en-US', 'Plan a sunrise scene by the sea', 'Insufficient balance', 'Use a local agent', 'Use my API key', 'funded'],
@@ -410,7 +412,9 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     const byok = route === 'byok' || route === 'race' || route === 'retry';
     received.length = 0;
     await handle.providers.updateUserSettings({ locale });
-    upstream.mode = route === 'late' ? 'late' : 'empty';
+    upstream.delay = route === 'shortfall700' ? 700 : route === 'shortfall1500' ? 1500 : 0;
+    upstream.mode = route === 'late' || route === 'timeout' || route === 'offline' ? route :
+      route === 'available' ? 'funded' : 'empty';
     upstream.completions = 0;
     queries.length = 0;
     const page = await browser.newPage();
@@ -468,10 +472,14 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     await upload!.uploadFile(file);
     await page.type('[data-testid="home-composer-input"]', draft);
     await page.keyboard.press('Enter');
-    if (route === 'late') {
-      await t.test(locale + ' cloud 402 after fail-open retains text and attachment', async () => {
-        await page.waitForSelector('[data-hook-id="agent_topup"]');
-        if (browserTestConfig.screenshots) await page.screenshot({ path: path.join(browserTestConfig.screenshots, locale + '-late.png') });
+    if (route === 'late' || route === 'timeout' || route === 'offline' || route === 'available') {
+      await t.test(locale + ' ' + route + ' retains sent text and attachment', async () => {
+        if (route === 'available') await page.waitForFunction(() => document.body.innerText.includes('Scene 1'));
+        else await page.waitForSelector('[data-hook-id="agent_topup"]');
+        assert.equal(turns.length, 1);
+        assert.equal(payloads[0].attachments.length, 1);
+        assert.equal(queries.length, 1);
+        if (browserTestConfig.screenshots) await page.screenshot({ path: path.join(browserTestConfig.screenshots, locale + '-' + route + '.png') });
         assert.ok((await page.evaluate(() => document.body.innerText)).includes(draft));
         assert.match(await page.$eval('.otv-user-attachments', el => el.textContent ?? ''), /scene.txt/);
         assert.equal(upstream.completions, 1);
@@ -495,6 +503,10 @@ test('director retains a blocked home draft and checks fresh funding once on dou
     };
     assert.match(await page.$eval('.otv-agent-composer', el => el.textContent ?? ''), /scene.txt/);
     assert.ok(await page.$eval(card, (el, text) => el.textContent?.includes(text), title));
+    if (route === 'shortfall700' || route === 'shortfall1500') {
+      await page.close();
+      continue;
+    }
     if (route === 'funded') {
       await capture('blocked');
       const href = await page.$eval(card + ' a', el => (el as HTMLAnchorElement).href);

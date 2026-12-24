@@ -52,7 +52,8 @@ async function resolvePlatform(providers: ProviderService, requested: string, pi
   return { modelId: model.id.replace(/^opendesign:/, ''), workspaceId: (await providers.getAgentLinkProfile('turn'))?.workspaceId };
 }
 
-async function check(providers: ProviderService, route: Route | undefined, scope: string | undefined, signal: AbortSignal,
+async function check(
+  providers: ProviderService, route: Route | undefined, scope: string | undefined, signal: AbortSignal,
   extendDeadline?: () => void,
 ) {
   if (!route?.workspaceId || !route.modelId || signal.aborted) return false;
@@ -70,7 +71,7 @@ async function check(providers: ProviderService, route: Route | undefined, scope
 }
 
 export async function previewDirectorFunding(
-  providers: ProviderService, native: boolean, requested: string, pi: boolean, scope?: string, firstTurn = false,
+  providers: ProviderService, native: boolean, requested: string, pi: boolean, scope?: string,
 ): Promise<Preview> {
   if (!native) return { blocked: false };
   const controller = new AbortController();
@@ -80,7 +81,7 @@ export async function previewDirectorFunding(
   const expire = () => { controller.abort(); deadline.resolve(preview); };
   let timer = setTimeout(expire, deadlineMs);
   // Only the funding request gets extra time. Route and account discovery stay bounded.
-  const extendDeadline = firstTurn && pi && requested.startsWith('opendesign:') ? () => {
+  const extendDeadline = pi && requested.startsWith('opendesign:') ? () => {
     clearTimeout(timer);
     timer = setTimeout(expire, firstTurnDeadlineMs - (performance.now() - started));
   } : undefined;
@@ -108,7 +109,7 @@ export async function prepareFirstTurn(
   pending: Map<string, FirstTurn>, id: string, providers: ProviderService, pi: boolean,
   scope: string | undefined, requested: string,
 ) {
-  const preview = await previewDirectorFunding(providers, true, requested, pi, scope, true);
+  const preview = await previewDirectorFunding(providers, true, requested, pi, scope);
   if (preview.blocked) return true;
   const entry = { requested, scope, pi, selection: preview.selection };
   pending.set(id, entry);
