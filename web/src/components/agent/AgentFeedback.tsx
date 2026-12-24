@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { agentBalanceExposure } from '@shared/tracking-registry';
-import { safeRechargeUrl } from '@shared/link-billing';
 import { external, getHost } from '@/host';
 import { useI18n } from '@/store/useI18n';
 import { getTranslations } from '@/i18n';
@@ -149,7 +148,7 @@ export function AgentErrorNotice({ error, partialAnswer, preview }: {
       onEntryIdRotated={setEntryId}
       area="agent_error"
       element={billingHookId}
-      billingUrl={safeRechargeUrl(rechargeUrl ?? recharge_url)}
+      billingUrl={rechargeUrl ?? recharge_url}
       onOpenExternal={getHost().available(external) ? openRecharge : undefined}
     >
       {preview ? directorFunding.topUp : action}

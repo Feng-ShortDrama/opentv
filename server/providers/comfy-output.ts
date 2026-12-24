@@ -3,10 +3,8 @@ import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 
 // Both validation details and execution tracebacks can contain inputs. The canvas saves this message.
-function nodeFailure(id: unknown, status?: number) {
-  const numbered = (typeof id === 'string' || typeof id === 'number') && /^\d{1,9}$/.test(String(id));
-  const hint = errors.backend_response['en-US'];
-  return localFailure(new Error(numbered ? `#${id} · ${hint}` : hint), 'backend_response', status);
+function numericNodeId(id: unknown): id is string | number {
+  return (typeof id === 'string' || typeof id === 'number') && /^\d{1,9}$/.test(String(id));
 }
 
 export interface ComfyPromptResponse {
@@ -15,13 +13,13 @@ export interface ComfyPromptResponse {
   node_errors?: Record<string, unknown>;
 }
 
-export function comfyPromptFailure(result: ComfyPromptResponse | null, status?: number) {
-  if (status && status !== 400 && status !== 422) {
-    return localResponseError(status, `Local ComfyUI/FreeVideo /prompt failed (HTTP ${status})`);
-  }
+export function comfyPromptNodeLabel(result: ComfyPromptResponse | null) {
+  const id = result?.error?.extra_info?.node_id;
+  if (numericNodeId(id)) return '#' + id;
   const nodes = result?.node_errors;
-  const first = nodes && typeof nodes === 'object' && !Array.isArray(nodes) ? Object.keys(nodes)[0] : undefined;
-  return nodeFailure(result?.error?.extra_info?.node_id ?? first, status);
+  if (!nodes || typeof nodes !== 'object' || Array.isArray(nodes)) return;
+  const fallback = Object.keys(nodes).find(numericNodeId);
+  if (fallback) return '#' + fallback;
 }
 
 export async function readComfyHistoryEntry(response: Response, promptId: string) {
@@ -44,7 +42,10 @@ export async function readComfyHistoryEntry(response: Response, promptId: string
   if (state === 'error' || state === 'failed') {
     const messages = Array.isArray(status?.messages) ? status.messages : [];
     const event = messages.find(item => Array.isArray(item) && item[0] === 'execution_error');
-    throw nodeFailure(Array.isArray(event) ? event[1]?.node_id : undefined);
+    const id = Array.isArray(event) ? event[1]?.node_id : undefined;
+    const hint = errors.backend_response['en-US'];
+    const error = new Error(numericNodeId(id) ? '#' + id + ' · ' + hint : hint);
+    throw localFailure(Object.assign(error, { code: 'comfy_execution_failed' }), 'backend_response');
   }
   return { entry, completed: status?.completed === true || state === 'success' };
 }

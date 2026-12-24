@@ -1,3 +1,4 @@
+import { scriptShots } from './script-shots.ts';
 import { scultaSetup } from './sculta-setup.ts';
 import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
 import { compatibleFailureCopy } from '../../../shared/compatible-failure.ts';
@@ -107,6 +108,7 @@ export const en = {
     step: 'Step-by-step', auto: 'Auto-approve', change: 'Change approval mode',
     unread: (count: number) => `${count} unread`,
   },
+  scriptShots: scriptShots['en-US'],
   desktopControls: { projects: 'Open projects', model: 'Model name', script: 'Model script' },
   transcriptionUnavailable: 'Speech recognition unavailable. Set OPENTV_VOICE_WHISPER_URL and restart, or use text input.',
   directorFunding: {

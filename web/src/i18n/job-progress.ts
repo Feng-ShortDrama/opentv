@@ -1,3 +1,4 @@
+import { localMediaMessage } from './local-media.ts';
 import type { Locale } from './locale.ts';
 
 const messages: Record<string, Record<Locale, string>> = {
@@ -107,7 +108,7 @@ export function progressKey(raw?: string) {
 
 export function formatProgress(raw: string, locale: Locale) {
   const parsed = parseProgress(raw);
-  if (!parsed) return raw;
+  if (!parsed) return localMediaMessage(raw, locale) ?? raw;
   const { key, value } = parsed;
   const template = messages[key][locale];
   if (value === undefined) return template.includes('{}') ? raw : template;

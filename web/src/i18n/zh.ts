@@ -1,3 +1,4 @@
+import { scriptShots } from './script-shots.ts';
 import { scultaSetup } from './sculta-setup.ts';
 import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
 import { compatibleFailureCopy } from '../../../shared/compatible-failure.ts';
@@ -106,6 +107,7 @@ export const zh = {
   agentStatus: {
     step: '逐步确认', auto: '自动放行', change: '点击切换确认策略', unread: (count: number) => `${count} 条未读`,
   },
+  scriptShots: scriptShots['zh-CN'],
   desktopControls: { projects: '已打开的项目', model: '模型名称', script: '建模脚本' },
   transcriptionUnavailable: '语音识别不可用。请设置 OPENTV_VOICE_WHISPER_URL 后重启，或使用文字输入。',
   directorFunding: {

@@ -4,7 +4,7 @@ import { isSyncHost, syncModelRows, syncModels } from './sync-catalog.ts';
 import { readSpeechResponse, validateSpeechInput } from './compatible-speech.ts';
 import { speechVoiceState } from '../../shared/speech-voices.ts';
 import { acceptedVideo, type VideoLookup, isSubmissionRejected, submitVideoOnce, type VideoSubmissions } from './video-submission.ts';
-import { currentGeneration } from '../generation-tracking.ts';
+import { currentGeneration, generationStep } from '../generation-tracking.ts';
 import { dispatcher, initializeCompatibleProxy, proxyOptions } from './compatible-proxy.ts';
 export { configureCompatibleProxy } from './compatible-proxy.ts';
 import type { CatalogQuery } from './catalog-query.ts';
@@ -588,7 +588,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
     }
     const { editBody, editInputs, editResults } = await import('./compatible-image.ts');
     const json = edit === 'json';
-    const images = await editInputs(refs, json, opts.signal, opts.resolvedMask?.path);
+    const images = await generationStep('read', () => editInputs(refs, json, opts.signal, opts.resolvedMask?.path));
     const body = editBody(images, json, { model: opts.model, prompt, ...output, n: opts.n });
     opts.signal?.throwIfAborted();
     await opts.beforeDispatch?.();
@@ -601,10 +601,12 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
     });
     return editResults(res, signal, compatibleFetch);
   }
-  for (const input of refs) {
-    await validateProviderMediaInput(input, 'image', { signal: opts.signal });
-  }
-  const images = await Promise.all(refs.map(input => arkImageInput(input)));
+  const images = await generationStep('read', async () => {
+    for (const input of refs) {
+      await validateProviderMediaInput(input, 'image', { signal: opts.signal });
+    }
+    return Promise.all(refs.map(input => arkImageInput(input)));
+  });
   const { generationResults } = await import('./compatible-image.ts');
   opts.signal?.throwIfAborted();
   await opts.beforeDispatch?.();

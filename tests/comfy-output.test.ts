@@ -9,7 +9,9 @@ import { it, type TestContext } from 'node:test';
 import { generateLocalImage, generateLocalVideo } from '../server/providers/local-video.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
-import { localImageMessage } from '../web/src/i18n/local-image.ts';
+import { localMediaMessage } from '../web/src/i18n/local-media.ts';
+import { classifyTrackingError } from '../shared/tracking-config.ts';
+import { operationFailure } from '../server/workflows/http-jobs.ts';
 
 const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
@@ -25,6 +27,7 @@ async function workflow(t: TestContext, files: Candidate[], onView?: () => void,
   const server = createServer((req, res) => {
     req.resume();
     const url = new URL(req.url!, 'http://localhost');
+    if (url.pathname === '/object_info') return res.end(JSON.stringify({ FreeVideoGenerate: {}, SaveVideo: {} }));
     if (url.pathname === '/object_info/MiniMaxH3ImageGenerate') return res.end(JSON.stringify({ MiniMaxH3ImageGenerate: {} }));
     if (url.pathname === '/view') {
       onView?.();
@@ -275,7 +278,7 @@ for (const [engine, generate, status] of [
   it(`stops ${engine} history polling on HTTP ${status} without exposing the response`, async t => {
     let polls = 0;
     t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-      if (url.endsWith('/object_info')) return Response.json({});
+      if (url.endsWith('/object_info')) return Response.json({ FreeVideoGenerate: {}, SaveVideo: {} });
       if (url.endsWith('/prompt')) return Response.json({ prompt_id: 'job' });
       assert.ok(url.endsWith('/history/job'));
       assert.equal(new Headers(init.headers).get('authorization'), 'Bearer synthetic-key');
@@ -332,7 +335,7 @@ for (const [engine, generate] of [['comfyui', generateLocalVideo], ['freevideo',
         status: { status_str: 'error', messages: [
           ['execution_start', { prompt_id: 'private-job' }],
           ['execution_error', {
-            node_id: '42', exception_message: 'private-exception', traceback: ['private-trace'],
+            node_id: '402', exception_message: 'private-exception', traceback: ['private-trace'],
             current_inputs: { text: ['private-prompt API key is missing'] },
           }],
         ] },
@@ -342,13 +345,15 @@ for (const [engine, generate] of [['comfyui', generateLocalVideo], ['freevideo',
     await assert.rejects(generate({ notes: 'engine=' + engine, model: 'local-h3', prompt: 'blue' }), error => {
       assert.ok(error instanceof Error);
       assert.doesNotMatch(error.message, /private-|API key/i);
-      assert.match(error.message, /^#42 · Local generation failed/);
+      assert.match(error.message, /^#402 · Local generation failed/);
+      assert.equal(classifyTrackingError(error), 'runtime');
+      assert.equal(operationFailure(error), undefined);
       assert.equal(localDiagnostics(engine, error, true).local_failure_source, 'backend_response');
       const messages = new Set<string>();
       for (const locale of ['en-US', 'zh-CN', 'ja-JP', 'ko-KR'] as const) {
         const displayed = formatUserError(error.message, locale, { context: 'node' });
-        assert.equal(displayed, localImageMessage(error.message, locale));
-        assert.match(displayed, /^#42 · /);
+        assert.equal(displayed, localMediaMessage(error.message, locale));
+        assert.match(displayed, /^#402 · /);
         messages.add(displayed);
       }
       assert.equal(messages.size, 4);
@@ -362,8 +367,12 @@ for (const [status, body, prefix] of [
   [400, { error: { type: 'prompt_outputs_failed_validation', details: 'private-input API key is missing' },
     node_errors: { 42: { errors: [{ extra_info: { received_value: 'private-input' } }] } } }, '#42 · '],
   [400, { error: { type: 'missing_node_type', extra_info: { node_id: '17' } }, node_errors: {} }, '#17 · '],
-  [422, { error: { message: 'private-input' }, node_errors: ['private-id'] }, 'Local generation failed'],
-  [200, { error: { message: 'private-text' }, node_errors: { 'private-id': {} } }, 'Local generation failed'],
+  [422, { error: { message: 'private-input' }, node_errors: ['private-id'] }, 'HTTP 422'],
+  [422, { error: { extra_info: { node_id: '' } }, node_errors: { 402: {} } }, '#402 · '],
+  [400, { error: { extra_info: { node_id: 'private-id' } }, node_errors: { 'private-id': {}, '041': {} } }, '#041 · '],
+  [200, { node_errors: { 1429: {} } }, '#1429 · '],
+  [200, { error: { extra_info: { node_id: 0 } }, node_errors: { 401: {} } }, '#0 · '],
+  [200, { error: { message: 'private-text' }, node_errors: { 'private-id': {} } }, 'Local H3 rejected'],
 ] as const) {
   it(`reports rejected video prompts without echoing inputs (HTTP ${status}, ${prefix.trim()})`, async t => {
     const calls: string[] = [];
@@ -376,25 +385,57 @@ for (const [status, body, prefix] of [
       assert.ok(error instanceof Error);
       assert.doesNotMatch(error.message, /private-|API key/i);
       assert.ok(error.message.startsWith(prefix));
-      assert.doesNotMatch(error.message, /HTTP/);
+      assert.equal(classifyTrackingError(error), 'validation');
+      assert.deepEqual(operationFailure(error), { status: 400, code: 'local_video_invalid_request' });
       const detail = localDiagnostics('comfyui', error, true);
-      assert.equal(detail.local_failure_source, 'backend_response');
+      assert.equal(detail.local_failure_source, 'invalid_request');
       assert.equal(detail.http_status, status === 200 ? undefined : status);
-      assert.match(formatUserError(error.message, 'zh-CN', { context: 'node' }), /本地生成失败/);
+      assert.match(formatUserError(error.message, 'zh-CN', { context: 'node' }), /本地 H3 拒绝/);
       return true;
     });
     assert.deepEqual(calls, ['/prompt']);
   });
 }
 
-it('keeps a real prompt authentication failure distinct from workflow validation', async t => {
+for (const [status, category] of [[401, 'auth'], [402, 'runtime'], [403, 'auth'], [429, 'rate_limit'], [500, 'server_error']] as const) {
+  it('cancels a non-validation prompt response without reading it, HTTP ' + status, async t => {
+    let cancelled = false;
+    const body = new ReadableStream({ cancel() { cancelled = true; } });
+    const response = new Response(body, { status });
+    const json = t.mock.method(response, 'json', async () => assert.fail('unexpected JSON read'));
+    t.mock.method(globalThis, 'fetch', async (url: string) => url.endsWith('/object_info') ? Response.json({}) : response);
+    await assert.rejects(generateLocalVideo({ notes: 'engine=freevideo', model: 'local-h3', prompt: 'test' }), error => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, new RegExp('HTTP ' + status));
+      assert.equal(localDiagnostics('freevideo', error, true).http_status, status);
+      assert.equal(classifyTrackingError(error), category);
+      return true;
+    });
+    assert.equal(json.mock.callCount(), 0);
+    assert.equal(cancelled, true);
+  });
+}
+
+it('preserves cancellation while reading a rejected ComfyUI prompt', async t => {
+  const controller = new AbortController();
+  const response = new Response(null, { status: 422 });
+  t.mock.method(response, 'json', async () => {
+    controller.abort(new Error('cancelled by caller'));
+    throw new DOMException('interrupted read', 'AbortError');
+  });
+  t.mock.method(globalThis, 'fetch', async (url: string) => url.endsWith('/object_info') ? Response.json({}) : response);
+  await assert.rejects(generateLocalVideo({
+    notes: 'engine=comfyui', model: 'local-h3', prompt: 'test', signal: controller.signal,
+  }), error => controller.signal.aborted && error === controller.signal.reason);
+});
+
+it('ignores malformed validation JSON without leaking the response', async t => {
   t.mock.method(globalThis, 'fetch', async (url: string) => url.endsWith('/object_info')
-    ? Response.json({}) : new Response('private-response', { status: 401 }));
-  await assert.rejects(generateLocalVideo({ notes: 'engine=freevideo', model: 'local-h3', prompt: 'test' }), error => {
+    ? Response.json({}) : new Response('private-response', { status: 400 }));
+  await assert.rejects(generateLocalVideo({ notes: 'engine=comfyui', model: 'local-h3', prompt: 'test' }), error => {
     assert.ok(error instanceof Error);
-    assert.match(error.message, /HTTP 401/);
-    assert.doesNotMatch(error.message, /private-|Local generation failed/);
-    assert.equal(localDiagnostics('freevideo', error, true).http_status, 401);
+    assert.doesNotMatch(error.message, /private-|#/);
+    assert.equal(classifyTrackingError(error), 'validation');
     return true;
   });
 });

@@ -1277,10 +1277,10 @@
       "count": 3
     },
     "od/no-raw-fetch": {
-      "count": 12
+      "count": 10
     },
     "od/no-swallowed-catch": {
-      "count": 10
+      "count": 2
     }
   },
   "server/providers/media-model.ts": {
@@ -2838,13 +2838,13 @@
   },
   "web/src/components/canvas/NodeParamDock.tsx": {
     "no-unused-vars": {
-      "count": 5
+      "count": 4
     },
     "od/no-cjk-literal": {
-      "count": 200
+      "count": 197
     },
     "od/no-locale-branch": {
-      "count": 195
+      "count": 192
     },
     "react-hooks/exhaustive-deps": {
       "count": 3
@@ -2956,10 +2956,10 @@
   },
   "web/src/components/canvas/nodes/ScriptNode.tsx": {
     "od/no-cjk-literal": {
-      "count": 16
+      "count": 11
     },
     "od/no-locale-branch": {
-      "count": 13
+      "count": 8
     }
   },
   "web/src/components/canvas/nodes/Stage3DEntry.tsx": {
