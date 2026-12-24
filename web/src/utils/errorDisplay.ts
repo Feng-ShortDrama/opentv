@@ -9,6 +9,7 @@ import { extractRequiredCredits, localH3WeightMessage, requiredCreditsLabel } fr
 import { scultaSetup } from '../i18n/sculta-setup.ts';
 import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
+import singleImage from '../../../shared/single-reference-image.json' with { type: 'json' };
 import { contentPolicyCategory, isInputImageRejection } from '../../../shared/content-policy.ts';
 import { inputImageNotice, outputPolicyNotice } from '../i18n/content-policy.ts';
 import type { Locale } from '../i18n/locale.ts';
@@ -232,6 +233,7 @@ export function formatUserError(
   if (imagineArt) return imagineArt;
   if (message === byokBalanceMessage('ImagineArt', false)) return byokBalanceMessage('ImagineArt', isZh);
   const raw = localizeWorkflowSummary(message, locale);
+  if (Object.values(singleImage).includes(raw)) return singleImage[locale];
   if (opts?.errorCode === 'input_image_rejected' || isInputImageRejection(raw)) return inputImageNotice[locale];
   const mediaHint = imagineArtCopy.publicMedia;
   if (raw.endsWith(mediaHint['en-US'])) return raw.slice(0, -mediaHint['en-US'].length) + mediaHint[locale];
