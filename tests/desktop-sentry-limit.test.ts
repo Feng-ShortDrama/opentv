@@ -60,10 +60,12 @@ test('daily fingerprints survive a restart while release health counts all error
   assert.deepEqual(f.sessions.map(s => [s.status, s.errors]), [
     ['ok', 0], ['exited', 3], ['ok', 0], ['crashed', 16], ['ok', 0],
   ]);
+  await f.capture(1);
+  assert.equal(f.events.length, 14);
   t.mock.timers.tick(3_600_000);
   await f.capture(1);
   assert.equal(f.events.length, 15);
-  assert.equal(f.events.at(-1)?.extra?.suppressed_since_last_event, 2);
+  assert.equal(f.events.at(-1)?.extra?.suppressed_since_last_event, 3);
 });
 
 test('invalid limit records recover to a bounded day', async t => {
