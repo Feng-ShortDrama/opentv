@@ -386,7 +386,8 @@ export async function generateViaTelaVideo(
   const deadline = Date.now() + 15 * 60_000;
   let pollDelayMs = 250;
 
-  while (Date.now() < deadline) {
+  while (true) {
+    // A final poll can return a terminal state just as the wait budget expires.
     const state = localVideoJobState('Tela', job.status, phase);
     if (state !== 'pending') {
       const outputs = await extractDirectOutput(job);
@@ -417,20 +418,25 @@ export async function generateViaTelaVideo(
       };
     }
 
+    if (Date.now() >= deadline) break;
     const pct = typeof job.progress === 'number' && Number.isFinite(job.progress)
       ? ` ${Math.round(job.progress)}%`
       : '';
     const status = typeof job.status === 'string' ? job.status.trim() : '';
+    let pollSignal = opts.signal;
     try {
       opts.signal?.throwIfAborted();
       await opts.onProgress?.(`Tela rendering${pct} (${status || 'queued'})...`);
       await delay(pollDelayMs, undefined, { signal: opts.signal });
       pollDelayMs = Math.min(1_200, Math.round(pollDelayMs * 1.5));
 
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      pollSignal = withTimeout(opts.signal, Math.min(15_000, remaining));
       const pollRes = await fetch(`${videosUrl}/${encodeURIComponent(jobId)}`, {
         method: 'GET',
         headers: buildHeaders(opts.apiKey, { Accept: 'application/json' }),
-        signal: withTimeout(opts.signal, 15_000),
+        signal: pollSignal,
       });
       if (!pollRes.ok) {
         throw localResponseError(pollRes.status, `Tela video poll failed (HTTP ${pollRes.status})`);
@@ -439,11 +445,12 @@ export async function generateViaTelaVideo(
       job = (await pollRes.json()) as TelaVideoJobResponse;
     } catch (error) {
       // DELETE cancels a pending render. Leave completed jobs available if downloading fails.
-      if (opts.signal?.aborted) await cleanupJob(jobId, 2_000);
+      if (pollSignal?.aborted) await cleanupJob(jobId, 2_000);
       throw error;
     }
   }
 
+  await cleanupJob(jobId, 2_000);
   throw new Error(`Tela video job ${jobId} timed out`);
 }
 

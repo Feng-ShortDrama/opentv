@@ -141,6 +141,39 @@ describe('Local MiniMax H3 BYO Tela Server Suite', () => {
     assert.equal(cleanup?.redirect, 'error');
   });
 
+  for (const outcome of ['poll timeout', 'queued', 'completed', 'failed']) {
+    it('handles the final Tela poll at the deadline: ' + outcome, async t => {
+      const calls: string[] = [];
+      const poll = new AbortController();
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 15_000 ? poll.signal : timeout(ms));
+      let now = Date.now();
+      t.mock.method(Date, 'now', () => now);
+      t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+        const path = new URL(url).pathname;
+        if (path === '/v1/models') return Response.json({ data: [] });
+        calls.push(init.method + ' ' + path);
+        if (init.method === 'POST') return Response.json({ id: 'mine', status: 'queued' });
+        if (init.method === 'DELETE') return new Response(null, { status: 204 });
+        if (path.endsWith('/content')) return new Response(new Uint8Array(SYNTHETIC_MP4));
+        if (outcome === 'poll timeout') {
+          poll.abort(new DOMException('Poll timed out', 'TimeoutError'));
+          init.signal?.throwIfAborted();
+        }
+        now += 15 * 60_000;
+        return Response.json({ status: outcome });
+      });
+      const render = generateLocalVideo({ notes: 'engine=tela', model: 'local-h3', prompt: 'test' });
+      if (outcome === 'completed') assert.deepEqual((await render).outputs[0].buffer, SYNTHETIC_MP4);
+      else if (outcome === 'poll timeout') await assert.rejects(render, { name: 'TimeoutError' });
+      else await assert.rejects(render, outcome === 'failed' ? /job failed/ : /job mine timed out/);
+      const expected = ['POST /v1/videos', 'GET /v1/videos/mine'];
+      if (outcome === 'completed') expected.push('GET /v1/videos/mine/content');
+      if (outcome !== 'failed') expected.push('DELETE /v1/videos/mine');
+      assert.deepEqual(calls, expected);
+    });
+  }
+
   for (const completed of [false, true]) {
     it('does not cancel Tela jobs on ' + (completed ? 'an interrupted download' : 'a poll error'), async t => {
       const controller = new AbortController();
