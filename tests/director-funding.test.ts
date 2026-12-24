@@ -6,7 +6,7 @@ import { createServer as httpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { confirmedShortfall, previewDirectorFunding } from '../server/agents/director-funding.ts';
+import { confirmedShortfall, prepareFirstTurn, previewDirectorFunding } from '../server/agents/director-funding.ts';
 import { createServer } from '../server/index.ts';
 import { browserTestConfig, resolveChromeBinary } from './helpers/browser.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
@@ -40,7 +40,7 @@ async function fundingFixture(t: TestContext, webDistDir?: string) {
   const workspace = { workspaceId: 'studio', workspaceType: 'personal', workspaceName: 'Studio', isDefault: true,
     workspaceMemberId: 'member', role: 'owner', lifecycleState: 'active' };
   const workspaces = [workspace];
-  const upstream = { mode: 'empty', completions: 0, slowCatalog: false, defaultModel: 'director' };
+  const upstream = { balance: '0' as string | undefined, delay: 0, mode: 'empty', completions: 0, slowCatalog: false, defaultModel: 'director' };
   const queries: string[] = [];
   const received: { tools?: unknown[] }[] = [];
   const link = httpServer(async (req, res) => {
@@ -48,9 +48,11 @@ async function fundingFixture(t: TestContext, webDistDir?: string) {
     const json = (body: unknown) => res.end(JSON.stringify(body));
     if (target.endsWith('/workspaces')) return json({ items: workspaces });
     if (target.endsWith('/current')) return json(workspace);
-    if (target.endsWith('/snapshot')) return json({ ...workspace, wallet: { balanceUsd: '0' } });
+    if (target.endsWith('/snapshot')) return json({ ...workspace, wallet: { balanceUsd: upstream.balance } });
     if (target.includes('/funding-check?')) {
       queries.push(target);
+      if (upstream.mode === 'offline') return req.socket.destroy();
+      if (upstream.delay) await new Promise(resolve => setTimeout(resolve, upstream.delay));
       if (upstream.mode === 'timeout') return;
       if (upstream.mode === 'failure' || upstream.mode === 'late') return res.writeHead(503).end();
       return json(upstream.mode === 'empty' ? empty : { ...empty, balanceUsd: '2.00', taskCheck: 'ready', fundingCheck: 'available' });
@@ -154,6 +156,38 @@ test('funding follows the current route on every send', async t => {
     assert.match(queries.at(-1)!, /modelId=second-workspace$/);
     assert.match(queries.at(-1)!, /workspaces\/other\/billing/);
   });
+});
+
+test('explicit first-turn funding waits for a slow shortfall only without known funds', async t => {
+  const { handle, upstream, queries } = await fundingFixture(t);
+  for (const [balance, mode, delay, blocked, budget] of [
+    ['0', 'empty', 700, true, 700],
+    ['0', 'empty', 1500, true, 1500],
+    [undefined, 'empty', 1500, true, 1500],
+    ['0', 'timeout', 0, false, 3000],
+    ['0', 'offline', 0, false, 0],
+    ['2', 'funded', 150, false, 150],
+    ['2', 'funded', 1500, false, 800],
+    ['2', 'empty', 150, true, 150],
+  ] as const) {
+    await t.test(String(balance) + ' USD, ' + mode + ' at ' + delay + ' ms', async () => {
+      upstream.balance = balance;
+      upstream.mode = mode;
+      upstream.delay = delay;
+      const account = await handle.providers.getAccountStatus(true);
+      assert.equal(account.billing?.balanceUsd, balance === undefined ? undefined : Number(balance));
+      queries.length = 0;
+      const pending = new Map();
+      const start = performance.now();
+      const denied = await prepareFirstTurn(pending, 'session', handle.providers, true, account.accountScope, 'opendesign:director');
+      const elapsed = performance.now() - start;
+      t.diagnostic('Admission ' + elapsed.toFixed(1) + ' ms');
+      assert.equal(denied, blocked);
+      assert.equal(pending.has('session'), !blocked);
+      assert.equal(queries.length, 1);
+      assert.ok(elapsed >= budget - 10 && elapsed < budget + 500, String(elapsed));
+    });
+  }
 });
 
 test('the 800 ms deadline releases a stalled funding lookup', async t => {

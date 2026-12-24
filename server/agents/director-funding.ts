@@ -1,12 +1,11 @@
 import { agentModelRequest } from '../../shared/agent-model-id.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-defaults.ts';
-import { fetchOpenDesignJson, getOpenDesignBearer, loadOpenDesignCatalog, OPENDESIGN_WORKSPACES_PATH } from '../providers/opendesign.ts';
+import { fetchOpenDesignJson, getOpenDesignBearer, hasCachedPositiveBalance, loadOpenDesignCatalog, OPENDESIGN_WORKSPACES_PATH } from '../providers/opendesign.ts';
 import type { AgentModelInfo, AgentModelSource } from './pi-contract.ts';
 import type { ProviderService } from '../providers/store.ts';
 
-// Allow one regional round trip. Even a stalled catalog or account lookup
-// must not hold the composer for a second. Link still owns final admission.
 const deadlineMs = 800;
+const firstTurnDeadlineMs = 3000;
 
 export type PiSelection = { source: AgentModelSource; model: AgentModelInfo };
 type Preview = { blocked: boolean; selection?: PiSelection };
@@ -53,12 +52,15 @@ async function resolvePlatform(providers: ProviderService, requested: string, pi
   return { modelId: model.id.replace(/^opendesign:/, ''), workspaceId: (await providers.getAgentLinkProfile('turn'))?.workspaceId };
 }
 
-async function check(providers: ProviderService, route: Route | undefined, scope: string | undefined, signal: AbortSignal) {
+async function check(providers: ProviderService, route: Route | undefined, scope: string | undefined, signal: AbortSignal,
+  extendDeadline?: () => void,
+) {
   if (!route?.workspaceId || !route.modelId || signal.aborted) return false;
   const { workspaceId, modelId } = route;
   const account = () => providers.getOpenDesignScopeOptions().then(options => getOpenDesignBearer(options, scope));
   const before = await account();
   if (before?.workspaceId !== workspaceId || signal.aborted) return false;
+  if (extendDeadline && !hasCachedPositiveBalance(before.token, workspaceId)) extendDeadline();
   const url = before.apiUrl + OPENDESIGN_WORKSPACES_PATH + '/' + encodeURIComponent(workspaceId) +
     '/billing/funding-check?modelId=' + encodeURIComponent(modelId);
   const result = await fetchOpenDesignJson(url, before.token, { workspaceId, signal });
@@ -68,19 +70,26 @@ async function check(providers: ProviderService, route: Route | undefined, scope
 }
 
 export async function previewDirectorFunding(
-  providers: ProviderService, native: boolean, requested: string, pi: boolean, scope?: string,
+  providers: ProviderService, native: boolean, requested: string, pi: boolean, scope?: string, firstTurn = false,
 ): Promise<Preview> {
   if (!native) return { blocked: false };
   const controller = new AbortController();
   const deadline = Promise.withResolvers<Preview>();
   const preview: Preview = { blocked: false };
+  const started = performance.now();
+  const expire = () => { controller.abort(); deadline.resolve(preview); };
+  let timer = setTimeout(expire, deadlineMs);
+  // Only the funding request gets extra time. Route and account discovery stay bounded.
+  const extendDeadline = firstTurn && pi && requested.startsWith('opendesign:') ? () => {
+    clearTimeout(timer);
+    timer = setTimeout(expire, firstTurnDeadlineMs - (performance.now() - started));
+  } : undefined;
   const read = async () => {
     const route = await resolvePlatform(providers, requested, pi, controller.signal);
     if (controller.signal.aborted) return preview;
     preview.selection = route?.selection;
-    return { ...preview, blocked: await check(providers, route, scope, controller.signal) };
+    return { ...preview, blocked: await check(providers, route, scope, controller.signal, extendDeadline) };
   };
-  const timer = setTimeout(() => { controller.abort(); deadline.resolve(preview); }, deadlineMs);
   try {
     return await Promise.race([read(), deadline.promise]);
   } catch {
@@ -99,7 +108,7 @@ export async function prepareFirstTurn(
   pending: Map<string, FirstTurn>, id: string, providers: ProviderService, pi: boolean,
   scope: string | undefined, requested: string,
 ) {
-  const preview = await previewDirectorFunding(providers, true, requested, pi, scope);
+  const preview = await previewDirectorFunding(providers, true, requested, pi, scope, true);
   if (preview.blocked) return true;
   const entry = { requested, scope, pi, selection: preview.selection };
   pending.set(id, entry);
