@@ -6,7 +6,7 @@ import { createServer as httpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { confirmedShortfall, prepareFirstTurn, previewDirectorFunding } from '../server/agents/director-funding.ts';
+import { confirmedShortfall, consumeFirstTurn, prepareFirstTurn, previewDirectorFunding } from '../server/agents/director-funding.ts';
 import { createServer } from '../server/index.ts';
 import { browserTestConfig, resolveChromeBinary } from './helpers/browser.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
@@ -188,6 +188,19 @@ test('explicit first-turn funding waits for a slow shortfall only without known 
       assert.ok(elapsed >= budget - 10 && elapsed < budget + 500, String(elapsed));
     });
   }
+});
+
+test('empty sessions wait for slow explicit shortfalls on both native engines', async t => {
+  const { handle, upstream, queries } = await fundingFixture(t);
+  upstream.delay = 1500;
+  t.mock.method(handle.providers, 'resolveModel', async (id: string) => ({
+    model: { id }, provider: { kind: 'opendesign-account' },
+  }));
+  for (const pi of [true, false]) {
+    const result = await consumeFirstTurn(new Map(), 'empty', handle.providers, 'opendesign:director', pi);
+    assert.ok(result.blocked, pi ? 'Pi' : 'legacy');
+  }
+  assert.equal(queries.length, 2);
 });
 
 test('the 800 ms deadline releases a stalled funding lookup', async t => {

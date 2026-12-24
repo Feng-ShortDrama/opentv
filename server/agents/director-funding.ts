@@ -81,7 +81,7 @@ export async function previewDirectorFunding(
   const expire = () => { controller.abort(); deadline.resolve(preview); };
   let timer = setTimeout(expire, deadlineMs);
   // Only the funding request gets extra time. Route and account discovery stay bounded.
-  const extendDeadline = pi && requested.startsWith('opendesign:') ? () => {
+  const extendDeadline = requested.startsWith('opendesign:') ? () => {
     clearTimeout(timer);
     timer = setTimeout(expire, firstTurnDeadlineMs - (performance.now() - started));
   } : undefined;
