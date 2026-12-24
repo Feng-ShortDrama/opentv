@@ -59,14 +59,17 @@ export function createReporter(options: {
   let controller = new AbortController();
   const save = () => persist(file, queue.length ? { key, queue } : null);
 
+  const isError = (item: Pending) => item.type === 'event' && (item.payload as { level?: string })?.level === 'error';
   async function drain() {
+    let deferErrors = false;
     if (options.ready) await options.ready;
     while (target && queue.length && enabled()) {
-      const item = queue[0];
+      const item = deferErrors ? queue.find(entry => !isError(entry)) : queue[0];
+      if (!item) return;
       const now = Date.now();
       while (attempts.length && attempts[0] <= now - 60000) attempts.shift();
       if (attempts.length >= 20) return;
-      const nonfatal = item.type === 'event' && (item.payload as { level?: string })?.level === 'error';
+      const nonfatal = isError(item);
       if (nonfatal && !limit.attempt()) {
         queue.shift();
         save();
@@ -86,8 +89,17 @@ export function createReporter(options: {
           },
           signal: AbortSignal.any([AbortSignal.timeout(3000), controller.signal]),
         });
-        if (response.status >= 500 || [407, 408].includes(response.status) || (response.status === 429 && !nonfatal)) return;
-      } catch { return; }
+        if (response.status === 429 && !nonfatal) return;
+        if (response.status >= 500 || [407, 408].includes(response.status)) {
+          if (!nonfatal) return;
+          deferErrors = true;
+          continue;
+        }
+      } catch {
+        if (!nonfatal) return;
+        deferErrors = true;
+        continue;
+      }
       queue = queue.filter(entry => entry !== item);
       save();
     }
@@ -133,10 +145,11 @@ export function createReporter(options: {
     sync,
     end() { if (enabled()) session.end(); else sync(); },
     flush: () => sending,
-    capture(role: Role, reason: string, fault: Fault, incidentId: string, fatal: boolean) {
+    capture(role: Role, reason: string, fault: Fault, incidentId: string, fatal: boolean, localOnly = false) {
       sync();
       if (!active) return;
       session.error(fatal);
+      if (!fatal && localOnly) return;
       const skipped = fatal ? 0 : limit.admit(role, reason, fault);
       if (skipped === undefined) return;
       const event_id = randomUUID().replaceAll('-', '');

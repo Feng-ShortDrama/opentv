@@ -92,7 +92,15 @@ async function reportFailure(host: HostedApi, failure: AuthFailure): Promise<voi
 
 declare const __OPENTV_MOUNTED__: boolean;
 const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
-const standaloneFetch = (url: string, init?: RequestInit) => fetch(url, init);
+const offlineFailures = new WeakSet<Error>();
+export function offlineFetchFailed(error: unknown) {
+  return error instanceof Error && offlineFailures.has(error);
+}
+
+const standaloneFetch = (url: string, init?: RequestInit) => fetch(url, init).catch((error: unknown) => {
+  if (error instanceof TypeError && globalThis.navigator?.onLine === false) offlineFailures.add(error);
+  throw error;
+});
 
 // Public CMS files live outside both API prefixes and must never use the shell session.
 export function fetchPublicJson(url: string, signal: AbortSignal) {

@@ -49,3 +49,38 @@ it('records a root route failure once and sends only the sanitized fault to the 
     reason: 'route_boundary', fault: { name: 'Error', locations: [{ file: 'view.js', line: 12, column: 3 }] },
   }]);
 });
+
+it('keeps expected rejections in local diagnostics without marking online failures or route errors local-only', async t => {
+  const vite = await createTestViteModuleLoader(t);
+  const { recordClientDiagnosticError, getClientDiagnosticsSnapshot } = await vite.ssrLoadModule('/src/diagnostics/clientDiagnostics.ts');
+  const { bindHost, createStandaloneHost } = await vite.ssrLoadModule('/src/host.ts');
+  const { ApiError, JobCancelledError } = await vite.ssrLoadModule('/src/api/job-poll.ts');
+  Object.assign(globalThis, { window: { location: { pathname: '/' } } });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+  const reports: boolean[] = [];
+  t.after(bindHost(createStandaloneHost({ __OPENTV_DESKTOP__: {
+    exportDiagnostics: async () => {},
+    openLogsDir: async () => {},
+    rendererError: async (_: string, fault: { localOnly?: boolean }) => { reports.push(!!fault.localOnly); },
+  } })));
+  const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: false } });
+  t.after(() => {
+    if (navigator) Object.defineProperty(globalThis, 'navigator', navigator);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+  });
+  const { apiFetch } = await vite.ssrLoadModule('/src/api/transport.ts');
+  const failure = new TypeError('offline');
+  t.mock.method(globalThis, 'fetch', async () => { throw failure; });
+  await assert.rejects(apiFetch('/test'), (error: unknown) => error === failure);
+  for (const error of [new ApiError('', 401), new ApiError('', 402), new JobCancelledError(),
+    new DOMException('', 'AbortError'), failure, new ApiError('', 503), new TypeError('bug')]) {
+    recordClientDiagnosticError({ kind: 'unhandled_rejection', error });
+  }
+  Object.defineProperty(globalThis, 'navigator', { value: { onLine: true } });
+  recordClientDiagnosticError({ kind: 'unhandled_rejection', error: new TypeError('Failed to fetch') });
+  recordClientDiagnosticError({ kind: 'route_boundary', error: new ApiError('', 401) });
+  recordClientDiagnosticError({ kind: 'api_error', status: 401 });
+  assert.deepEqual(reports, [true, true, true, true, true, false, false, false, false]);
+  assert.equal(getClientDiagnosticsSnapshot().errors.length, 10);
+});
