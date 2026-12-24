@@ -59,8 +59,8 @@ async function fixture(t: TestContext) {
     assert.ok(init.signal);
     return reply(String(input));
   });
-  const post = (route: string, body: unknown) => server.app.request(base + route, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  const post = (route: string, body: unknown, signal?: AbortSignal) => server.app.request(base + route, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
   });
   return { root, project, server, post, connect, health, stitch, calls, respond: (fn: typeof reply) => { reply = fn; } };
 }
@@ -91,6 +91,21 @@ test('editor preview, timeline export and Quick Stitch reuse verified template f
   assert.equal(result.status, 200, await result.text());
   assert.equal((await stitch()).status, 200);
   assert.deepEqual(calls, [video.url, audio.url]);
+});
+
+test('cancelling a template preview during download returns no content and allows retry', async t => {
+  const { post, connect, respond } = await fixture(t);
+  const video = remote('video', 'v.mp4');
+  await connect(video);
+  const clip = { kind: 'video', assetPath: video.relativePath, sourceNodeId: 'n0' };
+  const controller = new AbortController();
+  respond(() => {
+    controller.abort();
+    throw controller.signal.reason;
+  });
+  assert.equal((await post('/template-media', clip, controller.signal)).status, 204);
+  respond(() => new Response(new Uint8Array(VALID_MP4_BUFFER)));
+  assert.equal((await post('/template-media', clip)).status, 200);
 });
 
 test('preview requires a matching trusted output, disambiguates paths and allows retry', async t => {

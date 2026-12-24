@@ -16,21 +16,22 @@ export function createPreviewVolume() {
     if (channel) {
       const gain = Math.max(1, level);
       if (channel.boost.gain.value !== Math.fround(gain)) channel.boost.gain.value = gain;
-      if (context?.state !== 'suspended') return;
-    } else if (level <= 1) return;
-    if (!playing || el.muted || nativeOnly.has(el)) return;
+      if (context?.state === 'running') return;
+    } else if (level <= 1 || nativeOnly.has(el)) return;
+    if (!playing || el.muted) return;
 
     try {
       // Web Audio silences cross-origin media loaded without CORS.
-      if (!el.src.startsWith('data:') && URL.parse(el.src)?.origin !== location.origin) {
+      if (!channel && !el.src.startsWith('data:') && URL.parse(el.src)?.origin !== location.origin) {
         nativeOnly.add(el);
         return;
       }
       context ??= new AudioContext();
-      if (context.state === 'suspended' && !resuming) {
+      if (context.state !== 'running' && !resuming) {
+        const attempt = context.resume();
         resuming = true;
-        void context.resume().catch(() => {
-          nativeOnly.add(el);
+        void attempt.catch(() => {
+          if (!channels.has(el)) nativeOnly.add(el);
         }).finally(() => { resuming = false; });
       }
       // Keep native playback until the context is ready. The next frame retries.
@@ -42,7 +43,7 @@ export function createPreviewVolume() {
       channels.set(el, { source, boost });
     } catch {
       // Web Audio may be unavailable or the browser may refuse a new context.
-      nativeOnly.add(el);
+      if (!channel) nativeOnly.add(el);
     }
   }
 

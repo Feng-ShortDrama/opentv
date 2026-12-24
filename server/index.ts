@@ -1067,6 +1067,7 @@ export async function createServer(
         c.req.raw.signal, id => canReadProject(c, id));
       return c.json({ relativePath });
     } catch (error) {
+      if (c.req.raw.signal.aborted) return c.body(null, 204);
       if (error instanceof NodeValidationError) return c.json({ error: error.message }, 400);
       if (error instanceof SyntaxError) return c.json({ error: 'Invalid media reference' }, 400);
       throw error;

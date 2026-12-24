@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { timelineTemplateAsset, type TimelineMediaRef } from '@shared/media-refs';
 import { templateMediaErrors } from '@shared/template-media-errors';
 import type { CanvasDocument, EditorTimelineState } from '@shared/types';
@@ -60,8 +60,7 @@ export function useTemplatePreview(
     };
   }, []);
 
-  useEffect(() => {
-    if (!projectId || !canvasId) return;
+  const syncRequests = useEffectEvent(() => {
     const requests = pending.current;
     for (const [key, controller] of requests) {
       if (!wanted.has(key)) {
@@ -69,6 +68,7 @@ export function useTemplatePreview(
         requests.delete(key);
       }
     }
+    if (!projectId || !canvasId) return;
     for (const [key, ref] of wanted) {
       if (requests.size >= 3) break;
       if (requests.has(key)) continue;
@@ -88,11 +88,16 @@ export function useTemplatePreview(
         );
       });
     }
-  }, [projectId, canvasId, wanted]);
+  });
+
+  const requestKey = [...wanted.keys()].join('\n');
+  useEffect(() => { syncRequests(); }, [requestKey]);
 
   const retry = () => setResults(prev => {
     const next = new Map(prev);
-    if (blocked) next.delete(blocked);
+    for (const [key, result] of prev) {
+      if (result.error !== undefined) next.delete(key);
+    }
     return next;
   });
   return { timeline: preview, waiting: !!blocked, error: blocked && results.get(blocked)?.error, retry };

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { createPreviewVolume } from '../web/src/components/workbenches/videoeditor/previewVolume.ts';
 
 test('preview amplifies each playing clip independently and releases removed clips', async t => {
@@ -10,16 +11,18 @@ test('preview amplifies each playing clip independently and releases removed cli
   const video = media();
   const music = media();
   const gains = new Map<HTMLMediaElement, { gain: { value: number } }>();
-  let contexts = 0;
+  const contexts: TestContext[] = [];
   let sources = 0;
   let outputs = 0;
   let closed = 0;
   let disconnected = 0;
+  let rejectResume = false;
   class TestContext {
     state = 'suspended';
     destination = {};
-    constructor() { contexts++; }
+    constructor() { contexts.push(this); }
     async resume() {
+      if (rejectResume) throw new Error('Playback temporarily unavailable');
       await Promise.resolve();
       this.state = 'running';
     }
@@ -61,12 +64,12 @@ test('preview amplifies each playing clip independently and releases removed cli
   music.muted = true;
   assert.equal(level(music, 2), 1);
   music.muted = false;
-  assert.equal(contexts, 0);
+  assert.equal(contexts.length, 0);
   assert.equal(level(video, 2), 1, 'keep native audio while the context is suspended');
-  await Promise.resolve();
+  await nextTurn();
   assert.equal(level(video, 2), 2);
   assert.equal(level(music, 1.5), 1.5);
-  assert.equal(contexts, 1);
+  assert.equal(contexts.length, 1);
   assert.equal(gains.size, 2);
   for (const volume of [2, 1.5, 1, 0.5, 0, 2]) {
     assert.equal(level(video, volume), volume);
@@ -76,6 +79,20 @@ test('preview amplifies each playing clip independently and releases removed cli
   preview.releaseDetached();
   assert.equal(disconnected, 2);
   assert.equal(level(music, 0.25), 0.25);
+  const [context] = contexts;
+  context.state = 'interrupted';
+  level(music, 0.25);
+  await nextTurn();
+  assert.equal(context.state, 'running', 'connected clips need Web Audio even below 100%');
+  context.state = 'suspended';
+  rejectResume = true;
+  level(music, 2);
+  await nextTurn();
+  assert.equal(context.state, 'suspended');
+  rejectResume = false;
+  level(music, 2);
+  await nextTurn();
+  assert.equal(context.state, 'running', 'a rejected resume must not disable a connected clip');
   assert.equal(sources, 2);
   assert.equal(outputs, 2);
   preview.dispose();
