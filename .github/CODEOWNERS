@@ -30,3 +30,10 @@
 /.codex/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
 /.gitattributes @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
 /CLAUDE.md @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
+
+# Pullfrog review workflow and agent instruction/MCP files.
+/REVIEW.md @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
+AGENTS.md @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
+CLAUDE.md @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
+.mcp.json @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
+/.github/workflows/pullfrog.yml @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao @ivy-ting
