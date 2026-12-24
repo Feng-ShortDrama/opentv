@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProviderService } from '../server/providers/store.ts';
@@ -182,6 +182,37 @@ it('retains valid media before and after an expired preview but reports download
     assert.deepEqual(video.outputs.map(o => o.buffer), [mp4]);
   }
   await assert.rejects(generateLocalVideo(await workflow(t, [expired])), /HTTP 404/);
+});
+
+it('keeps the previous clip when a ComfyUI video download returns an error document', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'comfy-video-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const saveToPath = join(dir, 'take.mp4');
+  await writeFile(saveToPath, mp4);
+  const files: Candidate[] = [
+    ['clip.mp4', Buffer.from('<html>private-detail</html>'), 'application/octet-stream'],
+    ['other.mp4', Buffer.from('{"error":"private-detail"}'), 'video/mp4'],
+  ];
+  const { baseUrl, notes } = await workflow(t, files);
+  const service = new ProviderService(join(dir, 'config.json'));
+  const id = 'local-minimax-h3';
+  await service.upsertProvider({ id, kind: 'local-video', name: 'Test', enabled: true, baseUrl, notes });
+  await assert.rejects(service.generateVideo({
+    model: 'local-h3', prompt: 'blue', providerId: id, requiredProviderId: id, saveToPath,
+  }), { code: 'LOCAL_OUTPUT_INVALID' });
+  assert.deepEqual(await readFile(saveToPath), mp4);
+  files[1][1] = mp4;
+  const result = await generateLocalVideo({ baseUrl, notes, model: 'local-h3', prompt: 'blue' });
+  assert.deepEqual(result.outputs.map(o => o.buffer), [mp4]);
+});
+
+it('keeps a usable FreeVideo preview when the saved clip contains a JSON error', async t => {
+  const opts = await workflow(t, [
+    ['clip.mp4', Buffer.from('{"error":"private-detail"}')],
+    ['preview.mp4', mp4, 'video/mp4', 200, 'temp'],
+  ]);
+  const result = await generateLocalVideo({ ...opts, notes: 'engine=freevideo' });
+  assert.deepEqual(result.outputs.map(o => o.buffer), [mp4]);
 });
 
 it('downloads a ComfyUI file once when videos and gifs both reference it', async t => {

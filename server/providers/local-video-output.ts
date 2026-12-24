@@ -10,11 +10,15 @@ export function requireVideoBytes(buffer: Buffer) {
   return buffer;
 }
 
-function videoPayload(buffer: Buffer) {
+export function isVideoErrorDocument(buffer: Buffer) {
   // A proxy can return a document with HTTP 200 and even a video MIME type.
   // Check only the prefix, without decoding the clip or restricting its container.
   const prefix = buffer.toString('utf8', 0, 512).trimStart();
-  if (!prefix.includes('\0') && /^(?:\{|\[|<[a-z!?])/i.test(prefix)) {
+  return !prefix.includes('\0') && /^(?:\{|\[|<[a-z!?])/i.test(prefix);
+}
+
+function videoPayload(buffer: Buffer) {
+  if (isVideoErrorDocument(buffer)) {
     throw invalidVideoError('Local H3 returned a document instead of a video.');
   }
   return requireVideoBytes(buffer);
