@@ -2,6 +2,7 @@ import { upscaleInputIssue, videoUpscaleProtocol } from './video-upscale.ts';
 import { workflowLevels, referencePlan, withReferenceDependencies, assetEntryKey, isFramePort, upstreamTextParts, connectedImageAssets, referenceRoleConflict } from './canvas-inputs.ts';
 export { upstreamTextParts, connectedImageAssets, referenceRoleConflict } from './canvas-inputs.ts';
 import { referenceIssue, referenceLinkIssue, referenceProtocol, unsupportedReferenceOptions, validReferenceLinks } from './video-references.ts';
+import singleImage from './single-reference-image.json' with { type: 'json' };
 import referenceLinkCopy from './reference-link-copy.json' with { type: 'json' };
 import videoErrorCopy from './video-error-copy.json' with { type: 'json' };
 import { compatibleVideoModel, isCompatibleVideoEdit, missingCompatibleVideo } from './media-model.ts';
@@ -116,7 +117,7 @@ export interface ResolvedNodeValidationInput {
 }
 
 const VALIDATION_MESSAGES: Record<
-  Exclude<NodeValidationReasonCode, keyof typeof referenceLinkCopy>,
+  Exclude<NodeValidationReasonCode, keyof typeof referenceLinkCopy | 'video_ref_single_image'>,
   { zh: string; en: string } & Partial<Record<NodeValidationLocale, string>>
 > = {
   text_missing_input: {
@@ -389,11 +390,9 @@ export function formatMediaInputDiagnostics(
   };
 }
 
-export function validationMessage(
-  code: NodeValidationReasonCode,
-  locale: NodeValidationLocale,
-): string {
-  if (code === 'video_ref_https' || code === 'video_ref_local' || code === 'video_ref_single_image' || code === 'UNSAFE_URL' ||
+export function validationMessage(code: NodeValidationReasonCode, locale: NodeValidationLocale): string {
+  if (code === 'video_ref_single_image') return singleImage[locale];
+  if (code === 'video_ref_https' || code === 'video_ref_local' || code === 'UNSAFE_URL' ||
       code === 'DOWNLOAD_FAILED' || code === 'FFMPEG_UNAVAILABLE') return referenceLinkCopy[code][locale];
   const entry = VALIDATION_MESSAGES[code];
   return entry[locale] ?? (locale !== 'zh-CN' ? entry.en : entry.zh);

@@ -1,6 +1,7 @@
 import { localImageFetch } from './local-image.ts';
 import { localModelCount } from './local-probe.ts';
 import { localResponseError } from './local-diagnostics.ts';
+import { localVideoJobState } from './local-video-job.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ProviderConfig, ProviderTestResult } from '../../shared/types.ts';
 import { readLocalVideoDownload, readVideoItems } from './local-video-output.ts';
@@ -80,7 +81,7 @@ interface TelaModelsResponse {
 
 interface TelaVideoJobResponse {
   id?: string;
-  status?: string;
+  status?: unknown;
   progress?: number;
   elapsed_s?: number;
   url?: string;
@@ -289,8 +290,11 @@ export async function generateViaTelaVideo(
   const { rootUrl, v1Url } = normalizeTelaEndpoints(opts.baseUrl);
   const videosUrl = `${v1Url}/videos`;
 
-  const availableModels = await fetchTelaModelIds(v1Url, opts.apiKey, opts.signal);
-  const resolvedModel = pickTelaCheckpointId(availableModels, opts.model, 'video');
+  const { resolveVideoModel, submitLocalVideo, videoModelIds } = await import('./local-video-preflight.ts');
+  const availableModels = await videoModelIds(v1Url, buildHeaders(opts.apiKey), opts.signal);
+  // Tela can use Ref2VA for text-only jobs even when FL2VA is absent.
+  const resolvedModel = availableModels.includes(opts.model) ? opts.model
+    : pickTelaCheckpointId(availableModels, opts.model, 'video') ?? resolveVideoModel(availableModels, opts.model);
   const duration = opts.duration ?? 5;
   const frames = Math.min(362, Math.max(5, Math.round(duration * 24)));
 
@@ -320,22 +324,15 @@ export async function generateViaTelaVideo(
   }
 
   await opts.onProgress?.('Submitting video job to Tela server...');
-  const createRes = await fetch(videosUrl, {
+  const createRes = await submitLocalVideo(videosUrl, {
     method: 'POST',
     headers: buildHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
     signal: withTimeout(opts.signal, 60_000),
   });
-  if (!createRes.ok) {
-    const errText = await createRes.text().catch(() => {
-      // fail-open: response body is diagnostic-only when throwing HTTP error
-      return '';
-    });
-    throw localResponseError(createRes.status, `Tela /v1/videos failed (HTTP ${createRes.status}): ${errText.slice(0, 400)}`);
-  }
-
   let job = (await createRes.json()) as TelaVideoJobResponse;
   const jobId = job.id;
+  let phase: 'submit' | 'poll' = 'submit';
 
   const extractDirectOutput = async (body: TelaVideoJobResponse): Promise<TelaMediaOutput[] | null> => {
     const videos = readVideoItems(body.data);
@@ -378,16 +375,6 @@ export async function generateViaTelaVideo(
     }).catch(() => undefined); // fail-open: temp file cleanup is best-effort after video download
   };
 
-  const immediate = await extractDirectOutput(job);
-  if (immediate) {
-    await cleanupJob(jobId);
-    return { outputs: immediate, predictionId: jobId };
-  }
-
-  if (!jobId) {
-    throw new Error('Tela /v1/videos returned neither video outputs nor a job id');
-  }
-
   const deadline = Date.now() + 15 * 60_000;
   let pollDelayMs = 250;
 
@@ -396,17 +383,18 @@ export async function generateViaTelaVideo(
       throw new Error('Tela video generation cancelled');
     }
 
-    const status = (job.status || '').toLowerCase();
-    if (status === 'failed' || status === 'error' || status === 'cancelled') {
-      throw new Error(`Tela video job ${jobId} failed: ${JSON.stringify(job.error ?? job)}`);
-    }
-
-    if (status === 'completed' || status === 'succeeded' || status === 'done') {
-      const direct = await extractDirectOutput(job);
-      if (direct) {
+    const state = localVideoJobState('Tela', job.status, phase);
+    if (state !== 'pending') {
+      const outputs = await extractDirectOutput(job);
+      if (outputs) {
         await cleanupJob(jobId);
-        return { outputs: direct, predictionId: jobId };
+        return { outputs, predictionId: jobId };
       }
+    }
+    if (!jobId) {
+      throw new Error('Tela /v1/videos returned neither video outputs nor a job id');
+    }
+    if (state === 'completed') {
       const contentUrl = `${videosUrl}/${encodeURIComponent(jobId)}/content`;
       const contentRes = await fetch(contentUrl, {
         method: 'GET',
@@ -427,7 +415,8 @@ export async function generateViaTelaVideo(
     const pct = typeof job.progress === 'number' && Number.isFinite(job.progress)
       ? ` ${Math.round(job.progress)}%`
       : '';
-    await opts.onProgress?.(`Tela rendering${pct} (${job.status || 'queued'})...`);
+    const status = typeof job.status === 'string' ? job.status.trim() : '';
+    await opts.onProgress?.(`Tela rendering${pct} (${status || 'queued'})...`);
     await delay(pollDelayMs, undefined, { signal: opts.signal }).catch(() => {
       throw new Error('Tela video generation cancelled');
     });
@@ -441,6 +430,7 @@ export async function generateViaTelaVideo(
     if (!pollRes.ok) {
       throw localResponseError(pollRes.status, `Tela video poll failed (HTTP ${pollRes.status})`);
     }
+    phase = 'poll';
     job = (await pollRes.json()) as TelaVideoJobResponse;
   }
 

@@ -76,4 +76,5 @@ export function checkRerunArtifacts(run: Run, api: Api) {
     }
     seen.add(file.name);
   }
+  if (!seen.size) throw new Error('All candidate artifacts have expired');
 }

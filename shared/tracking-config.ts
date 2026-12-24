@@ -1,5 +1,5 @@
 import { trackingPolicy } from './content-policy.ts';
-import { structuredTrackingError } from './tracking-error.ts';
+import { isCheckFailure, structuredTrackingError } from './tracking-error.ts';
 /**
  * Shared Tracert tracking configuration, validation, and sanitization helpers.
  * Strictly erasable TypeScript with zero Node-only imports so both server and web can share it.
@@ -662,7 +662,8 @@ function sanitizeValue(value: unknown, depth: number): unknown {
     let count = 0;
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (count >= MAX_OBJECT_KEYS) break;
-      if (isForbiddenKey(k)) continue;
+      if (isForbiddenKey(k) || (k === 'check_failure' && !isCheckFailure(v))) continue;
+      if (k === 'local_missing_resource' && v !== 'node' && v !== 'model' && v !== 'endpoint') continue;
       if (k === 'node_id' && (typeof v !== 'string' || !/^[0-9a-f]{64}$/.test(v))) continue;
       if (k === 'requested_count' || k === 'succeeded_count' || k === 'failed_count') {
         if (typeof v !== 'number' || !Number.isInteger(v) || v < (k === 'requested_count' ? 1 : 0) || v > 4) continue;
@@ -684,8 +685,7 @@ export function sanitizeTrackingProperties(props: Record<string, unknown> | unde
   if (!props || typeof props !== 'object' || Array.isArray(props)) return {};
   const cleaned = sanitizeValue(props, 0);
   return cleaned && typeof cleaned === 'object' && !Array.isArray(cleaned)
-    ? (cleaned as Record<string, unknown>)
-    : {};
+    ? (cleaned as Record<string, unknown>) : {};
 }
 
 declare const __OPENTV_MAIN_PROCESS__: boolean;
@@ -1120,7 +1120,7 @@ export function isBillingDashboard(url: URL): boolean {
 export function buildOpenDesignOutboundUrl(input: OutboundAttributionInput): BuiltOutboundLink {
   let cleanUrl = cleanOpenDesignOutboundUrl(input.target, input.locale);
   if (input.target === 'billing_plan' || input.target === 'billing_recharge') {
-    const destination = new URL(input.billingUrl ? safeRechargeUrl(input.billingUrl) : cleanUrl);
+    const destination = new URL(safeRechargeUrl(input.billingUrl, cleanUrl));
     for (const key of new Set(destination.searchParams.keys())) {
       if (/^(od_|utm_|hook_id$)/i.test(key)) destination.searchParams.delete(key);
     }

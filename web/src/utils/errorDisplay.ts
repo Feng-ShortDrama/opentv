@@ -1,11 +1,15 @@
+import { byokBalanceMessage, imagineArtFailureMessage } from '../../../shared/imagineart-failure.ts';
+import imagineArtCopy from '../../../shared/imagineart-copy.json' with { type: 'json' };
+import { localVideoJobMessage } from '../i18n/local-video-job.ts';
 import { byok } from '../i18n/byok.ts';
 import { failureGuide, localizeWorkflowSummary } from '../i18n/workflow-failure.ts';
-import { localImageMessage } from '../i18n/local-image.ts';
+import videoErrors from '../../../shared/local-video-errors.json' with { type: 'json' };
+import { localVideoHttpFailure, localMediaMessage } from '../i18n/local-media.ts';
 import { extractRequiredCredits, localH3WeightMessage, requiredCreditsLabel } from '../../../shared/media-limit.ts';
 import { scultaSetup } from '../i18n/sculta-setup.ts';
 import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
-import referenceLinkCopy from '../../../shared/reference-link-copy.json' with { type: 'json' };
+import singleImage from '../../../shared/single-reference-image.json' with { type: 'json' };
 import { contentPolicyCategory, isInputImageRejection } from '../../../shared/content-policy.ts';
 import { inputImageNotice, outputPolicyNotice } from '../i18n/content-policy.ts';
 import type { Locale } from '../i18n/locale.ts';
@@ -47,12 +51,18 @@ export interface FormatUserErrorOptions {
 }
 
 export { extractRequiredCredits };
+export { imagineArtFailure } from '../../../shared/imagineart-failure.ts';
 
 export function humanizeVideoDownloadErrorForAdaptation(raw: string): string | undefined {
   if (!isOpenDesignVideoDownloadError(raw)) return undefined;
   return isOpenDesignVideoDownloadAuthExpiredMessage(raw)
     ? videoDownloadAuthExpiredMessage(true)
     : videoDownloadAdaptRecoveryMessage(true);
+}
+
+export function adaptationMediaError(raw: string, locale: Locale) {
+  return localMediaMessage(raw, locale) ?? humanizeVideoDownloadErrorForAdaptation(raw)
+    ?? (localVideoHttpFailure(raw) ? videoErrors.response[locale] : undefined);
 }
 
 function extractRawMessage(input: unknown): string {
@@ -77,6 +87,8 @@ function hasAuthExpired(input: unknown): boolean {
   const record = input as { authExpired?: unknown; body?: unknown };
   return record.authExpired === true || hasAuthExpired(record.body);
 }
+
+const balanceFailure = /\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i;
 
 function detectByokProvider(raw: string): string | undefined {
   if (/^OpenDesign\b/i.test(raw)) return;
@@ -214,13 +226,18 @@ export function formatUserError(
   opts?: FormatUserErrorOptions,
 ): string {
   const isZh = locale === 'zh-CN';
-  const raw = localizeWorkflowSummary(extractRawMessage(input), locale);
-  const singleImage = referenceLinkCopy.video_ref_single_image;
+  const message = extractRawMessage(input);
+  const imagineArt = imagineArtFailureMessage(message, isZh);
+  if (imagineArt) return imagineArt;
+  if (message === byokBalanceMessage('ImagineArt', false)) return byokBalanceMessage('ImagineArt', isZh);
+  const raw = localizeWorkflowSummary(message, locale);
   if (Object.values(singleImage).includes(raw)) return singleImage[locale];
   if (opts?.errorCode === 'input_image_rejected' || isInputImageRejection(raw)) return inputImageNotice[locale];
+  const mediaHint = imagineArtCopy.publicMedia;
+  if (raw.endsWith(mediaHint['en-US'])) return raw.slice(0, -mediaHint['en-US'].length) + mediaHint[locale];
   const issue = scultaSetupIssue(raw);
   if (issue) return scultaSetup[locale][issue];
-  const weights = localImageMessage(raw, locale) ?? localH3WeightMessage(raw, isZh);
+  const weights = localMediaMessage(raw, locale) ?? localH3WeightMessage(raw, isZh);
   if (weights) return weights;
   const context = opts?.context ?? 'general';
 
@@ -283,14 +300,13 @@ export function formatUserError(
       : 'Enable and configure a model provider in Settings → Model Providers first.';
   }
 
+  const localFailure = localVideoHttpFailure(raw);
+  if (localFailure === 'submit' || (localFailure && /\bHTTP (?:402|429)\b/i.test(raw))) return videoErrors.response[locale];
+
   // 1. Billing / Credits / Quota (402)
   if (byokProvider && /insufficient[_\s]*quota/i.test(raw)) return byok[locale].balance;
-  if (/\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i.test(raw)) {
-    if (byokProvider) {
-      return isZh
-        ? `${byokProvider} 账户余额不足，请前往对应平台充值或切换其他模型`
-        : `Insufficient balance on ${byokProvider}. Top up there or switch models.`;
-    }
+  if (balanceFailure.test(raw)) {
+    if (byokProvider) return byokBalanceMessage(byokProvider, isZh);
     return formatByErrorCode('insufficient_balance', raw, isZh);
   }
 
@@ -332,7 +348,9 @@ export function formatUserError(
       ? '本地视频模型运行异常，请检查本机环境或切换云端模型'
       : 'Local video model failed to run. Check your local setup or switch to a cloud model.';
   }
-  if (/comfyui|sglang|local\s+server|system_stats|ECONNREFUSED/i.test(raw)) {
+  const jobMessage = localVideoJobMessage(raw, locale);
+  if (jobMessage) return jobMessage;
+  if (!/\bHTTP\s*4\d\d\b/i.test(raw) && /comfyui|sglang|local\s+server|system_stats|ECONNREFUSED/i.test(raw)) {
     return isZh
       ? '无法连接本地模型服务，请确认服务已启动后重试'
       : 'Could not connect to the local model service. Make sure it is running and try again.';
