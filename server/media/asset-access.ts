@@ -14,6 +14,11 @@ export function mediaInputError(diagnostics: MediaInputDiagnostic[], locale: Nod
   return error;
 }
 
+export function markAssetAccessFailure<T extends Error>(error: T, failed = true): T {
+  if (failed) accessFailures.add(error);
+  return error;
+}
+
 export function isAssetAccessFailure(error: unknown) {
   return error instanceof Error && accessFailures.has(error);
 }

@@ -7,12 +7,15 @@ import { test, type TestContext } from 'node:test';
 import { ProjectStore } from '../server/projects/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { imageLedger, readImageBatches, reserveImage } from '../server/workflows/image-batches.ts';
+import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
+import { mediaOwner } from '../server/workflows/media-retry.ts';
+import { mediaAction } from './fixtures/media-actions.ts';
 import { makeValidPng } from './fixtures/media.ts';
 
 async function interrupted(t: TestContext, reason: string, workflow: boolean, count = 4, operation?: string) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'image-batch-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const store = new ProjectStore(dir, {}, { OPENTV_MEDIA_BATCHES: '1' });
+  const { studio: { store } } = await createQuotaFixture(t, { mediaBatches: true });
+  const member = await mediaOwner();
+  assert.ok(member?.accountHash);
   const { project, canvas } = await store.createProject({ name: 'partial' });
   const args = [project.id, canvas.id, 'shot'] as const;
   await store.addNode(project.id, canvas.id, { id: 'shot', type: 'image',
@@ -42,7 +45,7 @@ async function interrupted(t: TestContext, reason: string, workflow: boolean, co
           interrupt = false;
           throw new Error(reason);
         }
-        const key = batchItem.prepare({ accountHash: 'member' }, 'fixture');
+        const key = batchItem.prepare({ accountHash: member.accountHash!, workspaceId: member.workspaceId }, 'fixture');
         if (interrupt && keys.length === 1) {
           interrupt = false;
           if (reason === 'cancel') controller.abort();
@@ -67,7 +70,8 @@ async function interrupted(t: TestContext, reason: string, workflow: boolean, co
   assert.equal(first.items[1].status, reason === 'accepted' ? 'submitted' : 'unsubmitted');
   const read = async () => (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === 'shot')!.data;
   const runWorkflow = () => executor.runWorkflow(project.id, canvas.id, { all: true });
-  return { keys, first, downstream, read, runWorkflow, store, args, executor, file, run: () => executor.runNode(...args, options),
+  const run = async () => executor.runNode(...args, await mediaAction(store, args));
+  return { keys, first, downstream, read, runWorkflow, store, args, executor, file, run, implicit: () => executor.runNode(...args, options),
     edit: () => store.updateNode(...args, { data: { prompt: 'changed' } }) };
 }
 
@@ -92,13 +96,16 @@ for (const reason of ['cancel', 'upload failed', 'authentication failed']) {
 
 for (const reason of ['upload failed', 'accepted']) {
   test('workflow after ' + reason + ' only passes a full current batch downstream', async t => {
-    const { keys, downstream, read, runWorkflow } = await interrupted(t, reason, true);
+    const { keys, downstream, read, runWorkflow, run, args, executor } = await interrupted(t, reason, true);
+    await assert.rejects(runWorkflow(), /on the node/);
     if (reason === 'accepted') {
-      await assert.rejects(runWorkflow(), /restored/);
+      await run();
+      await assert.rejects(runWorkflow(), /on the node/);
       assert.equal(downstream.length, 0);
       assert.equal(keys.length, 2);
     }
-    await runWorkflow();
+    await run();
+    await executor.runWorkflow(args[0], args[1], { nodeIds: ['next'] });
     assert.equal(keys.length, 4);
     assert.equal((await read()).outputAssets?.length, 4);
     assert.equal(downstream.length, 1);
@@ -106,24 +113,27 @@ for (const reason of ['upload failed', 'accepted']) {
   });
 }
 
-test('external MCP retries the same batch after image two fails before prepare', async t => {
-  const { run, keys, first } = await interrupted(t, 'before prepare', false);
+test('external MCP stops until the user fills missing images after image two fails before prepare', async t => {
+  const { run, keys, first, implicit } = await interrupted(t, 'before prepare', false);
+  await assert.rejects(implicit(), /on the node/);
   const result = await run();
   assert.deepEqual(keys, first.items.map(item => item.key));
   assert.equal(result.node.data.outputAssets?.length, 4);
-  await assert.rejects(run(), /already/);
+  await assert.rejects(implicit(), /already/);
 });
 
 for (const edited of [true, false]) {
   test('adaptation all reruns a recovered ' + (edited ? 'edited' : 'partial') + ' batch before downstream', async t => {
-    const { keys, downstream, read, runWorkflow, edit, store, args } = await interrupted(t, 'accepted', true);
+    const { keys, downstream, read, runWorkflow, edit, store, args, run } = await interrupted(t, 'accepted', true);
     await store.updateProject(args[0], { tags: ['adaptation'] });
     if (edited) await edit();
-    const restored = await runWorkflow();
-    assert.equal(restored.job.status, 'error');
+    await assert.rejects(runWorkflow(), /on the node/);
+    await run();
     assert.equal((await read()).stale, true);
     assert.equal(downstream.length, 0);
     assert.equal(keys.length, 2);
+    await assert.rejects(runWorkflow(), /on the node/);
+    await run();
     const complete = await runWorkflow();
     assert.equal(complete.job.status, 'completed');
     assert.equal(keys.length, edited ? 6 : 4);
@@ -153,11 +163,12 @@ for (const state of ['error', 'missing', 'idle', 'completed'] as const) {
 }
 
 test('recovering the last image with a missing earlier take never publishes a complete batch', async t => {
-  const { keys, downstream, read, runWorkflow, store, args } = await interrupted(t, 'accepted', true, 2);
+  const { keys, downstream, read, runWorkflow, store, args, run } = await interrupted(t, 'accepted', true, 2);
   const canvas = await store.getCanvas(args[0], args[1]);
   canvas.nodes.find(n => n.id === 'shot')!.data.takeHistory = [];
   await store.updateCanvas(args[0], args[1], { nodes: canvas.nodes });
-  await assert.rejects(runWorkflow(), /restored/);
+  await assert.rejects(runWorkflow(), /on the node/);
+  await run();
   const result = await read();
   assert.equal(result.stale, true);
   assert.equal(result.outputAssets?.length, 1);
@@ -273,52 +284,46 @@ for (const mode of ['regular', 'adaptation', 'guarded']) {
 }
 
 for (const count of [4, 3]) {
-  for (const manual of [false, true]) {
-    test('replaying op-1 cannot reorder ' + count + ' images completed by ' + (manual ? 'Studio' : 'op-2'), async t => {
-      const { executor, args, keys, first, run } = await interrupted(t, count === 3 ? 'accepted' : 'upload failed', false, count, 'op-1');
-      const resume = () => executor.runNode(...args, manual ? {} : { externalMcp: true, guarded: true, idempotencyKey: 'op-2' });
-      if (count === 3) {
-        const recovered = await resume();
-        assert.equal(recovered.node.data.stale, true);
-        assert.equal(keys.length, 2);
-      }
-      assert.equal((await resume()).node.data.outputAssets?.length, count);
-      const before = first.items.map(item => item.key);
-      assert.deepEqual(keys, before);
-      await assert.rejects(run(), /already/);
-      if (!manual) await assert.rejects(resume(), /already/);
-      assert.deepEqual(keys, before);
-    });
-  }
+  test('MCP operations cannot reorder ' + count + ' images during manual recovery', async t => {
+    const { executor, args, keys, first, run, implicit } = await interrupted(t, count === 3 ? 'accepted' : 'upload failed', false, count, 'op-1');
+    const other = () => executor.runNode(...args, { externalMcp: true, guarded: true, idempotencyKey: 'op-2' });
+    await assert.rejects(other(), /on the node/);
+    if (count === 3) {
+      const recovered = await run();
+      assert.equal(recovered.node.data.stale, true);
+      assert.equal(keys.length, 2);
+      await assert.rejects(other(), /on the node/);
+    }
+    assert.equal((await run()).node.data.outputAssets?.length, count);
+    await assert.rejects(implicit(), /already/);
+    assert.deepEqual(keys, first.items.map(item => item.key));
+  });
 }
 
-test('a legacy receipt and an intervening lookup both survive a manual continuation', async t => {
-  const { executor, args, file, first, keys, run } = await interrupted(t, 'accepted', false, 3, 'op-1');
+test('a legacy receipt survives an explicit lookup and manual continuation', async t => {
+  const { file, first, keys, run, implicit } = await interrupted(t, 'accepted', false, 3, 'op-1');
   const db = new DatabaseSync(file);
   try {
     db.exec("UPDATE batches SET data=json_remove(data, '$.operations')");
   } finally { db.close(); }
-  const lookup = () => executor.runNode(...args, { guarded: true, idempotencyKey: 'op-2' });
-  assert.equal((await lookup()).node.data.stale, true);
+  assert.equal((await run()).node.data.stale, true);
   assert.equal(keys.length, 2);
-  await executor.runNode(...args);
+  await run();
   const [saved] = readImageBatches(file);
-  assert.equal(saved.operations?.length, 2);
-  assert.ok(saved.operations?.includes(first.operation!));
-  assert.ok(saved.operations?.every(value => /^[0-9a-f]{64}$/.test(value)));
-  await assert.rejects(run(), /already/);
-  await assert.rejects(lookup(), /already/);
+  assert.deepEqual(saved.operations, [first.operation]);
+  await assert.rejects(implicit(), /already/);
   assert.deepEqual(keys, first.items.map(item => item.key));
 });
 
 test('adaptation all refreshes an edited final recovery only once after a canvas commit interruption', async t => {
-  const { args, store, edit, runWorkflow, keys, read, file } = await interrupted(t, 'accepted', false, 2);
+  const { args, store, edit, runWorkflow, keys, read, file, run } = await interrupted(t, 'accepted', false, 2);
   await store.updateProject(args[0], { tags: ['adaptation'] });
   await edit();
   const db = new DatabaseSync(file);
   try {
     db.exec("CREATE TRIGGER fail BEFORE UPDATE ON batches WHEN json_extract(NEW.data, '$.items[1].status')='saved' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
-    assert.equal((await runWorkflow()).job.status, 'error');
+    await assert.rejects(runWorkflow(), /on the node/);
+    await run();
     assert.equal((await read()).stale, true);
     assert.equal(readImageBatches(file)[0].items[1].status, 'submitted');
     assert.equal(keys.length, 2);

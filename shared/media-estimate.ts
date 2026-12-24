@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import * as z from 'zod';
 import { isLiteModelId } from './model-presets.ts';
 import {
   connectedImageAssets,

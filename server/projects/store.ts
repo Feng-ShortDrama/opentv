@@ -724,20 +724,8 @@ export class ProjectStore {
 
   async updateProject(
     projectId: string,
-    patch: Partial<
-      Pick<
-        ProjectMetadata,
-        | 'name'
-        | 'description'
-        | 'kind'
-        | 'aspectRatio'
-        | 'activeCanvasId'
-        | 'coverAssetPath'
-        | 'entities'
-        | 'tags'
-        | 'sourceTemplateId'
-      >
-    >,
+    patch: Partial<Pick<ProjectMetadata, 'name' | 'description' | 'kind' | 'aspectRatio' | 'activeCanvasId' |
+      'coverAssetPath' | 'entities' | 'tags' | 'sourceTemplateId'>>,
   ): Promise<ProjectMetadata> {
     return this.withMetadataWrite(projectId, async () => {
       const project = await this.getProject(projectId);
@@ -776,19 +764,29 @@ export class ProjectStore {
     });
   }
 
+  async supersedeVideoBatch(projectId: string, last: VideoOrder, jobId: string) {
+    await this.withProjectLock(projectId, async () => {
+      const project = await this.getProject(projectId);
+      const orders = project.videoOrders?.filter(o => o.canvasId === last.canvasId && o.nodeId === last.nodeId);
+      if (!last.batch || orders?.at(-1)?.batch?.key !== last.batch.key) return;
+      const batch = orders.filter(o => o.batch?.id === last.batch!.id);
+      if (batch.some(o => o.status !== 'failed' && o.status !== 'saved' || o.batch?.awaitingDelivery)) return;
+      for (const order of batch) order.supersededBy ??= jobId;
+      this.notifyWrite(projectId);
+      await writeJsonAtomic(path.join(project.rootDir, 'project.json'), project);
+    });
+  }
+
   // Hold the project lock only while opening guards, never during a provider wait.
   async claimVideoNodes(projectId: string, claim: (project: ProjectMetadata) => void) {
     await this.withProjectLock(projectId, async () => claim(await this.getProject(projectId)));
   }
 
-  async deleteProject(
-    projectId: string,
-    opts: { deleteFiles?: boolean } = {},
-  ): Promise<void> {
+  async deleteProject(projectId: string, opts: { deleteFiles?: boolean } = {}): Promise<void> {
     await this.withProjectLock(projectId, async () => {
       const project = await this.getProject(projectId);
       if ((!project.linkedExternal || opts.deleteFiles) && existsSync(path.join(project.rootDir, '.opentv', 'video-locks'))) {
-        (await import('../workflows/video-reservation.ts')).removeIdleVideoGuards(project.rootDir);
+        (await import('../workflows/media-batches.ts')).removeIdleVideoGuards(project.rootDir);
       }
       await this.updateLinkedRecords(project.id);
       if (!project.linkedExternal || opts.deleteFiles) {
@@ -1079,10 +1077,10 @@ export class ProjectStore {
     for (const node of before) {
       if (node.type === 'editor') continue;
       for (const take of node.data.takeHistory ?? []) {
-        const key = takeKey(take);
-        if (retained.has(key)) continue;
-        retained.add(key);
-        removed.push(takeUsage(node, take));
+        const usage = takeUsage(node, take);
+        if (!usage || retained.has(takeKey(take))) continue;
+        retained.add(takeKey(take));
+        removed.push(usage);
       }
     }
     if (!removed.length) return;

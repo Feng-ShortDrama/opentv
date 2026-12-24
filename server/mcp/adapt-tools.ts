@@ -1,7 +1,7 @@
 import { BRAND } from '../../shared/brand.ts';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { z } from 'zod';
+import * as z from 'zod';
 import { AdaptService } from '../remake/adapt.ts';
 import { RemakeService } from '../remake/service.ts';
 import type { ProjectStore } from '../projects/store.ts';

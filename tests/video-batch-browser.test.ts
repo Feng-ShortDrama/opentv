@@ -59,3 +59,27 @@ test('Studio confirms an expired submission and offers the same order after a re
   assert.equal(old.supersededBy, saved.jobId);
   assert.deepEqual(state.requests.map(r => r.key), [original.batch!.key, failed.batch!.id + '-b0-r0', failed.batch!.id + '-b0-r1']);
 });
+
+test('expired multi-output video offers review without a replacement order', async t => {
+  const executablePath = resolveChromeBinary();
+  if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires build and Chrome');
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { mediaBatches: true });
+  const { store, executor } = studio;
+  const { project, canvas } = await store.createProject({ name: 'Sunrise' });
+  const node = createVideoNode('film', 'Sunrise', 'Sunrise at sea', { batchCount: 3 });
+  await store.updateCanvas(project.id, canvas.id, { nodes: [node] });
+  state.faultHandler = () => ({ status: 409, body: { code: 'request_state_unknown' } });
+  await assert.rejects(executor.runNode(project.id, canvas.id, node.id));
+  const [original] = (await store.getProject(project.id)).videoOrders!;
+  original.batch!.firstSubmittedAt -= 86_400_000;
+  await store.addProjectCost(project.id, 0, original);
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id, { waitUntil: 'networkidle2' });
+  await page.$eval('.react-flow__node[data-id="film"]', element => (element as HTMLElement).click());
+  await page.waitForSelector('[data-testid="media-retry"][data-state="expired"]');
+  assert.equal(await page.$('[data-testid="confirm-new-video-order"], [data-testid="media-fill"], [data-testid="media-all"]'), null);
+  assert.deepEqual(state.requests.map(r => r.key), [original.batch!.key]);
+  await page.close();
+});

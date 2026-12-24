@@ -1,12 +1,12 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { applyNodeOverrides } from '../../shared/node-validation.ts';
+import { digest, lockGuard, Reservations } from './media-guard.ts';
 import type { AssetRef, CanvasDocument, CanvasNode } from '../../shared/types.ts';
 import type { ExecutionReceipt } from './execution-guard.ts';
-import type { ProviderGatewayLike, RunWorkflowOptions } from './executor.ts';
-import { bindExecutionProvider, type NodeModelValidationContext } from './execution-provider.ts';
+import type { ProviderGatewayLike } from './executor.ts';
+import type { NodeModelValidationContext } from './execution-provider.ts';
 
 type Scope = { accountHash: string; workspaceId?: string };
 type Attempt = {
@@ -25,10 +25,9 @@ type Batch = Scope & {
   operations?: string[];
   staleRecoveryTake?: string;
 };
-const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
 export function imageLedger(root: string, canvasId: string, nodeId: string) {
-  return path.join(root, '.opentv', 'images', hash(JSON.stringify([canvasId, nodeId])));
+  return path.join(root, '.opentv', 'images', digest(JSON.stringify([canvasId, nodeId])));
 }
 
 export class ImageNodeBusyError extends Error {}
@@ -36,16 +35,7 @@ export class ImageNodeBusyError extends Error {}
 // A separate, empty SQLite lock survives suspend and is released by the OS on process exit.
 export function reserveImage(file: string) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const guard = new DatabaseSync(file + '.guard');
-  try {
-    guard.exec('BEGIN IMMEDIATE');
-  } catch (error) {
-    guard.close();
-    const code = Number((error as { errcode?: number }).errcode) & 255;
-    if (code !== 5 && code !== 6) throw error;
-    throw new ImageNodeBusyError('Image node busy. Check the current run before retrying.', { cause: error });
-  }
-  return () => { if (guard.isOpen) guard.close(); };
+  return lockGuard(file + '.guard', cause => new ImageNodeBusyError('Image node busy. Check the current run before retrying.', { cause }));
 }
 
 function withLedger<T>(file: string, run: (db: DatabaseSync) => T) {
@@ -57,18 +47,29 @@ function withLedger<T>(file: string, run: (db: DatabaseSync) => T) {
   } finally { db.close(); }
 }
 
-export function readImageBatches(file: string, latest = false): Batch[] {
+const schema = 'PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS ';
+const rowsSql = 'SELECT data FROM batches ORDER BY rowid DESC';
+
+function readRows(file: string, latest: boolean): string[] {
   if (!statSync(file, { throwIfNoEntry: false })?.size) return [];
   return withLedger(file, db => {
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='batches'").get()) return [];
-    return db.prepare('SELECT data FROM batches ORDER BY rowid DESC' + (latest ? ' LIMIT 1' : ''))
-      .all().map(row => JSON.parse(String(row.data)));
+    const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+    if (!table.get('batches')) return [];
+    const rows = db.prepare(rowsSql + (latest ? ' LIMIT 1' : '')).all().map(row => String(row.data));
+    // Never fall back to an earlier batch. A legacy writer changing the row invalidates the marker.
+    if (latest && rows.length && table.get('retired') &&
+        db.prepare('SELECT 1 FROM retired WHERE digest=?').get(digest(rows[0]))) return [];
+    return rows;
   });
+}
+
+export function readImageBatches(file: string, latest = false): Batch[] {
+  return readRows(file, latest).map(row => JSON.parse(row));
 }
 
 function save(file: string, batch: Batch) {
   withLedger(file, db => {
-    db.exec('PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
+    db.exec(schema + 'batches (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
     db.prepare('INSERT INTO batches VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data')
       .run(batch.id, JSON.stringify(batch));
   });
@@ -82,13 +83,21 @@ function saved(batch: Batch) {
   return batch.items.every(item => item.status === 'saved');
 }
 
-function unresolved(item: Item) {
-  return item.status === 'submitted' || item.status === 'unknown';
+// A paid failure stays submitted on disk. A different process (or eviction) must
+// check the original task again before it can offer a new, billable generation.
+const charged = new Map<string, string>();
+export function chargedImage(item: Attempt) {
+  return item.status === 'submitted' && !!item.taskId && charged.get(item.key) === item.taskId;
 }
 
-function reconcile(file: string, node: CanvasNode, locked = false) {
-  const [last] = readImageBatches(file, true);
-  if (!last) return;
+export function unresolved(item: Item) {
+  return item.status === 'unknown' || (item.status === 'submitted' && !chargedImage(item));
+}
+
+export function reconcile(file: string, node: CanvasNode, locked = false) {
+  const [raw] = readRows(file, true);
+  if (raw === undefined) return;
+  const last: Batch = JSON.parse(raw);
   for (const item of last.items) {
     if (!unresolved(item)) continue;
     const assets = attached(node, item);
@@ -97,7 +106,15 @@ function reconcile(file: string, node: CanvasNode, locked = false) {
       if (locked) save(file, last);
     }
   }
-  return last;
+  // Reconciliation can change the in-memory batch. Retire only the exact original row, if still current.
+  const retire = (job: string) => withLedger(file, db => {
+    if (last.items.some(unresolved)) throw unknownImageOrder();
+    db.exec(schema + 'retired (digest TEXT PRIMARY KEY, job TEXT)');
+    const insert = db.prepare(`INSERT OR IGNORE INTO retired SELECT ?, ? WHERE ? = (${rowsSql} LIMIT 1)`);
+    if (!insert.run(digest(raw), job, raw).changes) return;
+    for (const item of last.items) charged.delete(item.key);
+  });
+  return { batch: last, retire };
 }
 
 function markSaved(batch: Batch, item: Item, assets: AssetRef[]) {
@@ -111,7 +128,7 @@ function markSaved(batch: Batch, item: Item, assets: AssetRef[]) {
 
 export function imageState(root: string, canvasId: string, node: CanvasNode) {
   if (node.type !== 'image') return;
-  const batch = reconcile(imageLedger(root, canvasId, node.id), node);
+  const batch = reconcile(imageLedger(root, canvasId, node.id), node)?.batch;
   if (!batch) return;
   const pending = batch.items.find(unresolved);
   return {
@@ -129,7 +146,7 @@ export function imageState(root: string, canvasId: string, node: CanvasNode) {
 export async function settleImageReceipt(file: string, node: CanvasNode, receipt: ExecutionReceipt) {
   const owner = await receipt.pendingJob();
   if (!owner) return;
-  const last = reconcile(file, node, true);
+  const last = reconcile(file, node, true)?.batch;
   if (last?.jobId !== owner || last.items.some(unresolved)) return;
   const complete = last.items.every(i => i.status === 'saved' && attached(node, i)?.length);
   await receipt.finishRecovered(owner, complete ? last.operation : undefined);
@@ -159,45 +176,18 @@ export async function accountImage(gateway: ProviderGatewayLike, node: CanvasNod
 
 export function checkImageOwner(node: CanvasNode, canvas: CanvasDocument) {
   const current = canvas.nodes.find(n => n.id === node.id);
-  if (!current || node.data.lastJobId !== current.data.lastJobId ||
+  if (current?.type !== node.type || node.data.lastJobId !== current.data.lastJobId ||
       (['queued', 'running'].includes(node.data.status) && node.data.status !== current.data.status)) {
     throw new Error('Image run changed. Check the latest result.');
   }
   return current;
 }
 
-export class ImageReservations {
-  private readonly held = new Map<string, () => void>();
-
-  async claim(root: string, canvas: CanvasDocument, nodes: CanvasNode[], options: RunWorkflowOptions,
-    gateway: ProviderGatewayLike, contexts: ReadonlyMap<string, NodeModelValidationContext>) {
-    for (const original of nodes) {
-      if (original.type !== 'image') continue;
-      const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
-      const { node, requiredProviderId } = bindExecutionProvider(requested, options);
-      const state = imageState(root, canvas.id, node);
-      if (state?.lookup ||
-          await accountImage(gateway, node, requiredProviderId, options.signal, contexts.get(node.id))) {
-        if (state?.unknown) throw unknownImageOrder();
-        this.held.set(node.id, reserveImage(imageLedger(root, canvas.id, node.id)));
-      }
+export class ImageReservations extends Reservations {
+  claim(root: string, canvas: CanvasDocument, nodes: CanvasNode[]) {
+    for (const node of nodes) {
+      if (node.type === 'image') this.held.set(node.id, { node, release: reserveImage(imageLedger(root, canvas.id, node.id)) });
     }
-  }
-
-  has(id: string) { return this.held.has(id); }
-
-  release(id: string) {
-    const release = this.held.get(id);
-    this.held.delete(id);
-    release?.();
-  }
-
-  close() {
-    const errors = [];
-    for (const id of this.held.keys()) {
-      try { this.release(id); } catch (error) { errors.push(error); }
-    }
-    if (errors.length) throw new AggregateError(errors, 'Failed to close image reservations.');
   }
 }
 
@@ -219,11 +209,11 @@ export class ImageBatch {
   private current?: Item;
 
   constructor(file: string, node: CanvasNode, total: number, inputFingerprint: string, manual: boolean,
-    jobId: string, operation?: string, expected?: Batch) {
+    jobId: string, operation?: string, expected?: Batch, restart = false) {
     if (!Number.isInteger(total) || total < 1 || total > 4) throw new Error('Invalid image count.');
     this.file = file;
     this.node = node;
-    const last = reconcile(file, node, true);
+    const last = reconcile(file, node, true)?.batch;
     const pending = last?.items.find(unresolved);
     const lookup = pending?.status === 'submitted';
     if ((lookup ? last?.id : undefined) !== expected?.id) throw new Error('Image order changed. Check the latest result.');
@@ -237,7 +227,8 @@ export class ImageBatch {
         throw new Error('Check the previous image order. It may have been charged. Run again with these changed inputs to place a new order.');
       }
     }
-    const next = lookup || same ? last?.items.find(i => i.status !== 'saved') : undefined;
+    if (restart && pending) throw unknownImageOrder();
+    const next = !restart && (lookup || same) ? last?.items.find(i => i.status !== 'saved') : undefined;
     if (operation && !lookup && readImageBatches(file).some(b =>
       (!next || b.id !== last?.id) && (b.operation === operation || b.operations?.includes(operation)))) {
       throw new Error('Image operation already recorded. Check its orders before retrying.');
@@ -303,6 +294,7 @@ export class ImageBatch {
   item(index: number) {
     const batch = this.batch;
     let item = batch.items[index];
+    if (chargedImage(item)) throw unknownImageOrder();
     if (item.status === 'failed') {
       const { index: slot, previous, ...attempt } = item;
       batch.items[index] = item = fresh(batch.id, slot, [...previous, attempt]);
@@ -336,7 +328,7 @@ export class ImageBatch {
         return item.key;
       },
       dispatch: (endpoint: string, body: string, uploaded: string[]) => {
-        const requestFingerprint = hash(body);
+        const requestFingerprint = digest(body);
         if (replay || item.status === 'unknown') {
           checkTime();
           if (item.endpoint !== endpoint || item.requestFingerprint !== requestFingerprint) throw unknownImageOrder();
@@ -353,8 +345,13 @@ export class ImageBatch {
         this.receiptPending = true;
         this.retryReceipt();
       },
-      failed: () => {
-        if (replay && !item.taskId) throw unknownImageOrder();
+      failed: (cost?: number) => {
+        if (cost && item.taskId) {
+          if (charged.size >= 1024) charged.delete(charged.keys().next().value!);
+          charged.set(item.key, item.taskId);
+          return;
+        }
+        if (cost || (replay && !item.taskId)) throw unknownImageOrder();
         persist({ status: 'failed' });
       },
     };

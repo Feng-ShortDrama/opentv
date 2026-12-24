@@ -48,6 +48,10 @@ export function visibleVideoOrder(order: VideoOrder) {
 
 // Recovery identity and guarded execution state stay on the server.
 export function clientProject(project: ProjectMetadata) {
+  return studioProject(project, false);
+}
+
+export function studioProject(project: ProjectMetadata, mediaBatches: boolean) {
   if (!project.videoOrders) return project;
   return {
     ...project,
@@ -58,6 +62,8 @@ export function clientProject(project: ProjectMetadata) {
         const waitTimedOut = expiredVideoSubmission(order) ? 'needs_reconciliation' as const : order.waitTimedOut;
         return {
           id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy,
+          ...(mediaBatches && !compatible && order.batch?.inputFingerprint && Number.isInteger(order.batch.total) &&
+            order.batch.total >= 2 && order.batch.total <= 4 && { multiOutput: true }),
           take: { modelId: take?.modelId, ...(compatible?.protocol === 'openai-videos' && take?.mode === 'video-to-video' && { mode: take.mode }) },
           compatible: compatible && { providerId: compatible.providerId, protocol: compatible.protocol },
         };

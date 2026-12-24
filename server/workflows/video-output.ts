@@ -4,7 +4,7 @@ import { NodeValidationError } from '../../shared/node-validation.ts';
 import { expiredVideoSubmission } from '../../shared/video-order-inputs.ts';
 import { MediaNodeBusyError, VideoPendingError } from '../providers/errors.ts';
 import type { ProviderGatewayLike } from './executor.ts';
-import type { AssetRef, CanvasDocument, CanvasNodeData, NodeTake, VideoOrder, WorkflowJob } from '../../shared/types.ts';
+import type { AssetRef, CanvasDocument, CanvasNode, CanvasNodeData, NodeTake, VideoOrder, WorkflowJob } from '../../shared/types.ts';
 import { emitEvent } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { toAssetRef } from '../projects/asset-paths.ts';
@@ -84,16 +84,21 @@ export async function saveVideoOutputs(
 }
 
 export function restoredVideoPatch(data: CanvasNodeData, order: VideoOrder,
-  outputAssets: NodeTake['outputAssets'], outputMetadataSource: NodeTake['outputMetadataSource']): Partial<CanvasNodeData> {
+  outputAssets: NodeTake['outputAssets'], outputMetadataSource: NodeTake['outputMetadataSource'], prior?: AssetRef[]): Partial<CanvasNodeData> {
   const history = data.takeHistory ?? [];
   const index = history.findIndex(take => take.id === order.take.id);
-  const takeHistory = index < 0 ? [...history, { ...order.take, outputMetadataSource, outputAssets }] : history;
+  const existing = history[index];
+  outputAssets = existing?.outputAssets ?? outputAssets;
+  if (prior && outputAssets?.length === 1) outputAssets = [...prior, ...outputAssets];
+  const takeHistory = index < 0 ? [...history, { ...order.take, outputMetadataSource, outputAssets }]
+    : outputAssets === existing.outputAssets ? history : history.with(index, { ...existing, outputAssets });
   if (order.supersededBy) return { takeHistory, errorCode: data.errorCode, batchWarning: data.batchWarning };
   const { durationSec, resolution } = order.take;
   return {
     ...(!order.compatible?.protocol.endsWith('-upscale') && durationSec !== undefined ? { durationSec } : {}),
     ...(resolution !== undefined ? { resolution } : {}),
-    outputAssets, takeHistory, activeTakeIndex: index < 0 ? history.length : index, lastCostUsd: order.take.costUsd,
+    outputAssets,
+    takeHistory, activeTakeIndex: index < 0 ? history.length : index, lastCostUsd: order.take.costUsd,
     videoOrderCheck: undefined, errorMessage: undefined, stale: false, staleReason: undefined, staleSince: undefined,
   };
 }
@@ -158,4 +163,9 @@ export async function loadVideoResult(store: ProjectStore, projectId: string, or
     }
   }, signal);
   return { buffer, failureMessage };
+}
+
+export function intermediateTake(existing: CanvasNode, take: NodeTake, total: number) {
+  const history = existing.data.takeHistory ?? [];
+  return { takeHistory: [...history, take], activeTakeIndex: history.length, outputAssets: take.outputAssets, lastCostUsd: total };
 }

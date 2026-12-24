@@ -382,11 +382,11 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 
 主进程通过 [`updateTracking.ts`](../desktop/src/updateTracking.ts) 复用 `OpenTvTracker`，本机服务停止后仍能记录安装错误。打包的 stable 和 test 更新渠道共用同一流程，开发版、none 渠道、Test API 不上报。主进程按本机服务的配置路径检查用户授权，沿用环境禁用、测试静默和配置损坏时停报的规则。
 
-所有更新事件均附带 `surface=desktop`、`current_version`、`target_version`、`platform`、`arch`、`update_source`、`release_channel`（均按实际更新渠道取 stable 或 test）。test 渠道额外允许数字后缀 `-test.N`，其余版本只保留三段数字，去掉可选前缀 `v`，未知或不合规时填 `unknown`。错误仅传 `error_category`，取值限定为 `network`、`checksum`、`signature`、`disk`、`other`、`not_applied`（仅安装确认），以及 `notification_disabled`、`platform_unavailable`、`dropped`（仅就绪通知展示失败）。不传异常原文、日志、路径、用户名、URL 或查询参数。
+所有更新事件均附带 `surface=desktop`、`current_version`、`target_version`、`platform`、`arch`、`update_source`、`release_channel`（均按实际更新渠道取 stable 或 test）。test 渠道额外允许数字后缀 `-test.N`，其余版本只保留三段数字，去掉可选前缀 `v`，未知或不合规时填 `unknown`。错误大类沿用 `error_category`，取值限定为 `network`、`checksum`、`signature`、`disk`、`other`、`not_applied`（仅安装确认），以及 `notification_disabled`、`platform_unavailable`、`dropped`（仅就绪通知展示失败）。不传异常原文、日志、路径、用户名、URL 或查询参数。
 
 | 事件 | 计数与属性 |
 | --- | --- |
-| `desktop_update_check_started`、`desktop_update_check_finished` | 两者都带 `trigger`，取首次发起的 `startup`、`scheduled`（每四小时随机浮动 ±15 分钟与唤醒复查）或 `manual`。并发加入同一次检查只计一次。`metadata_only=true` 表示仅检查元数据，包括已有就绪版本时的定时复查、便携版和 AppImage。手动操作也复查就绪版本。安装前的安全复查不独立上报。结束时带整数毫秒 `duration_ms`（检查开始到元数据返回或失败）及 `outcome=current / available / failure`，发现新版后下载失败不改变检查结果。 |
+| `desktop_update_check_started`、`desktop_update_check_finished` | 两者都带 `trigger`，取首次发起的 `startup`、`scheduled`（每四小时随机浮动 ±15 分钟与唤醒复查）或 `manual`。并发加入同一次检查只计一次。`metadata_only=true` 表示仅检查元数据，包括已有就绪版本时的定时复查、便携版和 AppImage。手动操作也复查就绪版本。安装前的安全复查不独立上报。结束时带整数毫秒 `duration_ms`（检查开始到元数据返回或失败）及 `outcome=current / available / failure`，发现新版后下载失败不改变检查结果。仅检查失败附带 `check_failure`，不改变原有 `error_category`。清单缺失为 `manifest_404`，响应解析或版本非法为 `manifest_invalid`，文件约束不符为 `invalid_files`，本地配置缺失或损坏为 `config_missing`、`config_invalid`，发布者校验失败为 `publisher`。其余限定为 `certificate`、`proxy`、`timeout`、`aborted`、`network`、`disk`、`empty_result`（检查未返回结果）、`unknown`。 |
 | `desktop_update_download_started` | 仅自动下载路径在发现新版后记录一次，含校验缓存包，不含已有就绪包的元数据复检。 |
 | `desktop_update_download_finished` | `outcome=success / failure`、整数毫秒 `duration_ms`、布尔值 `differential`。根据 electron-updater 6.8 的差分与回退日志前缀在本地判断，回退全量或未观察到差分时为 `false`。`transferred_bytes` 和 `total_bytes` 是最后一次下载进度回调的已传输字节及计划传输字节（差分时为增量，回退时为全量），无进度回调则不传。download_mode 取 unobserved（无信号）、no_cache（Mac 缺旧 ZIP）、delta（差分）、fallback（差分回退）。失败时 download_failure 仅取 connection、timeout、http_4xx、http_5xx、cancelled、other，描述末次失败。download_retry 标识本次下载由延迟自动复查触发。普通后台下载遇到明确的瞬时连接错误、超时或 HTTP 5xx 时，30 秒后至多复查一次，原失败仍保留。全量下载收到 HTTP 4xx 或 5xx 时，`error_category` 记为 `network`，不采集下载地址、响应文本或状态码。macOS 下载完成指 ZIP 摘要已校验，Squirrel 验签延至安装前。复用已暂存版本或交给浏览器下载不计。 |
 | `element_viewed`、`element_clicked` | `area=desktop_update`、`element=prompt`、`ui_tier=utility`、`page=other`、`prompt_kind=restart / release / notification / banner / settings`。静音通知以系统 `show` 为曝光，通知本体和操作按钮点击合计一次 `restart_install`。`banner` 是主窗口里的「新版本已就绪」常驻卡片：更新下载并校验完成且没有最低版本强制升级时显示，与系统通知是否弹出无关。每段可见期（就绪后首次显示、稍后到期再现、换版本或下次启动）只记一次曝光，渲染进程重载或重开窗口不重复计；点击记 `restart_install` 或 `later`，`later` 让本版本卡片隐藏 24 小时或到下次启动，到期由定时器、Mac 唤醒或窗口重新获得焦点触发再现。同一版本累计最多曝光 3 次，达到上限并收起后只保留可展开的小标记，不重复计曝光（跨启动计数，用户数据目录的 `update-reminders.json` 只记版本号和次数），设置里也保留状态和重启按钮。`settings` 是设置「关于」里的重启按钮，只记点击不记曝光。两者都由 Electron 主进程经更新埋点上报，受同一遥测同意控制；点击重启后按正常的 `install_started` 流程计安装，有任务运行而被拒绝时没有后续安装事件。点击的 `option_value` 为 `restart_install / later / open_download / skip_version`，仅打开下载页时 `nav_target=external`，其余为 `none`。 |
@@ -468,6 +468,8 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 | `context.attribution` | Tracert 标准上下文 | 结构化归因对象（含 `utm_*`、`od_utm_source`、`referring_domain`、`first_touch`、`session`） |
 
 ### 5.3 出站转化链接与 `entry_id` 闭环串联
+充值和升级按钮只接受通过当前环境域名校验的服务端地址。地址缺失或校验失败时，分别使用 `/cloud/dashboard?billing=recharge` 和 `/cloud/dashboard?billing=plan`，继续执行工作区校验。
+
 
 所有站内指向 OpenDesign Go / 官网套餐 / 订阅升级 / 积分充值的外链统一由 [`buildOpenDesignOutboundUrl`](../shared/tracking-config.ts) 与 [`AttributedOutboundLink`](../web/src/components/common/AttributedOutboundLink.tsx) 生成（**严禁在 `web/src` 中手写裸 `<a>` 链接**）：
 
@@ -505,6 +507,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 - `README.id.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_id`
 - `README.th.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_th`
 - `README.tr.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_tr`
+- `README.es.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_es`
 - `install.md`：`https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=install_md`
 
 ---

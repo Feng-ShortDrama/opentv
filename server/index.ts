@@ -139,8 +139,9 @@ import {
   mimeTypeFromFilename,
   ProjectStore,
   type UserDataScope,
-  clientProject,
 } from './projects/store.ts';
+import { nodeRunRequest, registerMediaRetry } from './workflows/node-run-request.ts';
+import { studioProject } from './projects/video-order.ts';
 import { loadGraphModels, normalizeCanvasMedia } from './projects/account-models.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
 import { injectPrismBootstrapIntoHtml, type PrismTemplateCatalog, type PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
@@ -326,6 +327,7 @@ export async function createServer(
   );
 
   const store = new ProjectStore(options.projectsDir, { hosted: !!options.canAccessProject, settingsLocale: async () => (await providers.getUserSettings()).locale });
+  const clientProject = (project: ProjectMetadata) => studioProject(project, store.mediaBatches);
   const env = process.env;
   const desktopApp = env.OPENTV_DESKTOP_APP === '1';
   const apiToken = desktopApp ? sessionToken() : undefined;
@@ -558,6 +560,7 @@ export async function createServer(
       ok: true,
       version: healthVersion(),
       ...(desktopApp ? { pid: process.pid } : {}),
+      ...(store.mediaBatches && { mediaBatches: true }),
       projectsDir: store.projectsRoot,
       ...media,
     });
@@ -1552,7 +1555,10 @@ export async function createServer(
     await next();
   });
 
-  api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
+  const nodeRunPaths = store.mediaBatches
+    ? ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/nodes/:nid/run-media'] as const
+    : ['/projects/:id/canvases/:cid/nodes/:nid/run'] as const;
+  api.on('POST', [...nodeRunPaths, '/projects/:id/canvases/:cid/run'], async (c, next) => {
     const expected = c.req.header('X-OpenTV-Account-Scope');
     // Bind before HttpJobs queues the callback, including clients without a scope header.
     try {
@@ -1600,16 +1606,14 @@ export async function createServer(
     return c.json(review);
   });
 
-  api.post('/projects/:id/canvases/:cid/nodes/:nid/run', async (c) => {
+  if (store.mediaBatches) registerMediaRetry(api, store, providers, canReadProject);
+
+  api.on('POST', [...nodeRunPaths], async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const nodeId = c.req.param('nid');
-    const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    const bodyIdempotencyKey =
-      typeof rawBody.idempotencyKey === 'string' ? rawBody.idempotencyKey.trim() : undefined;
-    const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
-    const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
-    const { idempotencyKey: _ignoredKey, locale, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId, ...overrides } = rawBody;
+    const { idempotencyKey, locale, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId,
+      mediaChoice, overrides } = await nodeRunRequest(c, store.mediaBatches);
     let checked: ReturnType<typeof confirmRun> | undefined;
     if (confirmation !== undefined) {
       if (Object.keys(overrides).length) throw new NodeValidationError('Review overrides separately.');
@@ -1624,18 +1628,13 @@ export async function createServer(
       return executor.runNode(projectId, canvasId, nodeId, {
         locale: parseUiLocale(locale), canAccessProject: id => canReadProject(c, id),
         checkAccount: accountCheck(c.req.header('X-OpenTV-Account-Scope')),
-        jobId,
-        idempotencyKey,
-        expectedRevision,
+        jobId, idempotencyKey, expectedRevision,
         referenceReviews: checked?.referenceReviews, upscales: checked?.upscales, expectedVideoSpecs: expectedVideoSpecs as ExpectedVideoSpecs | undefined,
+        mediaChoice, reviewedChoice: checked?.overrides.get(nodeId),
         confirmedVideoOrderId: typeof confirmedVideoOrderId === 'string' ? confirmedVideoOrderId : undefined,
         overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
         signal,
-        tracking: {
-          ctx,
-          caller: 'ui',
-          runScope: 'single_node',
-        },
+        tracking: { ctx, caller: 'ui', runScope: 'single_node' },
       });
     });
   });

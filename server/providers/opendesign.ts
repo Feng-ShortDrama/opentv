@@ -8,7 +8,7 @@ import { amrHeaders } from './amr-request.ts';
 import { contentPolicyCategory, inputImageCode, inputImageMessage, isInputImageRejection } from '../../shared/content-policy.ts';
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginDiagnostics, type LoginError } from '../../shared/account-login.ts';
 import {
-  type AccountLoginAttribution, type AccountLoginFinishRecord, expireLogin, loginFields, type PendingLoginState, readLoginOutput, type Reauthorization,
+  type AccountLoginAttribution, type AccountLoginFinishRecord, expireLogin, loginFields, refreshLoginFields, type PendingLoginState, readLoginOutput, type Reauthorization,
   reauthSatisfied, terminateLoginTree, verifyKeptRuntime, VelaLoginProgress, waitForLoginUrl,
 } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
@@ -284,7 +284,7 @@ let rejectedCatalog: { tokenHash: string; runtimeHash: string; confirmed: boolea
 let reauth: Reauthorization | undefined;
 
 let loadCatalog = createLinkCatalog();
-
+export { loadCatalog as loadOpenDesignCatalog };
 export function getOpenDesignCacheEpoch(): number {
   return cacheEpoch;
 }
@@ -1216,9 +1216,21 @@ export async function getAccountStatus(forceRefresh = false, options?: GetAccoun
         ? { workspaceId: preferredWorkspaceId, billingSyncWarning: 'Failed to sync selected workspace balance from OpenDesign.' }
         : {};
 
-  const activeWorkspace = remoteState.activeWorkspace;
-  const resolvedWorkspaceId = remoteState.workspaceId;
-  const resolvedPlan = remoteState.billing?.planTier;
+  const current = await resolveActiveCredentials();
+  const prevStatus = cachedStatus;
+  if (token !== (current.profile?.pendingLogin ? undefined : nonEmptyString(current.profile?.controlKey))) {
+    throw new SupersededRefresh('OpenDesign account changed during refresh.');
+  }
+  if (request < appliedStatusRequest) {
+    if (prevStatus && prevStatus.selectionKey === selectionKey && prevStatus.tokenHash === nextTokenHash) {
+      if (!prevStatus.status.signedIn) expireLogin(pendingLogin);
+      return refreshLoginFields(prevStatus.status, pendingLogin, lastLoginError);
+    }
+    throw new SupersededRefresh('OpenDesign account changed during refresh.');
+  }
+  appliedStatusRequest = request;
+  if (!signedIn) expireLogin(pendingLogin);
+  const { activeWorkspace, workspaceId: resolvedWorkspaceId } = remoteState;
 
   const status: AccountStatus = {
     mode: signedIn ? 'hybrid' : 'byok',
@@ -1226,7 +1238,7 @@ export async function getAccountStatus(forceRefresh = false, options?: GetAccoun
     ...(email ? { email } : {}),
     ...(userId ? { userId } : {}),
     ...(displayName ? { displayName } : {}),
-    ...(resolvedPlan ? { plan: resolvedPlan } : {}),
+    ...(remoteState.billing?.planTier ? { plan: remoteState.billing.planTier } : {}),
     ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
     ...(activeWorkspace?.workspaceName ? { workspaceName: activeWorkspace.workspaceName } : {}),
     ...(activeWorkspace?.workspaceType ? { workspaceType: activeWorkspace.workspaceType } : {}),
@@ -1247,18 +1259,6 @@ export async function getAccountStatus(forceRefresh = false, options?: GetAccoun
     checkedAt,
   };
 
-  const current = await resolveActiveCredentials();
-  const prevStatus = cachedStatus;
-  if (token !== (current.profile?.pendingLogin ? undefined : nonEmptyString(current.profile?.controlKey))) {
-    throw new SupersededRefresh('OpenDesign account changed during refresh.');
-  }
-  if (request < appliedStatusRequest) {
-    if (prevStatus && prevStatus.selectionKey === selectionKey && prevStatus.tokenHash === nextTokenHash) {
-      return prevStatus.status;
-    }
-    throw new SupersededRefresh('OpenDesign account changed during refresh.');
-  }
-  appliedStatusRequest = request;
   if (reauthPending && reauthPending === reauth && !reauthRequired) reauth = undefined;
   if (rejection && rejection === rejectedCatalog) {
     if (catalogRejected) rejection.confirmed = true;
@@ -2686,7 +2686,7 @@ async function pollOpenDesignTask(
   signal?: AbortSignal,
   workspaceId?: string,
   modality: 'image' | 'video' | 'audio' = 'image',
-  onFailed?: () => Promise<void>,
+  onFailed?: (cost?: number) => Promise<void>,
   onProgress?: (progress: number, message?: string) => void,
   videoTaskId?: string, recoverable = false, // Stop early on an unconfirmed task only with a recoverable order.
 ): Promise<Record<string, any>> {
@@ -2736,7 +2736,7 @@ async function pollOpenDesignTask(
     }
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(String(task.status))) {
       currentGeneration()?.taskFailed(task.error?.code ?? task.error);
-      await onFailed?.();
+      await onFailed?.(videoCost(task));
       // Support can find failed media without collecting a prompt or credentials.
       const id = new URL(taskUrl).pathname.split('/').pop();
       const ref = id && /^[A-Za-z0-9_-]{6,120}$/.test(id) ? ' (task_id=' + id + ')' : '';
@@ -2913,7 +2913,7 @@ async function collectImage(imageTaskId: string, auth: VideoAuth, opts: import('
     opts.signal,
     auth.workspaceId,
     'image',
-    opts.batchItem ? async () => opts.batchItem?.failed() : undefined,
+    opts.batchItem ? async cost => opts.batchItem?.failed(cost) : undefined,
     opts.onProgress,
   );
   const actualCostUsd = extractUpstreamCostUsd(task);
@@ -3051,7 +3051,7 @@ export { dedupeOpenDesignVideoReferenceImages };
 type VideoAuth = NonNullable<Awaited<ReturnType<typeof getOpenDesignBearer>>>;
 export type { VideoReceipt } from './media-recovery.ts';
 
-function videoAccountHash(auth: VideoAuth) {
+export function videoAccountHash(auth: VideoAuth) {
   return createHash('sha256').update(JSON.stringify([auth.apiUrl, auth.userId ?? auth.email])).digest('hex');
 }
 
@@ -3125,7 +3125,7 @@ export async function recoverOpenDesignVideo(
     const task = await res.json();
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status)) {
       const error = createOpenDesignTaskFailureError('video', task.status, mediaTaskError(task));
-      await update('failed', undefined, undefined, error instanceof OpenDesignMediaError ? error.code : undefined);
+      await update('failed', order.batch ? videoCost(task) : undefined, undefined, error instanceof OpenDesignMediaError ? error.code : undefined);
       return;
     }
     if (task.status !== 'succeeded') return markPendingVideoOrder(order, task, update);
@@ -3444,7 +3444,7 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
         opts.signal,
         activeAuth.workspaceId,
         'video',
-        async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, activeSpec!),
+        async cost => opts.onReceipt?.({ ...receipt, status: 'failed', ...(opts.videoBatch && cost && { actualCostUsd: cost }) }, activeSpec!),
         opts.onProgress,
         submittedTaskId, Boolean(opts.recoverableOrder && (activeAuth.userId || activeAuth.email)),
       );

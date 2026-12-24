@@ -813,3 +813,22 @@ describe('ImagineArt provider', () => {
     );
   });
 });
+
+it('preserves the provider identity for a rejected insufficient-balance submission', async () => {
+  const { formatUserError } = await import('../web/src/utils/errorDisplay.ts');
+  const { classifyNodeError } = await import('../web/src/utils/monetization.ts');
+  const fetcher = async (url: string) => url.includes('/models?')
+    ? jsonResponse({ data: [{ id: 'balance-test', type: 'image', inputs: [{ name: 'prompt', required: true }] }], pagination: { has_more: false } })
+    : jsonResponse({ message: 'insufficient balance test-secret' }, 402);
+  await assert.rejects(generateImagineArtMedia({
+    apiKey: 'test-secret', model: 'balance-test', modality: 'image', prompt: 'test', fetcher,
+  }), (error: Error) => {
+    assert.equal(classifyNodeError(error), undefined);
+    for (const locale of ['zh-CN', 'en-US'] as const) {
+      const message = formatUserError(error, locale, { context: 'node' });
+      assert.match(message, /ImagineArt/);
+      assert.doesNotMatch(message, /test-secret|insufficient balance test-secret|OpenDesign/);
+    }
+    return true;
+  });
+});

@@ -1,3 +1,4 @@
+import './check-failure.test.mjs';
 import './download-range.test.mjs';
 import './download-retry.test.mjs';
 import { testStartupWindows } from './startup-update.test.mjs';

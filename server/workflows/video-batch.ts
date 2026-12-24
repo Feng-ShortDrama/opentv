@@ -1,18 +1,21 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { digest } from './media-guard.ts';
+import { randomUUID } from 'node:crypto';
 import { VIDEO_REPLAY_WINDOW_MS } from '../../shared/video-order-inputs.ts';
 import type { VideoOrder } from '../../shared/types.ts';
 
 type Scope = Pick<VideoOrder, 'workspaceId' | 'accountHash'>;
 type Batch = NonNullable<VideoOrder['batch']>;
 type Draft = Pick<VideoOrder, 'canvasId' | 'nodeId' | 'inputKey' | 'imageInputs' | 'id' | 'jobId' | 'completionDigest'>;
-const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const sameScope = (a: Scope, b: Scope) => a.accountHash === b.accountHash && a.workspaceId === b.workspaceId;
 
-export function videoBatchRun(last: VideoOrder | undefined, total: number, inputFingerprint: string, replaces?: string) {
-  let id = String(randomUUID());
-  let owner: Scope | undefined;
+export function videoBatchRun(last: VideoOrder | undefined, total: number, inputFingerprint: string, replaces?: string, resume?: VideoOrder) {
+  if (last?.supersededBy) last = undefined;
+  const prior = resume ?? last;
+  if (prior?.batch && prior.status === 'failed' && prior.actualCostUsd) throw new Error('Check the charge on the node.');
+  let id = resume?.batch?.id ?? String(randomUUID());
+  let owner: Scope | undefined = resume;
   return (index: number, draft: Draft, take: (modelId: string) => VideoOrder['take'], save: (order: VideoOrder) => Promise<void>) => {
-    let attempt = 0;
+    let attempt = resume?.status === 'failed' && resume.batch?.index === index ? resume.batch.attempt + 1 : 0;
     let pending: VideoOrder | undefined;
     return {
       async reserve(scope: Scope, modelId: string, body: string) {
@@ -25,6 +28,8 @@ export function videoBatchRun(last: VideoOrder | undefined, total: number, input
           id = last.batch.id;
           attempt = last.batch.attempt + 1;
         }
+        if (resume && (resume.batch?.inputFingerprint !== inputFingerprint || resume.batch.total !== total ||
+            !/^[a-zA-Z0-9-]{1,80}$/.test(id) || !Number.isSafeInteger(attempt))) throw new Error('Video order changed.');
         owner = scope;
         const key = id + '-b' + index + '-r' + attempt;
         const batch: Batch = {

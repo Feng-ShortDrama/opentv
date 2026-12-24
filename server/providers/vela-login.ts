@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { execFileSync, type ChildProcess } from 'node:child_process';
 import { AUTH_STAGES, type AuthStage, type LoginDiagnostics, type LoginError } from '../../shared/account-login.ts';
+import type { AccountStatus } from '../../shared/types.ts';
 import type { OpenTvHookId } from '../../shared/tracking-config.ts';
 import { createLinkCatalog } from './link.ts';
 
@@ -134,11 +135,22 @@ export function expireLogin(login: PendingLoginState | null) {
 }
 
 export function loginFields(login: PendingLoginState) {
+  const loginRemainingMs = Math.max(0, login.expiresAt - Date.now());
   return {
-    loginPending: true, loginId: login.id,
-    ...(!login.exited && login.authUrl ? { authUrl: login.authUrl } : {}),
+    loginPending: true, loginId: login.id, loginRemainingMs,
+    ...(!login.exited && loginRemainingMs > 0 && login.authUrl ? { authUrl: login.authUrl } : {}),
     ...(login.progress.browserFailed ? { browserOpenFailed: true } : {}),
   };
+}
+
+// A superseded read may reuse account data, but the login can expire or change while it waits.
+export function refreshLoginFields(status: AccountStatus, login: PendingLoginState | null, error: PendingLoginState['error']): AccountStatus {
+  if (status.signedIn || (!status.loginPending && !login)) return status;
+  const account = { ...status };
+  for (const key of ['loginPending', 'loginId', 'loginRemainingMs', 'authUrl', 'browserOpenFailed', 'loginError', 'loginCreateFailed'] as const) {
+    delete account[key];
+  }
+  return { ...account, ...(login ? loginFields(login) : error) };
 }
 
 // What sign in again after a 401 must replace, captured when it starts. Only a

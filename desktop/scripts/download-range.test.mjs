@@ -8,6 +8,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { CancellationToken } from 'builder-util-runtime';
+import { AppUpdater } from 'electron-updater/out/AppUpdater.js';
+import { createDesktopUpdates } from '../src/updates.ts';
 import { MacUpdater } from 'electron-updater/out/MacUpdater.js';
 import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor.js';
 import { closeBeforeCleanup, updateTempDir } from './update-fixtures.mjs';
@@ -67,5 +69,37 @@ test('Mac single-range ZIP fallback still requires a valid full digest', async t
     }
     assert.deepEqual(trace.splice(0), response === 206 ? ['bytes=4-7'] : ['bytes=4-7', 'full']);
     assert.equal(mode, response === 206 ? 'delta' : 'fallback');
+  }
+});
+
+test('a new updater validates a cached Mac ZIP and reports success without another transfer', async t => {
+  t.mock.method(childProcess, 'execFileSync', () => '');
+  const dir = await updateTempDir(t, 'cached-zip-');
+  const sha512 = createHash('sha512').update('archive').digest('base64');
+  const version = '1.0.1';
+  const files = [{ url: version + '/fixture-mac-x64.zip', sha512 }];
+  let transfers = 0;
+  for (const launch of [1, 2]) {
+    const updater = new AppUpdater(null, { isPackaged: true, version: '1.0.0', baseCachePath: dir, userDataPath: dir, whenReady: async () => {} });
+    updater.logger = null;
+    updater.disableDifferentialDownload = true;
+    updater.loadUpdateConfig = async () => ({ updaterCacheDirName: 'cache' });
+    updater.httpExecutor = {
+      request: async () => JSON.stringify({ version, files }),
+      download: async (_, dest) => { transfers++; await writeFile(dest, 'archive'); },
+    };
+    updater.setFeedURL('https://example.invalid/');
+    updater.doDownloadUpdate = MacUpdater.prototype.doDownloadUpdate;
+    updater.debug = () => {};
+    updater.updateDownloaded = async () => [];
+    const events = [];
+    const updates = createDesktopUpdates({
+      packaged: true, platform: 'darwin', signed: async () => true, load: async () => updater,
+      report: e => events.push(e), showReady() {},
+    });
+    await updates.check('startup');
+    assert.deepEqual(events.filter(e => e.type === 'download_finished').map(e => e.outcome), ['success']);
+    assert.equal(updates.staged.target, version);
+    assert.equal(transfers, 1, 'launch ' + launch);
   }
 });

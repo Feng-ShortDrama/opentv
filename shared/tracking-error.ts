@@ -53,3 +53,12 @@ export function structuredTrackingError(error: unknown): string | undefined {
   }
   return undefined;
 }
+
+const checkFailures = [
+  'manifest_404', 'manifest_invalid', 'invalid_files', 'config_missing', 'config_invalid', 'publisher',
+  'certificate', 'proxy', 'timeout', 'aborted', 'network', 'disk', 'empty_result', 'unknown',
+] as const;
+export type CheckFailure = typeof checkFailures[number];
+export function isCheckFailure(value: unknown): value is CheckFailure {
+  return checkFailures.some(item => item === value);
+}

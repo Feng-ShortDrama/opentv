@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import './helpers/connection-results.ts';
 import { assertTurnMetrics, startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
-import { assertAssetFailures, assertEmptyStitches, assertLocalDiagnostics, assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
+import { assertAssetFailures, assertEmptyStitches, assertMissingAdaptClip, assertLocalDiagnostics, assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
 import { triggerProviderGateFromDock } from './helpers/tracking-dock.ts';
 import { checkBrowserIdentity } from './helpers/tracking-identity.ts';
 import { launchBrowser } from './helpers/browser.ts';
@@ -399,7 +399,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.deepEqual(sanitizeTrackingProperties(agentBalanceExposure(false)), { option_value: 'server_402' });
     const sanitized = sanitizeTrackingProperties({
       product: 'opentv',
-      duration_ms: 120, install_evidence: 'reported_error', error_category: 'file_busy',
+      duration_ms: 120, install_evidence: 'reported_error', error_category: 'file_busy', check_failure: 'manifest_404',
       local_missing_resource: 'private.safetensors', node_id: 'private node label', requested_count: 5, succeeded_count: -1, failed_count: 'private',
       badNum: Number.NaN,
       undefKey: undefined,
@@ -408,13 +408,13 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       email: 'user@example.com',
       rootDir: '/Users/alice/secret',
       nested: {
-        token: 'bearer-xyz',
+        token: 'bearer-xyz', check_failure: 'alice',
         safe: 'ok',
       },
     });
     assert.deepEqual(sanitized, {
       product: 'opentv',
-      duration_ms: 120, install_evidence: 'reported_error', error_category: 'file_busy',
+      duration_ms: 120, install_evidence: 'reported_error', error_category: 'file_busy', check_failure: 'manifest_404',
       nested: { safe: 'ok' },
     });
 
@@ -601,7 +601,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
         const billing = target === 'billing_plan' ? 'plan' : 'recharge';
         const hookId = target === 'billing_plan' ? 'agent_upgrade' : 'agent_topup';
         const dashboard = `https://open-design.ai/cloud/dashboard?billing=${billing}&workspaceId=old&workspaceId=stale&od_entry_id=old`;
-        for (const billingUrl of [undefined, dashboard]) {
+        for (const billingUrl of [undefined, 'https://example.invalid/checkout', dashboard]) {
           const link = buildOpenDesignOutboundUrl({
             target, telemetryEnabled, billingWorkspaceId: 'ws & personal', hookId, billingUrl,
           });
@@ -678,7 +678,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       { file: 'README.zh-CN.md', expectedContent: 'readme_zh' },
       { file: 'README.ja.md', expectedContent: 'readme_ja' }, { file: 'README.ko.md', expectedContent: 'readme_ko' },
       { file: 'README.id.md', expectedContent: 'readme_id' }, { file: 'README.th.md', expectedContent: 'readme_th' },
-      { file: 'README.tr.md', expectedContent: 'readme_tr' }, { file: 'install.md', expectedContent: 'install_md' },
+      { file: 'README.tr.md', expectedContent: 'readme_tr' }, { file: 'README.es.md', expectedContent: 'readme_es' }, { file: 'install.md', expectedContent: 'install_md' },
     ];
 
     for (const { file, expectedContent } of cases) {
@@ -3325,7 +3325,6 @@ exec sleep 30`);
     // 2. Sculta local 3D provider normalization and billing route
     assert.equal(normalizeTrackingProvider('sculta'), 'sculta');
     assert.equal(resolveTrackingBillingRoute('sculta'), 'local');
-
     // 3. Server pre-stitch failure + remake/adapt work_created sources
     const collector = await startMockCollector();
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-tracking-gaps-'));
@@ -3412,6 +3411,7 @@ exec sleep 30`);
       assertExportPairs(collector.events, 1, created.project.id);
       await assertAssetFailures(t, handle.store, collector.events, endpoint, handle.tracker);
       await assertEmptyStitches(endpoint, created.project.id, handle.tracker, collector.events);
+      await assertMissingAdaptClip(handle, created, endpoint, collector.events);
     } finally {
       await handle.close();
       await collector.close();

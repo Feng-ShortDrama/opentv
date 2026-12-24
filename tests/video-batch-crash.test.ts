@@ -37,7 +37,7 @@ for (const route of ['node', 'workflow', 'mcp']) for (const phase of ['posted', 
     assert.deepEqual(keys(), [key]);
     const attached = (await current()).data.outputAssets?.[0];
     assert.equal(Boolean(attached), phase === 'canvas' || phase === 'saved');
-    const manual = phase === 'posted' && route !== 'node';
+    const manual = route !== 'node';
     if (manual) {
       await run('check', 0, route);
       assert.deepEqual(keys(), [key]);
@@ -78,7 +78,7 @@ test('saved first video and interruption before second POST do not short-circuit
   assert.equal((await orders())[0].status, 'saved');
   assert.equal(keys().length, 1);
   await store.updateNode(...args, { data: { prompt: 'edited' } });
-  await run('fresh', 0);
+  await run('all', 0);
   assert.equal(new Set(keys()).size, 3);
   const { data } = await current();
   assert.equal(data.takeHistory?.length, 3);
@@ -109,7 +109,7 @@ test('restart with an intermediate attached take completes the canvas and invali
     nodes: [node, next], edges: [{ id: 'edge', source: node.id, target: next.id }],
   });
   await run('canvas', 42);
-  await run('resume', 0);
+  await run('recover', 0);
   assert.equal((await orders())[0].status, 'saved');
   assert.equal((await current()).data.status, 'completed');
   assert.equal((await current()).data.takeHistory?.length, 1);
@@ -133,8 +133,10 @@ test('MCP interrupted between takes closes the prior operation before a fresh ru
   const { run, project, orders, keys } = await setup(t, 2);
   await run('before-second', 42, 'mcp');
   const [original] = await orders();
-  await run('fresh', 0, 'mcp');
-  assert.equal(keys().length, 3);
+  await run('check', 0, 'mcp');
+  assert.equal(keys().length, 1);
+  await run('fill', 0);
+  assert.deepEqual(keys(), [original.batch!.key, original.batch!.id + '-b1-r0']);
   const files = await readdir(path.join(project.rootDir, '.opentv', 'executions'));
   assert.equal(files.some(file => file.endsWith('.pending')), false);
   assert.ok(files.includes(original.completionDigest + '.done'));
@@ -155,7 +157,8 @@ test('a guarded workflow closes a superseded legacy receipt after a replacement 
   assert.equal(original.batch, undefined);
   assert.equal(original.supersededBy, replacement.jobId);
   assert.equal(await old.pendingJob(), original.jobId);
-  await run('resume', 0, 'workflow');
+  await run('check', 0, 'workflow');
+  await run('resume', 0, 'node');
   assert.equal(await old.pendingJob(), undefined);
   await assert.rejects(old.check(), /already completed/);
   assert.deepEqual(keys(), [replacement.batch!.key]);

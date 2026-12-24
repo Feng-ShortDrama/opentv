@@ -17,7 +17,7 @@ import { healthVersion } from '../diagnostics.ts';
 import { REPO_ROOT, skillResourcesRoot } from '../paths.ts';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
-import { z } from 'zod';
+import * as z from 'zod';
 import { normalizeNodeStylePresets, STYLE_PRESETS_SCHEMA } from './preset-schema.ts';
 import { WORKFLOW_TEMPLATE_CATEGORIES } from '../../shared/types.ts';
 import type {
@@ -3727,7 +3727,7 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
     const retryAction: McpRetryAction = deps.signal?.aborted || error instanceof CancelledNodeRun ? 'cancelled'
       : error instanceof CanvasRevisionConflictError ? 'refresh_canvas'
       : error instanceof z.ZodError || rejectedInputImage(error) ? 'fix_input'
-      : error instanceof MediaNodeBusyError || (attempts === 0 && error instanceof Error && 'code' in error && error.code === 'EBUSY') ? 'retry_later'
+      : (error instanceof MediaNodeBusyError && !error.needsChoice) || (attempts === 0 && error instanceof Error && 'code' in error && error.code === 'EBUSY') ? 'retry_later'
       : 'check_state';
     const retry = mutation ? { retryable: retryAction === 'retry_later', retryAction } : {};
     const message = needsLogin(error) && retryAction !== 'cancelled' ? accountHint(deps)

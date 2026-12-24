@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { callOpenTvMcpTool } from '../../server/mcp/tools.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
 import { once } from 'node:events';
+import { mediaAction } from './media-actions.ts';
 import { createServer } from './server.ts';
 import { MediaNodeBusyError } from '../../server/workflows/video-reservation.ts';
 
@@ -48,7 +49,10 @@ Reflect.set(executor, 'setNodeStatus', async (...args: unknown[]) => {
 try {
   const idempotencyKey = phase === 'fresh' ? 'another' : 'original';
   let job: WorkflowJob;
-  if (route === 'mcp') {
+  if (phase === 'recover' || phase === 'all' || phase === 'fill') {
+    const ids = [projectId, canvasId, nodeId] as const;
+    job = (await executor.runNode(...ids, await mediaAction(store, ids, phase))).job;
+  } else if (route === 'mcp') {
     const result = await callOpenTvMcpTool('opentv_run_node', { projectId, canvasId, nodeId, idempotencyKey },
       { projectStore: store, providers: studio.providers, executor });
     if (phase === 'check') assert.equal(result.isError, true);

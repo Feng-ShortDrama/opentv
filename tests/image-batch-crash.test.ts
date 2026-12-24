@@ -6,12 +6,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { AssetRef } from '../shared/types.ts';
+import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { imageLedger, readImageBatches, reserveImage } from '../server/workflows/image-batches.ts';
 
 async function setup(t: TestContext, batchCount = 4, route = 'node') {
   const root = await mkdtemp(path.join(tmpdir(), 'image-process-'));
   t.after(() => rm(root, { recursive: true, force: true }));
+  await createQuotaFixture(t, { mediaBatches: true });
   const store = new ProjectStore(root);
   const { project, canvas } = await store.createProject({ name: 'run', tags: route === 'adaptation' ? ['adaptation'] : [] });
   const { node } = await store.addNode(project.id, canvas.id, { type: 'image', data: {
@@ -41,7 +43,6 @@ async function setup(t: TestContext, batchCount = 4, route = 'node') {
 }
 
 for (const route of ['node', 'workflow', 'adaptation', 'mcp', 'guarded-workflow']) {
-  const workflow = route !== 'node' && route !== 'mcp';
   const guarded = route === 'mcp' || route === 'guarded-workflow';
   for (const phase of ['posted', 'accepted', 'remote', 'file', 'canvas', 'ledger', 'cancel', 'cancel-before']) {
     test(route + ' restart after ' + phase + ' on image two keeps all four results and four unique keys', async t => {
@@ -56,7 +57,7 @@ for (const route of ['node', 'workflow', 'adaptation', 'mcp', 'guarded-workflow'
       const attached = phase === 'canvas' || phase === 'ledger';
       assert.equal(initial.result.data.takeHistory?.length, attached ? 2 : 1);
       assert.equal(initial.batch.items[1].status, before ? 'unsubmitted' : phase === 'posted' ? 'unknown' : phase === 'ledger' ? 'saved' : 'submitted');
-      const manual = phase === 'posted' && route !== 'node';
+      const manual = route !== 'node';
       if (manual) {
         assert.deepEqual(await once(child('blocked'), 'exit'), [44, null]);
         const blocked = await reopen();
@@ -65,20 +66,20 @@ for (const route of ['node', 'workflow', 'adaptation', 'mcp', 'guarded-workflow'
         assert.deepEqual(blocked.lookups, []);
       }
       const lookupOnly = !before && !attached && phase !== 'posted';
-      assert.deepEqual(await once(child('resume', manual ? 'node' : route), 'exit'), [lookupOnly && workflow ? 45 : 0, null]);
-      if (lookupOnly) {
+      assert.deepEqual(await once(child('resume', 'node'), 'exit'), [0, null]);
+      if (lookupOnly || phase === 'posted') {
         const lookup = await reopen();
-        assert.deepEqual(lookup.posts, initial.posts);
-        assert.deepEqual(lookup.lookups, [keys[1]]);
+        assert.deepEqual(lookup.posts, lookupOnly ? initial.posts : [...initial.posts, keys[1]]);
+        assert.deepEqual(lookup.lookups, lookupOnly ? [keys[1]] : []);
         assert.deepEqual(lookup.downstream, []);
         assert.equal(lookup.result.data.stale, true);
-        assert.deepEqual(await once(child('continue'), 'exit'), [0, null]);
+        assert.deepEqual(await once(child('continue', 'node'), 'exit'), [0, null]);
       }
       const { batch, posts, result, downstream, paths, lookups, reconciled } = await reopen();
       assert.deepEqual(reconciled[1], ['completed', 1, false]);
       assert.deepEqual(lookups, lookupOnly ? [keys[1]] : []);
       assert.deepEqual(downstream, [paths]);
-      if (guarded && !manual) {
+      if (guarded) {
         assert.deepEqual(await once(child('duplicate'), 'exit'), [47, null]);
         assert.deepEqual((await reopen()).posts, posts);
       }
@@ -104,7 +105,8 @@ for (const route of ['node', 'workflow', 'adaptation', 'mcp', 'guarded-workflow'
     assert.equal(initial.posts.length, 2);
     await edit();
     const run = (phase: string) => once(child(phase, route, 'op-2'), 'exit');
-    assert.deepEqual(await run('resume'), [workflow ? 45 : 0, null]);
+    if (route !== 'node') assert.deepEqual(await run('blocked'), [44, null]);
+    assert.deepEqual(await once(child('resume', 'node'), 'exit'), [0, null]);
     const restored = await reopen();
     assert.deepEqual(restored.reconciled[1], ['completed', 1, false]);
     assert.deepEqual(restored.posts, initial.posts);
@@ -150,7 +152,8 @@ for (const phase of ['accepted-first', 'posted-first']) {
     assert.deepEqual(interrupted.paths, prior.paths);
     assert.equal(interrupted.posts.length, 2);
     const known = phase === 'accepted-first';
-    assert.deepEqual(await once(child(known ? 'resume' : 'blocked'), 'exit'), [known ? 0 : 44, null]);
+    assert.deepEqual(await once(child('blocked'), 'exit'), [44, null]);
+    if (known) assert.deepEqual(await once(child('resume', 'node'), 'exit'), [0, null]);
     const result = await reopen();
     assert.deepEqual(result.reconciled.at(-1), ['completed', 1, false]);
     assert.deepEqual(result.posts, interrupted.posts);
@@ -181,13 +184,12 @@ test('cancellation while saving the final file publishes the entire batch before
 });
 
 for (const route of ['mcp', 'guarded-workflow']) {
-  test(route + ' a full unchanged recovery completes both the original and current operations', async t => {
+  test(route + ' only the original operation is consumed by a full manual recovery', async t => {
     const { child, reopen } = await setup(t, 2, route);
     assert.deepEqual(await once(child('accepted'), 'exit'), [42, null]);
-    assert.deepEqual(await once(child('resume', route, 'op-2'), 'exit'), [0, null]);
-    for (const operation of ['op-1', 'op-2']) {
-      assert.deepEqual(await once(child('duplicate', route, operation), 'exit'), [47, null]);
-    }
+    assert.deepEqual(await once(child('blocked', route, 'op-2'), 'exit'), [44, null]);
+    assert.deepEqual(await once(child('resume', 'node'), 'exit'), [0, null]);
+    assert.deepEqual(await once(child('duplicate', route, 'op-1'), 'exit'), [47, null]);
     const result = await reopen();
     assert.equal(result.posts.length, 2);
     assert.deepEqual(result.lookups, [result.posts[1]]);

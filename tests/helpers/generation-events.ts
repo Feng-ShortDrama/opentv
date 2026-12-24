@@ -115,3 +115,35 @@ export async function assertAssetFailures(t: TestContext, store: import('../../s
   assert.ok(ends.every(p => p.outcome === 'failure'));
   assert.doesNotMatch(JSON.stringify(ends), /private-location|denied|nonexistent-clip/);
 }
+
+export async function assertMissingAdaptClip(handle: Awaited<ReturnType<typeof import('../../server/index.ts').createServer>>,
+  created: Awaited<ReturnType<typeof handle.store.createProject>>, endpoint: string, events: Events) {
+  await handle.store.updateCanvas(created.project.id, created.canvas.id, {
+    nodes: [
+      { id: 'video', type: 'video', position: { x: 0, y: 0 }, data: {
+    label: 'private-label', nodeType: 'video', status: 'completed', outputAssets: [{
+      id: 'clip', name: 'private-video.mp4', kind: 'video', relativePath: 'assets/videos/private-video.mp4',
+      createdAt: created.project.createdAt,
+    }],
+      } },
+      { id: 'adapt-script', type: 'script', position: { x: 0, y: 100 }, data: {
+    label: 'script', nodeType: 'script', status: 'completed', scriptShots: [{
+      id: 'shot', index: 1, title: 'private-title', scene: '', visualPrompt: '', dialogue: '',
+      durationSec: 2, videoNodeId: 'video',
+    }],
+      } },
+      { id: 'adapt-editor', type: 'editor', position: { x: 100, y: 0 }, data: {
+    label: 'editor', nodeType: 'editor', status: 'idle',
+      } },
+    ],
+    edges: [{ id: 'edge', source: 'video', target: 'adapt-editor' }],
+  });
+  const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeId: 'adapt-editor' }) });
+  assert.equal(response.status, 400);
+  await handle.tracker.flush();
+  const end = events.filter(e => e.event === 'export_finished').at(-1)!.properties!;
+  assert.equal(end.error_category, 'asset_read');
+  assert.equal(end.clip_count, undefined);
+  assert.doesNotMatch(JSON.stringify(end), /private|assets\/videos/);
+}

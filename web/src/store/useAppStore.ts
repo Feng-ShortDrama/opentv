@@ -31,8 +31,8 @@ import {
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
 import type { WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
-import { accountAccessChanged, accountUpdate } from './account-update';
-import { LOGIN_CHANGE_KEY, createLoginFallback, checkBrowserLoginOnce, loginFailure, loginOutcome, pollBrowserLogin, shareLogin } from './login-poll';
+import { accountAccessChanged, accountUpdate, loginPollUpdates } from './account-update';
+import { LOGIN_CHANGE_KEY, createLoginFallback, checkBrowserLoginOnce, loginFailure, loginOutcome, loginTimeLeft, pollBrowserLogin, shareLogin } from './login-poll';
 declare const __OPENTV_MOUNTED__: boolean;
 const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 import { readLastAgentSelection, writeLastAgentSelection, type RememberedAgentSelection } from '../utils/agentSelectionMemory';
@@ -790,6 +790,7 @@ export interface AppState extends ConfirmationState {
   cancelLogin: (restart?: boolean) => Promise<void>;
   dismissLoginNotice: () => void;
   beginPeerLogin: () => boolean;
+  recheckLogin: () => void;
   retryLogin: () => Promise<boolean>;
   loginIncomplete: boolean;
   billing: BillingSummary;
@@ -952,7 +953,7 @@ export interface AppState extends ConfirmationState {
   undo: () => void;
   redo: () => void;
 
-  runNode: (nodeId: string, overrides?: Record<string, unknown>, supersedeOrderId?: string) => Promise<void>;
+  runNode: (nodeId: string, overrides?: Record<string, unknown>, supersedeOrderId?: string, mediaChoice?: import('@shared/media-retry').MediaChoice) => Promise<void>;
   runWorkflow: (scope: WorkflowScope) => Promise<void>;
   runStaleNodes: () => Promise<void>;
   runFromNode: (nodeId: string) => Promise<void>;
@@ -1572,23 +1573,12 @@ function createAppStore(
         getAccountRequest: () => accountRequest,
         isSignedIn: () => Boolean(get().accountStatus?.signedIn),
         fetchStatus: async () => {
+          const current = get().accountStatus;
+          if (current && loginTimeLeft(current) <= 0) get().recheckLogin();
           const result = await accountSnapshot(capabilities, refresh);
           return result.ok ? { ...result.data.accountStatus, summary: result.data.billing } : null;
         },
-        onPending: ({ summary, ...status }) => {
-          fallback.open(status);
-          set({ accountStatus: status, billing: summary, loginNotice: 'pending' });
-        },
-        onIncomplete: ({ summary, ...status }) => {
-          notifyAccountChange(LOGIN_CHANGE_KEY);
-          set(state => ({ ...accountUpdate(state, status), billing: summary, ...loginOutcome(status) }));
-        },
-        onSignedIn: async ({ summary, ...status }) => {
-          set(state => ({ ...accountUpdate(state, status), billing: summary }));
-          syncTrackingIdentity(status);
-          notifyAccountChange();
-          await get().refreshModels({ refresh: true });
-        },
+        ...loginPollUpdates(store, fallback, notifyAccountChange),
       }),
       window, document, expired => {
         const timedOut = expired && attempt === loginAttempt;
@@ -3281,12 +3271,12 @@ function createAppStore(
 
   ...canvasPersistence({ get, set, signal, canvasSaves, clientSaveId, deletingCanvases, acknowledged, hosted: Boolean(host), canvasKey }),
 
-  runNode: async (nodeId, overrides, supersedeOrderId) => {
+  runNode: async (nodeId, overrides, supersedeOrderId, mediaChoice) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const { runNode } = await import('./workflowActions');
     if (get().activeProjectId !== activeProjectId || get().activeCanvasId !== activeCanvasId) return;
-    return runNode(workflowContext, nodeId, overrides, supersedeOrderId);
+    return runNode(workflowContext, nodeId, overrides, supersedeOrderId, mediaChoice);
   },
 
   runWorkflow: async (target) => {
@@ -3825,6 +3815,12 @@ function createAppStore(
     set({ loginNotice: 'starting', loginIncomplete: false });
     stopLoginPoll?.();
     return true;
+  },
+  recheckLogin: () => {
+    if (mountedBuild || get().loginNotice !== 'pending' || !stopLoginPoll?.isActive()) return;
+    fallback.id = undefined;
+    set({ loginNotice: 'starting' });
+    stopLoginPoll.recheck();
   },
   retryLogin: () => get().loginOpenDesign({ hookId: lastLoginHook }),
   dismissLoginNotice: () => set({ loginNotice: undefined }),
