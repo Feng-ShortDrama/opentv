@@ -386,9 +386,9 @@ async function buildComfyVideoWorkflow(opts: {
   lastFrameName?: string;
   refImageNames: string[];
 }): Promise<Record<string, unknown>> {
-  const { LocalVideoError } = await import('./local-video-preflight.ts');
+  const { LocalVideoError, addComfyVideoOutput } = await import('./local-video-preflight.ts');
   if (!opts.plan) throw new LocalVideoError('invalid_request');
-  const { freeVideoNode, checkpoint, saveNode } = opts.plan;
+  const { freeVideoNode, checkpoint, output } = opts.plan;
   const workflow: Record<string, unknown> = {};
   let nextId = 1;
   const allocId = () => String(nextId++);
@@ -424,7 +424,6 @@ async function buildComfyVideoWorkflow(opts: {
 
   if (freeVideoNode) {
     const genId = allocId();
-    const saveId = allocId();
     workflow[genId] = {
       class_type: freeVideoNode,
       inputs: {
@@ -440,22 +439,13 @@ async function buildComfyVideoWorkflow(opts: {
         ...(refNodeRefs[0] ? { reference_image: refNodeRefs[0] } : {}),
       },
     };
-    workflow[saveId] = {
-      class_type: saveNode,
-      inputs: {
-        images: [genId, 0],
-        frame_rate: opts.fps,
-        format: 'video/h264-mp4',
-        filename_prefix: 'opentv_h3',
-      },
-    };
+    addComfyVideoOutput(workflow, allocId, output, { id: genId, fps: opts.fps });
     return workflow;
   }
 
   // Standard ComfyUI MiniMax H3 workflow graph
   const loaderId = allocId();
   const samplerId = allocId();
-  const saveId = allocId();
 
   workflow[loaderId] = {
     class_type: 'MiniMaxH3Loader',
@@ -478,16 +468,7 @@ async function buildComfyVideoWorkflow(opts: {
       ...(refNodeRefs[0] ? { reference_image: refNodeRefs[0] } : {}),
     },
   };
-  workflow[saveId] = {
-    class_type: saveNode,
-    inputs: {
-      images: [samplerId, 0],
-      frame_rate: opts.fps,
-      format: 'video/h264-mp4',
-      filename_prefix: 'opentv_h3',
-    },
-  };
-
+  addComfyVideoOutput(workflow, allocId, output, { id: samplerId, fps: opts.fps });
   return workflow;
 }
 
@@ -902,12 +883,11 @@ export async function generateLocalVideo(
   const custom = await prepareComfyVideoWorkflow(workflowSpec('video', env), {
     WIDTH: width, HEIGHT: height, FRAMES: frames, FPS: fps, SEED: seed,
   });
-  opts.signal?.throwIfAborted();
-  await opts.beforeDispatch?.();
-
   const { comfyVideoPlan } = await import('./local-video-preflight.ts');
   const plan = custom ? undefined : await comfyVideoPlan(baseUrl, buildAuthHeaders(opts.apiKey), opts.model,
     Boolean(opts.image || opts.lastImage || opts.referenceImages?.length), opts.signal);
+  opts.signal?.throwIfAborted();
+  await opts.beforeDispatch?.();
   let firstFrameName: string | undefined;
   let lastFrameName: string | undefined;
   const refImageNames: string[] = [];

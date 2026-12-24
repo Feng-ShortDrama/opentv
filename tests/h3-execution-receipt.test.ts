@@ -180,6 +180,8 @@ test('a failed video dispatch guard blocks media access and job submission', asy
     file === h3Bin ? originalSpawn(process.execPath, ['-e', 'process.exit(0)'], opts) : originalSpawn(file, args, opts));
   syncBuiltinESMExports();
   t.after(() => { spawnMock.mock.restore(); syncBuiltinESMExports(); });
+  const runtime = t.mock.property(process, 'env');
+  runtime.env = { ...runtime.env, OPENTV_LOCAL_H3_WORKFLOW: '' };
   const calls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     calls.push(init.method + ' ' + new URL(url).pathname);
@@ -195,6 +197,7 @@ test('a failed video dispatch guard blocks media access and job submission', asy
       ...(discoverModels ? { image: 'http://127.0.0.1:8188/frame.png' } : {}),
       beforeDispatch: async () => { throw stopped; },
     }), error => error === stopped);
-    assert.deepEqual(calls.splice(0), discoverModels ? ['GET /v1/models'] : []);
+    const expected = discoverModels ? ['GET /v1/models'] : ['GET /object_info'];
+    assert.deepEqual(calls.splice(0), engine === 'h3c' ? [] : expected);
   }
 });

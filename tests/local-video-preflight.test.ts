@@ -27,7 +27,7 @@ for (const [engine, info, name, kind] of [
     });
     await assert.rejects(generateLocalVideo({ ...opts, notes: 'engine=' + engine, beforeDispatch: async () => { sequence.push('guard'); } }), error => {
       assert.deepEqual(posts, []);
-      assert.deepEqual(sequence, engine === 'sglang' || engine === 'tela' ? ['GET'] : ['guard', 'GET']);
+      assert.deepEqual(sequence, ['GET']);
       assert.deepEqual(localDiagnostics(engine, error, true), {
         local_engine: engine, local_failure_source: kind === 'node' ? 'endpoint_unsupported' : 'engine_not_ready', local_missing_resource: kind,
       });
@@ -109,7 +109,7 @@ for (const engine of ['comfyui', 'sglang', 'tela']) {
       ...opts, notes: 'engine=' + engine, signal: controller.signal,
       beforeDispatch: async () => { calls.push('guard'); },
     }), { name: 'AbortError' });
-    assert.deepEqual(calls, engine === 'comfyui' ? ['guard', '/object_info'] : ['/v1/models']);
+    assert.deepEqual(calls, engine === 'comfyui' ? ['/object_info'] : ['/v1/models']);
   });
 }
 
