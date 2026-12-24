@@ -11,17 +11,19 @@ import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
 type Graph = Record<string, { class_type: string; inputs: Record<string, unknown> }>;
 
-async function submit(t: TestContext, info: Record<string, unknown> | null, engine = 'comfyui', spec = '') {
-  t.mock.property(process, 'env', { OPENTV_LOCAL_H3_WORKFLOW: spec });
-  let probes = 0;
+async function submit(t: TestContext, info: unknown, engine = 'comfyui', spec = '') {
+  const runtime = t.mock.property(process, 'env');
+  runtime.env = { ...runtime.env, OPENTV_LOCAL_H3_WORKFLOW: spec };
+  const sequence: string[] = [];
   const prompts: Graph[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     const route = new URL(url).pathname;
     if (route === '/object_info') {
-      probes++;
-      return info ? Response.json(info) : new Response(null, { status: 404 });
+      sequence.push('probe');
+      return info instanceof Response ? info : Response.json(info);
     }
     if (route === '/prompt') {
+      sequence.push('prompt');
       prompts.push(JSON.parse(String(init.body)).prompt);
       return Response.json({ prompt_id: 'job' });
     }
@@ -33,9 +35,10 @@ async function submit(t: TestContext, info: Record<string, unknown> | null, engi
   });
   const result = await generateLocalVideo({
     notes: 'engine=' + engine, model: 'local/minimax-h3-fl2va', prompt: 'test', duration: 2, seed: 42,
+    beforeDispatch: async () => { sequence.push('dispatch'); },
   });
   assert.deepEqual(result.outputs[0].buffer, VALID_MP4_BUFFER);
-  assert.equal(probes, spec ? 0 : 1);
+  assert.deepEqual(sequence, spec ? ['dispatch', 'prompt'] : ['probe', 'dispatch', 'prompt']);
   assert.equal(prompts.length, 1);
   return prompts[0];
 }
@@ -95,10 +98,19 @@ test('a custom SaveVideo that takes images keeps the legacy frame inputs', async
   } });
 });
 
-test('unavailable node discovery keeps the legacy frame workflow', async t => {
-  const graph = await submit(t, null);
+test('unavailable node discovery cancels the body and keeps the legacy frame workflow', async t => {
+  let cancelled = false;
+  const body = new ReadableStream({ cancel() { cancelled = true; } });
+  const graph = await submit(t, new Response(body, { status: 404 }));
+  assert.equal(cancelled, true);
   assert.equal(graph[3].class_type, 'VHS_VideoCombine');
   assert.deepEqual(graph[3].inputs.images, ['2', 0]);
+});
+
+test('an array of node schemas is not a ComfyUI catalog', async t => {
+  const graph = await submit(t, [SaveVideo, CreateVideo]);
+  assert.equal(graph[2].class_type, 'MiniMaxH3Sampler');
+  assert.equal(graph[3].class_type, 'VHS_VideoCombine');
 });
 
 test('a response without node schemas keeps the legacy workflow', async t => {
@@ -118,22 +130,28 @@ for (const [engine, info, missing] of [
   ['comfyui', { ...h3, SaveVideo }, 'converter'],
   ['comfyui', h3, 'saver'],
   ['freevideo', { FreeVideoGenerate: { output: ['VIDEO'] }, VHS_VideoCombine: {} }, 'native saver'],
+  ['freevideo', { FreeVideoGenerate: { output: ['VIDEO'] } }, 'saver for video-only output'],
 ] as const) {
   test(engine + ' rejects a missing ' + missing + ' before dispatch or reference uploads', async t => {
-    t.mock.property(process, 'env', { OPENTV_LOCAL_H3_WORKFLOW: '' });
+    const runtime = t.mock.property(process, 'env');
+    runtime.env = { ...runtime.env, OPENTV_LOCAL_H3_WORKFLOW: '' };
     const calls: string[] = [];
     t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
       const route = new URL(url).pathname;
       calls.push(init.method + ' ' + route);
-      return Response.json(route === '/object_info' ? info : { name: 'uploaded.png' });
+      return Response.json(route === '/object_info' ? { ...info, LoadImage: {} } : { name: 'uploaded.png' });
     });
     await assert.rejects(generateLocalVideo({
       notes: 'engine=' + engine, model: 'local/minimax-h3-fl2va', prompt: 'test',
       image: VALID_PNG_BUFFER, lastImage: VALID_PNG_BUFFER, referenceImages: [VALID_PNG_BUFFER],
       beforeDispatch: async () => { calls.push('dispatch'); },
     }), error => {
-      assert.deepEqual(operationFailure(error), { status: 400, code: 'node_validation_error' });
-      assert.equal(localDiagnostics(engine, error, true).local_failure_source, 'unsupported');
+      assert.deepEqual(operationFailure(error), { status: 400, code: 'local_video_endpoint_unsupported' });
+      assert.deepEqual(localDiagnostics(engine, error, true), {
+        local_engine: engine, local_failure_source: 'endpoint_unsupported', local_missing_resource: 'node',
+      });
+      if (missing === 'converter') assert.match(String(error), /CreateVideo/);
+      if (engine === 'freevideo') assert.match(String(error), /SaveVideo/);
       if (missing === 'loader') assert.match(String(error), /MiniMaxH3Loader/);
       if (missing === 'sampler') assert.match(String(error), /MiniMaxH3Sampler/);
       return true;
@@ -143,7 +161,8 @@ for (const [engine, info, missing] of [
 }
 
 test('a cancelled video probe never consumes the dispatch guard or falls back to a submission', async t => {
-  t.mock.property(process, 'env', { OPENTV_LOCAL_H3_WORKFLOW: '' });
+  const runtime = t.mock.property(process, 'env');
+  runtime.env = { ...runtime.env, OPENTV_LOCAL_H3_WORKFLOW: '' };
   const controller = new AbortController();
   const calls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string) => {
@@ -158,12 +177,12 @@ test('a cancelled video probe never consumes the dispatch guard or falls back to
   assert.deepEqual(calls, ['/object_info']);
 });
 
-
 test('missing H3 nodes and a missing converter leave the MCP key reusable after repair', async t => {
   const root = await mkdtemp(join(tmpdir(), 'comfy-saver-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  t.mock.property(process, 'env', { HOME: root, USERPROFILE: root, TEMP: root, TMP: root, OPENTV_HOME: root,
-    OPENTV_TELEMETRY: '0', OPENTV_LOCAL_H3_WORKFLOW: '' });
+  const runtime = t.mock.property(process, 'env');
+  runtime.env = { ...runtime.env, HOME: root, USERPROFILE: root, TEMP: root, TMP: root, OPENTV_HOME: root,
+    OPENTV_TELEMETRY: '0', OPENTV_LOCAL_H3_WORKFLOW: '' };
   const providerId = 'local-minimax-h3';
   const configPath = join(root, 'config.json');
   await writeFile(configPath, JSON.stringify({ providers: [{
@@ -179,7 +198,7 @@ test('missing H3 nodes and a missing converter leave the MCP key reusable after 
     providerId, model: 'local/minimax-h3-fl2va', mode: 'image-to-video', inputAssets: [input], prompt: 'Rain',
   } });
   const calls: string[] = [];
-  let registry: Record<string, unknown> = { CreateVideo, SaveVideo };
+  let registry: Record<string, unknown> = { LoadImage: {}, CreateVideo, SaveVideo };
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     const route = new URL(url).pathname;
     calls.push(route);
@@ -195,10 +214,10 @@ test('missing H3 nodes and a missing converter leave the MCP key reusable after 
   }, deps);
   assert.equal((await run()).isError, true);
   assert.deepEqual(calls, ['/object_info']);
-  registry = { ...h3, SaveVideo };
+  registry = { ...h3, LoadImage: {}, SaveVideo };
   assert.equal((await run()).isError, true);
   assert.deepEqual(calls, ['/object_info', '/object_info']);
-  registry = { ...h3, CreateVideo, SaveVideo };
+  registry = { ...h3, LoadImage: {}, CreateVideo, SaveVideo };
   const result = await run();
   assert.ok(!result.isError, JSON.stringify(result.content));
   assert.equal((await run()).isError, true);

@@ -1,25 +1,9 @@
-import { NodeValidationError } from '../../shared/node-validation.ts';
-import { localFailure } from './local-diagnostics.ts';
-
 export type ComfyObjectInfo = Record<string, {
   input?: { required?: Record<string, unknown[]>; optional?: Record<string, unknown[]> };
   output?: string[];
 }>;
 
-export function prepareComfyVideoOutput(info: ComfyObjectInfo) {
-  const freeVideoNode = Object.keys(info).find((k) =>
-    /^(FreeVideoMiniMaxH3|FreeVideoGenerate|MiniMaxH3Generate)$/i.test(k),
-  );
-  // Keep the legacy fallback when discovery supplied no node schemas.
-  if (!freeVideoNode && Object.values(info).some(node => node?.input || node?.output)) {
-    const missing = ['MiniMaxH3Loader', 'MiniMaxH3Sampler'].filter(name => !info[name]);
-    if (missing.length) {
-      throw localFailure(new NodeValidationError(
-        `ComfyUI is missing ${missing.join(' and ')}. Install the H3 nodes or set OPENTV_LOCAL_H3_WORKFLOW.`,
-      ), 'unsupported');
-    }
-  }
-  const generator = freeVideoNode ?? 'MiniMaxH3Sampler';
+export function prepareComfyVideoOutput(info: ComfyObjectInfo, generator: string) {
   const outputs = info[generator]?.output;
   const slots = Array.isArray(outputs) ? outputs : [];
   const video = slots.indexOf('VIDEO');
@@ -27,16 +11,7 @@ export function prepareComfyVideoOutput(info: ComfyObjectInfo) {
   const audio = slots.indexOf('AUDIO');
   const saver = info.SaveVideo?.input?.required;
   const native = saver?.video?.[0] === 'VIDEO';
-  if (image < 0 && !(native && video >= 0)) {
-    throw localFailure(new NodeValidationError('ComfyUI needs an IMAGE output or a VIDEO output with native SaveVideo.'), 'unsupported');
-  }
-  if (native && video < 0 && !info.CreateVideo && !info.VHS_VideoCombine) {
-    throw localFailure(new NodeValidationError('ComfyUI needs CreateVideo or VHS_VideoCombine to save frames.'), 'unsupported');
-  }
-  if (info[generator] && !info.SaveVideo && !info.VHS_VideoCombine) {
-    throw localFailure(new NodeValidationError('ComfyUI needs SaveVideo or VHS_VideoCombine to save video.'), 'unsupported');
-  }
-  return { freeVideoNode, generator, info, image, video, audio, native, saver };
+  return { info, image, video, audio, native, saver };
 }
 
 export function addComfyVideoOutput(

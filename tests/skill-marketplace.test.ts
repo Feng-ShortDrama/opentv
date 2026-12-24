@@ -227,7 +227,7 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
     const coldList = await coldStore.listCatalog({ refresh: true });
     assert.equal(coldList.source.mode, 'bundled-fallback');
     assert.equal(coldList.source.stale, true);
-    assert.equal(coldList.skills.length, repoCheck.manifest.skills.filter(s => s.author?.official === true).length);
+    assert.equal(coldList.skills.length, repoCheck.manifest.skills.length);
   });
 
   it('publishes immutable blobs, snapshot, and moving pointer in scripts/publish-skills-r2.ts with readback verification', async () => {
@@ -943,6 +943,42 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
         },
         { timeout: 10_000 },
       );
+
+      const community = 'romance-reaction-pacing';
+      const installed = path.join(tmpRoot, 'user-home', '.agents', 'skills', community, 'SKILL.md');
+      const credit = /(?:社区投稿|Community) · YichengQiao/;
+      assert.match(await page.$eval(`[data-testid="skill-card-${community}"]`, el => el.textContent ?? ''), credit);
+      await page.click(`[data-testid="skill-detail-btn-${community}"]`);
+      await page.waitForSelector('[data-testid="skill-guide"]');
+      assert.match(await page.$eval('[data-testid="skill-guide"]', el => el.textContent ?? ''), credit);
+      await page.click('[data-testid="skill-source-details"] summary');
+      await page.click('[data-testid="skill-view-mode-raw"]');
+      const source = await page.$eval('[data-testid="skill-source-code"]', el => el.textContent);
+      assert.equal(source, await readFile(path.join(DEFAULT_SKILLS_DIR, community, 'SKILL.md'), 'utf8'));
+      assert.ok(!existsSync(installed));
+      await page.click('[data-testid="skill-install"]');
+      await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('[data-testid="skill-detail-use-btn"]')?.disabled);
+      assert.equal(await readFile(installed, 'utf8'), source);
+      await page.keyboard.press('Escape');
+
+      await page.click(`[data-testid="skill-detail-btn-${community}"]`);
+      await page.waitForSelector('[data-testid="skill-install"]');
+      // An external edit after opening the detail must lead from 409 to confirmation.
+      await writeFile(installed, 'my local guide');
+      const conflict = page.waitForResponse(res => res.url().endsWith('/install') && res.status() === 409);
+      await page.click('[data-testid="skill-install"]');
+      await conflict;
+      await page.waitForSelector('[data-testid="skill-overwrite-dialog"][open]', { timeout: 5000 });
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'skill-keep');
+      await page.click('[data-testid="skill-keep"]');
+      assert.equal(await readFile(installed, 'utf8'), 'my local guide');
+      assert.match(await page.$eval('[data-testid="skill-install"]', el => el.textContent ?? ''), /覆盖并更新|Overwrite and update/);
+      await page.click('[data-testid="skill-install"]');
+      await page.waitForSelector('[data-testid="skill-overwrite-dialog"][open]');
+      await page.click('[data-testid="skill-replace"]');
+      await page.waitForFunction(() => /重新同步|Re-sync/.test(document.querySelector('[data-testid="skill-install"]')?.textContent ?? ''));
+      assert.equal(await readFile(installed, 'utf8'), source);
+      await page.keyboard.press('Escape');
 
       // A successful HTTP response can still mean that the live refresh failed.
       await refreshFromMarket(page);

@@ -155,7 +155,8 @@ test('only ComfyUI node discovery can run before a failed video dispatch guard',
     file === h3Bin ? originalSpawn(process.execPath, ['-e', 'process.exit(0)'], opts) : originalSpawn(file, args, opts));
   syncBuiltinESMExports();
   t.after(() => { spawnMock.mock.restore(); syncBuiltinESMExports(); });
-  t.mock.property(process, 'env', { OPENTV_LOCAL_H3_WORKFLOW: '' });
+  const runtime = t.mock.property(process, 'env');
+  runtime.env = { ...runtime.env, OPENTV_LOCAL_H3_WORKFLOW: '' };
   const calls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     calls.push(init.method + ' ' + new URL(url).pathname);
