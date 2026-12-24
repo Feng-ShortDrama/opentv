@@ -41,10 +41,10 @@ them on demand when verifying a module-specific contract.
 7. **Tool and registry parity.**
    <!-- 2026-12-24: opentv#852, #831 — missing read-only registrations & stale README tool counts -->
    Register every added or renamed MCP or agent tool across all sibling
-   registries and catalogs in the same PR (`server/agents/turn-guard.ts`
-   `TurnGuard.readTools`, `pi-embedded.ts` `planTools`, `shared/agent-utils.ts`,
-   and tool counts/tables across all localized READMEs) so tools are neither
-   rejected in plan mode nor serialized as writes.
+   registries and catalogs in the same PR (`readTools` in
+   `server/agents/turn-guard.ts`, `planTools` in `server/agents/pi-embedded.ts`,
+   `shared/agent-utils.ts`, and tool counts/tables across all localized READMEs)
+   so tools are neither rejected in plan mode nor serialized as writes.
 8. **Audio, media and request lifecycle.**
    <!-- 2026-12-24: opentv#851 — AudioContext interrupted/closed/retry storm & aborted request 500/slot leak -->
    Handle `AudioContext` `interrupted` and `closed` states plus `resume()`
