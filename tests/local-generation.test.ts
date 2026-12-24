@@ -155,6 +155,66 @@ test('non-media local models cannot be dispatched to a configured media provider
   assert.deepEqual(requests, []);
 });
 
+for (const engine of ['comfyui', 'freevideo', 'tela']) {
+  test(engine + ' does not send FL2VA frames twice as reference images', async t => {
+    const { service, provider } = await fixture(t, engine);
+    const first = makeValidPng(255, 0, 0), last = makeValidPng(0, 0, 255), ref = makeValidPng(0, 255, 0);
+    const uri = (image: Buffer) => 'data:image/png;base64,' + image.toString('base64');
+    const nodes = engine === 'comfyui' ? { MiniMaxH3Loader: {}, MiniMaxH3Sampler: {} } : { FreeVideoGenerate: {} };
+    let payload: Record<string, unknown> = {};
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      const route = new URL(url).pathname;
+      if (route === '/v1/models') return Response.json({ data: [] });
+      if (route === '/object_info') return Response.json({ ...nodes, LoadImage: {}, VHS_VideoCombine: {} });
+      if (route === '/upload/image') {
+        const file = (init.body as FormData).get('image') as File;
+        const bytes = Buffer.from(await file.arrayBuffer());
+        return Response.json({ name: bytes.equals(first) ? 'first.png' : bytes.equals(last) ? 'last.png' : 'ref.png' });
+      }
+      if (route === '/v1/videos' || route === '/prompt') {
+        payload = JSON.parse(String(init.body));
+        return Response.json(route === '/prompt' ? { prompt_id: 'job' } : { data: [{ b64_json: VALID_MP4_BUFFER.toString('base64') }] });
+      }
+      if (route === '/history/job') return Response.json({ job: { outputs: { 7: { videos: [{ filename: 'clip.mp4' }] } } } });
+      if (route === '/view') return new Response(new Uint8Array(VALID_MP4_BUFFER));
+      assert.fail(route);
+    });
+    function graphInputs() {
+      const graph = payload.prompt as Record<string, { class_type: string; inputs: Record<string, unknown> }>;
+      const sampler = Object.values(graph).find(n => n.class_type === 'MiniMaxH3Sampler' || n.class_type === 'FreeVideoGenerate');
+      assert.ok(sampler);
+      const image = (link: unknown) => Array.isArray(link) ? graph[link[0]].inputs.image : undefined;
+      return {
+        first: image(sampler.inputs.first_frame), last: image(sampler.inputs.last_frame),
+        reference: image(sampler.inputs.reference_image),
+        loaders: Object.values(graph).filter(n => n.class_type === 'LoadImage').length,
+      };
+    }
+    for (const lastImage of [undefined, last]) {
+      const referenceImages = lastImage ? [first, lastImage] : [first];
+      await service.generateVideo({ providerId: provider.id, model: 'local-h3', prompt: 'test',
+        mode: lastImage ? 'first-last-frame' : 'image-to-video', image: first, lastImage, referenceImages });
+      if (engine === 'tela') {
+        assert.equal(payload.input_reference, uri(first));
+        assert.equal(payload.last_frame, lastImage && uri(lastImage));
+        assert.equal(payload.refs, undefined);
+      } else {
+        assert.deepEqual(graphInputs(), {
+          first: 'first.png', last: lastImage && 'last.png', reference: undefined, loaders: referenceImages.length,
+        });
+      }
+    }
+    await service.generateVideo({ providerId: provider.id, model: 'local-h3', prompt: 'test',
+      mode: 'image-to-video', image: first, referenceImages: [first, ref] });
+    if (engine === 'tela') assert.deepEqual(payload.refs, [uri(ref)]);
+    else assert.deepEqual(graphInputs(), { first: 'first.png', last: undefined, reference: 'ref.png', loaders: 2 });
+    await service.generateVideo({ providerId: provider.id, model: 'local-h3-ref', prompt: 'test',
+      mode: 'reference-to-video', referenceImages: [ref] });
+    if (engine === 'tela') assert.deepEqual(payload.refs, [uri(ref)]);
+    else assert.deepEqual(graphInputs(), { first: undefined, last: undefined, reference: 'ref.png', loaders: 1 });
+  });
+}
+
 for (const engine of ['sglang', 'tela'] as const) {
   test(engine + ' rejects failed video jobs before downloading, saving or cleaning up partial results', async t => {
     const { service, provider } = await fixture(t, engine);
