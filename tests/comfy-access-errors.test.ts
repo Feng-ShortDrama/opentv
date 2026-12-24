@@ -74,3 +74,49 @@ test('provider names and quoted ComfyUI errors do not override cloud failures', 
     assert.equal(classifyNodeError(raw), 'tier_limit_exceeded');
   }
 });
+
+const labeled = '1 个节点失败，跳过 0 个依赖节点。请重试 分镜 1 视频 · H3 · ';
+const historyError = (status: number) => 'Local ComfyUI/FreeVideo /history failed (HTTP ' + status + ')';
+const uploadError = (status: number) => 'ComfyUI /upload/image failed (HTTP ' + status + ')';
+
+for (const raw of [
+  ...[401, 403].map(historyError),
+  ...[401, 402, 403, 429, 500].flatMap(status => [uploadError(status), uploadError(status) + ': detail · HTTP 401']),
+]) {
+  test('workflow label with separators preserves ' + raw, () => {
+    const wrapped = labeled + raw;
+    assert.equal(classifyNodeError(wrapped), undefined);
+    for (const locale of locales) {
+      const expected = formatUserError(raw, locale, { context: 'node' });
+      assert.equal(formatUserError(wrapped, locale, { context: 'node' }), expected);
+      assert.equal(formatProgress(wrapped, locale), expected);
+      assert.equal(adaptationMediaError(wrapped, locale), expected);
+    }
+  });
+}
+
+for (const raw of [historyError(403), uploadError(403)]) {
+  test('cloud failures retain their classification when quoting translations of ' + raw, () => {
+    for (const source of locales) {
+      const hint = formatUserError(raw, source);
+      for (const locale of locales) {
+        assert.equal(localMediaMessage(hint, locale), formatUserError(raw, locale));
+        for (const prefix of ['', labeled]) {
+          const cloud = prefix + 'OpenDesign HTTP 403 · ' + hint;
+          assert.equal(localMediaMessage(cloud, locale), undefined);
+          assert.equal(classifyNodeError(cloud), 'tier_limit_exceeded');
+        }
+      }
+    }
+  });
+}
+
+test('workflow parsing stops at a provider failure before a quoted ComfyUI operation', () => {
+  for (const provider of ['OpenDesign HTTP 403', 'Other failed (HTTP 403)', 'AtlasCloud: plan_required']) {
+    for (const quote of [historyError(403), uploadError(403), uploadError(403) + ': detail']) {
+      const cloud = labeled + provider + ' · ' + quote;
+      assert.equal(classifyNodeError(cloud), 'tier_limit_exceeded');
+      for (const locale of locales) assert.equal(localMediaMessage(cloud, locale), undefined);
+    }
+  }
+});
