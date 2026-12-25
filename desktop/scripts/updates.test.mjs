@@ -1,3 +1,4 @@
+import { exitWorkTests, lateWorkTests, sidecarFixture } from './exit-work.test.mjs';
 import { closeBeforeCleanup, updateTempDir } from './update-fixtures.mjs';
 import { testStartupLocale } from './startup-locale.test.mjs';
 import { BRAND } from '../../shared/brand.ts';
@@ -978,32 +979,9 @@ describe('desktop update entry points', () => {
         ? { then: (resolve, reject) => startup.tracking.promise.then(resolve, reject) }
         : channel === 'test' ? await import('../src/updateTracking.ts')
         : { createUpdateTracking: () => ({ report() {}, flush() {} }) },
-      './sidecar.ts': { DesktopSidecarManager: class {
-        origin = 'http://localhost'; runtimeConfig = startup.runtimeConfig;
-        constructor(options) {
-          ({ projectsDir: sidecarDir, diagnostics: sidecarDiagnostics } = options);
-          this.resolveProxy = url => options.proxyOptions.ready.then(() => options.resolveProxy(url));
-          startup.onSpawn?.(options.onSpawn);
-          startup.onFocus?.(options.onFocusStudio);
-        }
-        async stop() {
-          actions.push('stop');
-          startup.sidecar?.reject(new Error('Stopped before healthy'));
-          startup.load?.reject(new Error('Connection closed'));
-          await startup.stopping?.promise;
-        }
-        async archive() { return undefined; }
-        refreshProjects() {}
-        refreshProxy() { proxyCalls.push('refresh'); }
-        async healthy() { return true; }
-        isRunning() { return startup.exited !== true || starts > 1; }
-        async start() {
-          starts++;
-          void this.resolveProxy('https://example.invalid/');
-          if (starts === 1 && startup.sidecar) return startup.sidecar.promise;
-          return { appUrl: this.origin, managed: true };
-        }
-      } },
+      './sidecar.ts': sidecarFixture(startup, readiness, actions, proxyCalls, () => ++starts, options => {
+        ({ projectsDir: sidecarDir, diagnostics: sidecarDiagnostics } = options);
+      }),
       './updates.ts': {
         createShutdown, updateErrorCategory: requireUpdateCategory,
         createDesktopUpdates: options => {
@@ -1080,6 +1058,7 @@ describe('desktop update entry points', () => {
   }
 
   nativeWindowTests(desktopFixture);
+  exitWorkTests(desktopFixture);
   testStartupLocale(desktopFixture);
   testTrackingProfile(desktopFixture);
   testLaunchTracking(desktopFixture);
@@ -2008,6 +1987,7 @@ describe('desktop update entry points', () => {
       assert.ok(f.reports.some(event => event.type === 'install_started' && event.mode === 'quit'), platform);
     }
   });
+  lateWorkTests(readyFixture, readyOffer);
   testUpdateDialogs({ readyFixture, requiredOffer, readyOffer, tick });
   installTests({ nsisFixture, readyFixture, readyOffer, tick, desktopFixture });
 

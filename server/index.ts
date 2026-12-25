@@ -253,6 +253,8 @@ export interface OpenTvServerHandle {
   tracker: OpenTvTracker;
   listen: (port?: number, host?: string) => Promise<{ port: number; url: string }>;
   close: () => Promise<void>;
+  quiesce: (id: string, interrupt: boolean) => boolean;
+  resume: (id: string) => void;
 }
 
 function resolveRequestOrigin(req: Request, fallbackUrl: string): string {
@@ -545,9 +547,8 @@ export async function createServer(
 
   // ==================== HEALTH & SSE ====================
 
-  api.get('/update-readiness', (c) => c.json({
-    idle: jobs.idleForUpdate && !agentRuntime.hasActiveTurns,
-  }, 200, { 'Cache-Control': 'no-store' }));
+  const idle = () => jobs.idleForUpdate && !agentRuntime.hasActiveTurns;
+  api.get('/update-readiness', c => c.json({ idle: idle() }, 200, { 'Cache-Control': 'no-store' }));
 
   api.get('/health', async (c) => {
     if (instance) c.header('X-OpenTV-Instance', instance);
@@ -3704,12 +3705,10 @@ export async function createServer(
   const close = () => closeTask ??= drain();
 
   return {
-    app,
-    server,
-    apiToken,
-    get port() {
-      return actualPort;
-    },
+    app, server, apiToken,
+    quiesce: (id, interrupt) => http.quiesce(id, interrupt, idle()),
+    resume: http.resume,
+    get port() { return actualPort; },
     host,
     get url() {
       return currentBaseUrl;

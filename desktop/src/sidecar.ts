@@ -434,6 +434,11 @@ export class DesktopSidecarManager {
     if (!this.stopping && this.child?.connected) this.child.send('opentv:refresh-projects', () => {});
   }
 
+  async quiesce(interrupt: boolean) {
+    // The pause handler is installed just before the child announces its URL.
+    return (await import('./sidecarQuiesce.ts')).quiesce(this._origin ? this.child : null, interrupt);
+  }
+
   async stop(timeoutMs = 3_500) {
     this.stopping = true;
     if (this.stopTask) return this.stopTask;

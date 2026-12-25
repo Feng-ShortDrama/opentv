@@ -405,7 +405,8 @@ are silent. Development builds and packages with `update_channel=none` skip chec
   and sidecar shutdown sequence. Once a background update is verified,
   the macOS application menu also offers **Restart to Install** with the
   staged version, even if notifications are off. Closing the last Mac
-  window leaves the app running, so use **Quit** to install on exit.
+  window can install a pending update when idle. Otherwise the app stays open.
+  On Windows and Linux, closing the main window requests a full quit.
 - OpenTV checks the running Mac app once per process with `codesign` and waits for Squirrel
   to verify and stage the update only after that final check. Unsigned and ad-hoc Mac builds skip checks.
   Keep the main executable named `OpenTV` in both the DMG and ZIP. ShipIt
@@ -428,6 +429,18 @@ You can also search Settings for “updates”. The custom Windows title bar
 has no visible native Help menu. On macOS and Linux, use **Settings → About**
 or select **Check for Updates…** in the macOS application menu or Linux Help
 menu. About shows the running desktop version until you restart.
+
+If a canvas save fails or takes longer than 7.5 seconds, **Stay** keeps
+the editor open. **Keep draft and leave** is available only when the desktop
+can read a valid recovery draft for the editor. This snapshot can be older
+than the latest edit. Reopen the same profile, account and project folder
+to restore it. **Discard permanently and leave** removes the draft.
+Without a verified draft, leaving can permanently lose unsaved changes.
+
+Quit and relaunch ask before interrupting active work or proceeding with
+unknown task status. Update restarts require an idle service. The sidecar
+checks jobs, workflows, agent turns and pending writes before pausing new
+API and MCP writes. A cancelled installation resumes writes.
 
 Below the minimum supported version, the app waits for generation and agent
 turns to finish, leaving the canvas available to review or cancel work. Once
