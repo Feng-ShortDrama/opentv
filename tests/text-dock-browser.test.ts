@@ -44,10 +44,12 @@ test('text dock only offers available take details and preserves media summaries
     await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
     const button = '[data-testid="dock-params-btn"]';
     const panel = '[data-testid="dock-params-popover"]';
+    // Selecting a node pans the canvas, so coordinate clicks can miss the moving dock.
+    const click = (selector: string) => page.$eval(selector, el => (el as HTMLElement).click());
     const select = async (id: string) => {
       const node = '.react-flow__node[data-id="' + id + '"]';
       await page.waitForSelector(node);
-      await page.$eval(node, el => (el as HTMLElement).click());
+      await click(node);
       await page.waitForSelector(node + '.selected');
       await page.waitForSelector('.otv-dock-footer-controls');
     };
@@ -60,13 +62,13 @@ test('text dock only offers available take details and preserves media summaries
         assert.equal(await page.$('.otv-dock-footer-controls > .otv-dock-sep:last-child'), null);
         await select(type + '-takes');
         assert.equal(await label(), 'v2');
-        await page.click(button);
+        await click(button);
         await page.waitForSelector(panel + ' .otv-chip');
-        await page.click(panel + ' .otv-chip');
+        await click(panel + ' .otv-chip');
         await page.waitForFunction(selector => document.querySelector(selector)?.textContent === 'v1', {}, button);
         await select(type + '-cost');
         assert.equal(await label(), '$0.2500');
-        await page.click(button);
+        await click(button);
         await page.waitForSelector(panel);
         assert.match(await page.$eval(panel, el => el.textContent ?? ''), /\$0\.2500/);
       });
