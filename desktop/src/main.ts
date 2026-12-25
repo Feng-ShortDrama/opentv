@@ -383,7 +383,7 @@ let loadingBanner: Promise<void> | undefined;
 function syncUpdateBanner() {
   const staged = updates?.staged;
   const ready = staged && !updates?.deferred && (!updates?.mandatory || staged.target === fallbackVersion) ? staged.target : undefined;
-  if (updateBanner || !ready) return updateBanner?.sync(ready);
+  if (updateBanner || !ready) return updateBanner?.sync(ready, Boolean(updates?.mandatory || updates?.minimum));
   loadingBanner ??= import('./updateBanner.ts').then(({ createUpdateBanner }) => {
     updateBanner = createUpdateBanner({
       send(state) {

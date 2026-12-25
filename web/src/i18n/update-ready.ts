@@ -4,7 +4,7 @@ import type { Locale } from './locale';
 const text = {
   'zh-CN': {
     title: (version: string) => `${BRAND.displayName} ${version} 新版本已就绪`,
-    body: '重启即可完成更新。重启前会保存画布；有生成或 Agent 任务在运行时会先提示你。',
+    body: '选择“稍后”将在退出时自动更新。重启前会保存画布；有生成或 Agent 任务在运行时会先提示你。',
     restart: '立即重启更新',
     later: '稍后',
     skipVersion: '暂不更新此版本',
@@ -13,7 +13,7 @@ const text = {
   },
   'en-US': {
     title: (version: string) => `${BRAND.displayName} ${version} is ready`,
-    body: 'Restart to finish updating. Your canvas is saved first, and you are asked to wait if generations or agents are running.',
+    body: 'Choose Later to update on quit. Your canvas is saved first, and you are asked to wait if generations or agents are running.',
     restart: 'Restart to Update',
     later: 'Later',
     skipVersion: 'Skip this version',
@@ -22,7 +22,7 @@ const text = {
   },
   'ja-JP': {
     title: (version: string) => `${BRAND.displayName} ${version} の準備ができました`,
-    body: '再起動すると更新が完了します。キャンバスは先に保存され、生成やエージェントの実行中は待つよう案内されます。',
+    body: '「後で」を選ぶと終了時に更新されます。キャンバスは先に保存され、生成やエージェントの実行中は待つよう案内されます。',
     restart: '再起動して更新',
     later: '後で',
     skipVersion: 'このバージョンをスキップ',
@@ -31,7 +31,7 @@ const text = {
   },
   'ko-KR': {
     title: (version: string) => `${BRAND.displayName} ${version} 준비 완료`,
-    body: '다시 시작하면 업데이트가 완료됩니다. 캔버스는 먼저 저장되며, 생성이나 에이전트가 실행 중이면 기다리도록 안내합니다.',
+    body: '나중에를 선택하면 종료 시 업데이트됩니다. 캔버스는 먼저 저장되며, 생성이나 에이전트가 실행 중이면 기다리도록 안내합니다.',
     restart: '다시 시작하여 업데이트',
     later: '나중에',
     skipVersion: '이 버전 건너뛰기',

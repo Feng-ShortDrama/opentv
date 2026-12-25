@@ -499,3 +499,81 @@ test('a joined manual check never redownloads a transfer cancelled below the sig
     assert.equal(updates.staged, undefined);
   }
 });
+
+test('deferral survives restart, permits explicit installation and leaves newer offers visible', async t => {
+  for (const platform of ['win32', 'darwin']) {
+    const userData = await updateTempDir(t, 'defer-');
+    const notices = [];
+    const info = { version: '1.2.3' };
+    const launch = () => {
+      const updater = Object.assign(new EventEmitter(), {
+        checkForUpdates: async () => ({ isUpdateAvailable: true, updateInfo: info, downloadPromise: Promise.resolve() }),
+      });
+      const nativeMacUpdater = new EventEmitter();
+      nativeMacUpdater.checkForUpdates = () => nativeMacUpdater.emit('update-downloaded');
+      const updates = createDesktopUpdates({
+        platform, userData, currentVersion: '1.2.2', packaged: true, env: {}, signed: async () => true,
+        nativeMacUpdater, load: async () => updater, notify: assert.fail,
+        showReady: version => notices.push(version), confirmRestart: async () => true,
+        restartAndInstall: async () => notices.push((await updates.prepareInstall('restart')).status),
+      });
+      return { updates, updater };
+    };
+    const first = launch();
+    await first.updates.check('startup');
+    first.updates.defer(info.version);
+    assert.equal(first.updater.autoInstallOnAppQuit, false);
+    assert.equal((await first.updates.prepareInstall('quit', assert.fail)).status, 'cancelled');
+    const second = launch();
+    await second.updates.check('startup');
+    await second.updates.check('scheduled');
+    assert.equal(second.updater.autoInstallOnAppQuit, false);
+    assert.equal(second.updates.deferred, true);
+    await second.updates.check('manual');
+    assert.deepEqual(notices, ['1.2.3', 'ready']);
+    const third = launch();
+    await third.updates.check('startup');
+    info.version = '1.2.4';
+    await third.updates.check('scheduled');
+    assert.deepEqual(notices, ['1.2.3', 'ready', '1.2.4']);
+    assert.equal(third.updates.deferred, false);
+  }
+});
+
+test('a minimum introduced after deferral takes precedence at quit', async t => {
+  for (const source of ['signed', 'feed']) {
+    const userData = await updateTempDir(t, 'floor-');
+    const updateInfo = { version: '1.2.3' };
+    const updater = Object.assign(new EventEmitter(), {
+      checkForUpdates: async () => ({ isUpdateAvailable: true, updateInfo, downloadPromise: Promise.resolve() }),
+    });
+    const updates = createDesktopUpdates({
+      platform: 'win32', userData, currentVersion: '1.2.2', packaged: true, env: {},
+      load: async () => updater, showReady() {}, notify: assert.fail,
+    });
+    await updates.check('startup');
+    updates.defer(updateInfo.version);
+    if (source === 'signed') updates.applyRuntimeConfig({ minAppVersion: '1.2.3' });
+    else updateInfo.minVersion = '1.2.3';
+    assert.equal((await updates.prepareInstall('quit')).status, 'ready');
+    assert.equal(updater.autoInstallOnAppQuit, true);
+  }
+});
+
+test('a failed preference write warns the user and disarms this session', async t => {
+  const userData = await updateTempDir(t, 'defer-write-');
+  await fs.rmdir(userData);
+  const notices = [];
+  const updater = Object.assign(new EventEmitter(), {
+    checkForUpdates: async () => ({ isUpdateAvailable: true, updateInfo: { version: '1.2.3' }, downloadPromise: Promise.resolve() }),
+  });
+  const updates = createDesktopUpdates({
+    platform: 'win32', userData, currentVersion: '1.2.2', packaged: true, env: {},
+    load: async () => updater, showReady() {}, notify: async notice => { notices.push(notice); },
+  });
+  await updates.check('startup');
+  await updates.defer('1.2.3');
+  assert.deepEqual(notices, ['deferFailed']);
+  assert.equal(updater.autoInstallOnAppQuit, false);
+  assert.equal((await updates.prepareInstall('quit')).status, 'cancelled');
+});

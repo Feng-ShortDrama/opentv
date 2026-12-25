@@ -130,10 +130,6 @@ export function createUpdateEngine({
       ready.autoDownload = false;
       ready.allowDowngrade = false;
       if (!downloaded) return { status: 'withdrawn' };
-      if (mode === 'quit' && deferred()) {
-        cancelled = true;
-        return { status: 'cancelled' };
-      }
       const fresh = await Promise.race([
         (async () => {
           if (checking) await checking;
@@ -150,6 +146,11 @@ export function createUpdateEngine({
       if (!fresh.isUpdateAvailable || fresh.updateInfo.version !== downloaded || payloadIdentity(fresh.updateInfo) !== payloads) {
         reason = 'withdrawn';
         return { status: 'withdrawn' };
+      }
+      const floor = (fresh.updateInfo as { minVersion?: unknown }).minVersion;
+      if (mode === 'quit' && !minimum && downloaded === skipped && !requiresUpdate(currentVersion, downloaded, floor)) {
+        cancelled = true;
+        return { status: 'cancelled' };
       }
       if (platform === 'darwin') {
         location = await macLocation?.();

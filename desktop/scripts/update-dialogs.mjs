@@ -7,6 +7,31 @@ import { nativeStrings } from '../src/i18n.ts';
 const strings = nativeStrings['en-US'];
 
 export function testUpdateDialogs({ readyFixture, requiredOffer, readyOffer, tick }) {
+  test('banner and restart dialog both defer, reject stale clicks and allow a manual restart', async t => {
+    for (const platform of ['win32', 'darwin']) {
+      const banner = platform === 'win32';
+      const f = await readyFixture(t, platform, 'show', { responses: banner ? [0] : [2, 0] });
+      f.result.resolve(readyOffer);
+      await f.updates.check('startup');
+      await tick();
+      if (banner) await f.bridge.updateReadyAction('skip', '0.1.1');
+      else {
+        await f.updates.check('manual');
+        assert.equal(f.dialogs.at(-1).buttons[2], strings.skipVersion);
+      }
+      assert.equal(f.states.at(-1), null);
+      assert.equal(f.updates.deferred, true);
+      assert.equal(f.updater.autoInstallOnAppQuit, false);
+      assert.equal(f.reports.filter(e => e.choice === 'skip_version').length, 1);
+      f.toast.emit('click');
+      await tick();
+      assert.ok(!f.actions.includes('restart'));
+      await f.updates.check('manual');
+      assert.equal(f.dialogs.at(-1).detail, strings.deferred);
+      assert.deepEqual(f.actions.slice(-3), ['save', 'stop', 'restart']);
+    }
+  });
+
   test('a disabled notification cannot restart the app through a stale activation', async t => {
     for (const platform of ['win32', 'darwin']) {
       const f = await readyFixture(t, platform, 'failed', { notificationError: 'not allowed' });
@@ -43,7 +68,9 @@ export function testUpdateDialogs({ readyFixture, requiredOffer, readyOffer, tic
     const log = await readFile(join(f.logs, 'updater.log'), 'utf8');
     assert.match(log, /update_dialog_unavailable/);
     assert.doesNotMatch(log, /Missing dialog chunk/);
-    assert.deepEqual(f.states.at(-1), { version: '0.1.1', dismissed: false });
+    assert.deepEqual(f.states.at(-1), { version: '0.1.1', dismissed: false, required: true });
+    await f.bridge.updateReadyAction('skip', '0.1.1');
+    assert.equal(f.updates.deferred, false);
     t.mock.timers.tick(29_999);
     await tick();
     assert.equal(attempts, 1);

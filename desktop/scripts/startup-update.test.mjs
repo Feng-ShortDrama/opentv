@@ -343,3 +343,17 @@ test('cached installer retains only busy codes without enabling NSIS fallback', 
     spawn.mock.restore();
   }
 });
+
+test('a deferred Windows cache waits silently unless a current minimum requires installation', async t => {
+  for (const source of ['optional', 'feed', 'signed', 'revoked', 'corrupt']) {
+    const { fixture, calls, run } = await setup(t);
+    await writeFile(join(fixture.profile, 'deferred-update.txt'), source === 'corrupt' ? '1.2.3\0' : '1.2.3');
+    if (source === 'feed') fixture.feed.minVersion = '1.2.3';
+    if (source === 'signed' || source === 'revoked') fixture.policy = async () => ({ minAppVersion: '1.2.3' });
+    if (source === 'signed') fixture.livePolicy = () => ({ minAppVersion: '1.2.3' });
+    const install = source !== 'optional' && source !== 'revoked';
+    assert.equal(await run(), install, source);
+    assert.equal(calls.includes('install'), install);
+    if (source === 'optional') assert.deepEqual(calls, ['feed']);
+  }
+});

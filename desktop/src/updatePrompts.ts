@@ -97,6 +97,10 @@ export function createUpdatePrompts(host: {
     async notify(notice) {
       if (shutdown.active) return;
       const t = strings();
+      if (notice === 'deferFailed') {
+        await show({ type: 'warning', message: t.deferFailed, buttons: [t.ok] });
+        return;
+      }
       const details = {
         move: updates.installMessages?.[host.locale()].detail,
         current: t.current(app.getVersion()),
@@ -105,7 +109,6 @@ export function createUpdatePrompts(host: {
         failed: t.failed,
         download: t.download,
         open: t.open,
-        deferFailed: t.deferFailed,
       };
       await show({
         type: 'info',
