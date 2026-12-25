@@ -742,7 +742,7 @@ async function setupMcpHostUnlocked(
     configFile = path.resolve(options.configFile ?? saved?.configFile ?? defaultHostConfigPath(host, env, platform));
     const before = await readBytes(configFile);
     const { field, format, text, entry } = hostDocument(host, before);
-    if (internalOpts.expectedEntry && (entry === undefined || fingerprint(entry) !== internalOpts.expectedEntry)) {
+    if (internalOpts.expectedEntry && fingerprint(entry) !== internalOpts.expectedEntry) {
       throw new McpSetupError('MCP_OWNERSHIP_CONFLICT', 'The MCP entry changed during synchronization.', 409);
     }
     const previous = saved?.configFile === configFile ? saved : undefined;
@@ -1523,7 +1523,7 @@ async function syncInstalledMcpHostsUnlocked(options: SyncOptions): Promise<Sync
       continue;
     }
     const expectedEntry = fingerprint(existing.raw);
-    if (options.automatic && record.entryHash && record.entryHash !== expectedEntry) {
+    if (options.automatic && (!existing.present || (record.entryHash && record.entryHash !== expectedEntry))) {
       failedHosts.push(host);
       continue;
     }
@@ -1974,7 +1974,7 @@ async function bootstrapDetectedMcpHostsUnlocked(
     const existing = await readExistingHostEntry(host, configFile);
     const legacy = existing.transport === 'http' && existing.url === defaultHttpEndpoint;
     if (existing.present && ((legacy && sessionProfile(options.session, env) !== 'stable') ||
-        (existing.url && !stockHttp(host, existing.raw, existing.url)) ||
+        !existing.url || !stockHttp(host, existing.raw, existing.url) ||
         !isOwnedEntry(existing.raw, undefined, launcherPath, endpoint, repoRoot))) {
       skippedConflictHosts.push(host);
       continue;
@@ -1993,7 +1993,7 @@ async function bootstrapDetectedMcpHostsUnlocked(
       const result = await setupMcpHostUnlocked({
         host, transport: hostTransport, session: options.session, endpoint: hostEndpoint, repoRoot, home, projectsDir, configFile,
         skillsDirectory, installSkills, dryRun, nodeBinary: options.nodeBinary, appVersion, platform, execPath, env,
-      }, { auto: !existing.present, expectedEntry: existing.present ? fingerprint(existing.raw) : undefined,
+      }, { auto: !existing.present, expectedEntry: fingerprint(existing.present ? existing.raw : undefined),
         sharedSkills, skipConflicts: skippedSkills });
       if (skillsDirectory) installedDirs.add(skillDirectoryKey(skillsDirectory));
       connectedHosts.push(host);

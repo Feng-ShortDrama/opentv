@@ -2,18 +2,17 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import * as files from 'node:fs/promises';
 import path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { renameWithRetry } from '../rename-with-retry.ts';
-import { assertActiveLibrary } from './library-lock.ts';
+import { assertActiveLibrary } from './library-scope.ts';
 
 // A registration blocks cooperating switchers, but the directory can also be
 // moved externally. Recheck immediately before each path-based mutation, not
 // just when the request starts. An open file handle already pins its file.
 export function projectFiles(check: () => void) {
-  function guarded<Args extends unknown[], Result>(operation: (...args: Args) => Result) {
-    return (...args: Args) => {
+  function guarded<Args extends unknown[], Result>(get: () => (...args: Args) => Promise<Result>) {
+    return async (...args: Args) => {
       check();
-      return operation(...args);
+      return get()(...args);
     };
   }
 
@@ -32,45 +31,15 @@ export function projectFiles(check: () => void) {
     }
   }
 
-  // proper-lockfile also mutates the tree on retries, heartbeat and release.
-  // Report failures through its callback rather than throwing from a timer.
-  function checkedCallback<Args extends unknown[]>(operation: (...args: [...Args, fs.NoParamCallback]) => void) {
-    return (...args: [...Args, fs.NoParamCallback]) => {
-      try { check(); } catch (error) {
-        const callback = args.at(-1) as fs.NoParamCallback;
-        return callback(error as Error);
-      }
-      operation(...args);
-    };
-  }
-  const lockFs = {
-    stat: fs.stat, mkdir: checkedCallback(fs.mkdir), utimes: checkedCallback(fs.utimes),
-    rmdir: checkedCallback(fs.rmdir), rmdirSync: guarded(fs.rmdirSync),
-  };
-
-  async function withFileLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
-    let lost: Error | undefined;
-    const release = await lockfile.lock(file, {
-      realpath: false, fs: lockFs, stale: 15_000,
-      retries: { retries: 90, minTimeout: 20, maxTimeout: 250, randomize: true },
-      onCompromised: error => { lost = error; },
-    });
-    try {
-      check();
-      const result = await fn();
-      if (lost) throw lost;
-      return result;
-    } finally {
-      if (!lost) await release();
-    }
-  }
-
   return {
-    writeJsonAtomic, withFileLock,
-    mkdir: guarded(files.mkdir), rm: guarded(files.rm), rmdir: guarded(files.rmdir), unlink: guarded(files.unlink),
-    rename: guarded(files.rename), link: guarded(files.link), copyFile: guarded(files.copyFile),
-    writeFile: guarded(files.writeFile), open: guarded(files.open), createWriteStream: guarded(fs.createWriteStream),
-    mkdtemp: guarded((prefix: string) => files.mkdtemp(prefix)), mkdirSync: guarded(fs.mkdirSync), rmSync: guarded(fs.rmSync),
+    writeJsonAtomic,
+    mkdir: guarded(() => files.mkdir), rm: guarded(() => files.rm), rmdir: guarded(() => files.rmdir),
+    unlink: guarded(() => files.unlink), rename: guarded(() => files.rename), link: guarded(() => files.link),
+    copyFile: guarded(() => files.copyFile), writeFile: guarded(() => files.writeFile), open: guarded(() => files.open),
+    async mkdtemp(prefix: string) { check(); return files.mkdtemp(prefix); },
+    createWriteStream(...args: Parameters<typeof fs.createWriteStream>) { check(); return fs.createWriteStream(...args); },
+    mkdirSync(...args: Parameters<typeof fs.mkdirSync>) { check(); return fs.mkdirSync(...args); },
+    rmSync(...args: Parameters<typeof fs.rmSync>) { check(); return fs.rmSync(...args); },
   };
 }
 
@@ -80,3 +49,4 @@ export const { writeJsonAtomic, mkdir, rm, rmdir, unlink, rename, link, copyFile
   mkdtemp, mkdirSync, rmSync } = projectFiles(assertActiveLibrary);
 
 export { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
+export { inLibrary } from './library-scope.ts';

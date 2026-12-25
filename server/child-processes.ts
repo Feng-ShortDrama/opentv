@@ -1,4 +1,4 @@
-import { assertActiveLibrary } from './projects/library-lock.ts';
+import { assertActiveLibrary } from './projects/library-scope.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 

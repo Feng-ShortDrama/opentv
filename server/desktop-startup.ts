@@ -87,7 +87,8 @@ export function serverLibrary(store: ProjectStore) {
   const guard: import('hono').MiddlewareHandler = async (c, next) => {
     if (!library || !/^\/(api|mcp)(\/|$)/.test(c.req.path)) return next();
     try {
-      return await library.run(next);
+      await library.run(next);
+      if (c.error instanceof LibraryError) throw c.error;
     } catch (error) {
       if (!(error instanceof LibraryError)) throw error;
       c.res = c.json({ code: error.code, error: error.message }, 503, { 'Retry-After': '1' });

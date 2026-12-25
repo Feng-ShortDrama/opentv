@@ -90,8 +90,8 @@ export function readPreference(configPath: string): ProjectsLocation | LocationE
       !config.knownRoots.every(root => validRoot(root, ['label', 'lastUsedAt']))) return invalid('invalid_config');
   return {
     ok: true, source: 'config', configPath, dir: path.resolve(config.active.path), revision: config.revision,
-    ...(config.active.id && { activeId: config.active.id }), overriddenByEnv: false,
-    ...(config.active.volumeId && { volumeId: config.active.volumeId }),
+    ...(config.active.id !== undefined && { activeId: config.active.id }), overriddenByEnv: false,
+    ...(config.active.volumeId !== undefined && { volumeId: config.active.volumeId }),
     knownRoots: config.knownRoots.map(root => ({ ...root, path: path.resolve(root.path) })),
   };
 }

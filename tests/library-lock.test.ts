@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { request } from 'node:http';
+import lockfile from 'proper-lockfile';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -199,8 +200,8 @@ test('admission closes before draining saves and an unavailable child never auth
   writer.enter().close();
 });
 
-for (const saved of [false, true]) {
-  test('admitted HTTP saves reject a replacement after a partial body: ' + (saved ? 'saved' : 'default'), async t => {
+for (const [saved, method] of [[false, 'PATCH'], [true, 'PATCH'], [false, 'POST']] as const) {
+  test('admitted HTTP ' + method + ' rejects a replacement after a partial body: ' + (saved ? 'saved' : 'default'), async t => {
     const { env, current, target, options } = await fixture(t);
     if (saved) await commitProjectsLocation(current, target, options);
     const dir = saved ? target.path : current.dir;
@@ -226,7 +227,8 @@ for (const saved of [false, true]) {
     const read = async (root: string) => JSON.parse(await fs.readFile(file(root), 'utf8'));
     await fs.writeFile(file(replacement), JSON.stringify({ ...await read(dir), name: 'replacement' }));
     const admitted = once(child, 'message');
-    const req = request(url + '/api/projects/same', { method: 'PATCH', headers: { 'Content-Type': 'application/json' } });
+    const endpoint = method === 'POST' ? '/api/projects' : '/api/projects/same';
+    const req = request(url + endpoint, { method, headers: { 'Content-Type': 'application/json' } });
     t.after(() => req.destroy());
     const response = once(req, 'response');
     req.write('{"name":"changed');
@@ -239,6 +241,7 @@ for (const saved of [false, true]) {
     for await (const chunk of res) body += chunk;
     assert.deepEqual([res.statusCode, JSON.parse(body).code, (await read(dir)).name, (await read(dir + '.old')).name],
       [503, 'library_replaced', 'replacement', 'original']);
+    assert.deepEqual(await fs.readdir(dir), ['same']);
   });
 }
 
@@ -269,4 +272,54 @@ test('an asset index mutation rechecks the library after waiting in the lock', a
     await fs.cp(current.dir + '.old', current.dir, { recursive: true });
   }), { code: 'library_replaced' });
   await assert.rejects(fs.stat(path.join(project.rootDir, 'assets-index.json')), { code: 'ENOENT' });
+});
+
+test('a waiting metadata save never acquires a file lock in the replacement', async t => {
+  const { current } = await fixture(t);
+  const server = await createServer({ enableWatcher: false, writeRuntimeState: false });
+  t.after(() => server.close());
+  const { project } = await server.store.createProject({ name: 'original' });
+  const replacement = current.dir + '.next';
+  await fs.cp(current.dir, replacement, { recursive: true });
+  const file = path.join(project.rootDir, 'project.json');
+  await fs.mkdir(file + '.lock');
+  const waiting = Promise.withResolvers<void>();
+  const lock = lockfile.lock;
+  t.mock.method(lockfile, 'lock', async (...args: Parameters<typeof lock>) => {
+    try { return await lock(...args); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ELOCKED') waiting.resolve();
+      throw error;
+    }
+  });
+  const save = server.app.request('/api/projects/' + project.id, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'changed' }),
+  });
+  await Promise.race([waiting.promise, Promise.resolve(save).then(() => assert.fail('save did not wait'))]);
+  await fs.rename(current.dir, current.dir + '.old');
+  await fs.rename(replacement, current.dir);
+  const response = await save;
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, 'library_replaced');
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).name, 'original');
+  await assert.rejects(fs.stat(file + '.lock'), { code: 'ENOENT' });
+});
+
+test('a Windows sharing retry does not publish or clean up a copied temporary file', async t => {
+  const { current, env } = await fixture(t);
+  const store = new ProjectStore(undefined, {}, env);
+  const { project } = await store.createProject({ name: 'original' });
+  const file = path.join(project.rootDir, 'project.json');
+  const rename = fs.rename;
+  t.mock.property(process, 'platform', 'win32');
+  let temp = '';
+  t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (temp || to !== file) return rename(from, to);
+    temp = from;
+    await rename(current.dir, current.dir + '.old');
+    await fs.cp(current.dir + '.old', current.dir, { recursive: true });
+    throw Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
+  });
+  await assert.rejects(store.updateProject(project.id, { name: 'changed' }), { code: 'library_replaced' });
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).name, 'original');
+  assert.equal(JSON.parse(await fs.readFile(temp, 'utf8')).name, 'changed');
 });

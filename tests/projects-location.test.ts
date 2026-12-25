@@ -441,8 +441,14 @@ test('schema 1 without identity opens an existing library but refuses a missing 
   const result = local(env, 'list');
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Legacy/);
-  await writeFile(file, JSON.stringify({ ...config, active: { path: active, id: 'wrong' } }));
-  assert.equal(JSON.parse(local(env, 'list').stdout).error.code, 'library_replaced');
+  for (const mismatch of [
+    { active: { path: active, id: 'wrong' } },
+    { active: { path: active, volumeId: 'wrong' } },
+    { knownRoots: [{ path: active, id: 'wrong' }] },
+  ]) {
+    await writeFile(file, JSON.stringify({ ...config, ...mismatch }));
+    assert.equal(JSON.parse(local(env, 'list').stdout).error.code, 'library_replaced');
+  }
   await writeFile(file, JSON.stringify(config));
   await rename(active, old);
   assert.equal(JSON.parse(local(env, 'list').stdout).error.code, 'library_missing');

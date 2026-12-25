@@ -1,3 +1,4 @@
+import { withFileLock } from './project-file-lock.ts';
 import { LibraryWriter } from './library-lock.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
@@ -467,7 +468,7 @@ export class ProjectStore {
     const key = sanitizeId(projectId);
     const prev = this.projectLocks.get(key) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(async () =>
-      this.files.withFileLock(path.join(await this.resolveProjectRoot(key), 'project.json'), fn),
+      withFileLock(this.library, path.join(await this.resolveProjectRoot(key), 'project.json'), fn),
     );
     const tracked = next.then(
       () => undefined,
@@ -521,7 +522,7 @@ export class ProjectStore {
   // Always acquire the registry after the project, including when unlinking.
   private async updateLinkedRecords(id: string, rootDir?: string): Promise<void> {
     await this.ensureRoot();
-    await this.files.withFileLock(this.linkedRegistryPath, async () => {
+    await withFileLock(this.library, this.linkedRegistryPath, async () => {
       const linked = await this.readLinkedRecords();
       const records = linked.filter(item => item.id !== id && (!rootDir || item.rootDir !== rootDir));
       if (rootDir) records.push({ id, rootDir });
@@ -782,7 +783,7 @@ export class ProjectStore {
       throw new Error(`Path is not a directory: ${resolvedDir}`);
     }
 
-    return this.files.withFileLock(path.join(resolvedDir, 'project.json'), () => this.linkFolderUnlocked(resolvedDir, opts));
+    return withFileLock(this.library, path.join(resolvedDir, 'project.json'), () => this.linkFolderUnlocked(resolvedDir, opts));
   }
 
   private async linkFolderUnlocked(

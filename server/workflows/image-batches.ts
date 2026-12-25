@@ -1,4 +1,4 @@
-import { assertActiveLibrary } from '../projects/library-lock.ts';
+import { assertActiveLibrary } from '../projects/library-scope.ts';
 import { mkdirSync } from '../projects/project-files.ts';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';

@@ -1,4 +1,4 @@
-import { assertActiveLibrary } from '../projects/library-lock.ts';
+import { assertActiveLibrary } from '../projects/library-scope.ts';
 import { hash } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';

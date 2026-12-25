@@ -112,3 +112,19 @@ for (const modified of [true, false]) {
     else await assert.rejects(readFile(launcherPath), { code: 'ENOENT' });
   });
 }
+
+test('legacy stdio repair cannot claim an edited command or disabled entry', async t => {
+  const { opts, states } = await fixture(t);
+  const { configFile } = await setupMcpHost({ ...opts, host: 'opencode', transport: 'stdio', installSkills: false });
+  const state = JSON.parse(await readFile(states[1], 'utf8'));
+  delete state.hosts.opencode.entryHash;
+  await writeFile(states[1], JSON.stringify(state));
+  const config = JSON.parse(await readFile(configFile!, 'utf8'));
+  config.mcp.opentv.enabled = false;
+  config.mcp.opentv.command[0] = path.join(opts.home, 'custom-runtime');
+  const before = JSON.stringify(config);
+  await writeFile(configFile!, before);
+  const result = await syncInstalledMcpHosts({ ...opts, automatic: true });
+  assert.ok(result.failedHosts?.includes('opencode'));
+  assert.equal(await readFile(configFile!, 'utf8'), before);
+});
