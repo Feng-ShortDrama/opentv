@@ -105,7 +105,7 @@ export const windowControls = 'opentv.window@1';
 export const titleBar = 'opentv.titleBar@1';
 export const nativePermissions = 'opentv.nativePermissions@1';
 
-export type UpdateReadyAction = 'shown' | 'later' | 'restart';
+export type UpdateReadyAction = 'shown' | 'later' | 'skip' | 'restart';
 export { parseUpdateReady, type UpdateReadyState } from './components/updates/updateReadyState.ts';
 
 export interface ProductHost extends UniversalHostBridge {
@@ -207,7 +207,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     const methods: Record<string, Handler> = { checkForUpdates: async () => hostOk(await checkForUpdates()) };
     if (typeof updateReadyAction === 'function') {
       methods.readyAction = async ({ action, version, source }) => {
-        if ((action !== 'shown' && action !== 'later' && action !== 'restart') || typeof version !== 'string' ||
+        if ((action !== 'shown' && action !== 'later' && action !== 'skip' && action !== 'restart') || typeof version !== 'string' ||
             (source !== undefined && source !== 'banner' && source !== 'settings')) return invalid;
         await updateReadyAction(action, version, source);
         return hostOk(null);

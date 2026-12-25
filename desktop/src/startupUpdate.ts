@@ -1,3 +1,4 @@
+import { readDeferral } from './updateDeferral.ts';
 import electronUpdater from 'electron-updater';
 import type { DownloadExecutorTask } from 'electron-updater/out/AppUpdater.js';
 import { execFile } from 'node:child_process';
@@ -120,7 +121,8 @@ export async function startupInstall(options: StartupOptions) {
     client.allowPrerelease = channel === 'test';
     restrictDownloads(client, 'win32', arch, value => typeof value === 'string' ? validate(value) : undefined);
     configureFeed(client, channel);
-    await options.show();
+    const deferred = readDeferral(profile) === target;
+    if (!deferred) await options.show();
     const result = await Promise.race([
       Promise.all([client.checkForUpdates(), options.policy()]),
       new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), options.timeout ?? 3000); }),
@@ -133,6 +135,10 @@ export async function startupInstall(options: StartupOptions) {
     const allowed = (config?: Policy) => config && config.killSwitches?.autoUpdateDownload !== false &&
       !requiresUpdate(target!, config.minAppVersion ?? '', config.minAppVersion);
     if (!allowed(policy) || !allowed({ minAppVersion: minVersion })) return skip('policy');
+    const permitted = (config?: Policy) => !deferred || requiresUpdate(current, version, minVersion) ||
+      requiresUpdate(current, version, config?.minAppVersion);
+    if (!permitted(policy)) return skip('policy');
+    if (deferred) await options.show();
     const file = path.join(pending, info.fileName);
     if (!(await lstat(file)).isFile()) return skip('verification');
     const [cached] = await client.downloadUpdate();
@@ -140,7 +146,8 @@ export async function startupInstall(options: StartupOptions) {
     if (!await options.idle()) return skip('busy');
     return await options.commit({ updater: client, target }, () => {
       if (interrupted()) return skip('launch_args');
-      if (!allowed(options.livePolicy())) return skip('policy');
+      const live = options.livePolicy();
+      if (!allowed(live) || !permitted(live)) return skip('policy');
       try {
         writeFileSync(attempt, '', { flag: 'wx', mode: 0o600 });
         return true;

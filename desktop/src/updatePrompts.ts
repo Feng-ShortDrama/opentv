@@ -105,6 +105,7 @@ export function createUpdatePrompts(host: {
         failed: t.failed,
         download: t.download,
         open: t.open,
+        deferFailed: t.deferFailed,
       };
       await show({
         type: 'info',
@@ -191,17 +192,18 @@ export function createUpdatePrompts(host: {
     async confirmRestart(version, shown) {
       if (!canOffer(version)) return;
       const t = strings();
+      const deferred = updates.deferred;
       const dialog = show({
         type: 'info',
         message: t.confirm(version),
-        detail: t.later,
-        buttons: t.restartButtons,
+        detail: deferred ? t.deferred : t.later,
+        buttons: deferred ? [t.restartButtons[0], t.cancel] : [...t.restartButtons, t.skipVersion],
         defaultId: 1,
         cancelId: 1,
       });
       shown();
       const result = await dialog;
-      if (!shutdown.active) return result.response === 0;
+      if (canOffer(version)) return result.response === 2 ? 'skip' : result.response === 0;
     },
   };
 }

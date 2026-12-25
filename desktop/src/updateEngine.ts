@@ -1,3 +1,4 @@
+import { readDeferral, saveDeferral } from './updateDeferral.ts';
 import { checkFailure } from './checkFailure.ts';
 import { downloadFailure, type DownloadMode } from './downloadDiagnostics.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -42,6 +43,24 @@ export function createUpdateEngine({
   let prompts: ReturnType<typeof import('./updateOffers.ts').createUpdatePrompts> | undefined;
   const enabled = packaged && channel !== 'none';
   const installer = manualInstaller(channel, platform, arch);
+
+  let skipped = readDeferral(userData);
+  const deferred = () => Boolean(downloaded && skipped === downloaded && !promptTarget);
+
+  function defer(version: string, prompt: 'banner' | 'restart') {
+    if (closing || nativeHandoff || promptTarget || !updater || downloaded !== version || deferred()) return;
+    updater.autoInstallOnAppQuit = false;
+    skipped = version;
+    invalidated?.();
+    changed?.();
+    report?.({ type: 'prompt_choice', target: version, prompt, choice: 'skip_version' });
+    try {
+      saveDeferral(userData, version);
+    } catch (error) {
+      report?.({ type: 'prompt_failed', target: version, prompt, action: 'skip', ...failure(error) });
+      return 'deferFailed' as const;
+    }
+  }
 
   function belowMinimum(version: string) {
     return minimum && !requiresUpdate(currentVersion, version, minimum);
@@ -111,6 +130,10 @@ export function createUpdateEngine({
       ready.autoDownload = false;
       ready.allowDowngrade = false;
       if (!downloaded) return { status: 'withdrawn' };
+      if (mode === 'quit' && deferred()) {
+        cancelled = true;
+        return { status: 'cancelled' };
+      }
       const fresh = await Promise.race([
         (async () => {
           if (checking) await checking;
@@ -215,7 +238,7 @@ export function createUpdateEngine({
         const { restrictDownloads, observeDownloadMode, createUpdatePrompts } = await import('./updateDownloads.ts');
         prompts = createUpdatePrompts({
           userData, promptRelease, openExternal, showReady, confirmRestart, restartAndInstall, installer, report, failure,
-          manual, current: target => !closing && downloaded === target,
+          manual, defer, current: target => !closing && !deferred() && downloaded === target,
         });
         updater = await load();
         if (logger) updater.logger = logger;
@@ -321,6 +344,7 @@ export function createUpdateEngine({
           return promptTarget ? enforce(promptTarget) : undefined;
         }
         downloaded = version;
+        if (deferred()) updater.autoInstallOnAppQuit = false;
         payloads = payloadIdentity(result.updateInfo);
         changed?.();
       } catch (error) {
@@ -342,6 +366,7 @@ export function createUpdateEngine({
     if (!version) return 'failed';
     if (canInstall) {
       if (manual()) return prompts!.offerRestart(updater, version);
+      if (deferred()) return;
       return prompts!.notifyReady(updater, version);
     }
 
@@ -353,6 +378,7 @@ export function createUpdateEngine({
   }
 
   return {
+    defer, get deferred() { return deferred(); },
     run: check, prepareInstall, prepareRelaunch, installMessages,
     get cacheBusy() { return Boolean(downloaded || promptTarget || closing); },
     get mandatory() { return Boolean(feedTarget); },

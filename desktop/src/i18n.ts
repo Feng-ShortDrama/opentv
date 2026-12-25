@@ -110,6 +110,9 @@ export const nativeStrings = {
     restart: 'Restart now',
     confirm: (value: string) => `Restart to install ${displayName} ${value}?`,
     later: 'Choose Later to update automatically when you quit.',
+    skipVersion: 'Skip this version',
+    deferred: 'This version will only install if you restart now.',
+    deferFailed: 'Could not save your choice. This version is skipped only for this session.',
     restartButtons: ['Restart now', 'Later'],
   },
   'zh-CN': {
@@ -205,6 +208,9 @@ export const nativeStrings = {
     restart: '立即重启',
     confirm: (value: string) => `${displayName} ${value} 已下载，是否重启安装？`,
     later: '选择稍后，退出应用时将自动更新。',
+    skipVersion: '暂不更新此版本',
+    deferred: '仅选择立即重启才会安装此版本。',
+    deferFailed: '无法保存选择。仅本次运行期间跳过此版本。',
     restartButtons: ['立即重启', '稍后'],
   },
   'ja-JP': {
@@ -300,6 +306,9 @@ export const nativeStrings = {
     restart: '今すぐ再起動',
     confirm: (value: string) => `再起動して ${displayName} ${value} をインストールしますか？`,
     later: '「後で」を選択すると終了時に自動で更新されます。',
+    skipVersion: 'このバージョンをスキップ',
+    deferred: '今すぐ再起動する場合にのみ、このバージョンをインストールします。',
+    deferFailed: '設定を保存できませんでした。今回の起動中のみこのバージョンをスキップします。',
     restartButtons: ['今すぐ再起動', '後で'],
   },
   'ko-KR': {
@@ -395,6 +404,9 @@ export const nativeStrings = {
     restart: '지금 다시 시작',
     confirm: (value: string) => `다시 시작하여 ${displayName} ${value} 버전을 설치할까요?`,
     later: '나중에를 선택하면 종료 시 자동으로 업데이트됩니다.',
+    skipVersion: '이 버전 건너뛰기',
+    deferred: '지금 다시 시작하는 경우에만 이 버전을 설치합니다.',
+    deferFailed: '선택을 저장할 수 없습니다. 이번 실행 중에만 이 버전을 건너뜁니다.',
     restartButtons: ['지금 다시 시작', '나중에'],
   },
 };

@@ -376,14 +376,13 @@ function sendUpdateStatus() {
   }
 }
 
-// The in-app notice works without notification permission. Load it only once
-// an update is staged. A required dialog takes priority unless it failed to load.
+// A required dialog takes priority unless it failed to load.
 let fallbackVersion: string | undefined;
 let updateBanner: UpdateBanner | undefined;
 let loadingBanner: Promise<void> | undefined;
 function syncUpdateBanner() {
   const staged = updates?.staged;
-  const ready = staged && (!updates?.mandatory || staged.target === fallbackVersion) ? staged.target : undefined;
+  const ready = staged && !updates?.deferred && (!updates?.mandatory || staged.target === fallbackVersion) ? staged.target : undefined;
   if (updateBanner || !ready) return updateBanner?.sync(ready);
   loadingBanner ??= import('./updateBanner.ts').then(({ createUpdateBanner }) => {
     updateBanner = createUpdateBanner({
@@ -454,6 +453,7 @@ function registerIpc(): void {
   handle('opentv:update-ready-action', (_win, action: unknown, version: unknown, source: unknown) => {
     if (!updateBanner || typeof version !== 'string' || shutdown.active) return;
     if (action === 'shown') return updateBanner.shown(version);
+    if (action === 'skip' && updateBanner.state()?.version === version) return updates?.defer(version);
     if (action === 'later') return updateBanner.later(version);
     const staged = updates?.staged;
     if (action === 'restart' && staged?.target === version &&
@@ -874,7 +874,7 @@ app.on('window-all-closed', () => {
   if (startupProbe) return;
   if (platform !== 'darwin') {
     app.quit();
-  } else if (updates?.staged && !shutdown.active && !startupFailed) {
+  } else if (updates?.staged && !updates.deferred && !shutdown.active && !startupFailed) {
     const target = updates.staged.target;
     void updateReadiness(sidecar).then(async state => {
       if (state !== 'idle' || shutdown.active || mainWindow || opening || draining || pending.length || updates?.staged?.target !== target) return;
