@@ -1,3 +1,4 @@
+import { LibraryError } from '../server/projects/library-lock.ts';
 import { BRAND } from '../shared/brand.ts';
 import { liveRuntimeSession } from '../server/mcp/session.ts';
 import { loopbackFetch } from '../server/loopback-fetch.ts';
@@ -17,7 +18,7 @@ import {
   type McpDeps,
   type McpToolCatalogEntry,
 } from '../server/mcp/tools.ts';
-import { requireProjectsLocation, sameProjectRoot } from '../server/projects/location.ts';
+import { ProjectsLocationError, requireProjectsLocation, sameProjectRoot } from '../server/projects/location.ts';
 import { REPO_ROOT } from '../server/paths.ts';
 import { importProjectZip } from '../server/projects/archive.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from '../server/providers/opendesign.ts';
@@ -349,7 +350,7 @@ export class CliClient {
 
     const deps = this.getLocalDeps();
     const models: ModelDescriptor[] = await deps.providers.listModels();
-    return await reviewRun(deps.projectStore, projectId, canvasId, scope, revision, models, () => true, deps.providers);
+    return deps.projectStore.library.run(() => reviewRun(deps.projectStore, projectId, canvasId, scope, revision, models, () => true, deps.providers));
   }
 
   async importProjectArchive(
@@ -383,7 +384,7 @@ export class CliClient {
     }
 
     const deps = this.getLocalDeps();
-    return await importProjectZip(deps.projectStore, bytes, { name });
+    return deps.projectStore.library.run(() => importProjectZip(deps.projectStore, bytes, { name }));
   }
 
   async resolveProjectRootDir(projectId: string): Promise<string | undefined> {
@@ -480,7 +481,7 @@ export function formatExitError(error: unknown): {
   }
   const message = error instanceof Error ? error.message : String(error);
   return {
-    code: 'INTERNAL_ERROR',
+    code: error instanceof LibraryError || error instanceof ProjectsLocationError ? error.code : 'INTERNAL_ERROR',
     message,
     exitCode: CLI_EXIT.ERROR,
   };

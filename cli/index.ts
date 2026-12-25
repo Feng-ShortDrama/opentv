@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { isLibraryPath, LibraryWriter } from '../server/projects/library-lock.ts';
+import { requireProjectsLocation } from '../server/projects/location.ts';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
@@ -93,13 +95,22 @@ export async function runCli(
     });
 
     try {
-      const data = await dispatchCommand(parsed, {
+      const dispatch = () => dispatchCommand(parsed, {
         cwd,
         env: projectsRoot ? { ...env, OPENTV_PROJECTS_DIR: projectsRoot, OPENTV_PROJECTS_DIR_SOURCE: 'explicit' } : env,
         client,
         stdinReader: options.stdinReader,
         writeStderr: chunk => writeAll(process.stderr, chunk),
       });
+      // Bind before awaiting generation or a remote call. The CLI itself
+      // writes --out and .opentv.json after the MCP registration ends.
+      const [cmd, sub] = parsed.positionals;
+      const output = ['image', 'audio', 'video'].includes(cmd) && getStringFlag(parsed, 'out', 'output');
+      const binding = (cmd === 'project' && (sub === 'use' || sub === 'unuse')) || getBoolFlag(parsed, 'use', false);
+      const target = output ? path.resolve(cwd, output) : binding ? cwd : undefined;
+      const location = target && requireProjectsLocation(env, { projectsRoot: projectsRoot ?? client.runtime?.projectsDir });
+      const data = target && location && isLibraryPath(location.dir, target)
+        ? await new LibraryWriter(location).run(dispatch) : await dispatch();
       const envelope = { ok: true, data };
       const out = quiet
         ? ''

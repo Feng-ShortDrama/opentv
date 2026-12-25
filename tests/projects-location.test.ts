@@ -3,7 +3,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -15,13 +15,14 @@ import { installManagedCliShim } from '../server/mcp/cli-shim.ts';
 import { setupMcpHost, syncInstalledMcpHosts } from '../server/mcp/hosts.ts';
 import { createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { protectedProjectRoots, requireProjectsLocation, resolveProjectsLocation, sameProjectRoot } from '../server/projects/location.ts';
+import { identifyLibrary } from '../server/projects/library-lock.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { rawProcessEnv } from '../server/providers/store.ts';
 import { directorySafe, pruneCache } from '../server/storage-maintenance.ts';
 import { createServer } from './fixtures/server.ts';
 
 async function fixture(t: TestContext) {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'projects location '));
+  const home = await realpath(await mkdtemp(path.join(os.tmpdir(), 'projects location ')));
   t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
   const profile = path.join(home, '.opentv');
   await mkdir(profile);
@@ -86,7 +87,7 @@ test('profiles, revisions and retained roots stay separate across stable, candid
   await writeFile(file, JSON.stringify(config));
   const stable = requireProjectsLocation({ ...env, OPENTV_PROJECTS_DIR: '  ' });
   assert.deepEqual(stable, { ok: true, dir: active, source: 'config', configPath: file, revision: 12,
-    activeId: 'current', knownRoots: config.knownRoots, overriddenByEnv: false });
+    activeId: 'current', volumeId: 'volume', knownRoots: config.knownRoots, overriddenByEnv: false });
   assert.deepEqual(protectedProjectRoots(active, file), [active, old]);
   for (const desktop of [{ candidate: { home: path.join(home, '.opentv', 'desktop-candidate', 'test') } }, { testChannel: true }]) {
     const configHome = resolveIsolatedDesktopHome(desktop, home)!;
@@ -153,6 +154,8 @@ test('invalid preferences stop startup before creating the legacy directory whil
 
 test('server, standalone MCP, CLI, managed installations and DSH use the same saved library', async t => {
   const { env, home, profile, file, active, old, config } = await fixture(t);
+  await mkdir(active);
+  config.active = identifyLibrary(active);
   await writeFile(file, JSON.stringify(config));
   const configPath = env.OPENTV_CONFIG_PATH;
   const options = { env, configPath, cwd: home, forceLocal: true };
@@ -241,6 +244,8 @@ test('installed CLI resolves the library on each invocation and preserves explic
   assert.equal(error.ok, false);
   assert.match(error.error.message, /corrupt_config/);
   assert.equal(existsSync(legacy), false);
+  await mkdir(active);
+  config.active = identifyLibrary(active);
   await writeFile(file, JSON.stringify(config));
   assert.equal(create('Saved').status, 0);
   assert.deepEqual(await projectNames(active), ['Saved']);
@@ -286,6 +291,8 @@ test('managed MCP starts against the latest preference, rejects corruption and h
       await client.close();
     }
   }
+  await mkdir(active);
+  config.active = identifyLibrary(active);
   await writeFile(file, JSON.stringify(config));
   await create('Saved');
   assert.deepEqual(await projectNames(active), ['Saved']);
@@ -350,6 +357,8 @@ test('DSH open only links to the running server for the requested library', asyn
 
 test('refresh retires unmarked install-time paths and server setup keeps a forwarded preference dynamic', async t => {
   const { env, profile, file, active, config, old } = await fixture(t);
+  await mkdir(active);
+  config.active = identifyLibrary(active);
   await writeFile(file, JSON.stringify(config));
   const options = { env, nodeBinary: process.execPath };
   const shim = await installManagedCliShim({ ...options, projectsDir: old });
@@ -375,4 +384,84 @@ test('refresh retires unmarked install-time paths and server setup keeps a forwa
   });
   assert.equal(result.status, 200);
   assert.doesNotMatch(await readFile(launcherPath, 'utf8'), /OPENTV_PROJECTS_DIR/);
+});
+
+test('headless open verifies a standalone PORT even without runtime.json', async t => {
+  const { home, env, active, old } = await fixture(t);
+  useEnvironment(t, env);
+  const server = await createServer({ projectsDir: old, configPath: env.OPENTV_CONFIG_PATH, enableWatcher: false, writeRuntimeState: false });
+  t.after(() => server.close());
+  const { url, port } = await server.listen(0, '127.0.0.1');
+  const open = async (dir: string) => {
+    const result = await runCli(['open', '--no-launch', '--projects-dir', dir], {
+      cwd: home, env: { ...env, PORT: String(port) },
+    });
+    assert.equal(result.exitCode, 0, result.stderr);
+    return JSON.parse(result.stdout).data;
+  };
+  const mismatch = await open(active);
+  assert.equal(mismatch.studioUrl, undefined);
+  assert.match(mismatch.hint, /different projects directory/);
+  assert.equal(new URL((await open(old)).studioUrl).origin, url);
+});
+
+function local(env: NodeJS.ProcessEnv, ...args: string[]) {
+  return spawnSync(process.execPath, ['--experimental-strip-types', 'cli/index.ts', 'project', ...args, '--local'],
+    { env: { ...env, SystemRoot: rawProcessEnv().SystemRoot }, timeout: 30_000, encoding: 'utf8' });
+}
+
+for (const override of ['env', 'argument', 'alias']) {
+  test('saved identity survives CLI override by ' + override, async t => {
+    const { env, file, active, old, config } = await fixture(t);
+    await mkdir(active);
+    config.active = identifyLibrary(active);
+    await writeFile(file, JSON.stringify(config));
+    await rename(active, old);
+    let dir = active;
+    if (override === 'alias') {
+      await mkdir(active);
+      dir = active + '-link';
+      await symlink(active, dir, 'junction');
+    }
+    const result = override === 'env' ? local({ ...env, OPENTV_PROJECTS_DIR: dir }, 'create', 'New')
+      : local(env, 'create', 'New', '--projects-dir', dir);
+    assert.equal(result.status, 1, result.stdout);
+    assert.equal(JSON.parse(result.stdout).error.code, override === 'alias' ? 'library_replaced' : 'library_missing');
+    if (override !== 'alias') assert.equal(existsSync(active), false);
+    else assert.deepEqual(await readdir(active), []);
+  });
+}
+
+test('schema 1 without identity opens an existing library but refuses a missing or mismatched root', async t => {
+  const { env, file, active, old } = await fixture(t);
+  const created = local(env, 'create', 'Legacy', '--projects-dir', active);
+  assert.equal(created.status, 0, created.stderr);
+  const config = { schemaVersion: 1, revision: 2, active: { path: active }, knownRoots: [] };
+  await writeFile(file, JSON.stringify(config));
+  const result = local(env, 'list');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Legacy/);
+  for (const mismatch of [
+    { active: { path: active, id: 'wrong' } },
+    { active: { path: active, volumeId: 'wrong' } },
+    { knownRoots: [{ path: active, id: 'wrong' }] },
+  ]) {
+    await writeFile(file, JSON.stringify({ ...config, ...mismatch }));
+    assert.equal(JSON.parse(local(env, 'list').stdout).error.code, 'library_replaced');
+  }
+  await writeFile(file, JSON.stringify(config));
+  await rename(active, old);
+  assert.equal(JSON.parse(local(env, 'list').stdout).error.code, 'library_missing');
+  assert.equal(existsSync(active), false);
+});
+
+test('a surviving previous preference requires recovery and never resets to revision zero', async t => {
+  const { env, file, config, home } = await fixture(t);
+  await writeFile(file + '.previous', JSON.stringify(config));
+  const result = local(env, 'create', 'New');
+  assert.equal(result.status, 1, result.stdout);
+  assert.equal(JSON.parse(result.stdout).error.code, 'recovery_required');
+  assert.equal(existsSync(path.join(home, 'OpenTVProjects')), false);
+  const location = resolveProjectsLocation(env);
+  assert.ok(!location.ok && location.errorCode === 'recovery_required');
 });
