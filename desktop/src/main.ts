@@ -97,7 +97,7 @@ if (!location.ok) {
   dialog.showErrorBox(BRAND.displayName, location.message);
   process.exit(1);
 }
-const projectsDir = location.dir;
+const { dir: projectsDir } = location;
 const updateCache = app.isPackaged && updateCacheRoot(os.homedir(), platform, updateChannel, env);
 // Gate all window requests during the probe, including second-instance and sidecar focus.
 let startupProbe = platform === 'win32' && !!updateCache && existsSync(path.join(updateCache, 'pending', 'update-info.json'));
@@ -163,8 +163,7 @@ const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
     updates?.applyRuntimeConfig(config);
   },
   proxyOptions: { ready: app.whenReady() }, resolveProxy: url => session.defaultSession.resolveProxy(url),
-  appRoot, projectsDir, projectsSource: location.source,
-  packaged: app.isPackaged, appVersion: app.getVersion(), isPackaged: app.isPackaged,
+  appRoot, projectsDir, projectsSource: location.source, projectsRevision: location.revision, packaged: app.isPackaged, appVersion: app.getVersion(), isPackaged: app.isPackaged,
   onFocusStudio: (payload) => {
     const { projectId, canvasId, view } = payload;
     const target = projectId || view ? { projectId, canvasId, view } : null;
@@ -314,6 +313,7 @@ shutdown = createShutdown(
   },
   mode => startupFailed ? Promise.resolve(() => {}) :
     protectExit(sidecar, relaunchAfterStop ? 'relaunch' : mode, mainWindow, dialog, strings(), updates?.mandatory),
+  storage.maintenance,
 );
 
 // open() joins this supervised launch and handles any failure with the window.

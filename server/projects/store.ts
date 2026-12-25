@@ -1,3 +1,4 @@
+import { LibraryWriter, verifyLibrary } from './library-lock.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { settleVideoOrder } from './video-order.ts';
@@ -20,7 +21,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
-import { requireProjectsLocation, type ProjectsLocation } from './location.ts';
+import { requireProjectsLocation } from './location.ts';
 import lockfile from 'proper-lockfile';
 import type { ProjectAccess } from './source-access.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
@@ -399,8 +400,9 @@ export interface UserDataScope {
 
 export class ProjectStore {
   readonly hosted: boolean;
-  readonly projectsRoot: string;
-  readonly projectsSource: ProjectsLocation['source'];
+  get projectsRoot() { return this.library.location.dir; }
+  readonly library: LibraryWriter;
+  get projectsSource() { return this.library.location.source; }
   onWrite?: (projectId: string) => void;
   private readonly projectLocks = new Map<string, Promise<unknown>>();
   // Lists and nested services (remake, adaptation, MCP) share one store.
@@ -459,9 +461,7 @@ export class ProjectStore {
     this.imageBatches = this.mediaBatches;
     this.settingsLocale = options.settingsLocale;
     this.hosted = options.hosted ?? false;
-    const { dir, source } = requireProjectsLocation(env, { projectsRoot });
-    this.projectsRoot = dir;
-    this.projectsSource = source;
+    this.library = new LibraryWriter(requireProjectsLocation(env, { projectsRoot }), env.OPENTV_PROJECTS_REVISION);
   }
 
   // The server and standalone MCP share files but have independent queues.
@@ -530,7 +530,7 @@ export class ProjectStore {
   }
 
   async ensureRoot(): Promise<void> {
-    await mkdir(this.projectsRoot, { recursive: true });
+    if (!verifyLibrary(this.library.location)) await mkdir(this.projectsRoot, { recursive: true });
   }
 
   async ensureProjectLayout(projectRoot: string): Promise<void> {

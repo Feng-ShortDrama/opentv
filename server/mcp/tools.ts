@@ -1,3 +1,4 @@
+import { LibraryError, type LibraryWriter } from '../projects/library-lock.ts';
 import { diagnosticMessage, mutationMessage, publicSnapshot, rejectedInputImage, toolFailure } from './tool-failure.ts';
 import type { McpRetryAction } from '../tracking-inputs.ts';
 import { isOpenDesignVideoTake } from '../../shared/video-take.ts';
@@ -166,6 +167,7 @@ export interface McpDeps {
     writeArchive(filename: string, buffer: Buffer): Promise<string>;
   };
   signal?: AbortSignal;
+  library?: LibraryWriter;
   projectStore: ProjectStore;
   providers: ProviderService;
   executor: WorkflowExecutor;
@@ -205,7 +207,8 @@ function hasProjectRestrictions(deps: McpDeps) {
   return Boolean(deps.canAccessProject || deps.projectScope || deps.turn);
 }
 
-function withProjectAccess<T>(deps: McpDeps, run: () => T): T {
+function withProjectAccess<T>(deps: McpDeps, run: () => Promise<T>): Promise<T> {
+  if (deps.library) return deps.library.run(() => withProjectAccess({ ...deps, library: undefined }, run));
   if (!hasProjectRestrictions(deps)) return run();
   const scoped = () => deps.projectStore.withProjectAccess(projectAccess(deps), run);
   // Direct MCP integrations may only supply project permissions. Never fall
@@ -232,21 +235,11 @@ export function createDefaultMcpDeps(options: {
 } = {}): McpDeps {
   const providers = options.configPath ? new ProviderService(options.configPath) : getProviderService();
   const projectStore = new ProjectStore(options.projectsRoot, { settingsLocale: async () => (await providers.getUserSettings()).locale }, options.env);
-  const executor = new WorkflowExecutor(
-    projectStore,
-    createWorkflowProviderAdapter(providers),
-    {},
-    options.tracker,
-  );
+  const executor = new WorkflowExecutor(projectStore, createWorkflowProviderAdapter(providers), {}, options.tracker);
   const templateStore = new TemplateStore(options.templatesPath);
   const skillStore = options.skillStore ?? getSkillStore();
   return {
-    projectStore,
-    providers,
-    executor,
-    templateStore,
-    skillStore,
-    state: {},
+    library: projectStore.library, projectStore, providers, executor, templateStore, skillStore, state: {},
     ...(options.tracker ? { tracker: options.tracker } : {}),
     ...(options.transport ? { transport: options.transport } : {}),
     ...(options.transport === 'stdio' ? { trackingContext: { surface: 'external_mcp' } } : {}),
@@ -3651,7 +3644,13 @@ export async function callOpenTvMcpTool(
   rawArgs: unknown,
   deps: McpDeps,
 ): Promise<McpToolResultPayload> {
-  return withProjectAccess(deps, () => invokeMcpTool(name, rawArgs, deps));
+  const invoke = () => withProjectAccess(deps, () => invokeMcpTool(name, rawArgs, deps));
+  try {
+    return await invoke();
+  } catch (error) {
+    if (!(error instanceof LibraryError)) throw error;
+    return toolFailure(error, error.message, { code: error.code });
+  }
 }
 
 async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Promise<McpToolResultPayload> {

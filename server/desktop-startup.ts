@@ -1,3 +1,4 @@
+import { LibraryError } from './projects/library-lock.ts';
 import type { AppEvent, WorkflowJob } from '../shared/types.ts';
 import { eventBus, type WorkflowOutcome } from './events.ts';
 import type { ProjectStore } from './projects/store.ts';
@@ -76,4 +77,25 @@ export function announceDesktopReady(url: string, shutdown: () => void, apiToken
 export function announceEmbeddedReady(env: NodeJS.ProcessEnv, origin: string) {
   env.OPENTV_SERVER_URL = origin;
   if (process.connected) process.send?.({ origin });
+}
+
+// The lifetime registration covers detached jobs, startup recovery and watcher
+// callbacks. Requests also check admission so maintenance can drain the server.
+export function serverLibrary(store: ProjectStore) {
+  const library = store.hosted ? undefined : store.library;
+  let registration: ReturnType<ProjectStore['library']['enter']> | undefined;
+  const guard: import('hono').MiddlewareHandler = async (c, next) => {
+    if (!library || !/^\/(api|mcp)(\/|$)/.test(c.req.path)) return next();
+    try {
+      return await library.run(next);
+    } catch (error) {
+      if (!(error instanceof LibraryError)) throw error;
+      return c.json({ code: error.code, error: error.message }, 503, { 'Retry-After': '1' });
+    }
+  };
+  return {
+    guard,
+    open() { registration ??= library?.enter(); },
+    close() { registration?.close(); registration = undefined; },
+  };
 }

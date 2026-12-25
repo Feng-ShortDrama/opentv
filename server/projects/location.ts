@@ -31,6 +31,7 @@ export interface ProjectsLocation {
   configPath: string;
   revision: number;
   activeId?: string;
+  volumeId?: string;
   knownRoots: KnownProjectRoot[];
   overriddenByEnv: boolean;
 }
@@ -60,7 +61,7 @@ function validRoot(root: unknown, fields: string[]): root is ProjectRoot {
   return ['id', 'volumeId', ...fields].every(key => !(key in root) || typeof Reflect.get(root, key) === 'string');
 }
 
-function readPreference(configPath: string): ProjectsLocation | LocationError | undefined {
+export function readPreference(configPath: string): ProjectsLocation | LocationError | undefined {
   const invalid = (errorCode: LocationError['errorCode']): LocationError => ({
     ok: false, errorCode, configPath, source: 'config', message: `Cannot load projects-location.json (${errorCode}).`,
   });
@@ -87,6 +88,7 @@ function readPreference(configPath: string): ProjectsLocation | LocationError | 
   return {
     ok: true, source: 'config', configPath, dir: path.resolve(config.active.path), revision: config.revision,
     ...(config.active.id && { activeId: config.active.id }), overriddenByEnv: false,
+    ...(config.active.volumeId && { volumeId: config.active.volumeId }),
     knownRoots: config.knownRoots.map(root => ({ ...root, path: path.resolve(root.path) })),
   };
 }
