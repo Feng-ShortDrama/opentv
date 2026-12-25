@@ -112,3 +112,31 @@ test('restricted list failure hides host paths and retry isolates a string cost'
   assert.equal((await page.$$(retry)).length, 1);
   assert.deepEqual(errors, []);
 });
+
+test('an object aspect ratio leaves healthy and legacy cards available without a route error', async t => {
+  const setup = await fixture(t);
+  if (!setup) return;
+  const { handle, page, url, notice, retry, card } = setup;
+  const { project } = await handle.store.createProject({ id: 'bad-ratio', name: 'Bad ratio' });
+  await writeFile(path.join(project.rootDir, 'project.json'), JSON.stringify({ ...project, aspectRatio: { bad: true } }));
+  const { project: legacy } = await handle.store.createProject({ id: 'legacy', name: 'Legacy' });
+  await writeFile(path.join(legacy.rootDir, 'project.json'), JSON.stringify({
+    id: legacy.id, name: legacy.name, updatedAt: legacy.updatedAt,
+  }));
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  page.on('console', message => {
+    if (/#31\b|Objects are not valid as a React child/.test(message.text())) errors.push(message.text());
+  });
+  await page.goto(url + '/projects?lang=en-US', { waitUntil: 'networkidle2' });
+  await page.waitForSelector(retry);
+  await page.click(retry);
+  await page.waitForSelector(card);
+  assert.match(await page.$eval(notice, el => el.textContent), /Invalid or unsupported project format/);
+  assert.match(await page.$eval(card, el => el.textContent), /First cut/);
+  assert.ok(await page.$('[data-testid="project-card-legacy"]'));
+  assert.equal(await page.$('[data-testid="project-card-bad-ratio"], .otv-route-error'), null);
+  await page.click(card + ' .otv-project-open');
+  await page.waitForFunction(() => location.pathname.startsWith('/projects/intact/canvas'));
+  assert.deepEqual(errors, []);
+});

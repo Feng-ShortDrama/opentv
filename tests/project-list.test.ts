@@ -129,3 +129,31 @@ test('invalid project card fields are isolated while finite and legacy costs rem
   assert.deepEqual(new Set(issues), new Set(['string-cost', 'overflow', 'date', 'name', 'id']
     .map(entry => ({ entry, code: 'invalid_schema' }))));
 });
+
+test('optional card fields isolate malformed projects and allow sparse legacy metadata', async t => {
+  const { list, metadata } = await fixture(t);
+  const legacy = { id: 'legacy', name: 'Legacy', updatedAt: '2026-01-01' };
+  await metadata('legacy', JSON.stringify(legacy));
+  await metadata('minimal', JSON.stringify({ ...legacy, id: 'minimal', canvases: [{ id: 'one' }] }));
+  const invalid = {
+    ratio: { aspectRatio: { bad: true } }, description: { description: [] }, kind: { kind: null },
+    active: { activeCanvasId: 1 }, created: { createdAt: false }, cover: { coverImage: {} },
+    asset: { coverAssetPath: [] }, root: { rootDir: null }, template: { sourceTemplateId: 2 },
+    tags: { tags: 'tag' }, tag: { tags: ['tag', null] }, canvases: { canvases: {} },
+    canvas: { canvases: [null] }, missing: { canvases: [{}] }, numeric: { canvases: [{ id: 1 }] },
+    title: { canvases: [{ id: 'one', name: {} }] }, adaptation: { adaptationMeta: { sourceTitle: {} } },
+    orders: { videoOrders: {} }, order: { videoOrders: [null] },
+  };
+  for (const [id, fields] of Object.entries(invalid)) {
+    await metadata(id, JSON.stringify({ ...legacy, id, ...fields }));
+  }
+  const { projects, issues } = await (await list()).json();
+  assert.deepEqual(projects.map((p: { id: string }) => p.id).sort(), ['legacy', 'minimal']);
+  assert.deepEqual(new Set(issues), new Set(Object.keys(invalid).map(entry => ({ entry, code: 'invalid_schema' }))));
+});
+
+test('legacy list responses cannot pass malformed cards to the renderer', () => {
+  const healthy = { id: 'ok', name: 'Healthy', updatedAt: '2026-01-01' };
+  const data = JSON.parse(JSON.stringify([healthy, { ...healthy, aspectRatio: { bad: true } }]));
+  assert.deepEqual(normalizeProjectList(data), { projects: [healthy], issues: [{ code: 'invalid_schema' }] });
+});

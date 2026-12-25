@@ -66,7 +66,7 @@ export function ProjectsView() {
     if (kindFilter !== 'all' && p.kind !== kindFilter) return false;
     if (!query.trim()) return true;
     const q = query.toLowerCase();
-    return p.name.toLowerCase().includes(q) || p.rootDir.toLowerCase().includes(q);
+    return p.name.toLowerCase().includes(q) || (p.rootDir ?? '').toLowerCase().includes(q);
   });
 
   return (
@@ -239,11 +239,11 @@ export function ProjectsView() {
                 >
                   <div className="otv-media-stage">
                     <ProjectCover sources={covers.get(p.id)!} />
-                    <span className="otv-media-badge">{p.aspectRatio}</span>
+                    {typeof p.aspectRatio === 'string' && <span className="otv-media-badge">{p.aspectRatio}</span>}
                   </div>
                   <div className="otv-asset-body">
                     <div className="otv-project-title">
-                      <strong>{p.name}</strong>
+                      <strong>{typeof p.name === 'string' && p.name}</strong>
                       {typeof p.totalCostUsd === 'number' && Number.isFinite(p.totalCostUsd) && p.totalCostUsd > 0 && (
                         <span className="otv-project-cost">${p.totalCostUsd.toFixed(3)}</span>
                       )}
@@ -262,7 +262,7 @@ export function ProjectsView() {
                   <Link className="otv-project-meta" data-testid="project-adaptation-link"
                     to={'/remake?session=' + encodeURIComponent(p.adaptationMeta.sourceAnalysisId) +
                       (p.adaptationMeta.runId ? '&run=' + encodeURIComponent(p.adaptationMeta.runId) : '')}>
-                    {locale === 'zh-CN' ? '改编自' : 'Adapted from '}{p.adaptationMeta.sourceTitle}
+                    {locale === 'zh-CN' ? '改编自' : 'Adapted from '}{typeof p.adaptationMeta.sourceTitle === 'string' && p.adaptationMeta.sourceTitle}
                   </Link>
                 )}
                 <div className="otv-project-actions">

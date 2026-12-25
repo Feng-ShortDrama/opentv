@@ -94,7 +94,7 @@ export function RecentProjectTrack({ items }: { items: RecentItem[] }) {
             <>
               <ProjectCover sources={item.sources} />
               <span className="otv-recent-copy">
-                <strong className="otv-truncate">{item.name}</strong>
+                <strong className="otv-truncate">{typeof item.name === 'string' && item.name}</strong>
                 {timestamp && <time dateTime={item.updatedAt}>{timestamp}</time>}
               </span>
             </>
