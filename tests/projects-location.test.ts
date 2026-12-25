@@ -160,7 +160,10 @@ test('server, standalone MCP, CLI, managed installations and DSH use the same sa
   await writeFile(path.join(profile, 'runtime.json'), JSON.stringify(runtime));
   assert.equal(await detectLiveRuntime({ env }), null);
   assert.equal(await detectLiveRuntime({ env, serverUrl: url, projectsRoot: active }), null);
-  assert.equal((await detectLiveRuntime({ env, projectsRoot: old }))?.origin, url);
+  assert.equal(await detectLiveRuntime({ env, projectsRoot: old }), null);
+  await rm(path.join(profile, 'runtime.json'));
+  assert.equal((await detectLiveRuntime({ env, serverUrl: url, projectsRoot: active }))?.origin, url);
+  assert.equal(await detectLiveRuntime({ env, serverUrl: url, projectsRoot: old }), null);
   assert.equal(await readFile(file, 'utf8'), JSON.stringify(config));
 });
 

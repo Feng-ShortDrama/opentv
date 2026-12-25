@@ -42,13 +42,14 @@ export interface HealthProbeResult {
   runtime: OpenTvRuntimeState | null;
 }
 
-export async function probeOriginHealth(origin: string, timeoutMs = 1_500): Promise<boolean> {
+export async function probeOriginHealth(origin: string, timeoutMs = 1_500, projectsRoot?: string): Promise<boolean> {
   try {
     const send = /^http:\/\/127\.0\.0\.1:\d+$/.test(origin) ? loopbackFetch : fetch;
     const res = await send(`${origin.replace(/\/+$/, '')}/api/health`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
-    return res.ok && res.headers.get('X-OpenTV-Auth') !== 'required';
+    if (!res.ok || res.headers.get('X-OpenTV-Auth') === 'required') return false;
+    return !projectsRoot || (await res.json() as { projectsDir?: string }).projectsDir === projectsRoot;
   } catch {
     return false;
   }
@@ -64,13 +65,12 @@ export async function detectLiveRuntime(
   const origin = (explicitUrl || runtime?.origin)?.replace(/\/+$/, '');
   if (!origin) return null;
   const matching = runtime?.origin === origin ? runtime : null;
-  if (options.projectsRoot !== undefined || !explicitUrl) {
-    const location = requireProjectsLocation(env, options);
-    // Legacy discovery also supports servers started with their own explicit workspace.
-    if (location.source !== 'default' && location.dir !== matching?.projectsDir) return null;
-  }
+  const location = options.projectsRoot !== undefined || !explicitUrl ? requireProjectsLocation(env, options) : undefined;
+  // With no preference, keep discovering servers started with their own workspace.
+  const expected = location?.source === 'default' ? undefined : location?.dir;
+  if (expected && matching && expected !== matching.projectsDir) return null;
   const alive = matching?.apiToken || matching?.mcpToken
-    ? await liveRuntimeSession(matching) : await probeOriginHealth(origin);
+    ? await liveRuntimeSession(matching) : await probeOriginHealth(origin, undefined, expected);
   return alive ? { alive: true, origin, runtime: matching } : null;
 }
 
