@@ -75,7 +75,7 @@ interface StartupOptions {
   appUpdateConfigPath: string;
   interrupted: () => boolean;
   perUser: () => Promise<boolean>;
-  show: () => Promise<void>;
+  show: (updating: boolean) => Promise<void>;
   policy: () => Promise<Policy | undefined>;
   livePolicy: () => Policy | undefined;
   report: (event: UpdateEvent) => void;
@@ -122,9 +122,9 @@ export async function startupInstall(options: StartupOptions) {
     restrictDownloads(client, 'win32', arch, value => typeof value === 'string' ? validate(value) : undefined);
     configureFeed(client, channel);
     const deferred = readDeferral(profile) === target;
-    if (!deferred) await options.show();
+    const splash = options.show(!deferred);
     const result = await Promise.race([
-      Promise.all([client.checkForUpdates(), options.policy()]),
+      Promise.all([client.checkForUpdates(), options.policy(), splash]),
       new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), options.timeout ?? 3000); }),
     ]);
     if (!result || !result[0]) return skip('offline');
@@ -138,7 +138,7 @@ export async function startupInstall(options: StartupOptions) {
     const permitted = (config?: Policy) => !deferred || requiresUpdate(current, version, minVersion) ||
       requiresUpdate(current, version, config?.minAppVersion);
     if (!permitted(policy)) return skip('policy');
-    if (deferred) await options.show();
+    if (deferred) await options.show(true);
     const file = path.join(pending, info.fileName);
     if (!(await lstat(file)).isFile()) return skip('verification');
     const [cached] = await client.downloadUpdate();
@@ -168,11 +168,12 @@ export async function finishUpdate(host: Pick<StartupOptions, 'profile' | 'cache
   locale: Parameters<typeof splashUrl>[1];
   sidecar: Pick<DesktopSidecarManager, 'origin' | 'apiToken' | 'runtimeConfig'>;
   start: () => Promise<unknown>;
+  onFallback: (close: () => void) => void;
 }) {
   const { sidecar } = host;
   const { BrowserWindow, nativeTheme } = await import('electron');
   let transition: Electron.BrowserWindow | undefined;
-  const result = await startupInstall({
+  const installed = await startupInstall({
     ...host, arch: process.arch, appUpdateConfigPath: path.join(process.resourcesPath!, 'app-update.yml'),
     perUser: () => perUserInstallation(process.execPath, host.env, host.isolated),
     async policy() {
@@ -181,16 +182,23 @@ export async function finishUpdate(host: Pick<StartupOptions, 'profile' | 'cache
     },
     livePolicy: () => sidecar.apiToken ? sidecar.runtimeConfig : undefined,
     idle: async () => await updateReadiness(sidecar) === 'idle',
-    async show() {
-      transition = new BrowserWindow({
-        width: 320, height: 160, frame: false, resizable: false, show: false,
-        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
-      });
-      transition.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      await transition.loadURL(splashUrl(!nativeTheme.shouldUseDarkColors, host.locale, true));
-      transition.show();
+    async show(updating) {
+      const light = !nativeTheme.shouldUseDarkColors;
+      if (!transition) {
+        transition = new BrowserWindow({
+          width: 320, height: 160, frame: false, resizable: false, show: true,
+          backgroundColor: light ? '#f7f7f8' : '#080808',
+          webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+        });
+        transition.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      }
+      await transition.loadURL(splashUrl(light, host.locale, updating));
     },
   });
-  if (!result && transition && !transition.isDestroyed()) transition.destroy();
-  return result;
+  // Keep the splash until the visible main window takes over, even on timeout.
+  if (!installed && transition) host.onFallback(() => {
+    if (transition && !transition.isDestroyed()) transition.destroy();
+    transition = undefined;
+  });
+  return installed;
 }

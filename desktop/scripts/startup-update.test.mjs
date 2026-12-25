@@ -32,7 +32,7 @@ async function setup(t) {
     current, profile, cache, channel: 'stable', arch: 'x64', args: [], appUpdateConfigPath,
     feed: { version: target, files: [{ url: target + '/' + fileName, sha512 }] },
     idle: async () => true, perUser: async () => true, policy: async () => ({}), livePolicy: () => ({}),
-    interrupted: () => false, show: async () => { calls.push('transition'); },
+    interrupted: () => false, show: async updating => { calls.push(updating ? 'transition' : 'starting'); },
     report: event => events.push(event),
     create() {
       const client = new CachedNsisUpdater(null, {
@@ -198,6 +198,23 @@ export function testStartupWindows(desktopFixture) {
     });
   }
 
+  test('the startup transition stays visible until the main window opens', async t => {
+    let closed = 0;
+    let visibleAtClose = false;
+    let electron;
+    const owner = await launch(t, async probe => {
+      probe.onFallback(() => {
+        if (closed) return;
+        closed++;
+        visibleAtClose = electron.BrowserWindow.getFocusedWindow()?.isVisible();
+      });
+      return false;
+    }, { loadModule(id, value) { if (id === 'electron') electron = value; } });
+    assert.ok(owner.window.isVisible());
+    assert.equal(closed, 1);
+    assert.equal(visibleAtClose, true);
+  });
+
   test('a second instance cannot claim the cache or open a window before the owner decides', async t => {
     const forwarded = await launch(t, assert.fail, { lock: false });
     assert.deepEqual(forwarded, { forwarded: undefined });
@@ -344,7 +361,7 @@ test('cached installer retains only busy codes without enabling NSIS fallback', 
   }
 });
 
-test('a deferred Windows cache waits silently unless a current minimum requires installation', async t => {
+test('a deferred Windows cache shows normal startup until a current minimum requires installation', async t => {
   for (const source of ['optional', 'feed', 'signed', 'revoked', 'corrupt']) {
     const { fixture, calls, run } = await setup(t);
     await writeFile(join(fixture.profile, 'deferred-update.txt'), source === 'corrupt' ? '1.2.3\0' : '1.2.3');
@@ -354,6 +371,27 @@ test('a deferred Windows cache waits silently unless a current minimum requires 
     const install = source !== 'optional' && source !== 'revoked';
     assert.equal(await run(), install, source);
     assert.equal(calls.includes('install'), install);
-    if (source === 'optional') assert.deepEqual(calls, ['feed']);
+    if (source === 'optional') assert.deepEqual(calls, ['starting', 'feed']);
+    if (source === 'feed' || source === 'signed') {
+      assert.deepEqual(calls.slice(0, 4), ['starting', 'feed', 'transition', 'signature']);
+    }
   }
 });
+
+for (const reason of ['offline', 'timeout', 'error']) {
+  test('deferred startup shows ordinary progress and continues after ' + reason, async t => {
+    const { fixture, calls, run } = await setup(t);
+    await writeFile(join(fixture.profile, 'deferred-update.txt'), '1.2.3');
+    const client = fixture.create();
+    client.checkForUpdates = async () => {
+      calls.push('check');
+      if (reason === 'timeout') return new Promise(() => {});
+      if (reason === 'error') throw new Error('invalid feed');
+      return null;
+    };
+    fixture.create = () => client;
+    fixture.timeout = 20;
+    assert.equal(await run(), false);
+    assert.deepEqual(calls, ['starting', 'check']);
+  });
+}

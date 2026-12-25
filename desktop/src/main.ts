@@ -91,10 +91,10 @@ const { appRoot, resolveDesktopIconPath } = startupPaths(srcDir, app.isPackaged 
 const env = process.env;
 const projectsDir = env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
 const updateCache = app.isPackaged && updateCacheRoot(os.homedir(), platform, updateChannel, env);
-// Gate every route to the first window, including second-instance and
-// sidecar focus requests arriving before or during the feed check.
+// Gate all window requests during the probe, including second-instance and sidecar focus.
 let startupProbe = platform === 'win32' && !!updateCache && existsSync(path.join(updateCache, 'pending', 'update-info.json'));
 let startupInterrupted = false;
+let closeTransition: (() => void) | undefined;
 const storage = initializeStorage({
   updates: updateCache ? { root: updateCache, canClean: () => updates?.canCleanCache() ?? false, reserve: () => updates!.reserveCache() } : undefined,
   home: os.homedir(), temp: os.tmpdir(), profile, logs,
@@ -730,6 +730,7 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
       void loadPermissionGuide().then(mod => voiceEnabled() ? mod.pickDisplaySource(callback) : callback({}), () => callback({})),
   });
   mainWindow = win;
+  closeTransition?.();
   reopenRequested = false;
   refreshTaskProgress?.();
   win.webContents.on('did-finish-load', sendUpdateStatus);
@@ -1050,7 +1051,7 @@ void app.whenReady().then(async () => {
       relaunch = routes;
       if (await probe.finishUpdate({
         profile, cache: updateCache, channel: updateChannel, current: app.getVersion(), args: initialArgs, isolated, env,
-        locale: currentLocale(), sidecar, start: recovery.start, commit: shutdown.installOnStartup,
+        onFallback: close => { closeTransition = close; }, locale: currentLocale(), sidecar, start: recovery.start, commit: shutdown.installOnStartup,
         interrupted: () => startupInterrupted || !!pendingOpenTarget || !!pending.length || !!relaunchRoute || shutdown.active,
         report: event => updateTracking?.report(event), failedStartup: updateTracking?.failedStartup,
       })) return;
@@ -1082,10 +1083,9 @@ void app.whenReady().then(async () => {
   windowLoaded = true;
   const instance = await loadUpdates();
   if (instance) startUpdates(instance);
-}).catch(failStartup);
+}).finally(() => { closeTransition?.(); closeTransition = undefined; }).catch(failStartup);
 
-// A renderer crash can also reject loadURL, or arrive after it resolves but
-// before the first paint. Report and shut down once for either ordering.
+// Handle renderer crashes once, whether before or after loadURL resolves.
 async function failStartup(error: unknown) {
   if (startupFailed || shutdown.active) return;
   startupFailed = true;
