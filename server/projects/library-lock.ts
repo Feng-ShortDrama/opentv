@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -59,7 +59,13 @@ function lock(name: string, exclusive: boolean) {
   try {
     const directory = path.join(os.homedir(), '.opentv-library-locks');
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    db = new DatabaseSync(path.join(directory, name));
+    const file = path.join(directory, name);
+    const info = lstatSync(file, { throwIfNoEntry: false });
+    if (!lstatSync(directory).isDirectory() || (info && (!info.isFile() || info.nlink !== 1))) {
+      throw new LibraryError('library_unavailable');
+    }
+    db = new DatabaseSync(file);
+    if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') throw new LibraryError('library_unavailable');
     db.exec(exclusive ? 'BEGIN EXCLUSIVE' : 'BEGIN; SELECT count(*) FROM sqlite_schema');
     return db;
   } catch (error) {

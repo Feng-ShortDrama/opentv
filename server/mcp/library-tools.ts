@@ -1,4 +1,4 @@
-import { chmod } from 'node:fs/promises';
+import { chmod, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { decode, hash, readBytes, withConfigLock } from '../agent-models/engine/io.ts';
@@ -12,6 +12,11 @@ export type LibraryToolsReceipt = { ok: boolean; cli: Status; mcp: Status };
 
 async function cli(home: string, projectsDir: string, changes: Change[]): Promise<Status> {
   if (await readBytes(disabledFlag(home))) return 'disabled';
+  const bin = await lstat(path.join(home, 'bin')).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
+  if (bin && !bin.isDirectory()) return 'modified';
   const installed = await inspectCliInstallation(home);
   if (!installed) {
     for (const name of ['opentv', 'opentv.cmd']) {
@@ -20,7 +25,9 @@ async function cli(home: string, projectsDir: string, changes: Change[]): Promis
     return 'absent';
   }
   const { state, stateFile, bytes, scripts, files } = installed;
-  if (scripts.length !== files.length) return 'modified';
+  if (scripts.length !== files.length || (files.length === 1 && await readBytes(path.join(home, 'bin', 'opentv.cmd')))) {
+    return 'modified';
+  }
   if (state.projectsDirMode === 'explicit') return 'explicit';
   if (state.projectsDirMode === 'dynamic' && state.projectsDir === projectsDir) return 'current';
   changes.push(...scripts, { file: stateFile, before: bytes, after: jsonText({ ...state, projectsDir, projectsDirMode: 'dynamic' }) });
@@ -68,8 +75,9 @@ export async function syncLibraryTools(home: string, projectsDir: string, env: N
         return true;
       });
     }
-    if (process.platform !== 'win32' && result.cli === 'updated') {
-      await chmod(path.join(home, 'bin', 'opentv'), 0o755);
+    if (process.platform !== 'win32' && (result.cli === 'updated' || result.cli === 'current')) {
+      const posix = path.join(home, 'bin', 'opentv');
+      if (!((await lstat(posix)).mode & 0o100)) await chmod(posix, 0o755);
     }
     result.ok = true;
   }
@@ -78,8 +86,8 @@ export async function syncLibraryTools(home: string, projectsDir: string, env: N
       ? sync() : withConfigLock(cliLock, sync));
   } catch {
     // Keep the receipt bounded. Files and exceptions can contain user paths.
-    if (result.cli === 'updated' || result.cli === 'current') result.cli = 'failed';
-    if (result.mcp === 'updated') result.mcp = 'failed';
+    result.ok = false;
+    if (result.cli === 'current') result.cli = 'failed';
   }
   if (!result.ok) {
     if (result.cli === 'updated') result.cli = 'failed';

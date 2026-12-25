@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { identifyLibrary, LibraryError, verifyLibrary, withLibraryMaintenance } from '../../server/projects/library-lock.ts';
 import { sameProjectRoot, type ProjectsLocation, type ProjectsLocationConfig } from '../../server/projects/location.ts';
 import { renameWithRetry } from '../../server/rename-with-retry.ts';
@@ -47,6 +48,9 @@ export function commitProjectsLocation(current: ProjectsLocation, target: Root, 
       throw new LibraryError('library_stale');
     }
     const source = verifyLibrary(current) ?? identifyLibrary(current.dir);
+    if (target.path.trim() !== target.path || /[\r\n]/.test(target.path) || sameProjectRoot(source.path, target.path)) {
+      throw new LibraryError('library_unavailable');
+    }
     const check = () => {
       options.signal?.throwIfAborted();
       verifyLibrary(current);
@@ -54,13 +58,22 @@ export function commitProjectsLocation(current: ProjectsLocation, target: Root, 
       checkRoot(target);
     };
     check();
-    const pause = await options.sidecar.quiesce(false);
-    if (pause.state !== 'idle') throw new LibraryError('library_busy');
+    let resume: (() => Promise<void>) | undefined;
     let stopped = false;
     try {
       return await withLibraryMaintenance([source, target], {
         signal: options.signal,
         async stop() {
+          // With admission closed, an accepted save can finish without a
+          // later request taking its place. Never interrupt a busy sidecar.
+          const deadline = performance.now() + 3000;
+          let pause = await options.sidecar.quiesce(false);
+          while (pause.state === 'busy' && performance.now() < deadline) {
+            await delay(100, undefined, { signal: options.signal });
+            pause = await options.sidecar.quiesce(false);
+          }
+          if (pause.state !== 'idle') throw new LibraryError('library_busy');
+          resume = pause.resume;
           check();
           const clean = await pause.stopForSwitch();
           stopped = true;
@@ -95,7 +108,7 @@ export function commitProjectsLocation(current: ProjectsLocation, target: Root, 
       if (stopped) await options.restore();
       throw error;
     } finally {
-      await pause.resume();
+      await resume?.();
     }
   });
 }

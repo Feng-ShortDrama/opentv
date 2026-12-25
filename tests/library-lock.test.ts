@@ -183,3 +183,17 @@ test('process exit between fsync and preference rename leaves a retryable old re
   new LibraryWriter(saved).enter().close();
   assert.equal((await commitProjectsLocation(saved, source, options)).revision, 2);
 });
+
+test('admission closes before draining saves and an unavailable child never authorizes a switch', async t => {
+  const { options, writer, current, target, events } = await fixture(t);
+  const states = ['busy', 'unavailable'] as const;
+  let calls = 0;
+  const sidecar = { async quiesce() {
+    assert.throws(() => writer.enter(), { code: 'library_busy' });
+    return { state: states[calls++], async resume() {}, async stopForSwitch() { return assert.fail(); } };
+  } };
+  await assert.rejects(commitProjectsLocation(current, target, { ...options, sidecar }), { code: 'library_busy' });
+  assert.equal(calls, 2);
+  assert.deepEqual(events, []);
+  writer.enter().close();
+});
