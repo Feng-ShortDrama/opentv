@@ -8,9 +8,19 @@ import type { ProjectMetadata } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { ProjectListNotice } from './ProjectListNotice';
 import { ProjectCover, useProjectCovers } from './CardCover';
 
 export function RecentProjects({ projects }: { projects: ProjectMetadata[] }) {
+  return (
+    <>
+      <ProjectListNotice />
+      {projects.length > 0 && <RecentCards projects={projects} />}
+    </>
+  );
+}
+
+function RecentCards({ projects }: { projects: ProjectMetadata[] }) {
   const covers = useProjectCovers(projects);
   const recent = useMemo(() => [...projects]
     .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))

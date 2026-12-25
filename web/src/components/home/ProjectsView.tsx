@@ -18,12 +18,14 @@ import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
 import { ProjectCover, useProjectCovers } from './CardCover';
+import { ProjectListNotice } from './ProjectListNotice';
 
 export function ProjectsView() {
   const t = useI18n();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const { projects, busy, handleQuickNew } = useProjectActions();
+  const notice = useAppStore(s => s.projectListNotice);
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
   const deleteProject = useAppStore((s) => s.deleteProject);
   const importing = useAppStore(s => s.jobs.find(j => j.kind === 'import' && !j.finishedAt));
@@ -206,7 +208,8 @@ export function ProjectsView() {
         </div>
       </div>
 
-      {!projectsLoaded && projects.length === 0 ? (
+      <ProjectListNotice />
+      {notice && projects.length === 0 ? null : !projectsLoaded && projects.length === 0 ? (
         <div className="otv-grid-3" aria-busy="true">
           {[0, 1, 2].map((idx) => (
             <div key={idx} className="otv-project-skeleton">

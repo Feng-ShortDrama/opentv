@@ -805,7 +805,7 @@ export function HomeView() {
             }}
           />
         </div>
-        {projects.length > 0 && <RecentProjects projects={projects} />}
+        <RecentProjects projects={projects} />
       </section>
 
       <section className="otv-home-agent-band" aria-label={t.home.composerAgentBadge}>
