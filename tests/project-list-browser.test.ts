@@ -45,6 +45,7 @@ test('project listing recovers from 503 and distinguishes partial, filtered and 
   await page.goto(url + '/?lang=en-US');
   await page.waitForSelector(retry);
   assert.match(await body(), /Could not load projects/);
+  assert.equal(await page.$('.otv-home-hero-grid ' + notice), null);
   await page.click('[data-testid="nav-projects"]');
   await page.waitForSelector('.otv-search-wrap input');
   assert.doesNotMatch(await body(), /No local projects yet/);
@@ -60,6 +61,11 @@ test('project listing recovers from 503 and distinguishes partial, filtered and 
   assert.match(await body(), /No matching projects/);
   const broken = await handle.store.createProject({ id: 'broken', name: 'Broken' });
   await writeFile(path.join(broken.project.rootDir, 'project.json'), '{');
+  await page.goto(url + '/?lang=en-US');
+  await page.waitForSelector(notice);
+  assert.match(await page.$eval(notice, el => el.textContent), /Damaged project metadata/);
+  assert.equal(await page.$('.otv-home-hero-grid ' + notice), null);
+  assert.match(await page.$eval('.otv-home-hero-grid .otv-recent-project', el => el.textContent), /First cut/);
   await page.evaluateOnNewDocument(() => {
     Object.defineProperty(window, '__OPENTV_DESKTOP__', { value: {
       storage: async (command: string, group: string) => {

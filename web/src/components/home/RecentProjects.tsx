@@ -8,16 +8,10 @@ import type { ProjectMetadata } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
-import { ProjectListNotice } from './ProjectListNotice';
 import { ProjectCover, useProjectCovers } from './CardCover';
 
 export function RecentProjects({ projects }: { projects: ProjectMetadata[] }) {
-  return (
-    <>
-      <ProjectListNotice />
-      {projects.length > 0 && <RecentCards projects={projects} />}
-    </>
-  );
+  return projects.length > 0 ? <RecentCards projects={projects} /> : null;
 }
 
 function RecentCards({ projects }: { projects: ProjectMetadata[] }) {
