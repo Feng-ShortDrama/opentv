@@ -91,8 +91,13 @@ function readPreference(configPath: string): ProjectsLocation | LocationError | 
   };
 }
 
+export function sameProjectRoot(a: string | undefined, b: string, paths = path): boolean {
+  return typeof a === 'string' && paths.isAbsolute(a) && paths.isAbsolute(b) && paths.relative(a, b) === '';
+}
+
 export function resolveProjectsLocation(env: NodeJS.ProcessEnv, options: LocationOptions = {}): ProjectsLocation | LocationError {
-  const home = options.configHome ?? resolveIsolatedDesktopHome(desktopEnvironment, options.homeDir, env) ?? resolveOpenTvHome(env);
+  const home = options.configHome ?? resolveIsolatedDesktopHome(desktopEnvironment, options.homeDir, env)
+    ?? resolveOpenTvHome(env, options.homeDir);
   const configPath = path.resolve(home, 'projects-location.json');
   const base = options.baseDir ?? process.cwd();
   const defaults = { ok: true as const, configPath, revision: 0, knownRoots: [], overriddenByEnv: false };
@@ -111,12 +116,12 @@ export function resolveProjectsLocation(env: NodeJS.ProcessEnv, options: Locatio
       ? path.win32.resolve(override) : path.resolve(base, override);
     if (source === 'config') {
       const saved = readPreference(configPath);
-      if (saved?.ok && saved.dir === dir) return saved;
+      if (saved?.ok && sameProjectRoot(saved.dir, dir)) return saved;
     }
     return { ...defaults, source, dir, overriddenByEnv: source === 'env' };
   }
   return readPreference(configPath) ?? {
-    ...defaults, source: 'default', dir: path.join(options.homeDir ?? os.homedir(), 'OpenTVProjects'),
+    ...defaults, source: 'default', dir: path.resolve(options.homeDir ?? os.homedir(), 'OpenTVProjects'),
   };
 }
 

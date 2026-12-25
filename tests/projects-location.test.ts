@@ -14,7 +14,7 @@ import { resolveIsolatedDesktopHome } from '../server/config-path.ts';
 import { installManagedCliShim } from '../server/mcp/cli-shim.ts';
 import { setupMcpHost, syncInstalledMcpHosts } from '../server/mcp/hosts.ts';
 import { createDefaultMcpDeps } from '../server/mcp/tools.ts';
-import { protectedProjectRoots, requireProjectsLocation, resolveProjectsLocation } from '../server/projects/location.ts';
+import { protectedProjectRoots, requireProjectsLocation, resolveProjectsLocation, sameProjectRoot } from '../server/projects/location.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { rawProcessEnv } from '../server/providers/store.ts';
 import { directorySafe, pruneCache } from '../server/storage-maintenance.ts';
@@ -59,6 +59,26 @@ test('missing preference keeps the legacy default and ignores runtime and layout
   });
   assert.equal(new ProjectStore(undefined, {}, env).projectsRoot, path.join(os.homedir(), 'OpenTVProjects'));
   assert.equal(existsSync(file), false);
+});
+
+test('an injected home isolates preferences and resolves the default to an absolute path', async t => {
+  const { home, profile, file, active, config } = await fixture(t);
+  await writeFile(file, JSON.stringify(config));
+  t.mock.method(os, 'homedir', () => home);
+  const homeDir = path.relative(process.cwd(), path.join(home, 'injected'));
+  const location = resolveProjectsLocation({}, { homeDir });
+  assert.ok(location.ok);
+  assert.equal(location.source, 'default');
+  assert.equal(location.dir, path.resolve(homeDir, 'OpenTVProjects'));
+  assert.equal(location.configPath, path.resolve(homeDir, '.opentv', 'projects-location.json'));
+  assert.equal(requireProjectsLocation({ OPENTV_HOME: profile }, { homeDir }).dir, active);
+});
+
+test('project roots follow Windows and POSIX case rules', () => {
+  assert.equal(sameProjectRoot('C:\\Projects', 'c:\\projects', path.win32), true);
+  assert.equal(sameProjectRoot('C:\\Projects', 'D:\\Projects', path.win32), false);
+  assert.equal(sameProjectRoot('/Projects', '/projects', path.posix), false);
+  assert.equal(sameProjectRoot('/projects/', '/projects', path.posix), true);
 });
 
 test('profiles, revisions and retained roots stay separate across stable, candidate and test channel', async t => {

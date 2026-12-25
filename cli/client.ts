@@ -17,7 +17,7 @@ import {
   type McpDeps,
   type McpToolCatalogEntry,
 } from '../server/mcp/tools.ts';
-import { requireProjectsLocation } from '../server/projects/location.ts';
+import { requireProjectsLocation, sameProjectRoot } from '../server/projects/location.ts';
 import { REPO_ROOT } from '../server/paths.ts';
 import { importProjectZip } from '../server/projects/archive.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from '../server/providers/opendesign.ts';
@@ -49,7 +49,9 @@ export async function probeOriginHealth(origin: string, timeoutMs = 1_500, proje
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok || res.headers.get('X-OpenTV-Auth') === 'required') return false;
-    return !projectsRoot || (await res.json() as { projectsDir?: string }).projectsDir === projectsRoot;
+    if (!projectsRoot) return true;
+    const { projectsDir } = await res.json() as { projectsDir?: string };
+    return sameProjectRoot(projectsDir, projectsRoot);
   } catch {
     return false;
   }
@@ -68,7 +70,7 @@ export async function detectLiveRuntime(
   const location = options.projectsRoot !== undefined || !explicitUrl ? requireProjectsLocation(env, options) : undefined;
   // With no preference, keep discovering servers started with their own workspace.
   const expected = location?.source === 'default' ? undefined : location?.dir;
-  if (expected && matching && expected !== matching.projectsDir) return null;
+  if (expected && matching && !sameProjectRoot(matching.projectsDir, expected)) return null;
   const alive = matching?.apiToken || matching?.mcpToken
     ? await liveRuntimeSession(matching) : await probeOriginHealth(origin, undefined, expected);
   return alive ? { alive: true, origin, runtime: matching } : null;

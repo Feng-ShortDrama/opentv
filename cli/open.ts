@@ -8,7 +8,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DEFAULT_OPENTV_PORT } from '../shared/ports.ts';
 import { readRuntimeState, resolveOpenTvHome, resolveRuntimeStatePath } from '../server/mcp/runtime-state.ts';
-import { requireProjectsLocation } from '../server/projects/location.ts';
+import { requireProjectsLocation, sameProjectRoot } from '../server/projects/location.ts';
 import { REPO_ROOT } from '../server/paths.ts';
 import { CLI_EXIT, CliError } from './args.ts';
 import { CliClient, detectLiveRuntime, probeOriginHealth } from './client.ts';
@@ -343,7 +343,7 @@ export async function openStudioCanvas(
   // 4. Check the requested library before returning any fallback URL, including the DSH panel.
   const runtime = await readRuntimeState(resolveRuntimeStatePath(env)).catch(() => null);
   const location = requireProjectsLocation(env);
-  if (runtime && location.source !== 'default' && runtime.projectsDir !== location.dir) {
+  if (runtime && location.source !== 'default' && !sameProjectRoot(runtime.projectsDir, location.dir)) {
     return { ok: true, mode: 'url-only', view, hint: 'Studio is using a different projects directory. Open the requested library first.' };
   }
 
