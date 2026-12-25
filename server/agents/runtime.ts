@@ -1,3 +1,4 @@
+import { mkdir, rmdir, rm, writeFile, mkdtemp, readdir, readFile, stat } from '../projects/project-files.ts';
 import { checkSessionProvider, NATIVE_AGENT_ID, SessionProviderMismatchError, textProviderId } from './session-provider.ts';
 import { DirectorFunding, onCloudShortfall, prepareFirstTurn } from './director-funding.ts';
 import { isExcerptTextFile, isCodexLocalImageFile, sliceUtf8Bytes } from './attachment-excerpts.ts';
@@ -14,7 +15,6 @@ import { actionBlockMessage, generationLabel, mayUseCredits } from '../../shared
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';

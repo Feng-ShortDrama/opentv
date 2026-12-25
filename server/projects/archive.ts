@@ -1,3 +1,4 @@
+import { copyFile, link, mkdir, rm, readdir, readFile, realpath, stat } from './project-files.ts';
 import { compression, compressedStream } from './archive-output.ts';
 import { isWorkflowSource } from '../../shared/media-refs.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -8,7 +9,6 @@ export { MAX_ARCHIVE_BYTES } from './archive-reader.ts';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { constants, createReadStream, existsSync } from 'node:fs';
-import { copyFile, link, mkdir, readdir, readFile, realpath, stat, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type JSZip from 'jszip';

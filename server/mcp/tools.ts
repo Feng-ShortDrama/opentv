@@ -1,3 +1,4 @@
+import { mkdir, rm, writeFile } from '../projects/project-files.ts';
 import { LibraryError, type LibraryWriter } from '../projects/library-lock.ts';
 import { diagnosticMessage, mutationMessage, publicSnapshot, rejectedInputImage, toolFailure } from './tool-failure.ts';
 import type { McpRetryAction } from '../tracking-inputs.ts';
@@ -7,7 +8,7 @@ import { GenerationTrace } from '../generation-tracking.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';

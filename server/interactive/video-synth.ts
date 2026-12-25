@@ -1,6 +1,7 @@
+import { mkdir, mkdtemp, rename, rm } from '../projects/project-files.ts';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, lstat, mkdir, mkdtemp, open, realpath, rename, rm } from 'node:fs/promises';
+import { access, lstat, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { isSafeRelativeAssetPath } from '../../shared/asset-urls.ts';

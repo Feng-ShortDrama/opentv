@@ -1,5 +1,5 @@
+import { mkdir, rm } from '../projects/project-files.ts';
 import { randomUUID } from 'node:crypto';
-import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { Entry, ZipFile } from 'yauzl';
 import { isSafeRelativeAssetPath } from '../../shared/asset-urls.ts';

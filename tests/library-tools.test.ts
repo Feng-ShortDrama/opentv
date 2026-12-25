@@ -75,3 +75,40 @@ for (const [i, name] of ['posix', 'cmd', 'mcp'].entries()) {
     assert.equal((await sync()).ok, true);
   });
 }
+
+const session = { endpoint: 'http://127.0.0.1:49202/mcp', token: 'test-session' };
+
+test('automatic sync rejects disabled or edited legacy HTTP entries even on the default port', async t => {
+  const { opts, states } = await fixture(t);
+  const { configFile } = await setupMcpHost({ ...opts, host: 'opencode', transport: 'http', installSkills: false });
+  const config = JSON.parse(await readFile(configFile!, 'utf8'));
+  const state = JSON.parse(await readFile(states[1], 'utf8'));
+  delete state.hosts.opencode.entryHash;
+  delete state.hosts.opencode.desktopEndpoint;
+  delete state.launcherHash;
+  delete state.projectsDirMode;
+  await writeFile(states[1], JSON.stringify(state));
+  for (const edit of [{ enabled: false, timeout: 999 }, { timeout: 999 }, { enabled: false }]) {
+    const text = JSON.stringify({ mcp: { opentv: { ...config.mcp.opentv, ...edit } } });
+    await writeFile(configFile!, text);
+    const result = await syncInstalledMcpHosts({ ...opts, session, automatic: true });
+    assert.equal(await readFile(configFile!, 'utf8'), text);
+    assert.ok(result.failedHosts?.includes('opencode'));
+  }
+});
+
+for (const modified of [true, false]) {
+  test('owned HTTP registration rotates independently of a ' + (modified ? 'modified' : 'missing') + ' launcher', async t => {
+    const { opts, states } = await fixture(t);
+    const { configFile, launcherPath } = await setupMcpHost({ ...opts, host: 'opencode', transport: 'http', installSkills: false });
+    const state = JSON.parse(await readFile(states[1], 'utf8'));
+    if (modified) await writeFile(launcherPath, 'custom');
+    else await rm(launcherPath);
+    const result = await syncInstalledMcpHosts({ ...opts, session, automatic: true });
+    assert.deepEqual(result.updatedHosts, ['opencode']);
+    assert.equal(JSON.parse(await readFile(configFile!, 'utf8')).mcp.opentv.url, session.endpoint);
+    assert.equal(JSON.parse(await readFile(states[1], 'utf8')).launcherHash, state.launcherHash);
+    if (modified) assert.equal(await readFile(launcherPath, 'utf8'), 'custom');
+    else await assert.rejects(readFile(launcherPath), { code: 'ENOENT' });
+  });
+}

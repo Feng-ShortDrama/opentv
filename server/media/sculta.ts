@@ -1,3 +1,4 @@
+import { rename, writeFile } from '../projects/project-files.ts';
 import { REPO_ROOT } from '../paths.ts';
 import { prepareScultaFolders, probeBundledSculta, ScultaSetupError, unavailableStatus } from './sculta-bundled.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -7,7 +8,6 @@ import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '.
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { checkOutput, outputError, withScultaOutputs } from './sculta-output.ts';
-import { rename, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type {

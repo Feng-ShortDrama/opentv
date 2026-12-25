@@ -3,7 +3,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -403,4 +403,59 @@ test('headless open verifies a standalone PORT even without runtime.json', async
   assert.equal(mismatch.studioUrl, undefined);
   assert.match(mismatch.hint, /different projects directory/);
   assert.equal(new URL((await open(old)).studioUrl).origin, url);
+});
+
+function local(env: NodeJS.ProcessEnv, ...args: string[]) {
+  return spawnSync(process.execPath, ['--experimental-strip-types', 'cli/index.ts', 'project', ...args, '--local'],
+    { env: { ...env, SystemRoot: rawProcessEnv().SystemRoot }, timeout: 30_000, encoding: 'utf8' });
+}
+
+for (const override of ['env', 'argument', 'alias']) {
+  test('saved identity survives CLI override by ' + override, async t => {
+    const { env, file, active, old, config } = await fixture(t);
+    await mkdir(active);
+    config.active = identifyLibrary(active);
+    await writeFile(file, JSON.stringify(config));
+    await rename(active, old);
+    let dir = active;
+    if (override === 'alias') {
+      await mkdir(active);
+      dir = active + '-link';
+      await symlink(active, dir, 'junction');
+    }
+    const result = override === 'env' ? local({ ...env, OPENTV_PROJECTS_DIR: dir }, 'create', 'New')
+      : local(env, 'create', 'New', '--projects-dir', dir);
+    assert.equal(result.status, 1, result.stdout);
+    assert.equal(JSON.parse(result.stdout).error.code, override === 'alias' ? 'library_replaced' : 'library_missing');
+    if (override !== 'alias') assert.equal(existsSync(active), false);
+    else assert.deepEqual(await readdir(active), []);
+  });
+}
+
+test('schema 1 without identity opens an existing library but refuses a missing or mismatched root', async t => {
+  const { env, file, active, old } = await fixture(t);
+  const created = local(env, 'create', 'Legacy', '--projects-dir', active);
+  assert.equal(created.status, 0, created.stderr);
+  const config = { schemaVersion: 1, revision: 2, active: { path: active }, knownRoots: [] };
+  await writeFile(file, JSON.stringify(config));
+  const result = local(env, 'list');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Legacy/);
+  await writeFile(file, JSON.stringify({ ...config, active: { path: active, id: 'wrong' } }));
+  assert.equal(JSON.parse(local(env, 'list').stdout).error.code, 'library_replaced');
+  await writeFile(file, JSON.stringify(config));
+  await rename(active, old);
+  assert.equal(JSON.parse(local(env, 'list').stdout).error.code, 'library_missing');
+  assert.equal(existsSync(active), false);
+});
+
+test('a surviving previous preference requires recovery and never resets to revision zero', async t => {
+  const { env, file, config, home } = await fixture(t);
+  await writeFile(file + '.previous', JSON.stringify(config));
+  const result = local(env, 'create', 'New');
+  assert.equal(result.status, 1, result.stdout);
+  assert.equal(JSON.parse(result.stdout).error.code, 'recovery_required');
+  assert.equal(existsSync(path.join(home, 'OpenTVProjects')), false);
+  const location = resolveProjectsLocation(env);
+  assert.ok(!location.ok && location.errorCode === 'recovery_required');
 });

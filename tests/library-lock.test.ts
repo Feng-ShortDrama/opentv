@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { request } from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -196,4 +197,76 @@ test('admission closes before draining saves and an unavailable child never auth
   assert.equal(calls, 2);
   assert.deepEqual(events, []);
   writer.enter().close();
+});
+
+for (const saved of [false, true]) {
+  test('admitted HTTP saves reject a replacement after a partial body: ' + (saved ? 'saved' : 'default'), async t => {
+    const { env, current, target, options } = await fixture(t);
+    if (saved) await commitProjectsLocation(current, target, options);
+    const dir = saved ? target.path : current.dir;
+    const child = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+      import { createServer } from './server/index.ts';
+      const server = await createServer({ enableWatcher: false, writeRuntimeState: false });
+      await server.store.createProject({ id: 'same', name: 'original' });
+      const { url } = await server.listen(0, '127.0.0.1');
+      const writer = server.store.library;
+      const run = writer.run.bind(writer);
+      writer.run = work => run(() => { process.send('admitted'); return work(); });
+      process.once('disconnect', async () => { await server.close(); process.exit(); });
+      process.send(url);
+    `], { env: { ...env, SystemRoot: rawProcessEnv().SystemRoot, OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off' },
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    const exit = once(child, 'exit');
+    t.after(async () => { if (child.connected) child.disconnect(); await exit; });
+    const [url] = await Promise.race([once(child, 'message'), exit]);
+    assert.equal(typeof url, 'string');
+    const replacement = dir + '.next';
+    await fs.cp(dir, replacement, { recursive: true });
+    const file = (root: string) => path.join(root, 'same', 'project.json');
+    const read = async (root: string) => JSON.parse(await fs.readFile(file(root), 'utf8'));
+    await fs.writeFile(file(replacement), JSON.stringify({ ...await read(dir), name: 'replacement' }));
+    const admitted = once(child, 'message');
+    const req = request(url + '/api/projects/same', { method: 'PATCH', headers: { 'Content-Type': 'application/json' } });
+    t.after(() => req.destroy());
+    const response = once(req, 'response');
+    req.write('{"name":"changed');
+    assert.equal((await Promise.race([admitted, exit]))[0], 'admitted');
+    await fs.rename(dir, dir + '.old');
+    await fs.rename(replacement, dir);
+    req.end('-in-flight"}');
+    const [res] = await response;
+    let body = '';
+    for await (const chunk of res) body += chunk;
+    assert.deepEqual([res.statusCode, JSON.parse(body).code, (await read(dir)).name, (await read(dir + '.old')).name],
+      [503, 'library_replaced', 'replacement', 'original']);
+  });
+}
+
+test('watcher refresh and listing never recreate an opened default', async t => {
+  const { current } = await fixture(t);
+  const server = await createServer({ writeRuntimeState: false });
+  t.after(() => server.close());
+  await server.listen(0, '127.0.0.1');
+  await server.store.createProject({ name: 'original' });
+  const refresh = Promise.withResolvers<void>();
+  const sync = server.watcher.syncProjects.bind(server.watcher);
+  t.mock.method(server.watcher, 'syncProjects', () => sync(server.store).finally(refresh.resolve));
+  await fs.rename(current.dir, current.dir + '.old');
+  server.watcher.refresh();
+  await refresh.promise;
+  await assert.rejects(fs.stat(current.dir), { code: 'ENOENT' });
+  await assert.rejects(server.store.listProjects(), { code: 'library_missing' });
+  await assert.rejects(server.store.createProject({ name: 'lost' }), { code: 'library_missing' });
+  await assert.rejects(fs.stat(current.dir), { code: 'ENOENT' });
+});
+
+test('an asset index mutation rechecks the library after waiting in the lock', async t => {
+  const { current, env } = await fixture(t);
+  const store = new ProjectStore(undefined, {}, env);
+  const { project } = await store.createProject({ name: 'original' });
+  await assert.rejects(store.updateAssetIndex(project, async () => {
+    await fs.rename(current.dir, current.dir + '.old');
+    await fs.cp(current.dir + '.old', current.dir, { recursive: true });
+  }), { code: 'library_replaced' });
+  await assert.rejects(fs.stat(path.join(project.rootDir, 'assets-index.json')), { code: 'ENOENT' });
 });

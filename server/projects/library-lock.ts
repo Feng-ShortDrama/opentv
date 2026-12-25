@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
@@ -36,10 +37,13 @@ export function verifyLibrary(location: ProjectsLocation) {
   if (source === 'default' || source === 'config') {
     const saved = readPreference(configPath);
     if (source === 'default' ? saved : !saved?.ok || !sameProjectRoot(saved.dir, dir) ||
-        revision !== saved.revision || activeId !== saved.activeId) throw new LibraryError('library_stale');
+        revision !== saved.revision || activeId !== saved.activeId || location.volumeId !== saved.volumeId) throw new LibraryError('library_stale');
     if (saved?.ok) {
       const root = identifyLibrary(dir);
-      if (!sameProjectRoot(root.path, dir) || root.id !== activeId || root.volumeId !== saved.volumeId) {
+      // Schema 1 originally allowed path-only preferences. Pin the observed
+      // identity for this writer and enforce every field that was persisted.
+      if ((activeId !== undefined && root.id !== activeId) ||
+          (saved.volumeId !== undefined && root.volumeId !== saved.volumeId)) {
         throw new LibraryError('library_replaced');
       }
       return root;
@@ -74,32 +78,65 @@ function lock(name: string, exclusive: boolean) {
   }
 }
 
+// Resolve existing ancestors too, so an alias of a missing last component
+// cannot turn a saved library into a first-run directory.
+function canonical(dir: string): string {
+  try {
+    return realpathSync.native(dir);
+  } catch (error) {
+    const parent = path.dirname(dir);
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === dir) return dir;
+    return path.join(canonical(parent), path.basename(dir));
+  }
+}
+
+function preferenceFor(location: ProjectsLocation) {
+  if (location.source === 'config' || location.source === 'default') return location;
+  const saved = readPreference(location.configPath);
+  if (saved?.ok && (sameProjectRoot(location.dir, saved.dir) ||
+      sameProjectRoot(canonical(location.dir), canonical(saved.dir)))) return saved;
+  return location;
+}
+
+const activeWriter = new AsyncLocalStorage<LibraryWriter>();
+
+export function assertActiveLibrary() {
+  activeWriter.getStore()?.assertCurrent();
+}
+
 export class LibraryWriter {
   readonly location: ProjectsLocation;
+  private readonly preference: ProjectsLocation;
   private identity?: string;
 
   constructor(location: ProjectsLocation, forwardedRevision?: string) {
     if (forwardedRevision && (location.source === 'config' || location.source === 'default') &&
         String(location.revision) !== forwardedRevision) throw new LibraryError('library_stale');
     this.location = location;
-    verifyLibrary(location);
+    this.preference = preferenceFor(location);
+    const saved = verifyLibrary(this.preference);
+    if (saved) this.identity = key(saved);
+    else if (lstatSync(location.dir, { throwIfNoEntry: false })) this.identity = key(identifyLibrary(location.dir));
   }
 
-  // Register before releasing the admission lock. Recheck the preference
-  // inside it, including the transition away from an unsaved default.
-  enter() {
+  // Initialization is the only operation allowed to create the root. Once
+  // opened, even a watcher or a caller outside HTTP must verify the binding.
+  assertCurrent() {
     const { dir } = this.location;
-    let root = verifyLibrary(this.location);
-    if (!root) {
-      if (!this.identity) mkdirSync(dir, { recursive: true });
-      root = identifyLibrary(dir);
-    }
+    const saved = verifyLibrary(this.preference);
+    if (!saved && !this.identity) mkdirSync(dir, { recursive: true });
+    const root = saved && this.location === this.preference ? saved : identifyLibrary(dir);
     const id = key(root);
-    if (this.identity && this.identity !== id) throw new LibraryError('library_replaced');
+    if ((saved && key(saved) !== id) || (this.identity && this.identity !== id)) throw new LibraryError('library_replaced');
+    this.identity = id;
+    return id;
+  }
+
+  enter() {
+    const id = this.assertCurrent();
     const gate = lock(id + '.gate', false);
     try {
-      if (key(verifyLibrary(this.location) ?? identifyLibrary(dir)) !== id) throw new LibraryError('library_replaced');
-      this.identity = id;
+      this.assertCurrent();
       return lock(id + '.writers', false);
     } finally {
       gate.close();
@@ -109,7 +146,10 @@ export class LibraryWriter {
   async run<T>(work: () => Promise<T>) {
     const registration = this.enter();
     try {
-      return await work();
+      const result = await activeWriter.run(this, work);
+      // Some adapters translate errors into responses before returning here.
+      this.assertCurrent();
+      return result;
     } finally {
       registration.close();
     }

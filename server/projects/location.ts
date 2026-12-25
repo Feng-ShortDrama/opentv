@@ -38,7 +38,7 @@ export interface ProjectsLocation {
 
 interface LocationError {
   ok: false;
-  errorCode: 'invalid_env' | 'corrupt_config' | 'unsupported_version' | 'invalid_config' | 'read_error';
+  errorCode: 'invalid_env' | 'corrupt_config' | 'unsupported_version' | 'invalid_config' | 'read_error' | 'recovery_required';
   message: string;
   configPath: string;
   source: 'env' | 'config';
@@ -68,7 +68,10 @@ export function readPreference(configPath: string): ProjectsLocation | LocationE
   let text: string;
   try {
     const info = lstatSync(configPath, { throwIfNoEntry: false });
-    if (!info) return;
+    if (!info) {
+      if (lstatSync(configPath + '.previous', { throwIfNoEntry: false })) return invalid('recovery_required');
+      return;
+    }
     if (!info.isFile()) return invalid('read_error');
     text = readFileSync(configPath, 'utf8');
   } catch {
@@ -127,9 +130,17 @@ export function resolveProjectsLocation(env: NodeJS.ProcessEnv, options: Locatio
   };
 }
 
+export class ProjectsLocationError extends Error {
+  readonly code: LocationError['errorCode'];
+  constructor(result: LocationError) {
+    super(result.message);
+    this.code = result.errorCode;
+  }
+}
+
 export function requireProjectsLocation(env: NodeJS.ProcessEnv, options?: LocationOptions): ProjectsLocation {
   const result = resolveProjectsLocation(env, options);
-  if (!result.ok) throw new Error(result.message);
+  if (!result.ok) throw new ProjectsLocationError(result);
   return result;
 }
 

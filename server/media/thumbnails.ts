@@ -1,5 +1,7 @@
+import { assertActiveLibrary } from '../projects/library-lock.ts';
+import { mkdir, rm } from '../projects/project-files.ts';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, rm } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isSafeRelativeAssetPath } from '../../shared/asset-urls.ts';
 import type { ProjectStore } from '../projects/store.ts';
@@ -59,7 +61,7 @@ async function cachedFrame(file: string, source: string, relative: string, versi
         publish: async () => {
           shared.throwIfAborted();
           if (await revision(source) !== version) throw new Error('Source changed');
-          await renameWithRetry(temporary, file);
+          await renameWithRetry(temporary, file, { assertLocked: assertActiveLibrary });
           // Deletion or replacement can race with Windows sharing retries.
           if (await revision(source).catch(() => null) !== version) {
             await rm(file, { force: true });

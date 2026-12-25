@@ -18,7 +18,7 @@ import {
   type McpDeps,
   type McpToolCatalogEntry,
 } from '../server/mcp/tools.ts';
-import { requireProjectsLocation, sameProjectRoot } from '../server/projects/location.ts';
+import { ProjectsLocationError, requireProjectsLocation, sameProjectRoot } from '../server/projects/location.ts';
 import { REPO_ROOT } from '../server/paths.ts';
 import { importProjectZip } from '../server/projects/archive.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from '../server/providers/opendesign.ts';
@@ -481,7 +481,7 @@ export function formatExitError(error: unknown): {
   }
   const message = error instanceof Error ? error.message : String(error);
   return {
-    code: error instanceof LibraryError ? error.code : 'INTERNAL_ERROR',
+    code: error instanceof LibraryError || error instanceof ProjectsLocationError ? error.code : 'INTERNAL_ERROR',
     message,
     exitCode: CLI_EXIT.ERROR,
   };

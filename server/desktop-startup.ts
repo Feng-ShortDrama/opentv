@@ -90,7 +90,7 @@ export function serverLibrary(store: ProjectStore) {
       return await library.run(next);
     } catch (error) {
       if (!(error instanceof LibraryError)) throw error;
-      return c.json({ code: error.code, error: error.message }, 503, { 'Retry-After': '1' });
+      c.res = c.json({ code: error.code, error: error.message }, 503, { 'Retry-After': '1' });
     }
   };
   return {
