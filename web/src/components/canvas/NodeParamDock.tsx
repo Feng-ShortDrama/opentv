@@ -1632,7 +1632,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const canSelectTake = showTakeSelector(takes.length, hasScriptShots, selectedMode);
   const takeCost = cost != null && cost > 0 ? `$${cost.toFixed(4)}` : null;
   const textSummary = canSelectTake ? `v${currentTake + 1}` : takeCost;
-  const showParams = node.type !== 'text' || textSummary !== null;
+  const showParams = nodeModality !== 'text' || textSummary !== null;
   const displayedMode = modeOptions.find((mode) => mode.id === selectedMode) ?? modeOptions[0];
   const followsFirstFrame = arkMode === 'image-to-video' || arkMode === 'first-last-frame';
   const followsSourceVideo = node.type === 'video' && effectiveModel?.capabilities?.supportsOmniReferenceExtend &&
@@ -3663,7 +3663,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 {isVisualNode ? <RatioGlyph ratio={String(aspectLabel)} size={12} /> : <RiEqualizerLine size={12} aria-hidden="true" />}
                 <span>
                   {(() => {
-                    if (node.type === 'text') return textSummary;
+                    if (nodeModality === 'text') return textSummary;
                     const countVal = Math.max(1, Math.min(4, Math.round(node.data.batchCount ?? 1)));
                     if (upscaler) {
                       return node.data.resolution?.toUpperCase() ?? (scaleOptions ? `${node.data.outscale ?? 2}×` : '1080P');
