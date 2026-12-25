@@ -302,6 +302,32 @@ test('headless open does not link to a runtime serving another requested library
   assert.match((await open(old)).stdout, /43187/);
 });
 
+test('DSH open only links to the running server for the requested library', async t => {
+  const { home, env, profile, active, old } = await fixture(t);
+  useEnvironment(t, { ...env, OPENTV_PROJECTS_DIR: old });
+  const server = await createServer({ configPath: env.OPENTV_CONFIG_PATH, enableWatcher: false, writeRuntimeState: false });
+  t.after(() => server.close());
+  assert.equal(server.store.projectsRoot, old);
+  const { url, port } = await server.listen(0, '127.0.0.1');
+  const runtime = { port, origin: url, mcpUrl: url + '/mcp', projectsDir: old };
+  await writeFile(path.join(profile, 'runtime.json'), JSON.stringify(runtime));
+  const dsh = { ...env, OPENTV_HOST: 'dsh', OPENTV_SERVER_URL: url, PORT: String(port), OPENTV_PORT: String(port) };
+  const open = (dir: string) => runCli(['open', '--no-launch', '--projects-dir', dir], { env: dsh, cwd: home });
+
+  const mismatch = await open(active);
+  assert.equal(mismatch.exitCode, 0, mismatch.stderr);
+  const result = JSON.parse(mismatch.stdout).data;
+  assert.equal(result.mode, 'url-only');
+  assert.equal(result.studioUrl, undefined);
+  assert.match(result.hint, /different projects directory/);
+
+  const match = await open(old);
+  assert.equal(match.exitCode, 0, match.stderr);
+  const panel = JSON.parse(match.stdout).data;
+  assert.equal(panel.mode, 'dsh-panel');
+  assert.equal(new URL(panel.studioUrl).origin, url);
+});
+
 test('refresh retires unmarked install-time paths and server setup keeps a forwarded preference dynamic', async t => {
   const { env, profile, file, active, config, old } = await fixture(t);
   await writeFile(file, JSON.stringify(config));
