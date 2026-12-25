@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import { test } from 'node:test';
-import { createDesktopUpdates } from '../src/updates.ts';
+import { createDesktopUpdates, createShutdown } from '../src/updates.ts';
 import { updateTempDir } from './update-fixtures.mjs';
 
 test('update directory cleanup retries EBUSY while the test clock is frozen', async t => {
@@ -576,4 +576,38 @@ test('a failed preference write warns the user and disarms this session', async 
   assert.deepEqual(notices, ['deferFailed']);
   assert.equal(updater.autoInstallOnAppQuit, false);
   assert.equal((await updates.prepareInstall('quit')).status, 'cancelled');
+});
+
+test('Mac quit rechecks a deferred update after the signed minimum is withdrawn during stop', async t => {
+  for (const feedRequired of [false, true]) {
+    const calls = [];
+    const updateInfo = { version: '1.2.3' };
+    const updater = Object.assign(new EventEmitter(), {
+      checkForUpdates: async () => ({ isUpdateAvailable: true, updateInfo, downloadPromise: Promise.resolve() }),
+    });
+    const nativeMacUpdater = new EventEmitter();
+    nativeMacUpdater.checkForUpdates = () => {
+      calls.push('native');
+      nativeMacUpdater.emit('update-downloaded');
+    };
+    const updates = createDesktopUpdates({
+      platform: 'darwin', packaged: true, currentVersion: '1.2.2', signed: async () => true,
+      userData: await updateTempDir(t, 'mac-floor-'), nativeMacUpdater, load: async () => updater, showReady() {},
+    });
+    await updates.check('startup');
+    updates.defer(updateInfo.version);
+    updates.applyRuntimeConfig({ minAppVersion: updateInfo.version });
+    if (feedRequired) updateInfo.minVersion = updateInfo.version;
+    const shutdown = createShutdown(async () => {
+      calls.push('stop');
+      updates.applyRuntimeConfig({});
+    }, stage => calls.push(stage === null ? 'quit' : stage?.target), assert.fail, {
+      platform: 'darwin', staged: () => updates.staged, flush: async () => {},
+      report: event => calls.push(event.type),
+    }, updates.prepareInstall);
+    await shutdown.quit(async () => true);
+    assert.deepEqual(calls, feedRequired ? ['stop', 'native', 'install_started', '1.2.3'] : ['stop', 'quit']);
+    assert.equal(updater.autoInstallOnAppQuit, feedRequired);
+    shutdown.beforeQuit({ preventDefault: assert.fail });
+  }
 });

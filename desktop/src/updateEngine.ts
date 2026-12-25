@@ -148,7 +148,9 @@ export function createUpdateEngine({
         return { status: 'withdrawn' };
       }
       const floor = (fresh.updateInfo as { minVersion?: unknown }).minVersion;
-      if (mode === 'quit' && !minimum && downloaded === skipped && !requiresUpdate(currentVersion, downloaded, floor)) {
+      const skipOnQuit = (version: string) => mode === 'quit' && version === skipped && !minimum &&
+        !requiresUpdate(currentVersion, version, floor);
+      if (skipOnQuit(downloaded)) {
         cancelled = true;
         return { status: 'cancelled' };
       }
@@ -164,6 +166,11 @@ export function createUpdateEngine({
           return { status: 'cancelled' };
         }
         if (!downloaded || belowMinimum(downloaded)) return { status: 'withdrawn' };
+        // The signed minimum can be withdrawn while the sidecar stops.
+        if (skipOnQuit(downloaded)) {
+          cancelled = true;
+          return { status: 'cancelled' };
+        }
         nativeHandoff = true;
         if (!await verifyMacUpdate(nativeMacUpdater)) {
           reason = 'withdrawn';
