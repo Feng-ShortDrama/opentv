@@ -47,7 +47,7 @@ export interface OpenTVDesktopBridge {
   subscribeUpdateStatus: (callback: (status: UpdateStatus) => void) => () => void;
   subscribeUpdateChecking: (callback: (checking: boolean) => void) => () => void;
   subscribeUpdateReady: (callback: (state: UpdateReadyState | null) => void) => () => void;
-  updateReadyAction: (action: 'shown' | 'later' | 'restart', version: string, source?: UpdateBannerSource) => Promise<void>;
+  updateReadyAction: (action: 'shown' | 'later' | 'skip' | 'restart', version: string, source?: UpdateBannerSource) => Promise<void>;
   switchApiEnvironment?: (environment: 'prod' | 'test') => Promise<void>;
   setLocale: (locale: UiLocale) => Promise<void>;
   setTheme: (theme: 'light' | 'dark', themeSource?: 'light' | 'dark' | 'system') => Promise<void>;

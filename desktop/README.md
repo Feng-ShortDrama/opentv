@@ -394,6 +394,12 @@ are silent. Development builds and packages with `update_channel=none` skip chec
 - Developer ID signed Macs and installed Windows NSIS builds download
   updates in the background. A silent notification appears once per
   version when ready. A changed or withdrawn offer invalidates the download.
+  **Later** hides the reminder but still installs on quit. **Skip this version**
+  in the card or restart dialog saves the exact version in the Electron profile
+  (`deferred-update.txt`). It suppresses automatic installation on quit and
+  Windows startup, including recovery after a power loss. A newer offer appears
+  normally. Use **Check for Updates** to install a skipped version explicitly.
+  A feed or signed minimum above the running version takes precedence.
   Installation requires a fresh online check. Quit normally to install the update, or click the
   notification to restart now. Both paths use the existing canvas save
   and sidecar shutdown sequence. Once a background update is verified,

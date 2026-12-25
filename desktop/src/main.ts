@@ -91,10 +91,10 @@ const { appRoot, resolveDesktopIconPath } = startupPaths(srcDir, app.isPackaged 
 const env = process.env;
 const projectsDir = env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
 const updateCache = app.isPackaged && updateCacheRoot(os.homedir(), platform, updateChannel, env);
-// Gate every route to the first window, including second-instance and
-// sidecar focus requests arriving before or during the feed check.
+// Gate all window requests during the probe, including second-instance and sidecar focus.
 let startupProbe = platform === 'win32' && !!updateCache && existsSync(path.join(updateCache, 'pending', 'update-info.json'));
 let startupInterrupted = false;
+let closeTransition: (() => void) | undefined;
 const storage = initializeStorage({
   updates: updateCache ? { root: updateCache, canClean: () => updates?.canCleanCache() ?? false, reserve: () => updates!.reserveCache() } : undefined,
   home: os.homedir(), temp: os.tmpdir(), profile, logs,
@@ -376,15 +376,14 @@ function sendUpdateStatus() {
   }
 }
 
-// The in-app notice works without notification permission. Load it only once
-// an update is staged. A required dialog takes priority unless it failed to load.
+// A required dialog takes priority unless it failed to load.
 let fallbackVersion: string | undefined;
 let updateBanner: UpdateBanner | undefined;
 let loadingBanner: Promise<void> | undefined;
 function syncUpdateBanner() {
   const staged = updates?.staged;
-  const ready = staged && (!updates?.mandatory || staged.target === fallbackVersion) ? staged.target : undefined;
-  if (updateBanner || !ready) return updateBanner?.sync(ready);
+  const ready = staged && !updates?.deferred && (!updates?.mandatory || staged.target === fallbackVersion) ? staged.target : undefined;
+  if (updateBanner || !ready) return updateBanner?.sync(ready, Boolean(updates?.mandatory || updates?.minimum));
   loadingBanner ??= import('./updateBanner.ts').then(({ createUpdateBanner }) => {
     updateBanner = createUpdateBanner({
       send(state) {
@@ -454,6 +453,7 @@ function registerIpc(): void {
   handle('opentv:update-ready-action', (_win, action: unknown, version: unknown, source: unknown) => {
     if (!updateBanner || typeof version !== 'string' || shutdown.active) return;
     if (action === 'shown') return updateBanner.shown(version);
+    if (action === 'skip' && updateBanner.state()?.version === version) return updates?.defer(version);
     if (action === 'later') return updateBanner.later(version);
     const staged = updates?.staged;
     if (action === 'restart' && staged?.target === version &&
@@ -730,6 +730,7 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
       void loadPermissionGuide().then(mod => voiceEnabled() ? mod.pickDisplaySource(callback) : callback({}), () => callback({})),
   });
   mainWindow = win;
+  if (closeTransition) { const close = closeTransition; closeTransition = undefined; close(); }
   reopenRequested = false;
   refreshTaskProgress?.();
   win.webContents.on('did-finish-load', sendUpdateStatus);
@@ -871,10 +872,10 @@ app.on('second-instance', (_event, argv, cwd, data) => {
 
 let reopenRequested = false;
 app.on('window-all-closed', () => {
-  if (startupProbe) return;
+  if (startupProbe || closeTransition) return;
   if (platform !== 'darwin') {
     app.quit();
-  } else if (updates?.staged && !shutdown.active && !startupFailed) {
+  } else if (updates?.staged && !updates.deferred && !shutdown.active && !startupFailed) {
     const target = updates.staged.target;
     void updateReadiness(sidecar).then(async state => {
       if (state !== 'idle' || shutdown.active || mainWindow || opening || draining || pending.length || updates?.staged?.target !== target) return;
@@ -1050,7 +1051,7 @@ void app.whenReady().then(async () => {
       relaunch = routes;
       if (await probe.finishUpdate({
         profile, cache: updateCache, channel: updateChannel, current: app.getVersion(), args: initialArgs, isolated, env,
-        locale: currentLocale(), sidecar, start: recovery.start, commit: shutdown.installOnStartup,
+        onFallback: close => { closeTransition = close; }, locale: currentLocale(), sidecar, start: recovery.start, commit: shutdown.installOnStartup,
         interrupted: () => startupInterrupted || !!pendingOpenTarget || !!pending.length || !!relaunchRoute || shutdown.active,
         report: event => updateTracking?.report(event), failedStartup: updateTracking?.failedStartup,
       })) return;
@@ -1082,10 +1083,9 @@ void app.whenReady().then(async () => {
   windowLoaded = true;
   const instance = await loadUpdates();
   if (instance) startUpdates(instance);
-}).catch(failStartup);
+}).finally(() => { closeTransition?.(); closeTransition = undefined; }).catch(failStartup);
 
-// A renderer crash can also reject loadURL, or arrive after it resolves but
-// before the first paint. Report and shut down once for either ordering.
+// Handle renderer crashes once, whether before or after loadURL resolves.
 async function failStartup(error: unknown) {
   if (startupFailed || shutdown.active) return;
   startupFailed = true;
