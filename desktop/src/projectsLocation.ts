@@ -33,12 +33,12 @@ async function replace(file: string, data: Buffer, check: () => void) {
   }
 }
 
-// Main process only. The caller owns target preflight and restart. It must
-// confirm a graceful exit, and only restart the old service after a proven exit.
+// Main process only. The caller owns target preflight and restart. Never
+// restart the old service unless the paused child has actually exited.
 export function commitProjectsLocation(current: ProjectsLocation, target: Root, options: {
   maintenance: DesktopMaintenance;
+  env: NodeJS.ProcessEnv;
   sidecar: Pick<DesktopSidecarManager, 'quiesce'>;
-  stop: () => Promise<void>;
   restore: () => Promise<void>;
   signal?: AbortSignal;
 }) {
@@ -62,23 +62,34 @@ export function commitProjectsLocation(current: ProjectsLocation, target: Root, 
         signal: options.signal,
         async stop() {
           check();
-          await options.stop();
+          const clean = await pause.stopForSwitch();
           stopped = true;
+          if (!clean) throw new LibraryError('library_unavailable');
         },
       }, async () => {
         check();
         const { configPath, revision } = current;
-        const now = new Date().toISOString();
-        const config: ProjectsLocationConfig = {
-          schemaVersion: 1, revision: revision + 1, active: { ...target, updatedAt: now },
-          knownRoots: [...current.knownRoots.filter(root =>
-            !sameProjectRoot(root.path, source.path) && !sameProjectRoot(root.path, target.path)),
-            { ...source, lastUsedAt: now }],
-        };
-        await mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
-        if (current.source === 'config') await replace(configPath + '.previous', await readFile(configPath), check);
-        await replace(configPath, Buffer.from(JSON.stringify(config) + '\n'), check);
-        return config;
+        const { syncLibraryTools } = await import('../../server/mcp/library-tools.ts');
+        const receipt = await syncLibraryTools(path.dirname(configPath), target.path, options.env);
+        if (!receipt.ok) throw Object.assign(new Error('Managed tool sync needs attention'), { code: 'library_tools', receipt });
+        try {
+          const now = new Date().toISOString();
+          const config: ProjectsLocationConfig = {
+            schemaVersion: 1, revision: revision + 1, active: { ...target, updatedAt: now },
+            knownRoots: [...current.knownRoots.filter(root =>
+              !sameProjectRoot(root.path, source.path) && !sameProjectRoot(root.path, target.path)),
+              { ...source, lastUsedAt: now }],
+          };
+          await mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
+          if (current.source === 'config') await replace(configPath + '.previous', await readFile(configPath), check);
+          await replace(configPath, Buffer.from(JSON.stringify(config) + '\n'), check);
+          return config;
+        } catch (error) {
+          const restored = await syncLibraryTools(path.dirname(configPath), source.path, options.env);
+          if (!restored.ok) throw Object.assign(new Error('Managed tool recovery needs attention', { cause: error }),
+            { code: 'library_tools', receipt: restored });
+          throw error;
+        }
       });
     } catch (error) {
       if (stopped) await options.restore();

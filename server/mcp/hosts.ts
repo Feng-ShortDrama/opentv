@@ -378,7 +378,7 @@ export function buildManagedLauncherSource(options: Partial<ManagedProjects> & {
 
 // Source and packaged installations use different mcpArgs. Compare the
 // recorded content hash, falling back to exact generation for legacy states.
-function matchesLauncher(state: OpenTvInstallState, text: string) {
+export function matchesLauncher(state: OpenTvInstallState, text: string) {
   if (state.launcherHash) return hash(text) === state.launcherHash;
   return [undefined, state.appVersion].some(desktopAppVersion =>
     text === buildManagedLauncherSource({ ...state, desktopAppVersion }));
@@ -657,7 +657,7 @@ async function stageManagedSkills(
   return changes;
 }
 
-async function withInstallLock<T>(options: { home?: string; env?: NodeJS.ProcessEnv }, work: () => Promise<T>) {
+export async function withInstallLock<T>(options: { home?: string; env?: NodeJS.ProcessEnv }, work: () => Promise<T>) {
   const env = options.env ?? process.env;
   const home = path.resolve(options.home ?? resolveOpenTvHome(env));
   return withConfigLock(env.HOME || env.USERPROFILE || os.homedir(), async () => {
@@ -1469,7 +1469,7 @@ export interface SyncInstalledMcpHostsResult {
 }
 
 interface SyncOptions extends Pick<SetupMcpHostOptions,
-  'repoRoot' | 'home' | 'projectsDir' | 'appVersion' | 'platform' | 'execPath' | 'nodeBinary' | 'env' | 'session'> {}
+  'repoRoot' | 'home' | 'projectsDir' | 'appVersion' | 'platform' | 'execPath' | 'nodeBinary' | 'env' | 'session'> { automatic?: boolean }
 
 export async function syncInstalledMcpHosts(options: SyncOptions = {}): Promise<SyncInstalledMcpHostsResult> {
   const env = options.env ?? process.env;
@@ -1532,15 +1532,12 @@ async function syncInstalledMcpHostsUnlocked(options: SyncOptions): Promise<Sync
   const currentLauncher = existsSync(launcherPath)
     ? await readFile(launcherPath, 'utf8').catch(() => '')
     : '';
-  // Only refresh exact installer output, including launchers from before version forwarding.
-  const previousRoot = rawState?.repoRoot;
-  const previousProjects = rawState?.projectsDir;
-  const launcherOnly = hostEntries.length === 0 && rawState?.launcherPath === launcherPath &&
-    typeof previousRoot === 'string' && typeof previousProjects === 'string' &&
-    [undefined, rawState.appVersion].some(desktopAppVersion => currentLauncher === buildManagedLauncherSource({
-      repoRoot: previousRoot, projectsDir: previousProjects, projectsDirMode: rawState.projectsDirMode, desktopAppVersion,
-    }));
-  if (rawState?.managedBy !== OPENTV_INSTALLER_OWNER || (hostEntries.length === 0 && !launcherOnly)) {
+  // Automatic repairs must not claim edited launchers, even when a host
+  // still references one. Explicit host repair can replace a stale launcher.
+  const owned = rawState?.launcherPath === launcherPath && typeof rawState.repoRoot === 'string' &&
+    typeof rawState.projectsDir === 'string' && matchesLauncher(rawState as OpenTvInstallState, currentLauncher);
+  if (rawState?.managedBy !== OPENTV_INSTALLER_OWNER || (hostEntries.length === 0 && !owned) ||
+      (options.automatic && (!owned || rawState.autoConnectDisabled))) {
     return {
       synced: false,
       reason: 'no_installed_hosts',
@@ -1584,6 +1581,7 @@ async function syncInstalledMcpHostsUnlocked(options: SyncOptions): Promise<Sync
       failedHosts.push(host);
       continue;
     }
+    if (options.automatic && record.entryHash && record.entryHash !== fingerprint(existing.raw)) continue;
     if (record.transport === 'http') {
       const session = options.session;
       if (!session || !existing.present) continue;
@@ -1986,9 +1984,11 @@ async function bootstrapDetectedMcpHostsUnlocked(
     rawState?.hosts && typeof rawState.hosts === 'object' && !Array.isArray(rawState.hosts)
       ? { ...(rawState.hosts as Record<string, HostInstallRecord>) }
       : {};
+  const launcher = await readBytes(launcherPath);
+  const edited = launcher && (rawState?.launcherPath !== launcherPath || !matchesLauncher(rawState as OpenTvInstallState, decode(launcher)));
   const dismissedHosts = normalizeHostList(rawState?.dismissedHosts);
   const projectsDir = launcherProjectsDir(managedProjects(env, options, rawState));
-  const dismissedSet = new Set(rawState?.autoConnectDisabled ? detectedHosts : dismissedHosts);
+  const dismissedSet = new Set(edited || rawState?.autoConnectDisabled ? detectedHosts : dismissedHosts);
   const connectedHosts: SupportedMcpHost[] = [];
   const alreadyConnectedHosts: SupportedMcpHost[] = [];
   const skippedDismissedHosts: SupportedMcpHost[] = [];

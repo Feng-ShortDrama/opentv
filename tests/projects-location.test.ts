@@ -3,7 +3,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -22,7 +22,7 @@ import { directorySafe, pruneCache } from '../server/storage-maintenance.ts';
 import { createServer } from './fixtures/server.ts';
 
 async function fixture(t: TestContext) {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'projects location '));
+  const home = await realpath(await mkdtemp(path.join(os.tmpdir(), 'projects location ')));
   t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
   const profile = path.join(home, '.opentv');
   await mkdir(profile);

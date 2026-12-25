@@ -445,7 +445,21 @@ export class DesktopSidecarManager {
 
   async quiesce(interrupt: boolean) {
     // The pause handler is installed just before the child announces its URL.
-    return (await import('./sidecarQuiesce.ts')).quiesce(this._origin ? this.child : null, interrupt);
+    const child = this._origin ? this.child : null;
+    const { quiesce, stopPaused } = await import('./sidecarQuiesce.ts');
+    const pause = await quiesce(child, interrupt);
+    return { ...pause, stopForSwitch: async () => {
+      if (interrupt || pause.state !== 'idle' || !child?.connected || child !== this.child || this.stopping) {
+        throw new Error('Sidecar changed');
+      }
+      this.stopping = true;
+      try {
+        return await stopPaused(child);
+      } catch (error) {
+        this.stopping = false;
+        throw error;
+      }
+    } };
   }
 
   async stop(timeoutMs = 3_500) {

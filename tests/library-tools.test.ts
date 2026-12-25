@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { installManagedCliShim } from '../server/mcp/cli-shim.ts';
+import { setupMcpHost, syncInstalledMcpHosts } from '../server/mcp/hosts.ts';
+import { syncLibraryTools } from '../server/mcp/library-tools.ts';
+
+async function fixture(t: TestContext) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'library tools '));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const home = path.join(root, '.opentv');
+  const env = { HOME: root, USERPROFILE: root, OPENTV_HOME: home };
+  const opts = { home, env, nodeBinary: process.execPath, projectsDir: path.join(root, 'previous') };
+  const cli = await installManagedCliShim({ ...opts, platform: 'win32' });
+  const { launcherPath } = await setupMcpHost({ ...opts, host: 'cursor', installSkills: false });
+  const scripts = [path.join(cli.binDir, 'opentv'), cli.shimPath, launcherPath];
+  const states = ['cli-state.json', 'install-state.json'].map(name => path.join(home, name));
+  const target = path.join(root, 'next');
+  const sync = () => syncLibraryTools(home, target, env);
+  const snapshot = () => Promise.all([...scripts, ...states].map(file => readFile(file, 'utf8')));
+  async function legacy() {
+    for (const file of states) {
+      const state = JSON.parse(await readFile(file, 'utf8'));
+      delete state.projectsDirMode;
+      delete state.launcherHash;
+      await writeFile(file, JSON.stringify(state));
+    }
+  }
+  return { opts, scripts, states, target, sync, snapshot, legacy };
+}
+
+test('receipts distinguish pinned installs from verified upgrades of both shims and the shared launcher', async t => {
+  const { scripts, states, target, sync, snapshot, legacy } = await fixture(t);
+  const pinned = await snapshot();
+  assert.deepEqual(await sync(), { ok: true, cli: 'explicit', mcp: 'explicit' });
+  assert.deepEqual(await snapshot(), pinned);
+  await legacy();
+  assert.deepEqual(await sync(), { ok: true, cli: 'updated', mcp: 'updated' });
+  for (const file of scripts) assert.doesNotMatch(await readFile(file, 'utf8'), /OPENTV_PROJECTS_DIR/);
+  for (const file of states) {
+    const state = JSON.parse(await readFile(file, 'utf8'));
+    assert.equal(state.projectsDir, target);
+    assert.equal(state.projectsDirMode, 'dynamic');
+  }
+  assert.deepEqual(await sync(), { ok: true, cli: 'current', mcp: 'current' });
+});
+
+test('disabled tools stay disabled and unchanged', async t => {
+  const { opts, states, legacy, sync, snapshot } = await fixture(t);
+  await legacy();
+  await writeFile(path.join(opts.home, 'cli-auto-install-disabled'), '1');
+  const state = JSON.parse(await readFile(states[1], 'utf8'));
+  await writeFile(states[1], JSON.stringify({ ...state, autoConnectDisabled: true }));
+  const before = await snapshot();
+  assert.deepEqual(await sync(), { ok: true, cli: 'disabled', mcp: 'disabled' });
+  await assert.rejects(installManagedCliShim({ ...opts, startup: true }), /disabled/);
+  await syncInstalledMcpHosts({ ...opts, automatic: true });
+  assert.deepEqual(await snapshot(), before);
+});
+
+for (const [i, name] of ['posix', 'cmd', 'mcp'].entries()) {
+  test('automatic sync preserves edits and can retry after repair of ' + name, async t => {
+    const { opts, scripts, legacy, sync, snapshot } = await fixture(t);
+    await legacy();
+    const original = await readFile(scripts[i]);
+    await writeFile(scripts[i], 'custom');
+    const before = await snapshot();
+    assert.equal((await sync()).ok, false);
+    if (name === 'mcp') await syncInstalledMcpHosts({ ...opts, automatic: true });
+    else await assert.rejects(installManagedCliShim({ ...opts, startup: true }), /modified/);
+    assert.deepEqual(await snapshot(), before);
+    await writeFile(scripts[i], original);
+    assert.equal((await sync()).ok, true);
+  });
+}

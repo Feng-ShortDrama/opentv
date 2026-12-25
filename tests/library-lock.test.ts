@@ -10,6 +10,7 @@ import { commitProjectsLocation } from '../desktop/src/projectsLocation.ts';
 import { identifyLibrary, LibraryWriter, withLibraryMaintenance } from '../server/projects/library-lock.ts';
 import { requireProjectsLocation } from '../server/projects/location.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
+import { rawProcessEnv } from '../server/providers/store.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { createServer } from './fixtures/server.ts';
 
@@ -27,21 +28,24 @@ async function fixture(t: TestContext) {
   const source = identifyLibrary(current.dir);
   const events: string[] = [];
   const options = {
-    maintenance: createMaintenance(),
+    env, maintenance: createMaintenance(),
     sidecar: {
       async quiesce(interrupt: boolean) {
         assert.equal(interrupt, false);
-        return { state: 'idle' as const, async resume() { events.push('resume'); } };
+        return {
+          state: 'idle' as const,
+          async stopForSwitch() { events.push('stop'); return true; },
+          async resume() { events.push('resume'); },
+        };
       },
     },
-    async stop() { events.push('stop'); },
     async restore() { events.push('restore'); },
   };
   return { home, env, current, source, target, options, writer, events };
 }
 
 test('a live writer in another profile drains under both gates and a crash releases OS locks', async t => {
-  const { home, env, source, target, writer } = await fixture(t);
+  const { env, source, target, writer } = await fixture(t);
   const child = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
     import { LibraryWriter } from './server/projects/library-lock.ts';
     import { requireProjectsLocation } from './server/projects/location.ts';
@@ -49,7 +53,7 @@ test('a live writer in another profile drains under both gates and a crash relea
     const held = owner.enter();
     process.send('registered');
     process.once('message', () => process.exit(9));
-  `, source.path], { env: { ...env, SystemRoot: os.platform() === 'win32' ? path.parse(home).root + 'Windows' : undefined },
+  `, source.path], { env: { ...env, SystemRoot: rawProcessEnv().SystemRoot },
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
   t.after(() => { if (child.connected) child.disconnect(); });
   const exit = once(child, 'exit');
@@ -139,4 +143,43 @@ test('maintenance rejects HTTP writes and cancellation restores admission to the
   controller.abort();
   await assert.rejects(waiting, { name: 'AbortError' });
   assert.ok((await save()).ok);
+});
+
+test('an unverifiable launcher blocks commit and restores the previous writer', async t => {
+  const { env, current, target, options, events, writer } = await fixture(t);
+  await fs.mkdir(env.OPENTV_HOME);
+  const file = path.join(env.OPENTV_HOME, 'run-mcp.mjs');
+  await fs.writeFile(file, 'custom');
+  await assert.rejects(commitProjectsLocation(current, target, options), { code: 'library_tools' });
+  assert.deepEqual(events, ['stop', 'restore', 'resume']);
+  assert.equal(await fs.readFile(file, 'utf8'), 'custom');
+  assert.equal(requireProjectsLocation(env).revision, 0);
+  writer.enter().close();
+});
+
+test('process exit between fsync and preference rename leaves a retryable old revision', async t => {
+  const { env, current, source, target, options } = await fixture(t);
+  const first = await commitProjectsLocation(current, target, options);
+  const child = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+    import fs from 'node:fs/promises';
+    import { createMaintenance } from './desktop/src/maintenance.ts';
+    import { commitProjectsLocation } from './desktop/src/projectsLocation.ts';
+    import { identifyLibrary } from './server/projects/library-lock.ts';
+    import { requireProjectsLocation } from './server/projects/location.ts';
+    const current = requireProjectsLocation(process.env);
+    const rename = fs.rename;
+    fs.rename = (from, to) => {
+      if (to === current.configPath) process.exit(23);
+      return rename(from, to);
+    };
+    await commitProjectsLocation(current, identifyLibrary(process.argv[1]), {
+      env: process.env, maintenance: createMaintenance(), async restore() {},
+      sidecar: { async quiesce() { return { state: 'idle', async stopForSwitch() { return true; }, async resume() {} }; } },
+    });
+  `, source.path], { env: { ...env, SystemRoot: rawProcessEnv().SystemRoot }, stdio: ['ignore', 'ignore', 'inherit'] });
+  assert.equal((await once(child, 'exit'))[0], 23);
+  assert.deepEqual(JSON.parse(await fs.readFile(current.configPath, 'utf8')), first);
+  const saved = requireProjectsLocation(env);
+  new LibraryWriter(saved).enter().close();
+  assert.equal((await commitProjectsLocation(saved, source, options)).revision, 2);
 });
