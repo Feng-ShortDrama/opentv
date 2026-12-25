@@ -1,3 +1,6 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -6,10 +9,10 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { detectLiveRuntime } from '../cli/client.ts';
 import { runCli } from '../cli/index.ts';
-import { integrationConfig } from '../integrations/dsh/config.ts';
+import { integrationConfig, integrationPatch } from '../integrations/dsh/config.ts';
 import { resolveIsolatedDesktopHome } from '../server/config-path.ts';
 import { installManagedCliShim } from '../server/mcp/cli-shim.ts';
-import { setupMcpHost } from '../server/mcp/hosts.ts';
+import { setupMcpHost, syncInstalledMcpHosts } from '../server/mcp/hosts.ts';
 import { createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { protectedProjectRoots, requireProjectsLocation, resolveProjectsLocation } from '../server/projects/location.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -146,11 +149,15 @@ test('server, standalone MCP, CLI, managed installations and DSH use the same sa
   await installManagedCliShim({ env, nodeBinary: process.execPath });
   await setupMcpHost({ env, host: 'custom', installSkills: false, nodeBinary: process.execPath });
   for (const state of ['cli-state.json', 'install-state.json']) {
-    assert.equal(JSON.parse(await readFile(path.join(profile, state), 'utf8')).projectsDir, active);
+    const snapshot = JSON.parse(await readFile(path.join(profile, state), 'utf8'));
+    assert.equal(snapshot.projectsDir, active);
+    assert.equal(snapshot.projectsDirMode, 'dynamic');
   }
   const install = await runCli(['install-shim', '--projects-dir', old], options);
   assert.equal(install.exitCode, 0, install.stderr);
-  assert.equal(JSON.parse(await readFile(path.join(profile, 'cli-state.json'), 'utf8')).projectsDir, old);
+  const installed = JSON.parse(await readFile(path.join(profile, 'cli-state.json'), 'utf8'));
+  assert.equal(installed.projectsDir, old);
+  assert.equal(installed.projectsDirMode, 'explicit');
   useEnvironment(t, env);
   const server = await createServer({ configPath, enableWatcher: false, writeRuntimeState: false });
   t.after(() => server.close());
@@ -186,4 +193,140 @@ test('manual safety checks and automatic pruning protect active, saved and retai
   assert.equal(await directorySafe(home, paths), false);
   await writeFile(file, '{');
   assert.equal(await directorySafe(cache, paths), false);
+});
+
+async function projectNames(root: string) {
+  return (await new ProjectStore(root).listProjects()).map(project => project.name);
+}
+
+test('installed CLI resolves the library on each invocation and preserves explicit installs on refresh', async t => {
+  const { home, env, file, active, old, config } = await fixture(t);
+  useEnvironment(t, env);
+  const legacy = path.join(home, 'OpenTVProjects');
+  const options = { env, nodeBinary: process.execPath };
+  const shim = await installManagedCliShim(options);
+  function create(name: string, override = '') {
+    const args = ['project', 'create', name, '--local'];
+    const opts = { cwd: shim.binDir, env: { ...env, OPENTV_PROJECTS_DIR: override }, timeout: 20_000 };
+    const result = process.platform === 'win32'
+      ? spawnSync('cmd.exe', ['/d', '/c', 'opentv.cmd', ...args], opts)
+      : spawnSync(shim.shimPath, args, opts);
+    assert.ifError(result.error);
+    return result;
+  }
+  await writeFile(file, '{');
+  const broken = create('Blocked');
+  assert.equal(broken.status, 1);
+  const error = JSON.parse(broken.stdout.toString());
+  assert.equal(error.ok, false);
+  assert.match(error.error.message, /corrupt_config/);
+  assert.equal(existsSync(legacy), false);
+  await writeFile(file, JSON.stringify(config));
+  assert.equal(create('Saved').status, 0);
+  assert.deepEqual(await projectNames(active), ['Saved']);
+  assert.equal(create('Override', old).status, 0);
+  assert.deepEqual(await projectNames(old), ['Override']);
+  assert.equal(existsSync(legacy), false);
+
+  const pinned = path.join(home, 'explicit');
+  await installManagedCliShim({ ...options, projectsDir: pinned });
+  assert.equal(create('Explicit').status, 0);
+  assert.deepEqual(await projectNames(pinned), ['Explicit']);
+  await installManagedCliShim({ ...options, startup: true });
+  assert.equal(create('Refreshed').status, 0);
+  assert.deepEqual((await projectNames(pinned)).sort(), ['Explicit', 'Refreshed']);
+  const win = await installManagedCliShim({ ...options, platform: 'win32' });
+  assert.doesNotMatch(await readFile(win.shimPath, 'utf8'), /OPENTV_PROJECTS_DIR/);
+});
+
+test('managed MCP starts against the latest preference, rejects corruption and honors overrides', async t => {
+  const { home, env, file, active, old, config } = await fixture(t);
+  useEnvironment(t, env);
+  const legacy = path.join(home, 'OpenTVProjects');
+  const options = { env, host: 'cursor', launcherOnly: true, installSkills: false, nodeBinary: process.execPath };
+  const { launcherPath } = await setupMcpHost(options);
+  const args = [launcherPath];
+  await writeFile(file, '{');
+  const broken = spawnSync(process.execPath, args, { env, timeout: 20_000, encoding: 'utf8' });
+  assert.ifError(broken.error);
+  assert.equal(broken.status, 1);
+  assert.match(broken.stderr, /corrupt_config/);
+  assert.equal(broken.stdout, '');
+  assert.equal(existsSync(legacy), false);
+  assert.doesNotMatch(await readFile(launcherPath, 'utf8'), /OPENTV_PROJECTS_DIR/);
+  async function create(name: string, override = '') {
+    const client = new Client({ name: 'projects-location', version: '1' });
+    try {
+      await client.connect(new StdioClientTransport({
+        command: process.execPath, args, env: { ...env, OPENTV_PROJECTS_DIR: override },
+      }));
+      const result = await client.callTool({ name: 'opentv_create_project', arguments: { name } });
+      assert.ok(!result.isError);
+    } finally {
+      await client.close();
+    }
+  }
+  await writeFile(file, JSON.stringify(config));
+  await create('Saved');
+  assert.deepEqual(await projectNames(active), ['Saved']);
+  await create('Override', old);
+  assert.deepEqual(await projectNames(old), ['Override']);
+  assert.equal(existsSync(legacy), false);
+  assert.equal((await syncInstalledMcpHosts(options)).launcherUpdated, false);
+  const pinned = path.join(home, 'explicit');
+  await setupMcpHost({ ...options, projectsDir: pinned });
+  await syncInstalledMcpHosts(options);
+  await create('Explicit');
+  assert.deepEqual(await projectNames(pinned), ['Explicit']);
+});
+
+test('DSH omits implicit paths from generated patches and accepts explicit plugin settings', async t => {
+  const { home, env, file, config, old } = await fixture(t);
+  assert.doesNotMatch(integrationPatch(integrationConfig(home, env)), /projectsDir:/);
+  await writeFile(file, JSON.stringify(config));
+  assert.doesNotMatch(integrationPatch(integrationConfig(home, env)), /projectsDir:/);
+  assert.doesNotMatch(integrationPatch(integrationConfig(home, { ...env, OPENTV_PROJECTS_DIR: old })), /projectsDir:/);
+  const explicit = integrationConfig(home, { ...env, OPENTV_PROJECTS_DIR: old, OPENTV_PROJECTS_DIR_SOURCE: 'explicit' });
+  assert.ok(integrationPatch(explicit).includes('projectsDir: ' + JSON.stringify(old)));
+});
+
+test('headless open does not link to a runtime serving another requested library', async t => {
+  const { home, env, profile, active, old } = await fixture(t);
+  const origin = 'http://127.0.0.1:43187';
+  const runtime = { port: 43187, origin, mcpUrl: origin + '/mcp', projectsDir: old };
+  await writeFile(path.join(profile, 'runtime.json'), JSON.stringify(runtime));
+  const open = (dir: string) => runCli(['open', '--no-launch', '--projects-dir', dir], { env, cwd: home, forceLocal: true });
+  const mismatch = await open(active);
+  assert.doesNotMatch(mismatch.stdout, /studioUrl/);
+  assert.match(mismatch.stdout, /different projects directory/);
+  assert.match((await open(old)).stdout, /43187/);
+});
+
+test('refresh retires unmarked install-time paths and server setup keeps a forwarded preference dynamic', async t => {
+  const { env, profile, file, active, config, old } = await fixture(t);
+  await writeFile(file, JSON.stringify(config));
+  const options = { env, nodeBinary: process.execPath };
+  const shim = await installManagedCliShim({ ...options, projectsDir: old });
+  const { launcherPath } = await setupMcpHost({ ...options, host: 'cursor', launcherOnly: true, projectsDir: old });
+  for (const name of ['cli-state.json', 'install-state.json']) {
+    const statePath = path.join(profile, name);
+    const state = JSON.parse(await readFile(statePath, 'utf8'));
+    delete state.projectsDirMode;
+    await writeFile(statePath, JSON.stringify(state));
+  }
+  await installManagedCliShim({ ...options, startup: true });
+  assert.equal((await syncInstalledMcpHosts(options)).launcherUpdated, true);
+  for (const script of [shim.shimPath, launcherPath]) {
+    assert.doesNotMatch(await readFile(script, 'utf8'), /OPENTV_PROJECTS_DIR/);
+  }
+
+  useEnvironment(t, { ...env, OPENTV_PROJECTS_DIR: active, OPENTV_PROJECTS_DIR_SOURCE: 'config' });
+  const server = await createServer({ configPath: env.OPENTV_CONFIG_PATH, enableWatcher: false, writeRuntimeState: false });
+  t.after(() => server.close());
+  const result = await server.app.request('/api/mcp/setup', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ host: 'cursor', launcherOnly: true, installSkills: false, verify: false }),
+  });
+  assert.equal(result.status, 200);
+  assert.doesNotMatch(await readFile(launcherPath, 'utf8'), /OPENTV_PROJECTS_DIR/);
 });

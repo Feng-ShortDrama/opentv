@@ -1,4 +1,4 @@
-import { requireProjectsLocation } from '../../server/projects/location.ts';
+import { requireProjectsLocation, type ProjectsLocation } from '../../server/projects/location.ts';
 import { BRAND } from '../../shared/brand.ts';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +11,7 @@ export interface IntegrationConfig {
   port: number;
   dshPort: number;
   projectsDir: string;
+  projectsSource?: ProjectsLocation['source'];
   studioOrigin: string;
   plugin: string;
   patch: string;
@@ -103,7 +104,7 @@ export function integrationConfig(
   const host = resolveLoopbackHost(env.OPENTV_HOST);
   const port = parsePort(env.OPENTV_PORT ?? env.PORT, DEFAULT_OPENTV_PORT, 'OPENTV_PORT');
   const dshPort = parsePort(env.OPENTV_DSH_PORT, DEFAULT_DSH_PORT, 'OPENTV_DSH_PORT');
-  const projectsDir = requireProjectsLocation(env, { homeDir }).dir;
+  const { dir: projectsDir, source: projectsSource } = requireProjectsLocation(env, { homeDir });
   const rawOrigin = env.OPENTV_STUDIO_ORIGIN?.trim() || `http://${host}:${port}`;
   const origin = studioOrigin(rawOrigin);
   const plugin = path.join(resolvedRoot, 'integrations', 'dsh', 'dist', 'plugin');
@@ -116,6 +117,7 @@ export function integrationConfig(
     port,
     dshPort,
     projectsDir,
+    projectsSource,
     studioOrigin: origin,
     plugin,
     patch,
@@ -181,7 +183,9 @@ export function integrationPatch(
     `        executable: ${yamlScalar(executable)}`,
     `        host: ${yamlScalar(config.host)}`,
     `        port: ${config.port}`,
-    `        projectsDir: ${yamlScalar(config.projectsDir)}`,
+    // Older hand-written configs provide projectsDir directly. Generated patches defer to the plugin.
+    ...(!config.projectsSource || config.projectsSource === 'explicit'
+      ? [`        projectsDir: ${yamlScalar(config.projectsDir)}`] : []),
     `        studioOrigin: ${yamlScalar(origin)}`,
   );
 

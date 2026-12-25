@@ -407,7 +407,7 @@ export async function createServer(
   const instance = desktop?.instance ?? (desktopApp ? randomUUID() : undefined);
   const runtimeStatePath = options.runtimeStatePath ?? resolveRuntimeStatePath();
   const mcpHostOptions = () => ({
-    repoRoot: REPO_ROOT, projectsDir: store.projectsRoot, appVersion: OPENTV_INSTALLER_APP_VERSION, session: session(),
+    repoRoot: REPO_ROOT, projectsDir: options.projectsDir, appVersion: OPENTV_INSTALLER_APP_VERSION, session: session(),
   });
   let startupMcpReady: Promise<void> = Promise.resolve();
   let failedMcpHosts: string[] = [];
@@ -3342,12 +3342,10 @@ export async function createServer(
     const host = body.host;
     const setup = async () => {
       const result = await setupMcpHost({
-        session: session(),
+        ...mcpHostOptions(),
         host,
         transport: body.transport ?? 'stdio',
         endpoint: `${origin.replace(/\/+$/, '')}/mcp`,
-        repoRoot: REPO_ROOT,
-        projectsDir: store.projectsRoot,
         installSkills: body.installSkills ?? true,
         dryRun: body.dryRun ?? false,
         force: body.force ?? false,
