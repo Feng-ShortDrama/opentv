@@ -31,7 +31,18 @@ export function runServer(startServer: typeof import('./index.ts').startServer, 
         process.exit(0);
       });
       if (desktopShutdown && process.connected) {
-        process.on('message', message => { void desktopRequest(handle.port, message, handle.apiToken); });
+        process.on('message', message => {
+          if (message && typeof message === 'object' && 'id' in message && typeof message.id === 'string' && 'type' in message) {
+            const { type, id } = message;
+            if (type === 'opentv:resume') return handle.resume(id);
+            if (type === 'opentv:quiesce') {
+              const idle = handle.quiesce(id, 'interrupt' in message && message.interrupt === true);
+              process.send?.({ type, id, idle }, error => { if (error) desktopShutdown(); });
+              return;
+            }
+          }
+          void desktopRequest(handle.port, message, handle.apiToken);
+        });
       }
       if (desktopShutdown) announceDesktopReady(handle.url, desktopShutdown, handle.apiToken, startupLog);
       else if (embedded) announceEmbeddedReady(env, handle.url);

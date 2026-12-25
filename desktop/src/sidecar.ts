@@ -434,6 +434,10 @@ export class DesktopSidecarManager {
     if (!this.stopping && this.child?.connected) this.child.send('opentv:refresh-projects', () => {});
   }
 
+  async quiesce(interrupt: boolean) {
+    return (await import('./sidecarQuiesce.ts')).quiesce(this.child, interrupt);
+  }
+
   async stop(timeoutMs = 3_500) {
     this.stopping = true;
     if (this.stopTask) return this.stopTask;

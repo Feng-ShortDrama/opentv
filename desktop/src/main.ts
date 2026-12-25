@@ -18,6 +18,7 @@ import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl } from '../../shared/external-urls.ts';
 import type { UpdateChannel } from './updatePolicy.ts';
 import type { createDesktopUpdates } from './updates.ts';
+import { protectExit } from './exitWork.ts';
 import { createShutdown, onWindowsSessionEnd, updateErrorCategory } from './shutdown.ts';
 import { prepareInstallUnlessRelaunching, stopThenRelaunch, type PendingRelaunch } from './relaunch.ts';
 import { toastRequest, updateReadiness } from './updateActivation.ts';
@@ -311,6 +312,8 @@ shutdown = createShutdown(
     if (!relaunchAfterStop && updates?.staged) relaunch ??= await import('./updateRelaunch.ts');
     return prepareInstallUnlessRelaunching(() => Boolean(relaunchAfterStop), () => updates)(mode, beforeNative);
   },
+  mode => startupFailed ? Promise.resolve(() => {}) :
+    protectExit(sidecar, relaunchAfterStop ? 'relaunch' : mode, mainWindow, dialog, strings(), updates?.mandatory),
 );
 
 // open() joins this supervised launch and handles any failure with the window.
@@ -320,12 +323,16 @@ void recovery.start().then(started => {
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
 async function requestRelaunch(win: BrowserWindow | null, beforeRelaunch?: () => void) {
-  const proceed = () => {
+  if (shutdown.active) return false;
+  const proceed = async () => {
     relaunchAfterStop = { afterFailedStop: !beforeRelaunch, run() { beforeRelaunch?.(); app.relaunch(); } };
-    if (win && !win.isDestroyed()) win.hide();
-    void shutdown.quit();
+    await shutdown.quit();
+    if (!shutdown.active) {
+      relaunchAfterStop = undefined;
+      return false as const;
+    }
   };
-  if (!shutdown.active) await (win && !win.isDestroyed() ? afterCanvasSave('quit', proceed) : proceed());
+  await (win && !win.isDestroyed() ? afterCanvasSave('quit', proceed) : proceed());
   return Boolean(relaunchAfterStop);
 }
 
@@ -767,6 +774,8 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   // A cancelled close must leave startup untouched, including on macOS.
   afterCanvasSave = guardCanvasLeave(win, () => startupFailed || shutdown.active, () => confirmDiscard(win, dialog, strings()), {
     canFlush: recovery.canFlush,
+    quitOnClose: platform === 'darwin' ? undefined : () => app.quit(),
+    stopping: () => shutdown.stopping,
     onCloseApproved() {
       closing = true;
       // The Dock indicator outlives the last window on macOS.
@@ -903,19 +912,9 @@ app.on('activate', () => {
 app.on('before-quit', event => {
   if (startupFailed || !mainWindow || mainWindow.isDestroyed() || shutdown.active) return shutdown.beforeQuit(event);
   event.preventDefault();
-  const win = mainWindow;
   void afterCanvasSave('quit', async () => {
-    if (updates?.mandatory && await updateReadiness(sidecar) === 'busy') {
-      const t = strings();
-      const { response } = await dialog.showMessageBox(win, {
-        type: 'warning', message: t.stopTasks,
-        buttons: t.stopButtons,
-        defaultId: 0, cancelId: 0,
-      });
-      if (response !== 1) return false as const;
-    }
-    win.hide();
-    shutdown.beforeQuit(event);
+    await shutdown.quit();
+    if (!shutdown.active) return false as const;
   });
 });
 

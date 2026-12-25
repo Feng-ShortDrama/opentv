@@ -1,3 +1,4 @@
+import type { ExitMode } from './exitWork.ts';
 import type { app } from 'electron';
 import type { UpdateStatus } from '../../shared/update-status.ts';
 import type { AppUpdater } from 'electron-updater';
@@ -61,6 +62,7 @@ export function createShutdown(
   quit: (automatic?: ReturnType<InstallTracking['staged']> | null, rejected?: (error: unknown) => void) => void,
   showInstallError: (reason?: InstallPreparation['status']) => void, tracking?: InstallTracking,
   prepareInstall?: (mode: 'quit' | 'restart', beforeNative?: QuitGuard) => Promise<InstallPreparation>,
+  protect?: (mode: ExitMode) => Promise<false | (() => void)>,
 ) {
   let quitRequested = false;
   let state: 'running' | 'stopping' | 'stopped' = 'running';
@@ -95,11 +97,25 @@ export function createShutdown(
     return reject;
   }
 
+  async function check(mode: ExitMode) {
+    try {
+      return await protect?.(mode);
+    } catch {
+      console.warn('shutdown_check_failed');
+      return false;
+    }
+  }
+
   async function shutdown(restart?: Updater, version?: string, canQuit?: QuitGuard) {
     if (state !== 'running') return;
     state = 'stopping';
     quitRequested = false;
     const mode = restart ? 'restart' : 'quit';
+    const resume = protect && await check(canQuit ? 'automatic' : mode);
+    if (resume === false) {
+      state = 'running';
+      return 'cancelled' as const;
+    }
     let failed = false;
     let prepared = !prepareInstall;
     let committed = false;
@@ -187,6 +203,8 @@ export function createShutdown(
         }
       }
       fail(error);
+    } finally {
+      if (state === 'running') resume?.();
     }
   }
 
@@ -196,7 +214,16 @@ export function createShutdown(
     async installOnStartup(staged: { target: string; updater: Updater }, claim: () => boolean) {
       if (state !== 'running') return false;
       await tracking?.flush();
-      if (state !== 'running' || !claim()) return false;
+      if (state !== 'running') return false;
+      const resume = protect && await check('automatic');
+      if (resume === false) return false;
+      let claimed = false;
+      try {
+        claimed = state === 'running' && claim();
+      } finally {
+        if (!claimed) resume?.();
+      }
+      if (!claimed) return false;
       state = 'stopping';
       const install = { mode: 'startup', target: staged.target } as const;
       try {
@@ -218,6 +245,7 @@ export function createShutdown(
       quit(staged, watchHandoff(staged.updater, staged.target, 'startup'));
       return true;
     },
+    get stopping() { return state === 'stopping'; },
     get active() { return state !== 'running'; },
     quit: (canQuit?: QuitGuard) => shutdown(undefined, undefined, canQuit),
     beforeQuit(event: { preventDefault(): void }) {

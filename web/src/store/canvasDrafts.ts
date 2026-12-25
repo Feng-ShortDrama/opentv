@@ -1,21 +1,12 @@
 import { desktopCanvasDrafts } from '../host';
-import { maxDraftBytes as maxBytes, draftRetention as retention, maxDrafts, type DraftKey } from '../../../shared/canvas-drafts.ts';
-export { draftScope, type DraftKey } from '../../../shared/canvas-drafts.ts';
+import {
+  decodeDraft, historyDepth, maxDraftBytes as maxBytes, draftRetention as retention, maxDrafts, type CanvasDraft, type DraftKey,
+} from '../../../shared/canvas-drafts.ts';
+export { draftScope, draftMatches, decodeDraft, type CanvasDraft, type DraftKey } from '../../../shared/canvas-drafts.ts';
 import { localPreferences, type Preferences } from './preferences';
 import { reconcileCanvas } from './reconcileCanvas';
 import type { CanvasDocument } from '@shared/types';
 import type { CanvasHistorySnapshot } from './useAppStore';
-
-export interface CanvasDraft {
-  canvas: CanvasDocument;
-  base?: CanvasDocument;
-  past: CanvasHistorySnapshot[];
-  future: CanvasHistorySnapshot[];
-}
-
-export function draftMatches(key: DraftKey, scope: string | undefined, root: string | undefined, doc: CanvasDocument) {
-  return key[0] === scope && key[1] === root && key[2] === doc.projectId && key[3] === doc.id;
-}
 
 // Both documents came from JSON. Object member order can change on save,
 // but array order (including the stacking order of nodes) is significant.
@@ -33,7 +24,6 @@ export function draftAlreadySaved(draft: CanvasDocument, saved: CanvasDocument) 
   return sameJson({ ...draft, revision: saved.revision, updatedAt: saved.updatedAt }, saved);
 }
 
-const historyDepth = 5;
 const snapshots = new WeakMap<CanvasHistorySnapshot, string>();
 
 // History snapshots are immutable. Avoid serializing the same large graph
@@ -63,28 +53,6 @@ export function encodeDraft(canvas: CanvasDocument, past: CanvasHistorySnapshot[
   const undo = recent(past.slice(-historyDepth).reverse()).reverse();
   const redo = recent(future.slice(0, historyDepth));
   return '{"canvas":' + doc + before + ',"past":[' + undo.join(',') + '],"future":[' + redo.join(',') + ']}';
-}
-
-function validGraph(graph: CanvasHistorySnapshot) {
-  return Array.isArray(graph?.nodes) && Array.isArray(graph.edges) &&
-    graph.nodes.every(n => typeof n?.id === 'string' && typeof n.type === 'string' &&
-      n.data && typeof n.data === 'object' && Number.isFinite(n.position?.x) && Number.isFinite(n.position?.y)) &&
-    graph.edges.every(e => typeof e?.id === 'string' && typeof e.source === 'string' && typeof e.target === 'string');
-}
-
-export function decodeDraft(key: DraftKey, payload: string): CanvasDraft | undefined {
-  if (typeof payload !== 'string' || new Blob([payload]).size > maxBytes) return;
-  try {
-    const draft: CanvasDraft = JSON.parse(payload);
-    const valid = (doc: CanvasDocument) => validGraph(doc) && draftMatches(key, key[0], key[1], doc) && typeof doc.name === 'string';
-    if (valid(draft.canvas) && (!draft.base || (valid(draft.base) && draft.base.revision === draft.canvas.revision)) &&
-        [draft.past, draft.future].every(items => Array.isArray(items) && items.length <= historyDepth && items.every(validGraph))) {
-      return draft;
-    }
-  } catch {
-    // fail-open: damaged local data must never block opening the saved canvas.
-    return undefined;
-  }
 }
 
 export function recoveryFields({ name, viewport, consistencyLock }: Pick<CanvasDocument, 'name' | 'viewport' | 'consistencyLock'>) {

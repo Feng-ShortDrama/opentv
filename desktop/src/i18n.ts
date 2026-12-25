@@ -1,3 +1,4 @@
+import leave from './leave.json' with { type: 'json' };
 import saveAs from './save-as.json' with { type: 'json' };
 import { BRAND } from '../../shared/brand.ts';
 import type { UiLocale } from '../../shared/ui-preferences.ts';
@@ -18,6 +19,7 @@ const { displayName } = BRAND;
 
 export const nativeStrings = {
   'en-US': {
+    ...leave['en-US'],
     saveAs: saveAs['en-US'],
     starting: 'Starting…',
     serviceUnavailable: 'Local service unavailable',
@@ -56,8 +58,6 @@ export const nativeStrings = {
     importFailed: (value: string) => `Failed to import bundle: ${value}`,
     installFailed: `Update installation failed. ${displayName} will quit. Reopen the app to try again.`,
     saveFailed: 'Could not verify canvas saves',
-    leaveWarning: 'Leaving may discard unsaved edits.',
-    leaveButtons: ['Stay', 'Discard and leave'],
     switchTo: (value: string) => `Restart in ${value}?`,
     charges: 'Production charges are real. ',
     tasksStop: 'Running tasks will stop. Sign in again after restart.',
@@ -116,6 +116,7 @@ export const nativeStrings = {
     restartButtons: ['Restart now', 'Later'],
   },
   'zh-CN': {
+    ...leave['zh-CN'],
     saveAs: saveAs['zh-CN'],
     starting: '正在启动…',
     serviceUnavailable: '本地服务无法连接',
@@ -154,8 +155,6 @@ export const nativeStrings = {
     importFailed: (value: string) => `导入项目包失败：${value}`,
     installFailed: `更新安装失败。${displayName} 将退出，请重新打开应用后重试。`,
     saveFailed: '无法确认画布是否已保存',
-    leaveWarning: '离开可能会丢失未保存的更改。',
-    leaveButtons: ['留下', '放弃并离开'],
     switchTo: (value: string) => `切换到 ${value} 环境并重启？`,
     charges: '生产环境会真实扣款。',
     tasksStop: '运行中的任务会中断，重启后需要重新登录。',
@@ -214,6 +213,7 @@ export const nativeStrings = {
     restartButtons: ['立即重启', '稍后'],
   },
   'ja-JP': {
+    ...leave['ja-JP'],
     saveAs: saveAs['ja-JP'],
     starting: '起動中…',
     serviceUnavailable: 'ローカルサービスに接続できません',
@@ -252,8 +252,6 @@ export const nativeStrings = {
     importFailed: (value: string) => `プロジェクトパッケージを読み込めませんでした：${value}`,
     installFailed: `アップデートをインストールできませんでした。${displayName} を終了します。もう一度開いてお試しください。`,
     saveFailed: 'キャンバスが保存されたか確認できません',
-    leaveWarning: '保存されていない変更が失われる可能性があります。',
-    leaveButtons: ['残る', '変更を破棄して移動'],
     switchTo: (value: string) => `${value} 環境に切り替えて再起動しますか？`,
     charges: '本番環境では実際に課金されます。',
     tasksStop: '実行中のタスクは停止します。再起動後に再度ログインしてください。',
@@ -312,6 +310,7 @@ export const nativeStrings = {
     restartButtons: ['今すぐ再起動', '後で'],
   },
   'ko-KR': {
+    ...leave['ko-KR'],
     saveAs: saveAs['ko-KR'],
     starting: '시작 중…',
     serviceUnavailable: '로컬 서비스에 연결할 수 없습니다',
@@ -350,8 +349,6 @@ export const nativeStrings = {
     importFailed: (value: string) => `프로젝트 패키지를 가져오지 못했습니다. ${value}`,
     installFailed: `업데이트 설치에 실패했습니다. ${displayName}를 종료합니다. 다시 열고 시도해 주세요.`,
     saveFailed: '캔버스 저장 여부를 확인할 수 없습니다',
-    leaveWarning: '나가면 저장하지 않은 변경 사항이 사라질 수 있습니다.',
-    leaveButtons: ['계속 편집', '변경 사항을 버리고 나가기'],
     switchTo: (value: string) => `${value} 환경으로 전환하고 다시 시작할까요?`,
     charges: '프로덕션 환경에서는 실제로 요금이 청구됩니다. ',
     tasksStop: '실행 중인 작업이 중지됩니다. 다시 시작한 후 다시 로그인해 주세요.',
