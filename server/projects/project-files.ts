@@ -46,7 +46,7 @@ export function projectFiles(check: () => void) {
 // Nested services inherit their HTTP, CLI or MCP writer, including detached
 // jobs. Direct ProjectStore calls bind the same operations to their own writer.
 export const { writeJsonAtomic, mkdir, rm, rmdir, unlink, rename, link, copyFile, writeFile, createWriteStream,
-  mkdtemp, mkdirSync, rmSync } = projectFiles(assertActiveLibrary);
+  mkdtemp, mkdirSync, rmSync, open } = projectFiles(assertActiveLibrary);
 
 export { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 export { inLibrary } from './library-scope.ts';

@@ -22,11 +22,15 @@ function lockFileSystem(writer: LibraryWriter) {
   };
 }
 
-export async function withFileLock<T>(writer: LibraryWriter, file: string, fn: () => Promise<T>): Promise<T> {
+const projectWait = { retries: 90, minTimeout: 20, maxTimeout: 250, stale: 15_000 };
+
+export async function withFileLock<T>(
+  writer: LibraryWriter, file: string, fn: () => Promise<T>, wait = projectWait,
+): Promise<T> {
   let lost: Error | undefined;
   let release: () => Promise<void>;
   const options = {
-    realpath: false, fs: lockFileSystem(writer), stale: 15_000,
+    realpath: false, fs: lockFileSystem(writer), stale: wait.stale,
     onCompromised: (error: Error) => { lost = error; },
   };
   // Retry contention, never a rejected library binding. The library check
@@ -38,8 +42,8 @@ export async function withFileLock<T>(writer: LibraryWriter, file: string, fn: (
     } catch (error) {
       writer.assertCurrent();
       const code = (error as NodeJS.ErrnoException).code;
-      if (attempt >= 90 || !code || !['ELOCKED', 'EACCES', 'EPERM', 'EBUSY'].includes(code)) throw error;
-      await delay(Math.min(250, 20 * 2 ** attempt * (1 + Math.random())));
+      if (attempt >= wait.retries || !code || !['ELOCKED', 'EACCES', 'EPERM', 'EBUSY'].includes(code)) throw error;
+      await delay(Math.min(wait.maxTimeout, wait.minTimeout * 2 ** attempt * (1 + Math.random())));
     }
   }
   try {

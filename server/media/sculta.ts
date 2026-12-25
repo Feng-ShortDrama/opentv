@@ -1,4 +1,4 @@
-import { rename, writeFile } from '../projects/project-files.ts';
+import { inLibrary, rename, writeFile } from '../projects/project-files.ts';
 import { REPO_ROOT } from '../paths.ts';
 import { prepareScultaFolders, probeBundledSculta, ScultaSetupError, unavailableStatus } from './sculta-bundled.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -473,12 +473,11 @@ export async function getScultaStatus(env = scultaEnvironment()): Promise<Sculta
   }
 }
 
-export async function buildScultaAsset(
-  store: ProjectStore,
-  projectId: string,
-  opts: BuildScultaOptions,
-  env?: NodeJS.ProcessEnv,
-): Promise<ScultaBuildResult> {
+export function buildScultaAsset(store: ProjectStore, id: string, opts: BuildScultaOptions, env?: NodeJS.ProcessEnv) {
+  return inLibrary(store.library, () => build(store, id, opts, env));
+}
+
+async function build(store: ProjectStore, projectId: string, opts: BuildScultaOptions, env?: NodeJS.ProcessEnv): Promise<ScultaBuildResult> {
   const code = opts.code?.trim();
   if (!code) {
     throw new Error('Sculta script `code` cannot be empty.');
@@ -665,12 +664,11 @@ export async function buildScultaAsset(
   };
 }
 
-export async function renderScultaGlbView(
-  store: ProjectStore,
-  projectId: string,
-  opts: RenderScultaViewOptions,
-  env?: NodeJS.ProcessEnv,
-): Promise<{ previewAsset: AssetItem; durationMs: number }> {
+export function renderScultaGlbView(store: ProjectStore, id: string, opts: RenderScultaViewOptions, env?: NodeJS.ProcessEnv) {
+  return inLibrary(store.library, () => render(store, id, opts, env));
+}
+
+async function render(store: ProjectStore, projectId: string, opts: RenderScultaViewOptions, env?: NodeJS.ProcessEnv): Promise<{ previewAsset: AssetItem; durationMs: number }> {
   const project = await store.getProject(projectId);
   const absGlbPath = await store.resolveAssetAbsolutePath(
     project.id,
