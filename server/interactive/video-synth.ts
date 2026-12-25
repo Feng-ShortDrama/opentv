@@ -398,7 +398,7 @@ async function encode(
     '-v', 'error', '-nostdin', '-filter_threads', '1', ...inputs, '-t', String(duration),
     ...encoderArgs, '-threads', '3', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', output,
-  ], { timeout: 120_000 });
+  ], { timeout: 120_000, windowsHide: true });
   let diagnostics = '';
   child.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-2048); });
   child.stdout.resume();
