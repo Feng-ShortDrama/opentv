@@ -1116,6 +1116,7 @@ export async function stageAgySessionMcpPlugin(
 export interface BuildAcpMcpServersOptions {
   repoRoot: string;
   projectsDir: string;
+  projectsSource?: ProjectStore['projectsSource'];
   mcpUrl: string;
   configPath?: string;
   nodeRuntime?: { command: string; env?: Record<string, string> };
@@ -1141,6 +1142,7 @@ export function buildAcpMcpServers(options: BuildAcpMcpServersOptions): AcpMcpSe
   const envMap: Record<string, string> = {
     ...(nodeRuntime.env ?? {}),
     OPENTV_PROJECTS_DIR: options.projectsDir,
+    ...(options.projectsSource && { OPENTV_PROJECTS_DIR_SOURCE: options.projectsSource }),
     OPENTV_MCP_URL: options.mcpUrl, ...turnEnvironment(options.mcpUrl),
     ...(options.configPath ? { OPENTV_CONFIG_PATH: options.configPath } : {}),
   };
@@ -3816,10 +3818,8 @@ ${choiceHint}
 
   private buildMcpServersForAcp(mcpUrl: string): AcpMcpServerEntry[] {
     return buildAcpMcpServers({
-      repoRoot: this.repoRoot,
-      projectsDir: this.projectStore.projectsRoot,
-      mcpUrl,
-      configPath: process.env.OPENTV_CONFIG_PATH,
+      repoRoot: this.repoRoot, mcpUrl, configPath: process.env.OPENTV_CONFIG_PATH,
+      projectsDir: this.projectStore.projectsRoot, projectsSource: this.projectStore.projectsSource,
     });
   }
 

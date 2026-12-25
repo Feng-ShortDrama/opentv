@@ -3312,7 +3312,7 @@ export async function createServer(
             cwd: REPO_ROOT,
             env: {
               ...(nodeRuntime.env ?? {}),
-              OPENTV_PROJECTS_DIR: store.projectsRoot,
+              OPENTV_PROJECTS_DIR: store.projectsRoot, OPENTV_PROJECTS_DIR_SOURCE: store.projectsSource,
               ...(options.configPath ? { OPENTV_CONFIG_PATH: options.configPath } : {}),
             },
           }),

@@ -141,10 +141,11 @@ export function spawnDesktopDetached(
   desktopAppPath: string,
   launchArgs: string[],
   platform: NodeJS.Platform = process.platform,
+  launchEnv: NodeJS.ProcessEnv = process.env,
 ): boolean {
   try {
     // The CLI shim can run under Electron's Node mode. The GUI must not inherit it.
-    const env = { ...process.env };
+    const env = { ...launchEnv };
     delete env.ELECTRON_RUN_AS_NODE;
     if (platform === 'darwin' && desktopAppPath.endsWith('.app')) {
       const args = ['-a', desktopAppPath, ...(launchArgs.length > 0 ? ['--args', ...launchArgs] : [])];
@@ -309,7 +310,7 @@ export async function openStudioCanvas(
         canvasId: options.canvasId,
         view,
       });
-      const launched = spawnDesktopDetached(desktopAppPath, launchArgs);
+      const launched = spawnDesktopDetached(desktopAppPath, launchArgs, process.platform, env);
       if (launched) {
         const deadline = Date.now() + (options.waitMs ?? 8_000);
         let live: Awaited<ReturnType<typeof detectLiveRuntime>> = null;

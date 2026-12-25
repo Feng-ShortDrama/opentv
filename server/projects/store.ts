@@ -19,8 +19,8 @@ import {
   stat,
   writeFile,
 } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { requireProjectsLocation, type ProjectsLocation } from './location.ts';
 import lockfile from 'proper-lockfile';
 import type { ProjectAccess } from './source-access.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
@@ -398,10 +398,11 @@ export interface UserDataScope {
 }
 
 export class ProjectStore {
+  readonly hosted: boolean;
   readonly projectsRoot: string;
+  readonly projectsSource: ProjectsLocation['source'];
   onWrite?: (projectId: string) => void;
   private readonly projectLocks = new Map<string, Promise<unknown>>();
-
   // Lists and nested services (remake, adaptation, MCP) share one store.
   // Keep the caller's predicate local to this request, including async work.
   private readonly readAccess = new AsyncLocalStorage<ProjectAccess>();
@@ -411,7 +412,6 @@ export class ProjectStore {
     return this.readAccess.run(parent ? id => parent(id) && allowed(id) : allowed, run);
   }
 
-  readonly hosted: boolean;
   private readonly userData = new AsyncLocalStorage<string | null>();
 
   // Only the host may supply this identity. A project permission alone cannot
@@ -449,19 +449,19 @@ export class ProjectStore {
   }
 
   readonly imageBatches: boolean;
+  readonly mediaBatches: boolean;
   private readonly settingsLocale?: () => Promise<string | undefined>;
   async creationNames(locale?: string) {
     return (await import('./default-names.ts')).creationNames(locale, this.settingsLocale, this.hosted);
   }
-
-  readonly mediaBatches: boolean;
-
   constructor(projectsRoot?: string, options: { hosted?: boolean; settingsLocale?: () => Promise<string | undefined> } = {}, env: NodeJS.ProcessEnv = process.env) {
     this.mediaBatches = env.OPENTV_MEDIA_BATCHES === '1';
     this.imageBatches = this.mediaBatches;
     this.settingsLocale = options.settingsLocale;
     this.hosted = options.hosted ?? false;
-    this.projectsRoot = path.resolve(projectsRoot ?? env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'));
+    const { dir, source } = requireProjectsLocation(env, { projectsRoot });
+    this.projectsRoot = dir;
+    this.projectsSource = source;
   }
 
   // The server and standalone MCP share files but have independent queues.

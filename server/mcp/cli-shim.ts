@@ -1,8 +1,8 @@
 import { BRAND } from '../../shared/brand.ts';
 import { chmod, lstat, mkdir, readFile, readlink, realpath, rm, symlink, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { requireProjectsLocation } from '../projects/location.ts';
 import { desktopEnvironment } from '../../shared/api-environment.ts';
 import { atomicWrite as writeTextAtomic, readBytes, withConfigLock } from '../agent-models/engine/io.ts';
 import { cliArgs, REPO_ROOT } from '../paths.ts';
@@ -256,9 +256,7 @@ export async function installManagedCliShim(options: CliShimOptions = {}): Promi
     const platform = options.platform ?? process.platform;
     const execPath = options.execPath ?? process.execPath;
     const repoRoot = path.resolve(options.repoRoot ?? REPO_ROOT);
-    const projectsDir = path.resolve(
-      options.projectsDir ?? env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'),
-    );
+    const projectsDir = requireProjectsLocation(env, { projectsRoot: options.projectsDir, configHome: options.home }).dir;
     const binDir = path.join(home, 'bin');
     await mkdir(binDir, { recursive: true });
 

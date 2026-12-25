@@ -1,3 +1,4 @@
+import { requireProjectsLocation } from '../../server/projects/location.ts';
 import { BRAND } from '../../shared/brand.ts';
 import os from 'node:os';
 import path from 'node:path';
@@ -102,9 +103,7 @@ export function integrationConfig(
   const host = resolveLoopbackHost(env.OPENTV_HOST);
   const port = parsePort(env.OPENTV_PORT ?? env.PORT, DEFAULT_OPENTV_PORT, 'OPENTV_PORT');
   const dshPort = parsePort(env.OPENTV_DSH_PORT, DEFAULT_DSH_PORT, 'OPENTV_DSH_PORT');
-  const projectsDir = path.resolve(
-    env.OPENTV_PROJECTS_DIR?.trim() || path.join(homeDir, 'OpenTVProjects'),
-  );
+  const projectsDir = requireProjectsLocation(env, { homeDir }).dir;
   const rawOrigin = env.OPENTV_STUDIO_ORIGIN?.trim() || `http://${host}:${port}`;
   const origin = studioOrigin(rawOrigin);
   const plugin = path.join(resolvedRoot, 'integrations', 'dsh', 'dist', 'plugin');
