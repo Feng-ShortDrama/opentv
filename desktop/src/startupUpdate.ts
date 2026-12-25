@@ -122,13 +122,14 @@ export async function startupInstall(options: StartupOptions) {
     restrictDownloads(client, 'win32', arch, value => typeof value === 'string' ? validate(value) : undefined);
     configureFeed(client, channel);
     const deferred = readDeferral(profile) === target;
-    const splash = options.show(!deferred);
+    // Start rendering immediately without adding a loadURL round trip to the check deadline.
+    const deadline = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), options.timeout ?? 3000); });
     const result = await Promise.race([
-      Promise.all([client.checkForUpdates(), options.policy(), splash]),
-      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), options.timeout ?? 3000); }),
+      Promise.all([options.show(!deferred), client.checkForUpdates(), options.policy()]),
+      deadline,
     ]);
-    if (!result || !result[0]) return skip('offline');
-    const [check, policy] = result;
+    if (!result || !result[1]) return skip('offline');
+    const [, check, policy] = result;
     const { version, files, minVersion } = check.updateInfo as typeof check.updateInfo & { minVersion?: string };
     if (!check.isUpdateAvailable || version !== target || files.length !== 1 ||
         files[0].url !== target + '/' + info.fileName || files[0].sha512 !== info.sha512) return skip('withdrawn');
@@ -138,7 +139,7 @@ export async function startupInstall(options: StartupOptions) {
     const permitted = (config?: Policy) => !deferred || requiresUpdate(current, version, minVersion) ||
       requiresUpdate(current, version, config?.minAppVersion);
     if (!permitted(policy)) return skip('policy');
-    if (deferred) await options.show(true);
+    if (deferred && await Promise.race([options.show(true), deadline]) === null) return skip('offline');
     const file = path.join(pending, info.fileName);
     if (!(await lstat(file)).isFile()) return skip('verification');
     const [cached] = await client.downloadUpdate();
@@ -171,9 +172,7 @@ export async function finishUpdate(host: Pick<StartupOptions, 'profile' | 'cache
   onFallback: (close: () => void) => void;
 }) {
   const { sidecar } = host;
-  const { BrowserWindow, nativeTheme } = await import('electron');
-  let transition: Electron.BrowserWindow | undefined;
-  const installed = await startupInstall({
+  return installWithSplash({
     ...host, arch: process.arch, appUpdateConfigPath: path.join(process.resourcesPath!, 'app-update.yml'),
     perUser: () => perUserInstallation(process.execPath, host.env, host.isolated),
     async policy() {
@@ -182,23 +181,39 @@ export async function finishUpdate(host: Pick<StartupOptions, 'profile' | 'cache
     },
     livePolicy: () => sidecar.apiToken ? sidecar.runtimeConfig : undefined,
     idle: async () => await updateReadiness(sidecar) === 'idle',
-    async show(updating) {
-      const light = !nativeTheme.shouldUseDarkColors;
-      if (!transition) {
-        transition = new BrowserWindow({
-          width: 320, height: 160, frame: false, resizable: false, show: true,
-          backgroundColor: light ? '#f7f7f8' : '#080808',
-          webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
-        });
-        transition.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      }
-      await transition.loadURL(splashUrl(light, host.locale, updating));
-    },
-  });
-  // Keep the splash until the visible main window takes over, even on timeout.
-  if (!installed && transition) host.onFallback(() => {
-    if (transition && !transition.isDestroyed()) transition.destroy();
-    transition = undefined;
-  });
-  return installed;
+  }, await import('electron'), host.locale, host.onFallback);
+}
+
+export async function installWithSplash(
+  options: Omit<StartupOptions, 'show'>,
+  { BrowserWindow, nativeTheme }: Pick<typeof import('electron'), 'BrowserWindow' | 'nativeTheme'>,
+  locale: Parameters<typeof splashUrl>[1],
+  onFallback: (close: () => void) => void,
+) {
+  let transition: Electron.BrowserWindow | undefined;
+  let installed = false;
+  try {
+    installed = await startupInstall({
+      ...options,
+      async show(updating) {
+        const light = !nativeTheme.shouldUseDarkColors;
+        if (!transition) {
+          transition = new BrowserWindow({
+            width: 320, height: 160, frame: false, resizable: false, show: true,
+            backgroundColor: light ? '#f7f7f8' : '#080808',
+            webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+          });
+          transition.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        }
+        await transition.loadURL(splashUrl(light, locale, updating));
+      },
+    });
+    return installed;
+  } finally {
+    // Keep the splash until the visible main window takes over, even on timeout.
+    if (!installed && transition) onFallback(() => {
+      if (transition && !transition.isDestroyed()) transition.destroy();
+      transition = undefined;
+    });
+  }
 }

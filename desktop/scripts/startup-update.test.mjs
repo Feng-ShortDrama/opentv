@@ -378,20 +378,52 @@ test('a deferred Windows cache shows normal startup until a current minimum requ
   }
 });
 
-for (const reason of ['offline', 'timeout', 'error']) {
-  test('deferred startup shows ordinary progress and continues after ' + reason, async t => {
-    const { fixture, calls, run } = await setup(t);
+for (const reason of ['optional', 'offline', 'timeout', 'error', 'required']) {
+  test('deferred startup window during ' + reason + ' check', async t => {
+    const { installWithSplash } = await import('../src/startupUpdate.ts');
+    const { fixture, calls } = await setup(t);
     await writeFile(join(fixture.profile, 'deferred-update.txt'), '1.2.3');
+    const windows = [];
+    class BrowserWindow {
+      webContents = { setWindowOpenHandler() {} };
+      constructor(options) { this.visible = options.show; windows.push(this); }
+      async loadURL(url) { this.url = url; }
+      isDestroyed() { return !this.visible; }
+      destroy() { this.visible = false; }
+    }
     const client = fixture.create();
+    const pending = Promise.withResolvers();
+    const checking = Promise.withResolvers();
+    const check = client.checkForUpdates.bind(client);
     client.checkForUpdates = async () => {
-      calls.push('check');
-      if (reason === 'timeout') return new Promise(() => {});
-      if (reason === 'error') throw new Error('invalid feed');
-      return null;
+      checking.resolve();
+      await pending.promise;
+      if (reason === 'offline') return null;
+      return check();
     };
     fixture.create = () => client;
-    fixture.timeout = 20;
-    assert.equal(await run(), false);
-    assert.deepEqual(calls, ['starting', 'check']);
+    if (reason === 'timeout') fixture.timeout = 20;
+    if (reason === 'required') fixture.feed.minVersion = '1.2.3';
+    let close;
+    const result = installWithSplash(fixture, { BrowserWindow, nativeTheme: {} }, 'en-US', fn => { close = fn; });
+    await Promise.race([checking.promise, result]);
+    assert.equal(windows.length, 1);
+    assert.ok(windows[0].visible);
+    assert.equal(windows[0].url, splashUrl(true, 'en-US'));
+    if (reason === 'error') pending.reject(new Error('invalid feed'));
+    else if (reason !== 'timeout') pending.resolve();
+    assert.equal(await result, reason === 'required');
+    pending.resolve();
+    assert.equal(windows.length, 1);
+    assert.ok(windows[0].visible);
+    assert.equal(windows[0].url, splashUrl(true, 'en-US', reason === 'required'));
+    if (reason === 'required') {
+      assert.equal(close, undefined);
+      assert.ok(calls.includes('install'));
+    } else {
+      close();
+      assert.equal(windows[0].visible, false);
+      assert.ok(!calls.includes('install'));
+    }
   });
 }
