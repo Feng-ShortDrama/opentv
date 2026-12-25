@@ -1629,6 +1629,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [canvas?.edges, node.id],
   );
   const selectedMode = activeVideoMode ?? node.data.mode;
+  const canSelectTake = showTakeSelector(takes.length, hasScriptShots, selectedMode);
+  const takeCost = cost != null && cost > 0 ? `$${cost.toFixed(4)}` : null;
+  const textSummary = canSelectTake ? `v${currentTake + 1}` : takeCost;
+  const showParams = node.type !== 'text' || textSummary !== null;
   const displayedMode = modeOptions.find((mode) => mode.id === selectedMode) ?? modeOptions[0];
   const followsFirstFrame = arkMode === 'image-to-video' || arkMode === 'first-last-frame';
   const followsSourceVideo = node.type === 'video' && effectiveModel?.capabilities?.supportsOmniReferenceExtend &&
@@ -3643,9 +3647,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               )}
             </div>
 
-            <span className="otv-dock-sep" aria-hidden="true" />
+            {showParams && <span className="otv-dock-sep" aria-hidden="true" />}
 
-            {!sync && (
+            {!sync && showParams && (
             <div className="otv-popover-anchor">
               <Button
                 ref={triggerRefHandlers.params}
@@ -3653,18 +3657,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 variant="plain"
                 className="otv-dock-inline-btn"
                 aria-expanded={openPop?.kind === 'params'}
-                onClick={() =>
-                  setOpenPop((prev) => (prev?.kind === 'params' ? null : { kind: 'params' }))
-                }
+                onClick={() => setOpenPop(prev => prev?.kind === 'params' ? null : { kind: 'params' })}
                 data-testid="dock-params-btn"
               >
-                {node.type === 'image' || node.type === 'video' ? (
-                  <RatioGlyph ratio={String(aspectLabel)} size={12} />
-                ) : (
-                  <RiEqualizerLine size={12} aria-hidden="true" />
-                )}
+                {isVisualNode ? <RatioGlyph ratio={String(aspectLabel)} size={12} /> : <RiEqualizerLine size={12} aria-hidden="true" />}
                 <span>
                   {(() => {
+                    if (node.type === 'text') return textSummary;
                     const countVal = Math.max(1, Math.min(4, Math.round(node.data.batchCount ?? 1)));
                     if (upscaler) {
                       return node.data.resolution?.toUpperCase() ?? (scaleOptions ? `${node.data.outscale ?? 2}×` : '1080P');
@@ -3796,7 +3795,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     }
                     return (
                       <div className="otv-form-stack" style={{ gap: 'var(--od-space-10)' }}>
-                        {showTakeSelector(takes.length, hasScriptShots, selectedMode) && (
+                        {canSelectTake && (
                           <div className="otv-form-row">
                             <span>{isZh ? '生成版本' : 'Takes'}</span>
                             <div className="otv-node-takes">
@@ -3816,10 +3815,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                             </div>
                           </div>
                         )}
-                        {cost != null && cost > 0 && (
+                        {takeCost && (
                           <div className="otv-form-row">
                             <span>{isZh ? '当前版本费用' : 'Current take cost'}</span>
-                            <span>${cost.toFixed(4)}</span>
+                            <span>{takeCost}</span>
                           </div>
                         )}
 
