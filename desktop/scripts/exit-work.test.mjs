@@ -38,6 +38,35 @@ export function sidecarFixture(startup, readiness, actions, proxyCalls, started,
 
 export function exitWorkTests(desktopFixture) {
   for (const platform of ['win32', 'linux']) {
+    test(platform + ' Stay during splash startup keeps the single workspace navigation', async t => {
+      const sidecar = Promise.withResolvers();
+      const decision = Promise.withResolvers();
+      const f = await desktopFixture(t, platform, false, 'silent', {}, 'system', {
+        sidecar, readiness: ['unavailable', 'busy'],
+      });
+      const prompt = t.mock.method(f.electron.dialog, 'showMessageBox', () => decision.promise);
+      assert.deepEqual(f.navigations, []);
+      f.window.close();
+      await tick();
+      assert.equal(prompt.mock.callCount(), 1);
+      f.window.close();
+      f.app.quit();
+      sidecar.resolve({ appUrl: 'http://localhost', managed: true });
+      await tick();
+      decision.resolve({ response: 0 });
+      await tick();
+      assert.equal(prompt.mock.callCount(), 1);
+      assert.deepEqual(f.navigations, ['http://localhost/']);
+      assert.equal(f.window.isDestroyed(), false);
+      assert.ok(f.window.isVisible());
+      assert.deepEqual(f.actions, []);
+      // The next close probes the loaded editor and can still be cancelled.
+      f.window.close();
+      await tick();
+      assert.equal(prompt.mock.callCount(), 2);
+      assert.deepEqual(f.actions, ['save']);
+    });
+
     test(platform + ' close keeps the editor alive until interruption is explicit', async t => {
       const f = await desktopFixture(t, platform, false, 'silent', {}, 'system', {
         readiness: ['busy', 'busy'], responses: ['escape', 1],
@@ -56,6 +85,22 @@ export function exitWorkTests(desktopFixture) {
       assert.deepEqual(f.actions, ['save', 'save', 'hide', 'flush:1000', 'stop', 'quit']);
     });
   }
+
+  test('Stay cannot strand a failed launch while the exit dialog is open', async t => {
+    const sidecar = Promise.withResolvers();
+    const decision = Promise.withResolvers();
+    const f = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', {
+      sidecar, readiness: ['unavailable'],
+    });
+    t.mock.method(f.electron.dialog, 'showMessageBox', () => decision.promise, { times: 1 });
+    f.window.close();
+    await tick();
+    sidecar.reject(new Error('Boot failed'));
+    await tick();
+    decision.resolve({ response: 0 });
+    await tick();
+    assert.deepEqual(f.actions.slice(-2), ['stop', 'quit']);
+  });
 
   test('a Mac close leaves jobs running, then Quit guards even without an editor', async t => {
     const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', {
@@ -89,12 +134,27 @@ export function exitWorkTests(desktopFixture) {
   });
 }
 
+test('an unready sidecar does not receive pause IPC before its startup announcement', async () => {
+  const { DesktopSidecarManager } = await import('../src/sidecar.ts');
+  const manager = new DesktopSidecarManager({ appRoot: '/', projectsDir: '/' });
+  const messages = [];
+  manager.child = { connected: true, send: message => messages.push(message) };
+  for (const interrupt of [false, true]) assert.equal((await manager.quiesce(interrupt)).state, 'unavailable');
+  assert.deepEqual(messages, []);
+});
+
 test('a timed-out pause is released in IPC order and cannot consume the next reply', async t => {
   const { EventEmitter } = await import('node:events');
   const { quiesce } = await import('../src/sidecarQuiesce.ts');
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const messages = [];
-  const child = Object.assign(new EventEmitter(), { connected: true, send: message => messages.push(message) });
+  const child = Object.assign(new EventEmitter(), {
+    connected: true,
+    send(message) {
+      messages.push(message);
+      if (message.type === 'opentv:resume') this.emit('message', message);
+    },
+  });
   const pending = quiesce(child, false);
   t.mock.timers.tick(3000);
   assert.equal((await pending).state, 'unavailable');
@@ -106,7 +166,7 @@ test('a timed-out pause is released in IPC order and cannot consume the next rep
   assert.equal(child.listenerCount('message'), 0);
 });
 
-test('the desktop IPC pause rejects late submissions, then a withdrawn restart resumes the same sidecar', async t => {
+async function writableSidecar(t) {
   const { fork } = await import('node:child_process');
   const { once } = await import('node:events');
   const { mkdtemp, rm } = await import('node:fs/promises');
@@ -133,6 +193,11 @@ test('the desktop IPC pause rejects late submissions, then a withdrawn restart r
   const { url, apiToken } = await waitForSidecar(child, '', 10000);
   const headers = { 'Content-Type': 'application/json', ...(apiToken && { 'X-OpenTV-Token': apiToken }) };
   const patch = () => fetch(url + '/api/settings', { method: 'PATCH', headers, body: '{"theme":"light"}' });
+  return { child, patch, quiesce, createShutdown };
+}
+
+test('the desktop IPC pause rejects late submissions, then a withdrawn restart resumes the same sidecar', async t => {
+  const { child, patch, quiesce, createShutdown } = await writableSidecar(t);
   const statuses = [];
   const shutdown = createShutdown(assert.fail, assert.fail, reason => assert.equal(reason, 'withdrawn'), undefined,
     async () => {
@@ -147,6 +212,49 @@ test('the desktop IPC pause rejects late submissions, then a withdrawn restart r
   assert.deepEqual(statuses, [503]);
   assert.equal(shutdown.active, false);
   assert.equal((await patch()).status, 200);
+});
+
+test('committed shutdown renews its pause throughout a drain longer than one lease', async t => {
+  const { child, patch, quiesce, createShutdown } = await writableSidecar(t);
+  const statuses = [];
+  const shutdown = createShutdown(async () => {
+    statuses.push((await patch()).status);
+    await new Promise(resolve => setTimeout(resolve, 6500));
+    statuses.push((await patch()).status);
+  }, () => {}, assert.fail, undefined, undefined, async () => (await quiesce(child, false)).resume);
+  await shutdown.quit();
+  assert.deepEqual(statuses, [503, 503]);
+});
+
+test('cancelled installs recover writes after thrown, rejected and lost resume IPC', async t => {
+  const { child, patch, quiesce, createShutdown } = await writableSidecar(t);
+  const send = child.send.bind(child);
+  let attempts = 0;
+  let drop = false;
+  t.mock.method(child, 'send', (message, callback) => {
+    if (message.type === 'opentv:resume') {
+      attempts++;
+      if (attempts === 1) throw new Error('send failed');
+      if (attempts === 2) return callback(new Error('write failed'));
+      if (drop) return callback(null); // Transport success without delivery or ACK.
+    }
+    return send(message, callback);
+  });
+  const shutdown = createShutdown(assert.fail, assert.fail, assert.fail, undefined, undefined,
+    async () => (await quiesce(child, false)).resume);
+  const cancel = () => shutdown.installOnStartup({}, () => false);
+  assert.equal(await cancel(), false);
+  assert.equal(attempts, 3);
+  assert.equal((await patch()).status, 200);
+
+  drop = true;
+  assert.equal(await cancel(), false);
+  assert.equal(attempts, 6);
+  assert.equal((await patch()).status, 503);
+  // A lost resume must expire without another IPC message or a child restart.
+  await new Promise(resolve => setTimeout(resolve, 6100));
+  assert.equal((await patch()).status, 200);
+  assert.ok(child.connected);
 });
 
 export function lateWorkTests(readyFixture, readyOffer) {

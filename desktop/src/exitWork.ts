@@ -10,12 +10,12 @@ export async function protectExit(
   dialogs: typeof dialog, t: typeof nativeStrings[NativeLocale], mandatory?: boolean,
 ) {
   const check = await sidecar.quiesce(false);
-  function approve(resume: () => void) {
+  async function approve(resume: typeof check.resume) {
     try {
       if ((mode === 'quit' || mode === 'relaunch') && win && !win.isDestroyed()) win.hide();
       return resume;
     } catch (error) {
-      resume();
+      await resume();
       throw error;
     }
   }

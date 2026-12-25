@@ -435,7 +435,8 @@ export class DesktopSidecarManager {
   }
 
   async quiesce(interrupt: boolean) {
-    return (await import('./sidecarQuiesce.ts')).quiesce(this.child, interrupt);
+    // The pause handler is installed just before the child announces its URL.
+    return (await import('./sidecarQuiesce.ts')).quiesce(this._origin ? this.child : null, interrupt);
   }
 
   async stop(timeoutMs = 3_500) {

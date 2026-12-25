@@ -323,7 +323,7 @@ void recovery.start().then(started => {
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
 async function requestRelaunch(win: BrowserWindow | null, beforeRelaunch?: () => void) {
-  if (shutdown.active) return false;
+  if (shutdown.requested) return false;
   const proceed = async () => {
     relaunchAfterStop = { afterFailedStop: !beforeRelaunch, run() { beforeRelaunch?.(); app.relaunch(); } };
     await shutdown.quit();
@@ -405,9 +405,9 @@ function syncUpdateBanner() {
 }
 
 function checkForUpdates() {
-  if (shutdown.active) return;
+  if (shutdown.requested) return;
   if (!updates) return loadUpdates().then(instance => {
-    if (shutdown.active) return;
+    if (shutdown.requested) return;
     if (!instance) return dialog.showErrorBox(BRAND.displayName, strings().checkFailed);
     startUpdates(instance);
     return manualCheck(instance);
@@ -458,7 +458,7 @@ function registerIpc(): void {
   handle('opentv:check-for-updates', () => checkForUpdates());
   handle('opentv:update-ready-state', () => updateBanner?.state() ?? null);
   handle('opentv:update-ready-action', (_win, action: unknown, version: unknown, source: unknown) => {
-    if (!updateBanner || typeof version !== 'string' || shutdown.active) return;
+    if (!updateBanner || typeof version !== 'string' || shutdown.requested) return;
     if (action === 'shown') return updateBanner.shown(version);
     if (action === 'skip' && updateBanner.state()?.version === version) return updates?.defer(version);
     if (action === 'later') return updateBanner.later(version);
@@ -475,7 +475,7 @@ function registerIpc(): void {
 
   if (candidate) {
     handle('opentv:switch-api-environment', async (win, next: unknown) => {
-      if ((next !== 'prod' && next !== 'test') || next === API_ENV || shutdown.active) return;
+      if ((next !== 'prod' && next !== 'test') || next === API_ENV || shutdown.requested) return;
       const t = strings();
       const { response } = await dialog.showMessageBox(win, {
         title: BRAND.displayName, type: 'info',
@@ -910,7 +910,7 @@ app.on('activate', () => {
 });
 
 app.on('before-quit', event => {
-  if (startupFailed || !mainWindow || mainWindow.isDestroyed() || shutdown.active) return shutdown.beforeQuit(event);
+  if (startupFailed || !mainWindow || mainWindow.isDestroyed() || shutdown.requested) return shutdown.beforeQuit(event);
   event.preventDefault();
   void afterCanvasSave('quit', async () => {
     await shutdown.quit();
@@ -919,7 +919,7 @@ app.on('before-quit', event => {
 });
 
 const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, version) => {
-  if (shutdown.active || updates?.staged?.target !== version) return;
+  if (shutdown.requested || updates?.staged?.target !== version) return;
   reopenRequested = false;
   if (await updateReadiness(sidecar) !== 'idle') {
     if (!updates?.mandatory) dialog.showErrorBox(BRAND.displayName, strings().waitForTasks);
@@ -947,7 +947,7 @@ function createUpdates(create: typeof createDesktopUpdates) {
     if (updatePrompts) return updatePrompts;
     try {
       const { createUpdatePrompts } = await import('./updatePrompts.ts');
-      if (shutdown.active) return;
+      if (shutdown.requested) return;
       if (fallbackVersion) {
         fallbackVersion = undefined;
         syncUpdateBanner();
@@ -988,10 +988,10 @@ function createUpdates(create: typeof createDesktopUpdates) {
       }
     },
     async required(version, ready, url, options) {
-      if (shutdown.active) return;
+      if (shutdown.requested) return;
       const reminder = options?.reminder;
       return prompts().then(ui => ui?.required(version, ready, url, options), () => {
-        if (shutdown.active) return;
+        if (shutdown.requested) return;
         if (reminder ? updates?.minimum === reminder.minimum : updates?.mandatory) {
           if (!reminder) {
             fallbackVersion = version;
@@ -1003,9 +1003,9 @@ function createUpdates(create: typeof createDesktopUpdates) {
       });
     },
     async notify(notice) {
-      if (shutdown.active) return;
+      if (shutdown.requested) return;
       return prompts().then(ui => ui?.notify(notice), () => {
-        if (!shutdown.active) dialog.showErrorBox(BRAND.displayName, notice === 'current' ? strings().upToDate : strings().checkFailed);
+        if (!shutdown.requested) dialog.showErrorBox(BRAND.displayName, notice === 'current' ? strings().upToDate : strings().checkFailed);
       });
     },
     userData: app.getPath('userData'),
@@ -1013,7 +1013,7 @@ function createUpdates(create: typeof createDesktopUpdates) {
     promptRelease: async (...args) => (await prompts())?.promptRelease(...args),
     nativeMacUpdater: autoUpdater,
     async showReady(version, ...args) {
-      if (shutdown.active) return;
+      if (shutdown.requested) return;
       // On macOS isSupported() can be true even when the user hasn't granted
       // permission. Keep a passive command available even with no window open.
       if (platform === 'darwin') {
@@ -1093,7 +1093,8 @@ async function failStartup(error: unknown) {
     // Finish recording the failure before the final shutdown drain.
     await Promise.allSettled([health?.failed(error), diagnostics.startupFailed(error)]);
   } finally {
-    // The failed window cannot service a canvas save request.
+    // A concurrent Stay must not cancel the failed launch's mandatory exit.
+    if (shutdown.checking) await shutdown.checking;
     await shutdown.quit();
   }
 }
