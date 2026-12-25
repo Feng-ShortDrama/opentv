@@ -215,6 +215,39 @@ export function testStartupWindows(desktopFixture) {
     assert.equal(visibleAtClose, true);
   });
 
+  test('closing the transition during handoff still opens the main window', async t => {
+    let injected = false;
+    const owner = await launch(t, async probe => {
+      probe.onFallback(() => {});
+      return false;
+    }, {
+      loadModule(id, electron) {
+        if (id === './nativeWindow.ts') {
+          injected = true;
+          electron.app.emit('window-all-closed');
+        }
+      },
+    });
+    assert.ok(injected);
+    assert.ok(owner.window.isVisible());
+    assert.ok(!owner.actions.includes('stop') && !owner.actions.includes('quit'));
+  });
+
+  test('closing the main window after handoff quits while startup is still loading', async t => {
+    const splash = Promise.withResolvers();
+    let closed = false;
+    const owner = await launch(t, async probe => {
+      probe.onFallback(() => { closed = true; });
+      return false;
+    }, { splash });
+    assert.ok(closed);
+    owner.window.destroy();
+    owner.app.emit('window-all-closed');
+    await new Promise(resolve => setImmediate(resolve));
+    splash.resolve();
+    assert.ok(owner.actions.includes('stop') && owner.actions.includes('quit'));
+  });
+
   test('a second instance cannot claim the cache or open a window before the owner decides', async t => {
     const forwarded = await launch(t, assert.fail, { lock: false });
     assert.deepEqual(forwarded, { forwarded: undefined });

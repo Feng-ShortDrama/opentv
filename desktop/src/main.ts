@@ -730,7 +730,7 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
       void loadPermissionGuide().then(mod => voiceEnabled() ? mod.pickDisplaySource(callback) : callback({}), () => callback({})),
   });
   mainWindow = win;
-  closeTransition?.();
+  if (closeTransition) { const close = closeTransition; closeTransition = undefined; close(); }
   reopenRequested = false;
   refreshTaskProgress?.();
   win.webContents.on('did-finish-load', sendUpdateStatus);
@@ -872,7 +872,7 @@ app.on('second-instance', (_event, argv, cwd, data) => {
 
 let reopenRequested = false;
 app.on('window-all-closed', () => {
-  if (startupProbe) return;
+  if (startupProbe || closeTransition) return;
   if (platform !== 'darwin') {
     app.quit();
   } else if (updates?.staged && !updates.deferred && !shutdown.active && !startupFailed) {
