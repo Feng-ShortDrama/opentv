@@ -202,6 +202,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       },
     });
   }
+  let skippableVersion: string | undefined;
   const { checkForUpdates, subscribeUpdateChecking, subscribeUpdateStatus, subscribeUpdateReady, updateReadyAction } = desktop ?? {};
   if (typeof checkForUpdates === 'function') {
     const methods: Record<string, Handler> = { checkForUpdates: async () => hostOk(await checkForUpdates()) };
@@ -209,6 +210,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       methods.readyAction = async ({ action, version, source }) => {
         if ((action !== 'shown' && action !== 'later' && action !== 'skip' && action !== 'restart') || typeof version !== 'string' ||
             (source !== undefined && source !== 'banner' && source !== 'settings')) return invalid;
+        if (action === 'skip' && version !== skippableVersion) return invalid;
         await updateReadyAction(action, version, source);
         return hostOk(null);
       };
@@ -342,7 +344,11 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
         if (id === appUpdates && event === 'status' && checkForUpdates) return subscribeUpdateStatus?.(value => callback(parseUpdateStatus(value))) ?? noop;
         if (id === appUpdates && event === 'checking' && checkForUpdates) return subscribeUpdateChecking?.(callback) ?? noop;
         if (id === appUpdates && event === 'ready' && checkForUpdates && updateReadyAction) {
-          return subscribeUpdateReady?.(state => callback(parseUpdateReady(state))) ?? noop;
+          return subscribeUpdateReady?.(state => {
+            const ready = parseUpdateReady(state);
+            skippableVersion = ready?.canSkip ? ready.version : undefined;
+            callback(ready);
+          }) ?? noop;
         }
         if (id === menu && event === 'action') return subscribeMenuActions?.(callback) ?? noop;
         return noop;

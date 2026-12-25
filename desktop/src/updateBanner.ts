@@ -3,7 +3,7 @@ import type { UpdateEvent } from './updateTracking.ts';
 
 // Shared with the preload bridge and the renderer. `dismissed` hides the
 // in-app notice only. Settings keeps offering the restart.
-export interface UpdateReadyState { version: string; dismissed: boolean; exhausted?: true; required?: true }
+export interface UpdateReadyState { version: string; dismissed: boolean; exhausted?: true; required?: true; canSkip?: true }
 export type UpdateBannerSource = 'banner' | 'settings';
 
 const snoozeMs = 24 * 60 * 60 * 1000;
@@ -48,7 +48,7 @@ export function createUpdateBanner({
   function state(): UpdateReadyState | null {
     if (!ready) return null;
     const dismissed = (snoozed?.version === ready && now() < snoozed.until) || (exhausted(ready) && announced !== ready);
-    return { version: ready, dismissed, ...(required && { required: true as const }), ...(dismissed && exhausted(ready) && { exhausted: true as const }) };
+    return { version: ready, dismissed, ...(required ? { required: true as const } : { canSkip: true as const }), ...(dismissed && exhausted(ready) && { exhausted: true as const }) };
   }
 
   function publish() {
