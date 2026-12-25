@@ -1,4 +1,4 @@
-import { mkdir, rm } from '../projects/project-files.ts';
+import { inLibrary, mkdir, rm } from '../projects/project-files.ts';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { Entry, ZipFile } from 'yauzl';
@@ -194,7 +194,7 @@ async function unpackBundle(
 
   const cleanup = async () => {
     if (extractionPlan.length === 0) return;
-    await rm(namespaceAbs, { recursive: true, force: true }).catch(() => {
+    await inLibrary(store.library, () => rm(namespaceAbs, { recursive: true, force: true })).catch(() => {
       // fail-open: preserve the original error if cleanup fails.
       return undefined;
     });
@@ -241,5 +241,5 @@ export async function instantiateInteractiveTemplateBundle(
   zipBytes: Buffer,
   opts: InstantiateInteractiveBundleOptions,
 ): Promise<InstantiatedInteractiveBundle> {
-  return withArchive(zipBytes, (zip) => unpackBundle(store, projectId, zip, opts));
+  return inLibrary(store.library, () => withArchive(zipBytes, zip => unpackBundle(store, projectId, zip, opts)));
 }

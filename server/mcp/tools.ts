@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from '../projects/project-files.ts';
+import { inLibrary, mkdir, rm, writeFile } from '../projects/project-files.ts';
 import { LibraryError, type LibraryWriter } from '../projects/library-lock.ts';
 import { diagnosticMessage, mutationMessage, publicSnapshot, rejectedInputImage, toolFailure } from './tool-failure.ts';
 import type { McpRetryAction } from '../tracking-inputs.ts';
@@ -210,10 +210,10 @@ function hasProjectRestrictions(deps: McpDeps) {
 
 function withProjectAccess<T>(deps: McpDeps, run: () => Promise<T>): Promise<T> {
   if (deps.library) return deps.library.run(() => withProjectAccess({ ...deps, library: undefined }, run));
-  if (!hasProjectRestrictions(deps)) return run();
-  const scoped = () => deps.projectStore.withProjectAccess(projectAccess(deps), run);
-  // Direct MCP integrations may only supply project permissions. Never fall
-  // back to the standalone library if there is no enclosing host identity.
+  const bound = () => inLibrary(deps.projectStore.library, run);
+  if (!hasProjectRestrictions(deps)) return bound();
+  const scoped = () => deps.projectStore.withProjectAccess(projectAccess(deps), bound);
+  // Project permissions alone must not grant access to the standalone user's data.
   if (deps.canAccessProject && deps.projectStore.userDataRoot === deps.projectStore.projectsRoot) {
     return deps.projectStore.withUserDataScope(undefined, scoped);
   }

@@ -466,6 +466,12 @@ function hostEntry(host: SupportedMcpHost, transport: Transport, session?: McpSe
   };
 }
 
+function stdioTransport(launcherPath: string, explicitNodeBinary: string | undefined,
+  env: NodeJS.ProcessEnv, platform: NodeJS.Platform, execPath: string): StdioMcpTransportConfig {
+  const runtime = resolveExternalNodeRuntime({ explicitNodeBinary, env, platform, execPath });
+  return { type: 'stdio', ...runtime, args: [launcherPath] };
+}
+
 function stockHttp(host: SupportedMcpHost, entry: unknown, url: string) {
   // Early Codex installs predate the generated tool timeout.
   return fingerprint(entry) === fingerprint(hostEntry(host, { type: 'http', url })) ||
@@ -704,22 +710,8 @@ async function setupMcpHostUnlocked(
     );
   }
 
-  const nodeRuntime = resolveExternalNodeRuntime({
-    explicitNodeBinary: options.nodeBinary,
-    env,
-    platform,
-    execPath,
-  });
-
-  const transportConfig: StdioMcpTransportConfig | { type: 'http'; url: string } =
-    transportMode === 'http'
-      ? { type: 'http', url: endpoint }
-      : {
-          type: 'stdio',
-          command: nodeRuntime.command,
-          args: [launcherPath],
-          ...(nodeRuntime.env ? { env: nodeRuntime.env } : {}),
-        };
+  const transportConfig: Transport = transportMode === 'http' ? { type: 'http', url: endpoint }
+    : stdioTransport(launcherPath, options.nodeBinary, env, platform, execPath);
 
   const tx = new InstallTransaction(home);
   const { before: stateBytes, state } = await installerState(statePath);
@@ -1973,9 +1965,15 @@ async function bootstrapDetectedMcpHostsUnlocked(
     }
     const existing = await readExistingHostEntry(host, configFile);
     const legacy = existing.transport === 'http' && existing.url === defaultHttpEndpoint;
-    if (existing.present && ((legacy && sessionProfile(options.session, env) !== 'stable') ||
-        !existing.url || !stockHttp(host, existing.raw, existing.url) ||
-        !isOwnedEntry(existing.raw, undefined, launcherPath, endpoint, repoRoot))) {
+    // A lost host record has no entry hash. Match the entire generated
+    // registration, including runtime, flags and enabled state. The launcher
+    // must also exist and have passed the ownership check above.
+    const stock = !existing.present || (existing.transport === 'http'
+      ? existing.url && stockHttp(host, existing.raw, existing.url)
+      : launcher && fingerprint(existing.raw) === fingerprint(hostEntry(host,
+        stdioTransport(launcherPath, options.nodeBinary, env, platform, execPath))));
+    if (!stock || (legacy && sessionProfile(options.session, env) !== 'stable') ||
+        (existing.present && !isOwnedEntry(existing.raw, undefined, launcherPath, endpoint, repoRoot))) {
       skippedConflictHosts.push(host);
       continue;
     }

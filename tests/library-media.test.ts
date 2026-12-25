@@ -120,3 +120,79 @@ test('a failed thumbnail encode does not poison a second store at the same path'
   assert.equal((await get(store)).status, 404);
   assert.equal((await get(other)).status, 200);
 });
+
+test('a stream validates the library when Node opens the destination on the next tick', async t => {
+  const { root, store } = await fixture(t);
+  const { finished } = await import('node:stream/promises');
+  const { createWriteStream } = await import('../server/projects/project-files.ts');
+  const stream = inLibrary(store.library, () => createWriteStream(path.join(root, 'asset'), { flags: 'wx' }));
+  const result = finished(stream);
+  fs.renameSync(root, root + '.original');
+  fs.mkdirSync(root);
+  stream.end('data');
+  await assert.rejects(result, { code: 'library_replaced' });
+  assert.deepEqual(await readdir(root), []);
+});
+
+test('Sculta probe cleanup does not unlink an identically named replacement file', async t => {
+  const { root, store, project } = await fixture(t);
+  const { syncBuiltinESMExports } = await import('node:module');
+  const { prepareScultaFolders } = await import('../server/media/sculta-bundled.ts');
+  const open = fs.promises.open;
+  let probe = '';
+  const mock = t.mock.method(fs.promises, 'open', async (file: string, flags: string) => {
+    const handle = await open(file, flags);
+    if (flags === 'wx' && path.basename(file).startsWith('.sculta-')) {
+      probe = file;
+      const close = handle.close.bind(handle);
+      handle.close = async () => {
+        await close();
+        fs.renameSync(root, root + '.original');
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, 'replacement');
+      };
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(inLibrary(store.library, () => prepareScultaFolders(project.rootDir, ['images'])),
+      { code: 'library_replaced' });
+    assert.equal(fs.readFileSync(probe, 'utf8'), 'replacement');
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('story release does not remove a replacement lock after acquisition', async t => {
+  const { root, store, project } = await fixture(t);
+  const service = new InteractiveStoryService(store);
+  const { story } = await service.createStory(project.id, { mode: 'blank' });
+  const file = path.join(project.rootDir, 'interactive', story.id + '.json');
+  store.onWrite = () => {
+    assert.ok(fs.existsSync(file + '.lock'));
+    fs.renameSync(root, root + '.original');
+    fs.cpSync(root + '.original', root, { recursive: true });
+  };
+  await assert.rejects(service.deleteStory(project.id, story.id), { code: 'library_replaced' });
+  assert.ok(fs.existsSync(file + '.lock'));
+  assert.ok(fs.existsSync(file));
+});
+
+test('CLI binding after a project lookup cannot write to a replacement library', async t => {
+  const { home, root, project } = await fixture(t);
+  t.mock.method(os, 'homedir', () => home);
+  const { runCli } = await import('../cli/index.ts');
+  const { CliClient } = await import('../cli/client.ts');
+  t.mock.method(CliClient.prototype, 'callTool', async () => {
+    fs.renameSync(root, root + '.original');
+    fs.mkdirSync(project.rootDir, { recursive: true });
+    return { project };
+  });
+  const result = await runCli(['project', 'use', project.id, '--local'], {
+    cwd: project.rootDir, env: { OPENTV_HOME: home }, projectsRoot: root,
+  });
+  assert.equal(JSON.parse(result.stdout).error.code, 'library_replaced');
+  assert.deepEqual(await readdir(project.rootDir), []);
+});

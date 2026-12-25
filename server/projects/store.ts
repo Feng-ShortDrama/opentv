@@ -17,7 +17,7 @@ import {
 } from 'node:fs/promises';
 import path from 'node:path';
 import { requireProjectsLocation } from './location.ts';
-import { projectFiles } from './project-files.ts';
+import { inLibrary, projectFiles } from './project-files.ts';
 import type { ProjectAccess } from './source-access.ts';
 export { writeJsonAtomic } from './project-files.ts';
 import { buildAssetUrl, isExternalAssetUrl, isSubtitlePath } from '../../shared/asset-urls.ts';
@@ -1714,7 +1714,7 @@ export class ProjectStore {
       const posterRel = `assets/thumbnails/cover-${rawStem}.jpg`;
       const posterAbs = path.join(latest.rootDir, posterRel);
       this.notifyWrite(latest.id);
-      const ok = await extractVideoPosterFrame(absPath, posterAbs, signal);
+      const ok = await inLibrary(this.library, () => extractVideoPosterFrame(absPath, posterAbs, signal));
       if (ok) {
         await this.updateProject(latest.id, { coverAssetPath: posterRel });
       }

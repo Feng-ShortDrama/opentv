@@ -54,6 +54,10 @@ export function verifyLibrary(location: ProjectsLocation) {
   }
 }
 
+function sameIdentity(a: Root, b: Root) {
+  return a.volumeId === b.volumeId && a.id === b.id;
+}
+
 function key(root: Root) {
   return createHash('sha256').update(root.volumeId + ':' + root.id).digest('hex');
 }
@@ -93,6 +97,11 @@ function canonical(dir: string): string {
   }
 }
 
+export function isLibraryPath(root: string, file: string) {
+  const relative = path.relative(canonical(root), canonical(file));
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+}
+
 function preferenceFor(location: ProjectsLocation) {
   if (location.source === 'config' || location.source === 'default') return location;
   const saved = readPreference(location.configPath);
@@ -104,7 +113,8 @@ function preferenceFor(location: ProjectsLocation) {
 export class LibraryWriter {
   readonly location: ProjectsLocation;
   private readonly preference: ProjectsLocation;
-  private identity?: string;
+  private identity?: Root;
+  private lockKey?: string;
 
   constructor(location: ProjectsLocation, forwardedRevision?: string) {
     if (forwardedRevision && (location.source === 'config' || location.source === 'default') &&
@@ -113,7 +123,7 @@ export class LibraryWriter {
     this.preference = preferenceFor(location);
     const saved = verifyLibrary(this.preference);
     try {
-      this.identity = key(saved ?? identifyLibrary(location.dir));
+      this.identity = saved ?? identifyLibrary(location.dir);
     } catch (error) {
       if (!(error instanceof LibraryError) || error.code !== 'library_missing') throw error;
     }
@@ -126,12 +136,12 @@ export class LibraryWriter {
     const saved = verifyLibrary(this.preference);
     if (!saved && !this.identity) mkdirSync(dir, { recursive: true });
     const root = saved && this.location === this.preference ? saved : identifyLibrary(dir);
-    const id = key(root);
-    if ((saved && root !== saved && key(saved) !== id) || (this.identity && this.identity !== id)) {
-      throw new LibraryError('library_replaced');
-    }
-    this.identity = id;
-    return id;
+    if ((saved && root !== saved && !sameIdentity(saved, root)) ||
+        (this.identity && !sameIdentity(this.identity, root))) throw new LibraryError('library_replaced');
+    this.identity ??= root;
+    // The lock filename is stable for this identity. Still re-read the
+    // preference and stat the directory on every check.
+    return this.lockKey ??= key(root);
   }
 
   enter() {

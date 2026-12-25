@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { installManagedCliShim } from '../server/mcp/cli-shim.ts';
-import { setupMcpHost, syncInstalledMcpHosts } from '../server/mcp/hosts.ts';
+import { bootstrapDetectedMcpHosts, setupMcpHost, syncInstalledMcpHosts } from '../server/mcp/hosts.ts';
 import { syncLibraryTools } from '../server/mcp/library-tools.ts';
 
 async function fixture(t: TestContext) {
@@ -127,4 +127,36 @@ test('legacy stdio repair cannot claim an edited command or disabled entry', asy
   const result = await syncInstalledMcpHosts({ ...opts, automatic: true });
   assert.ok(result.failedHosts?.includes('opencode'));
   assert.equal(await readFile(configFile!, 'utf8'), before);
+});
+
+test('bootstrap adopts only an exact stdio entry for a verified launcher when its host record is lost', async t => {
+  const { opts, states } = await fixture(t);
+  const { configFile, launcherPath } = await setupMcpHost({ ...opts, host: 'opencode', transport: 'stdio', installSkills: false });
+  const state = JSON.parse(await readFile(states[1], 'utf8'));
+  const original = await readFile(configFile!, 'utf8');
+  const entry = JSON.parse(original).mcp.opentv;
+  const launcher = await readFile(launcherPath);
+  const expected = state.hosts.opencode.entryHash;
+  delete state.hosts.opencode;
+  await writeFile(states[1], JSON.stringify(state));
+  const bootstrap = () => bootstrapDetectedMcpHosts({
+    ...opts, env: { ...opts.env, PATH: '' }, applicationsDirs: [], installSkills: false,
+  });
+  for (const edit of [{ enabled: false }, { timeout: 999 }, { command: ['custom', launcherPath] }, { environment: { CUSTOM: '1' } }]) {
+    const text = JSON.stringify({ mcp: { opentv: { ...entry, ...edit } } });
+    await writeFile(configFile!, text);
+    assert.ok((await bootstrap()).skippedConflictHosts.includes('opencode'));
+    assert.equal(await readFile(configFile!, 'utf8'), text);
+  }
+  await writeFile(configFile!, original);
+  await rm(launcherPath);
+  assert.ok((await bootstrap()).skippedConflictHosts.includes('opencode'));
+  await assert.rejects(readFile(launcherPath), { code: 'ENOENT' });
+  await writeFile(launcherPath, 'custom');
+  assert.ok((await bootstrap()).skippedDismissedHosts.includes('opencode'));
+  assert.equal(await readFile(launcherPath, 'utf8'), 'custom');
+  await writeFile(launcherPath, launcher);
+  assert.ok((await bootstrap()).connectedHosts.includes('opencode'));
+  assert.equal(await readFile(configFile!, 'utf8'), original);
+  assert.equal(JSON.parse(await readFile(states[1], 'utf8')).hosts.opencode.entryHash, expected);
 });

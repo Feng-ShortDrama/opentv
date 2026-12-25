@@ -37,7 +37,17 @@ export function projectFiles(check: () => void) {
     unlink: guarded(() => files.unlink), rename: guarded(() => files.rename), link: guarded(() => files.link),
     copyFile: guarded(() => files.copyFile), writeFile: guarded(() => files.writeFile), open: guarded(() => files.open),
     async mkdtemp(prefix: string) { check(); return files.mkdtemp(prefix); },
-    createWriteStream(...args: Parameters<typeof fs.createWriteStream>) { check(); return fs.createWriteStream(...args); },
+    createWriteStream(file: string, options: { flags: string; mode?: number }) {
+      // WriteStream defers open to the next tick. Check in that tick before
+      // resolving the path. Subsequent writes use the pinned descriptor.
+      return fs.createWriteStream(file, { ...options, fs: {
+        write: fs.write, writev: fs.writev, close: fs.close,
+        open(target: string, flags: string, mode: number, done: (error: Error | null, fd?: number) => void) {
+          try { check(); } catch (error) { return done(error as Error); }
+          fs.open(target, flags, mode, done);
+        },
+      } });
+    },
     mkdirSync(...args: Parameters<typeof fs.mkdirSync>) { check(); return fs.mkdirSync(...args); },
     rmSync(...args: Parameters<typeof fs.rmSync>) { check(); return fs.rmSync(...args); },
   };

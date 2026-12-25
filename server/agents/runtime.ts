@@ -1,4 +1,4 @@
-import { mkdir, rmdir, rm, writeFile, mkdtemp, readdir, readFile, stat } from '../projects/project-files.ts';
+import { inLibrary, mkdir, rmdir, rm, writeFile, mkdtemp, readdir, readFile, stat } from '../projects/project-files.ts';
 import { checkSessionProvider, NATIVE_AGENT_ID, SessionProviderMismatchError, textProviderId } from './session-provider.ts';
 import { DirectorFunding, onCloudShortfall, prepareFirstTurn } from './director-funding.ts';
 import { isExcerptTextFile, isCodexLocalImageFile, sliceUtf8Bytes } from './attachment-excerpts.ts';
@@ -1307,7 +1307,7 @@ export class AgentRuntime {
 
   private async withSessionFile<Result>(file: string, work: () => Promise<Result>): Promise<Result> {
     const pending = this.sessionLocks.get(file) ?? Promise.resolve();
-    const result = pending.then(work);
+    const result = pending.then(() => inLibrary(this.projectStore.library, work));
     const settled = result.then(() => undefined, () => undefined);
     this.sessionLocks.set(file, settled);
     try {

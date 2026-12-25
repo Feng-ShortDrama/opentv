@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from '../server/projects/project-files.ts';
 import os from 'node:os';
 import path from 'node:path';
 import type { ParsedArgv } from './args.ts';

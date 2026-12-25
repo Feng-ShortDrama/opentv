@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, rename, rm } from '../projects/project-files.ts';
-import { spawn } from 'node:child_process';
+import { spawnManaged as spawn } from '../child-processes.ts';
 import { createHash } from 'node:crypto';
 import { access, lstat, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
