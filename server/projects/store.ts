@@ -611,8 +611,7 @@ export class ProjectStore {
       const metaPath = path.join(rootDir, 'project.json');
       try {
         const meta = await this.metadata.read(metaPath, () => readProjectFile('project', metaPath));
-        if (!isCanonicalProjectId(meta.id) || typeof meta.name !== 'string' ||
-            !Number.isFinite(Date.parse(meta.updatedAt))) {
+        if (!isCanonicalProjectId(meta.id)) {
           throw new ProjectSchemaError('Invalid project metadata.');
         }
         if (allowed && !allowed(meta.id)) return;

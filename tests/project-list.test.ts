@@ -6,12 +6,12 @@ import { test, type TestContext } from 'node:test';
 import { normalizeProjectList } from '../shared/project-list.ts';
 import { createServer } from './fixtures/server.ts';
 
-async function fixture(t: TestContext, hosted = false) {
+async function fixture(t: TestContext, canAccessProject?: (request: Request, id: string) => boolean) {
   const root = await mkdtemp(path.join(tmpdir(), 'opentv-list-'));
   const projectsDir = path.join(root, 'projects');
   const handle = await createServer({
     projectsDir, configPath: path.join(root, 'config.json'), enableWatcher: false, writeRuntimeState: false,
-    canAccessProject: hosted ? (_, id) => id === 'allowed' : undefined,
+    canAccessProject,
   });
   t.after(async () => {
     await handle.close();
@@ -22,7 +22,7 @@ async function fixture(t: TestContext, hosted = false) {
     await mkdir(path.join(projectsDir, id), { recursive: true });
     await writeFile(path.join(projectsDir, id, 'project.json'), content);
   };
-  return { root, projectsDir, store: handle.store, list, metadata, registry: path.join(projectsDir, '.linked-projects.json') };
+  return { app: handle.app, root, projectsDir, store: handle.store, list, metadata, registry: path.join(projectsDir, '.linked-projects.json') };
 }
 
 test('unreadable project root fails the request without exposing its path', async t => {
@@ -69,7 +69,7 @@ test('linked registry corruption, offline folders and invalid external metadata 
 });
 
 test('scoped listing excludes denied entries and exposes no paths or identifiers in diagnostics', async t => {
-  const { list, root, metadata, registry } = await fixture(t, true);
+  const { list, root, metadata, registry } = await fixture(t, (_, id) => id === 'allowed');
   await metadata('private', '{"schemaVersion":999}');
   await metadata('allowed', '{');
   await writeFile(registry, JSON.stringify([{ id: 'secret', rootDir: path.join(root, 'hidden') }]));
@@ -103,4 +103,29 @@ test('legacy warnings prevent false empty states without double counting structu
   const issues = [{ code: 'corrupt_metadata' as const }];
   assert.deepEqual(normalizeProjectList({ ...data, issues }).issues, issues);
   assert.deepEqual(normalizeProjectList([]), { projects: [], issues: [] });
+});
+
+test('restricted health omits the host directory even when all projects are allowed', async t => {
+  const { app, root } = await fixture(t, () => true);
+  const response = await app.request('/api/health?media=0');
+  assert.equal(response.status, 200);
+  const health = await response.json();
+  assert.equal('projectsDir' in health, false);
+  assert.ok(!JSON.stringify(health).includes(root));
+});
+
+test('invalid project card fields are isolated while finite and legacy costs remain readable', async t => {
+  const { list, store, metadata } = await fixture(t);
+  const { project } = await store.createProject({ id: 'ok', name: 'Healthy' });
+  const legacy = { ...project, id: 'legacy', totalCostUsd: undefined };
+  await metadata('legacy', JSON.stringify(legacy));
+  await metadata('string-cost', JSON.stringify({ ...project, id: 'string-cost', totalCostUsd: '1.5' }));
+  await metadata('overflow', JSON.stringify({ ...project, id: 'overflow', totalCostUsd: 1 }).replace('"totalCostUsd":1', '"totalCostUsd":1e999'));
+  await metadata('date', JSON.stringify({ ...project, id: 'date', updatedAt: 1 }));
+  await metadata('name', JSON.stringify({ ...project, id: 'name', name: {} }));
+  await metadata('id', JSON.stringify({ ...project, id: 1 }));
+  const { projects, issues } = await (await list()).json();
+  assert.deepEqual(projects.map((p: { id: string }) => p.id).sort(), ['legacy', 'ok']);
+  assert.deepEqual(new Set(issues), new Set(['string-cost', 'overflow', 'date', 'name', 'id']
+    .map(entry => ({ entry, code: 'invalid_schema' }))));
 });

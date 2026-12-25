@@ -60,7 +60,16 @@ export function parseProjectFile<K extends keyof ProjectFiles>(
 }
 
 export async function readProjectFile<K extends keyof ProjectFiles>(kind: K, file: string) {
-  return parseProjectFile(kind, await readFile(file, 'utf8'));
+  const data = parseProjectFile(kind, await readFile(file, 'utf8'));
+  if (kind === 'project') {
+    const { id, name, updatedAt, totalCostUsd } = data as ProjectMetadata;
+    if (typeof id !== 'string' || !id.trim() || typeof name !== 'string' ||
+        typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt)) ||
+        (totalCostUsd !== undefined && !Number.isFinite(totalCostUsd))) {
+      throw new ProjectSchemaError('Invalid project metadata.');
+    }
+  }
+  return data;
 }
 
 export function assetIndexDocument(index: Record<string, AssetItem>) {

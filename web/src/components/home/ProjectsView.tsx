@@ -244,7 +244,9 @@ export function ProjectsView() {
                   <div className="otv-asset-body">
                     <div className="otv-project-title">
                       <strong>{p.name}</strong>
-                      {p.totalCostUsd > 0 && <span className="otv-project-cost">${p.totalCostUsd.toFixed(3)}</span>}
+                      {typeof p.totalCostUsd === 'number' && Number.isFinite(p.totalCostUsd) && p.totalCostUsd > 0 && (
+                        <span className="otv-project-cost">${p.totalCostUsd.toFixed(3)}</span>
+                      )}
                     </div>
                     <div className="otv-project-meta">
                       <time dateTime={p.updatedAt} title={p.rootDir}>

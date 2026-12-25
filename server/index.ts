@@ -562,7 +562,7 @@ export async function createServer(
       version: healthVersion(),
       ...(desktopApp ? { pid: process.pid } : {}),
       ...(store.mediaBatches && { mediaBatches: true }),
-      projectsDir: store.projectsRoot,
+      ...(!options.canAccessProject && { projectsDir: store.projectsRoot }),
       ...media,
     });
   });
