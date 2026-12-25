@@ -12,6 +12,7 @@ import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:
 import { readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { launcherProjectsDir, managedProjects, type ManagedProjects } from './managed-projects.ts';
 import { desktopEnvironment } from '../../shared/api-environment.ts';
 import { bundledSkillIds, type SkillCatalogManifest } from '../../shared/skill-catalog.ts';
 import { mcpArgs, REPO_ROOT, skillResourcesRoot } from '../paths.ts';
@@ -221,11 +222,10 @@ export interface HostInstallRecord {
   updatedAt: string;
 }
 
-export interface OpenTvInstallState {
+export interface OpenTvInstallState extends ManagedProjects {
   managedBy: string;
   repoRoot: string;
   launcherPath: string;
-  projectsDir: string;
   appVersion?: string;
   lastSyncedAt?: string;
   lastAutoConnectAt?: string;
@@ -319,13 +319,12 @@ async function installerState(file: string) {
   throw new McpSetupError('MCP_CONFIG_INVALID', `Invalid ${BRAND.displayName} install state.`);
 }
 
-export function buildManagedLauncherSource(options: {
+export function buildManagedLauncherSource(options: Partial<ManagedProjects> & {
   repoRoot: string;
-  projectsDir: string;
   desktopAppVersion?: string;
 }): string {
   const repoRoot = path.resolve(options.repoRoot);
-  const projectsDir = path.resolve(options.projectsDir);
+  const projectsDir = launcherProjectsDir(options);
   return [
     '#!/usr/bin/env node',
     '// Managed by @opentv/installer — fixed local MCP launcher.',
@@ -334,7 +333,7 @@ export function buildManagedLauncherSource(options: {
     '',
     `const REPO_ROOT = ${JSON.stringify(repoRoot)};`,
     `const MCP_ARGS = ${JSON.stringify(mcpArgs(repoRoot))};`,
-    `const DEFAULT_PROJECTS_DIR = ${JSON.stringify(projectsDir)};`,
+    ...(projectsDir ? [`const DEFAULT_PROJECTS_DIR = ${JSON.stringify(path.resolve(projectsDir))};`] : []),
     '',
     'const env = {',
     '  ...process.env,',
@@ -343,7 +342,7 @@ export function buildManagedLauncherSource(options: {
       "  OPENTV_DESKTOP_APP: '1',",
       `  OPENTV_APP_VERSION: ${JSON.stringify(options.desktopAppVersion)},`,
     ] : []),
-    '  OPENTV_PROJECTS_DIR: process.env.OPENTV_PROJECTS_DIR || DEFAULT_PROJECTS_DIR,',
+    ...(projectsDir ? ['  OPENTV_PROJECTS_DIR: process.env.OPENTV_PROJECTS_DIR || DEFAULT_PROJECTS_DIR,'] : []),
     '};',
     '',
     "const child = spawn(process.execPath, MCP_ARGS, {",
@@ -386,10 +385,10 @@ function matchesLauncher(state: OpenTvInstallState, text: string) {
 }
 
 function managedLauncherForRuntime(
-  repoRoot: string, projectsDir: string, env: NodeJS.ProcessEnv, appVersion: string,
+  repoRoot: string, projects: ManagedProjects, env: NodeJS.ProcessEnv, appVersion: string,
 ): string {
   return buildManagedLauncherSource({
-    repoRoot, projectsDir, desktopAppVersion: env.OPENTV_DESKTOP_APP === '1' ? appVersion : undefined,
+    repoRoot, ...projects, desktopAppVersion: env.OPENTV_DESKTOP_APP === '1' ? appVersion : undefined,
   });
 }
 
@@ -748,9 +747,6 @@ async function setupMcpHostUnlocked(
 
   const repoRoot = path.resolve(options.repoRoot ?? OPENTV_REPO_ROOT);
   const home = path.resolve(options.home ?? resolveOpenTvHome(env));
-  const projectsDir = path.resolve(
-    options.projectsDir ?? env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'),
-  );
   const endpoint = (options.endpoint?.trim() || options.session?.endpoint || defaultHttpEndpoint).replace(/\/+$/, '');
   const launcherPath = path.join(home, 'run-mcp.mjs');
   const statePath = path.join(home, 'install-state.json');
@@ -793,7 +789,8 @@ async function setupMcpHostUnlocked(
   const tx = new InstallTransaction(home);
   const { before: stateBytes, state } = await installerState(statePath);
   const saved = state?.hosts[host];
-  const launcher = managedLauncherForRuntime(repoRoot, projectsDir, env, appVersion);
+  const projects = managedProjects(env, options);
+  const launcher = managedLauncherForRuntime(repoRoot, projects, env, appVersion);
   const skillsDirectory = options.installSkills
     ? path.resolve(options.skillsDirectory ?? defaultHostSkillsDir(host, env))
     : saved?.skillsDirectory;
@@ -857,7 +854,7 @@ async function setupMcpHostUnlocked(
     const auto = new Set(state?.autoConnectedHosts);
     if (internalOpts.auto) auto.add(host);
     const nextState: OpenTvInstallState = {
-      ...state, managedBy: OPENTV_INSTALLER_OWNER, repoRoot, launcherPath, projectsDir, appVersion,
+      ...state, managedBy: OPENTV_INSTALLER_OWNER, repoRoot, launcherPath, ...projects, appVersion,
       lastSyncedAt: now, hosts, preparedHosts: [...prepared], launcherHash: hash(launcher),
       dismissedHosts: normalizeHostList(state?.dismissedHosts).filter(h => h !== host),
       autoConnectedHosts: [...auto],
@@ -1014,9 +1011,6 @@ export async function inspectMcpHostStatuses(options: {
   const execPath = options.execPath ?? process.execPath;
   const repoRoot = path.resolve(options.repoRoot ?? OPENTV_REPO_ROOT);
   const home = path.resolve(options.home ?? resolveOpenTvHome(env));
-  const projectsDir = path.resolve(
-    options.projectsDir ?? env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'),
-  );
   const { session } = options;
   const endpoint = (options.endpoint?.trim() || session?.endpoint || defaultHttpEndpoint).replace(/\/+$/, '');
   const appVersion = options.appVersion ?? OPENTV_INSTALLER_APP_VERSION;
@@ -1025,12 +1019,13 @@ export async function inspectMcpHostStatuses(options: {
 
   const translocated = isMacAppTranslocated({ platform, execPath, repoRoot, env });
   const availableSkills = await listBundledSkills(repoRoot);
-  const expectedLauncher = managedLauncherForRuntime(repoRoot, projectsDir, env, appVersion);
+  const rawState = await readJsonTolerant<Partial<OpenTvInstallState>>(statePath);
+  const projects = managedProjects(env, options, rawState);
+  const expectedLauncher = managedLauncherForRuntime(repoRoot, projects, env, appVersion);
   const launcherExists = existsSync(launcherPath);
   const launcherContent = launcherExists ? await readFile(launcherPath, 'utf8').catch(() => '') : '';
   const launcherUpToDate = launcherExists && launcherContent === expectedLauncher;
 
-  const rawState = await readJsonTolerant<Partial<OpenTvInstallState>>(statePath);
   const savedHosts =
     rawState?.hosts && typeof rawState.hosts === 'object' && !Array.isArray(rawState.hosts)
       ? (rawState.hosts as Record<string, HostInstallRecord>)
@@ -1376,10 +1371,9 @@ async function uninstallMcpHostUnlocked(
       managedBy: OPENTV_INSTALLER_OWNER,
       repoRoot: typeof rawState?.repoRoot === 'string' ? rawState.repoRoot : repoRoot,
       launcherPath,
-      projectsDir:
-        typeof rawState?.projectsDir === 'string'
-          ? rawState.projectsDir
-          : path.resolve(env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects')),
+      ...(typeof rawState?.projectsDir === 'string'
+        ? { projectsDir: rawState.projectsDir, projectsDirMode: rawState.projectsDirMode }
+        : managedProjects(env, { home: options.home })),
       appVersion: rawState?.appVersion ?? OPENTV_INSTALLER_APP_VERSION,
       lastSyncedAt: new Date().toISOString(),
       ...(prevLastAutoConnectAt ? { lastAutoConnectAt: prevLastAutoConnectAt } : {}),
@@ -1525,9 +1519,6 @@ async function syncInstalledMcpHostsUnlocked(options: SyncOptions): Promise<Sync
   const execPath = options.execPath ?? process.execPath;
   const repoRoot = path.resolve(options.repoRoot ?? OPENTV_REPO_ROOT);
   const home = path.resolve(options.home ?? resolveOpenTvHome(env));
-  const projectsDir = path.resolve(
-    options.projectsDir ?? env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'),
-  );
   const appVersion = options.appVersion ?? OPENTV_INSTALLER_APP_VERSION;
   const launcherPath = path.join(home, 'run-mcp.mjs');
   const statePath = path.join(home, 'install-state.json');
@@ -1547,7 +1538,7 @@ async function syncInstalledMcpHostsUnlocked(options: SyncOptions): Promise<Sync
   const launcherOnly = hostEntries.length === 0 && rawState?.launcherPath === launcherPath &&
     typeof previousRoot === 'string' && typeof previousProjects === 'string' &&
     [undefined, rawState.appVersion].some(desktopAppVersion => currentLauncher === buildManagedLauncherSource({
-      repoRoot: previousRoot, projectsDir: previousProjects, desktopAppVersion,
+      repoRoot: previousRoot, projectsDir: previousProjects, projectsDirMode: rawState.projectsDirMode, desktopAppVersion,
     }));
   if (rawState?.managedBy !== OPENTV_INSTALLER_OWNER || (hostEntries.length === 0 && !launcherOnly)) {
     return {
@@ -1561,7 +1552,9 @@ async function syncInstalledMcpHostsUnlocked(options: SyncOptions): Promise<Sync
   }
 
   const tx = new InstallTransaction(home);
-  const expectedLauncher = managedLauncherForRuntime(repoRoot, projectsDir, env, appVersion);
+  const projects = managedProjects(env, options, rawState);
+  const expectedLauncher = managedLauncherForRuntime(repoRoot, projects, env, appVersion);
+  const projectsDir = launcherProjectsDir(projects);
   let launcherUpdated = false;
   if (currentLauncher !== expectedLauncher) {
     await tx.apply([await change(launcherPath, expectedLauncher)]);
@@ -1606,7 +1599,7 @@ async function syncInstalledMcpHostsUnlocked(options: SyncOptions): Promise<Sync
       const next = hostEntry(host, { type: 'http', url: session.endpoint }, session);
       if (fingerprint(existing.raw) === fingerprint(next)) continue;
       try {
-        await setupMcpHostUnlocked({ ...options, host, transport: 'http', configFile, installSkills: false });
+        await setupMcpHostUnlocked({ ...options, projectsDir, host, transport: 'http', configFile, installSkills: false });
         updatedHosts.push(host);
       } catch { failedHosts.push(host); }
       continue;
@@ -1658,7 +1651,8 @@ async function syncInstalledMcpHostsUnlocked(options: SyncOptions): Promise<Sync
     updatedSkills.size > 0 ||
     updatedHosts.length > 0 ||
     normalizeForMatch(rawState?.repoRoot ?? '') !== normalizeForMatch(repoRoot) ||
-    normalizeForMatch(rawState?.projectsDir ?? '') !== normalizeForMatch(projectsDir) ||
+    rawState.projectsDirMode !== projects.projectsDirMode ||
+    normalizeForMatch(rawState.projectsDir ?? '') !== normalizeForMatch(projects.projectsDir) ||
     rawState?.appVersion !== appVersion;
 
   if (stateChanged) {
@@ -1666,7 +1660,7 @@ async function syncInstalledMcpHostsUnlocked(options: SyncOptions): Promise<Sync
     if (!state) throw new McpSetupError('MCP_CONFIG_INVALID', 'Missing installer state.');
     const nextState = {
       ...state, repoRoot, launcherPath, launcherHash: hash(expectedLauncher),
-      projectsDir, appVersion, lastSyncedAt: new Date().toISOString(),
+      ...projects, appVersion, lastSyncedAt: new Date().toISOString(),
     };
     await tx.apply([{ file: statePath, before, after: jsonText(nextState) }]);
   }
@@ -1957,9 +1951,6 @@ async function bootstrapDetectedMcpHostsUnlocked(
   const execPath = options.execPath ?? process.execPath;
   const repoRoot = path.resolve(options.repoRoot ?? OPENTV_REPO_ROOT);
   const home = path.resolve(options.home ?? resolveOpenTvHome(env));
-  const projectsDir = path.resolve(
-    options.projectsDir ?? env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'),
-  );
   const endpoint = (options.endpoint?.trim() || options.session?.endpoint || defaultHttpEndpoint).replace(/\/+$/, '');
   const appVersion = options.appVersion ?? OPENTV_INSTALLER_APP_VERSION;
   const installSkills = options.installSkills !== false;
@@ -1996,6 +1987,7 @@ async function bootstrapDetectedMcpHostsUnlocked(
       ? { ...(rawState.hosts as Record<string, HostInstallRecord>) }
       : {};
   const dismissedHosts = normalizeHostList(rawState?.dismissedHosts);
+  const projectsDir = launcherProjectsDir(managedProjects(env, options, rawState));
   const dismissedSet = new Set(rawState?.autoConnectDisabled ? detectedHosts : dismissedHosts);
   const connectedHosts: SupportedMcpHost[] = [];
   const alreadyConnectedHosts: SupportedMcpHost[] = [];

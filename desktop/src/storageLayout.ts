@@ -19,6 +19,7 @@ export interface Paths {
   home: string;
   profile: string;
   projects: string;
+  projectsConfigPath?: string;
   logs: string;
   temp: string;
   cache: string;

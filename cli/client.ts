@@ -17,6 +17,7 @@ import {
   type McpDeps,
   type McpToolCatalogEntry,
 } from '../server/mcp/tools.ts';
+import { requireProjectsLocation, sameProjectRoot } from '../server/projects/location.ts';
 import { REPO_ROOT } from '../server/paths.ts';
 import { importProjectZip } from '../server/projects/archive.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from '../server/providers/opendesign.ts';
@@ -41,20 +42,23 @@ export interface HealthProbeResult {
   runtime: OpenTvRuntimeState | null;
 }
 
-export async function probeOriginHealth(origin: string, timeoutMs = 1_500): Promise<boolean> {
+export async function probeOriginHealth(origin: string, timeoutMs = 1_500, projectsRoot?: string): Promise<boolean> {
   try {
     const send = /^http:\/\/127\.0\.0\.1:\d+$/.test(origin) ? loopbackFetch : fetch;
     const res = await send(`${origin.replace(/\/+$/, '')}/api/health`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
-    return res.ok && res.headers.get('X-OpenTV-Auth') !== 'required';
+    if (!res.ok || res.headers.get('X-OpenTV-Auth') === 'required') return false;
+    if (!projectsRoot) return true;
+    const { projectsDir } = await res.json() as { projectsDir?: string };
+    return sameProjectRoot(projectsDir, projectsRoot);
   } catch {
     return false;
   }
 }
 
 export async function detectLiveRuntime(
-  options: { serverUrl?: string; env?: NodeJS.ProcessEnv } = {},
+  options: CliClientOptions = {},
 ): Promise<HealthProbeResult | null> {
   const env = options.env ?? process.env;
   const explicitUrl = options.serverUrl?.trim() || env.OPENTV_SERVER_URL?.trim();
@@ -63,8 +67,12 @@ export async function detectLiveRuntime(
   const origin = (explicitUrl || runtime?.origin)?.replace(/\/+$/, '');
   if (!origin) return null;
   const matching = runtime?.origin === origin ? runtime : null;
+  const location = options.projectsRoot !== undefined || !explicitUrl ? requireProjectsLocation(env, options) : undefined;
+  // With no preference, keep discovering servers started with their own workspace.
+  const expected = location?.source === 'default' ? undefined : location?.dir;
+  if (expected && matching && !sameProjectRoot(matching.projectsDir, expected)) return null;
   const alive = matching?.apiToken || matching?.mcpToken
-    ? await liveRuntimeSession(matching) : await probeOriginHealth(origin);
+    ? await liveRuntimeSession(matching) : await probeOriginHealth(origin, undefined, expected);
   return alive ? { alive: true, origin, runtime: matching } : null;
 }
 
@@ -93,10 +101,7 @@ export class CliClient {
 
   static async connect(options: CliClientOptions = {}): Promise<CliClient> {
     if (!options.forceLocal) {
-      const live = await detectLiveRuntime({
-        serverUrl: options.serverUrl,
-        env: options.env,
-      });
+      const live = await detectLiveRuntime(options);
       if (live) {
         return new CliClient('http', live.origin, live.runtime, options);
       }
@@ -116,6 +121,7 @@ export class CliClient {
       getUserId: getCachedAccountUserId,
     });
     this.localDeps = createDefaultMcpDeps({
+      env: this.options.env,
       projectsRoot: this.options.projectsRoot,
       configPath: this.options.configPath,
       tracker: this.tracker,

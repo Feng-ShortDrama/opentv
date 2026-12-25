@@ -6,7 +6,7 @@ import { bootstrapDetectedMcpHosts, shouldAutoConnectMcpOnStartup, syncInstalled
 
 export async function syncStartupIntegrations(options: {
   repoRoot: string;
-  projectsDir: string;
+  projectsDir?: string;
   appVersion: string;
   endpoint: string;
   session?: McpSession;

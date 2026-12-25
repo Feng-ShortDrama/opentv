@@ -1,8 +1,8 @@
 import { BRAND } from '../../shared/brand.ts';
 import { chmod, lstat, mkdir, readFile, readlink, realpath, rm, symlink, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { launcherProjectsDir, managedProjects, type ManagedProjects } from './managed-projects.ts';
 import { desktopEnvironment } from '../../shared/api-environment.ts';
 import { atomicWrite as writeTextAtomic, readBytes, withConfigLock } from '../agent-models/engine/io.ts';
 import { cliArgs, REPO_ROOT } from '../paths.ts';
@@ -113,14 +113,13 @@ export function shouldSyncCliShimOnStartup(options: {
 
 export function buildManagedCliPosixShim(options: {
   repoRoot: string;
-  projectsDir: string;
+  projectsDir?: string;
   nodeCommand: string;
   nodeEnv?: Record<string, string>;
   packaged?: boolean;
   appVersion?: string;
 }): string {
   const repoRoot = path.resolve(options.repoRoot);
-  const projectsDir = path.resolve(options.projectsDir);
   const entryArgs = cliArgs(repoRoot, options.packaged);
   const envLines: string[] = [];
   if (options.nodeEnv) {
@@ -134,8 +133,8 @@ export function buildManagedCliPosixShim(options: {
       `if [ -z "\${OPENTV_APP_VERSION:-}" ]; then export OPENTV_APP_VERSION=${shellQuote(appVersion)}; fi`,
     );
   }
-  envLines.push(
-    `if [ -z "\${OPENTV_PROJECTS_DIR:-}" ]; then export OPENTV_PROJECTS_DIR=${shellQuote(projectsDir)}; fi`,
+  if (options.projectsDir) envLines.push(
+    `if [ -z "\${OPENTV_PROJECTS_DIR:-}" ]; then export OPENTV_PROJECTS_DIR=${shellQuote(path.resolve(options.projectsDir))}; fi`,
   );
 
   return [
@@ -150,14 +149,13 @@ export function buildManagedCliPosixShim(options: {
 
 export function buildManagedCliWindowsCmdShim(options: {
   repoRoot: string;
-  projectsDir: string;
+  projectsDir?: string;
   nodeCommand: string;
   nodeEnv?: Record<string, string>;
   packaged?: boolean;
   appVersion?: string;
 }): string {
   const repoRoot = path.resolve(options.repoRoot);
-  const projectsDir = path.resolve(options.projectsDir);
   const entryArgs = cliArgs(repoRoot, options.packaged);
   const lines = [
     '@echo off',
@@ -172,7 +170,9 @@ export function buildManagedCliWindowsCmdShim(options: {
   if (appVersion) {
     lines.push(`if not defined OPENTV_APP_VERSION set "OPENTV_APP_VERSION=${escapeCmdSetValue(appVersion)}"`);
   }
-  lines.push(`if not defined OPENTV_PROJECTS_DIR set "OPENTV_PROJECTS_DIR=${escapeCmdSetValue(projectsDir)}"`);
+  if (options.projectsDir) {
+    lines.push(`if not defined OPENTV_PROJECTS_DIR set "OPENTV_PROJECTS_DIR=${escapeCmdSetValue(path.resolve(options.projectsDir))}"`);
+  }
   lines.push(`${cmdQuote(options.nodeCommand)} ${entryArgs.map(cmdQuote).join(' ')} %*`);
   lines.push('exit /b %ERRORLEVEL%');
   lines.push('');
@@ -210,7 +210,7 @@ function managedLinks(state: { managedBy?: unknown; linkedPaths?: unknown }): Ma
     typeof link.identity === 'string');
 }
 
-interface ExistingCliState {
+interface ExistingCliState extends Partial<ManagedProjects> {
   linkedPaths?: ManagedLink[];
   desktopAppPath?: string;
   appVersion?: string;
@@ -227,13 +227,17 @@ function normalizeStoredAppVersion(raw: unknown): string | undefined {
 async function readExistingCliState(cliStatePath: string): Promise<ExistingCliState> {
   if (!existsSync(cliStatePath)) return {};
   try {
-    const parsed = JSON.parse(await readFile(cliStatePath, 'utf8')) as {
+    const parsed = JSON.parse(await readFile(cliStatePath, 'utf8')) as Partial<ManagedProjects> & {
       managedBy?: unknown;
       linkedPaths?: unknown;
       desktopAppPath?: unknown;
       appVersion?: unknown;
     };
     const state: ExistingCliState = { linkedPaths: managedLinks(parsed) };
+    if (parsed.managedBy === OPENTV_INSTALLER_OWNER) {
+      state.projectsDir = parsed.projectsDir;
+      state.projectsDirMode = parsed.projectsDirMode;
+    }
     if (typeof parsed.desktopAppPath === 'string' && parsed.desktopAppPath.trim() && existsSync(parsed.desktopAppPath.trim())) {
       state.desktopAppPath = parsed.desktopAppPath.trim();
     }
@@ -256,9 +260,10 @@ export async function installManagedCliShim(options: CliShimOptions = {}): Promi
     const platform = options.platform ?? process.platform;
     const execPath = options.execPath ?? process.execPath;
     const repoRoot = path.resolve(options.repoRoot ?? REPO_ROOT);
-    const projectsDir = path.resolve(
-      options.projectsDir ?? env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'),
-    );
+    const cliStatePath = path.join(home, 'cli-state.json');
+    const existingState = await readExistingCliState(cliStatePath);
+    const projects = managedProjects(env, options, options.startup ? existingState : undefined);
+    const projectsDir = launcherProjectsDir(projects);
     const binDir = path.join(home, 'bin');
     await mkdir(binDir, { recursive: true });
 
@@ -269,8 +274,6 @@ export async function installManagedCliShim(options: CliShimOptions = {}): Promi
       execPath,
     });
 
-    const cliStatePath = path.join(home, 'cli-state.json');
-    const existingState = await readExistingCliState(cliStatePath);
     const appVersion =
       options.appVersion?.trim() ||
       env.OPENTV_APP_VERSION?.trim() ||
@@ -317,7 +320,7 @@ export async function installManagedCliShim(options: CliShimOptions = {}): Promi
           managedBy: OPENTV_INSTALLER_OWNER,
           appVersion,
           repoRoot,
-          projectsDir,
+          ...projects,
           binDir,
           shimPath: platform === 'win32' ? (cmdShimPath ?? posixShimPath) : posixShimPath,
           nodeCommand: nodeRuntime.command,
@@ -411,7 +414,8 @@ export async function uninstallManagedCliShim(env: NodeJS.ProcessEnv, desktop = 
       throw new Error('Unrecognized CLI installation');
     }
     if (existsSync(binDir) && !(await lstat(binDir)).isDirectory()) throw new Error('Unexpected CLI directory');
-    const { repoRoot, projectsDir, nodeCommand, appVersion } = state;
+    const { repoRoot, nodeCommand, appVersion } = state;
+    const projectsDir = launcherProjectsDir(state);
     const files = [posix];
     if (state.shimPath === cmd) files.push(cmd);
     for (const file of files) {

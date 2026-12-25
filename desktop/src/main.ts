@@ -1,6 +1,7 @@
 import { startupLog } from './startup-log.ts';
 import { BRAND } from '../../shared/brand.ts';
 import type { UpdateStatus } from '../../shared/update-status.ts';
+import { resolveProjectsLocation } from '../../server/projects/location.ts';
 import { resolveRuntimeStatePath } from '../../server/mcp/runtime-path.ts';
 import type { StorageCommand, StorageGroup } from '../../shared/storage-contract.ts';
 import { initializeStorage, updateCacheRoot } from './storageLayout.ts';
@@ -90,7 +91,13 @@ if (!singleLock || toastLaunch) {
 
 const { appRoot, resolveDesktopIconPath } = startupPaths(srcDir, app.isPackaged ? process.resourcesPath : undefined);
 const env = process.env;
-const projectsDir = env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
+const isolatedHome = resolveIsolatedDesktopHome(desktopEnvironment);
+const location = resolveProjectsLocation(env, { baseDir: appRoot, configHome: isolatedHome });
+if (!location.ok) {
+  dialog.showErrorBox(BRAND.displayName, location.message);
+  process.exit(1);
+}
+const projectsDir = location.dir;
 const updateCache = app.isPackaged && updateCacheRoot(os.homedir(), platform, updateChannel, env);
 // Gate all window requests during the probe, including second-instance and sidecar focus.
 let startupProbe = platform === 'win32' && !!updateCache && existsSync(path.join(updateCache, 'pending', 'update-info.json'));
@@ -99,7 +106,7 @@ let closeTransition: (() => void) | undefined;
 const storage = initializeStorage({
   updates: updateCache ? { root: updateCache, canClean: () => updates?.canCleanCache() ?? false, reserve: () => updates!.reserveCache() } : undefined,
   home: os.homedir(), temp: os.tmpdir(), profile, logs,
-  projects: path.resolve(appRoot, projectsDir),
+  projects: projectsDir, projectsConfigPath: location.configPath,
   cache: path.resolve(appRoot, env.OPENTV_TEMPLATE_CACHE_DIR?.trim() || path.join(os.homedir(), '.opentv', 'cache'),
     API_ENV === 'test' ? 'test' : '.'),
   runtime: resolveRuntimeStatePath(),
@@ -111,14 +118,12 @@ let pendingOpenTarget: DesktopOpenTarget | null = parseOpenTargetArgs(initialArg
 
 const warmProfile = existsSync(path.join(profile, 'Preferences')), hadStorage = warmProfile || existsSync(path.join(profile, 'Local Storage'));
 const isCandidate = Boolean(candidate) || updateChannel !== 'stable';
-const isolatedHome = resolveIsolatedDesktopHome(desktopEnvironment);
 const tracker = app.isPackaged ? createDesktopTracker(appRoot, app.getVersion(), isolatedHome) : undefined;
 let startupFailed = false;
 let shutdown: ReturnType<typeof createShutdown>;
 const configPath = resolveDesktopConfigPath({ candidateHome: isolatedHome, apiEnv: API_ENV, appRoot, env: process.env });
 const diagnostics = startDiagnostics({
-  tracker, logs, crashDumps, dist: srcDir, channel: isCandidate ? 'candidate-' + API_ENV : 'stable',
-  config: configPath,
+  tracker, logs, crashDumps, dist: srcDir, config: configPath, channel: isCandidate ? 'candidate-' + API_ENV : 'stable',
   locale: currentLocale, window: () => mainWindow, stopping: () => startupFailed || !!shutdown?.active,
   archive: client => sidecar.archive(client),
 });
@@ -128,10 +133,8 @@ const cache = cacheController(profile, app.getVersion(), srcDir, appRoot, env, b
 app.on('will-quit', cache.stop);
 let refreshTaskProgress: (() => void) | undefined;
 const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
-  extraCa,
+  extraCa, storage: safeStorage, cacheDir: cache.sidecar,
   diagnostics: { ...diagnostics.sidecar, startup: boot.message },
-  storage: safeStorage,
-  cacheDir: cache.sidecar,
   onSpawn: child => {
     boot.mark('sidecar_spawn');
     const pending: unknown[] = [];
@@ -159,12 +162,9 @@ const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
     if (config.killSwitches?.openSkydive === false) guideModule?.stopVoiceWindows();
     updates?.applyRuntimeConfig(config);
   },
-  proxyOptions: { ready: app.whenReady() },
-  resolveProxy: url => session.defaultSession.resolveProxy(url),
-  appRoot, projectsDir,
-  packaged: app.isPackaged,
-  appVersion: app.getVersion(),
-  isPackaged: app.isPackaged,
+  proxyOptions: { ready: app.whenReady() }, resolveProxy: url => session.defaultSession.resolveProxy(url),
+  appRoot, projectsDir, projectsSource: location.source,
+  packaged: app.isPackaged, appVersion: app.getVersion(), isPackaged: app.isPackaged,
   onFocusStudio: (payload) => {
     const { projectId, canvasId, view } = payload;
     const target = projectId || view ? { projectId, canvasId, view } : null;

@@ -222,6 +222,7 @@ function createMcpProject<T>(deps: McpDeps, initialize: () => Promise<T>) {
 }
 
 export function createDefaultMcpDeps(options: {
+  env?: NodeJS.ProcessEnv;
   projectsRoot?: string;
   configPath?: string;
   templatesPath?: string;
@@ -229,10 +230,8 @@ export function createDefaultMcpDeps(options: {
   tracker?: OpenTvTracker;
   transport?: 'http' | 'stdio';
 } = {}): McpDeps {
-  const providers = options.configPath
-    ? new ProviderService(options.configPath)
-    : getProviderService();
-  const projectStore = new ProjectStore(options.projectsRoot, { settingsLocale: async () => (await providers.getUserSettings()).locale });
+  const providers = options.configPath ? new ProviderService(options.configPath) : getProviderService();
+  const projectStore = new ProjectStore(options.projectsRoot, { settingsLocale: async () => (await providers.getUserSettings()).locale }, options.env);
   const executor = new WorkflowExecutor(
     projectStore,
     createWorkflowProviderAdapter(providers),

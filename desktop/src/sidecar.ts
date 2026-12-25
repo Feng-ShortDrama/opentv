@@ -5,6 +5,7 @@ import { attachSecretBridge, type DesktopStorage } from './secret-bridge.ts';
 import { killSidecarTree, watchSidecarGroups } from './sidecar-process.ts';
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
+import type { ProjectsLocation } from '../../server/projects/location.ts';
 import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
 import { prepareNetwork, sendProxy, type ProxyOptions, type ResolveProxy } from './sidecar-proxy.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -128,6 +129,7 @@ function resolveDesktopAppBundlePath(
 }
 
 export class DesktopSidecarManager {
+  private readonly projectsSource: ProjectsLocation['source'];
   private readonly diagnostics?: SidecarDiagnostics;
   private readonly storage?: DesktopStorage;
   readonly appRoot: string;
@@ -171,6 +173,7 @@ export class DesktopSidecarManager {
     appRoot: string;
     packaged?: boolean;
     projectsDir: string;
+    projectsSource?: ProjectsLocation['source'];
     preferredPort?: number;
     appVersion?: string;
     isPackaged?: boolean;
@@ -187,6 +190,7 @@ export class DesktopSidecarManager {
     this.appRoot = options.appRoot;
     this.packaged = Boolean(options.packaged);
     this.projectsDir = options.projectsDir;
+    this.projectsSource = options.projectsSource ?? 'explicit';
     this.appVersion = options.appVersion?.trim() || undefined;
     this.isPackaged = options.isPackaged ?? true;
     this.onFocusStudio = options.onFocusStudio;
@@ -295,6 +299,7 @@ export class DesktopSidecarManager {
       OPENTV_PORT: String(port),
       HOST: '127.0.0.1',
       OPENTV_PROJECTS_DIR: this.projectsDir,
+      OPENTV_PROJECTS_DIR_SOURCE: this.projectsSource,
       OPENTV_API_ENV: API_ENV,
       ...(API_ENV === 'test' && process.env.OPENTV_PRISM_ENV !== 'off' ? { OPENTV_PRISM_ENV: 'dev' } : {}),
       ...(networkEnv.OPENTV_PRISM_PRICING_RESOURCE_ID?.trim()

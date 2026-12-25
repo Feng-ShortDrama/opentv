@@ -82,10 +82,12 @@ export async function runCli(
 
     const forceLocal = options.forceLocal || getBoolFlag(parsed, 'local', false);
     const serverUrl = options.serverUrl || getStringFlag(parsed, 'server-url');
+    const directory = getStringFlag(parsed, 'projects-dir');
+    const projectsRoot = options.projectsRoot ?? (directory?.trim() ? path.resolve(cwd, directory) : undefined);
     const client = await CliClient.connect({
       forceLocal,
       serverUrl,
-      projectsRoot: options.projectsRoot,
+      projectsRoot,
       configPath: options.configPath,
       env,
     });
@@ -93,7 +95,7 @@ export async function runCli(
     try {
       const data = await dispatchCommand(parsed, {
         cwd,
-        env,
+        env: projectsRoot ? { ...env, OPENTV_PROJECTS_DIR: projectsRoot, OPENTV_PROJECTS_DIR_SOURCE: 'explicit' } : env,
         client,
         stdinReader: options.stdinReader,
         writeStderr: chunk => writeAll(process.stderr, chunk),

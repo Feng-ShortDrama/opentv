@@ -103,6 +103,7 @@ export function renderMainHelp(): string {
     '  --json                          Output JSON envelope (default)',
     '  --human                         Output concise human-readable text',
     '  --schema                        Print underlying tool JSON schema and exit',
+    '  --projects-dir <dir>            Use this projects directory for the command',
     '  --local                         Bypass live Studio HTTP and execute locally',
     '  -h, --help                      Show help',
     '  -v, --version                   Show version',
@@ -1647,7 +1648,6 @@ export async function dispatchCommand(
     case 'install-shim': {
       const home = getStringFlag(parsed, 'home');
       const binDir = getStringFlag(parsed, 'bin-dir');
-      const projectsDir = getStringFlag(parsed, 'projects-dir');
       const envOpenTvHome = rt.env.OPENTV_HOME?.trim();
       const userHome = rt.env.HOME || rt.env.USERPROFILE || os.homedir();
       const defaultLinkDir =
@@ -1657,7 +1657,6 @@ export async function dispatchCommand(
           : undefined);
       const installed = await installManagedCliShim({
         ...(home ? { home } : {}),
-        ...(projectsDir ? { projectsDir } : {}),
         ...(defaultLinkDir ? { linkToBinDir: defaultLinkDir } : {}),
         env: rt.env,
       });
